@@ -24,7 +24,7 @@
             [nido.core.fold :as fold]
             [nido.core.vocab :as cv]
             [nido.platform.io :as io]
-            [nido.proto.readings.blobcache :as blobcache]))
+            [nido.libraries.murmur.parse :as blobcache]))
 
 ;; ── reading blobs from a derivation ──────────────────────────────────────────
 
@@ -58,7 +58,7 @@
   (try (when text (report/parse-event kind (edn/read-string text)))
        (catch Throwable _ nil)))
 
-(defonce ^{:doc "R4: the byte-bounded parse service (`nido.proto.readings.blobcache`) the host
+(defonce ^{:doc "R4: the byte-bounded parse service (`nido.libraries.murmur.parse`) the host
              runs under the engine, or nil — then `parse-cache`, R3's count-bounded atom, is read."}
   parse-service
   (atom nil))

@@ -21,7 +21,7 @@
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.bounded :as b]
             [nido.proto.readings.fact-select :as fact-select]
             [nido.proto.readings.group :as group]
@@ -148,7 +148,7 @@
           (when (zero? (mod p sweep)) (engine/sweep! (:e lib)))
           (when (= p (- head 5000))
             (engine/sweep! (:e lib))
-            (blobcache/clear! svc)
+            (blobcache/empty! svc)
             (swap! res assoc :heap-5000-before {:pos p :heap-mb (bench/heap-mb)}))
           (when (samples p)
             (engine/sweep! (:e lib))
@@ -167,7 +167,7 @@
     (when plain (reset! (:db (:e plain)) nil))
     (let [st (:state (engine/value (:e lib)))
           full (bench/heap-mb)
-          _ (blobcache/clear! svc)
+          _ (blobcache/empty! svc)
           engine-only (bench/heap-mb)]
       (swap! res assoc :heap-mb full :heap-mb-without-parse-service engine-only
              :unread (count (:unread st)) :admitted (count (:admitted st))

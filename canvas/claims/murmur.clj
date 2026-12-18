@@ -9,8 +9,8 @@
             [fukan.common.typing.malli]))
 
 (Claim murmur-reaches-no-band
-  "No namespace under nido.libraries.murmur requires a namespace outside nido.libraries.murmur, nor any third-party library but sqlite-jdbc, which only the log, blob, groups, store and replay modules reach; a test in nido's suite reads every Murmur namespace's requires and fails on any other."
-  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-groups lib/murmur-guard lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
+  "No namespace under nido.libraries.murmur requires a namespace outside nido.libraries.murmur, nor any third-party library but sqlite-jdbc, which only the log, blob, groups, parse, store and replay modules reach; a test in nido's suite reads every Murmur namespace's requires and fails on any other."
+  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-groups lib/murmur-guard lib/murmur-parse lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
 
 (Claim log-is-the-only-essential-state
   "The log and the blobs its transactions name are the only state Murmur cannot rebuild: every derived row, trace, index and group the per-group store keeps is a function of a log prefix, the vocabulary and the keys a read has named under an :admission — a set the store keeps, whose loss costs no fact, since a key is admitted again when next read — and the engine's flush! keeps that store apart, never in the log's database."
@@ -29,7 +29,7 @@
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/murmur-engine] :kind "guarantee" :source "judged"})
 
 (Claim fold-output-by-touched-keys
-  "A fold's :extract answers the group's row at one output key from its accumulator, or none, and its :touches names the output keys a row's arrival or departure can change: a step extracts and diffs only the keys its rows touch, recomputing a group extracts each key a row of its input touches, and a fold whose relation's key is its group key answers at most one row, at the group key, and needs no :touches."
+  "A fold's :extract answers the group's row at one output key from its accumulator, or none, and its :touches names the output keys a row's arrival or departure can change: a step extracts and diffs only the keys its rows touch — except where an admission hands an ordered fold a row ordered at or before one it was already handed: that group is recomputed whole and its whole output diffed — recomputing a group extracts each key a row of its input touches, and a fold whose relation's key is its group key answers at most one row, at the group key, and needs no :touches."
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/fold-accumulator] :kind "guarantee" :source "judged"})
 
 (Claim fold-output-by-touched-keys-refused-without-touches
@@ -41,11 +41,11 @@
   {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
 (Claim early-cutoff
-  "A group step! repairs whose output equals its previous output emits no delta, keeps its changed-at in the trace, and dirties nothing downstream; a test asserts it."
+  "A group step! repairs whose output equals its previous output emits no delta, keeps its changed-at in the trace, and dirties nothing downstream; a test asserts it. Where a transaction names a key not read yet, the admission that reads it and the transaction applied again are two applications at one position, each cut off on its own: a group the first moves and the second moves back emits no delta for the position, though its changed-at is that position."
   {:evidence "round" :owner lib/step! :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim whole-positions-only
-  "step! repairs eager and subscribed groups in height order, each at most once, and publishes its result atomically: every reader and subscriber sees the derived state of a whole log prefix, and a step that fails — answering the failed position, relation and rule, or throwing — leaves the engine at the position before it."
+  "step! repairs eager and subscribed groups in height order, each at most once in the application it keeps — a transaction that names a key not read yet is applied again from the position before it once that key is read — and publishes its result atomically: every reader and subscriber sees the derived state of a whole log prefix, and a step that fails — answering the failed position, relation and rule, or throwing — leaves the engine at the position before it."
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/murmur-engine] :kind "guarantee" :source "judged"})
 
 (Claim derivations-see-only-declared-inputs
@@ -112,3 +112,7 @@
 (Claim heap-guard-halts-and-restarts
   "A guard trips when the old generation's usage after a collection crosses its hard threshold; at the next step boundary tick! halts the engine — it drops its derived state, refuses to step and answers every read :unavailable — and runs every halt hook; derivation stays halted until the old generation after a collection is under the soft budget and a backoff doubling at each trip has passed, then restarts from the engine's store and answers as an engine that never halted; soften! evicts the coldest resident keys while the heap after a collection is over the soft budget."
   {:evidence "round" :owner lib/murmur-guard :reads [lib/guard lib/tick! lib/soften! lib/after-collection-mb] :kind "guarantee" :source "judged"})
+
+(Claim parse-service-kept-by-digest
+  "A parse is kept by [digest kind] under its parser's hash: in memory bounded by charged bytes, the least recently read evicted; on disk too when given a store, where a parse evicted from memory or lost to a restart is read back instead of parsed again, and a parse under another parser's hash is never read; every read is counted under the relation the engine repairs, a read by an undeclared relation counted apart."
+  {:evidence "round" :owner lib/murmur-parse :reads [lib/parsed lib/declare-readers! lib/metrics lib/empty!] :kind "guarantee" :source "judged"})

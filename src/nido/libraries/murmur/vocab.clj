@@ -44,7 +44,8 @@
    an admission. Without one, every key is derived and every base row held.
 
    A :residency, beside an admission, says when a key's groups leave memory for the engine's
-   store: once its newest end fact ends it (:ends answers :end or :reopen of a base row), or once it
+   store: once its newest end fact ends it (:ends answers :end or :reopen of a base row;
+   one retracted or replaced ends nothing), or once it
    has had no fact for :idle-ms of the log's clock (:clock reads a transaction's time off its
    changes). The engine evicts on `sweep!` and faults a key back in when a fact lands in it or a
    read names it.
@@ -465,7 +466,8 @@
                       (when-not (and (map? r) (or (nil? ends) (qualified-symbol? ends)) (or (nil? clock) (qualified-symbol? clock))
                                      (or (nil? idle-ms) (pos-int? idle-ms)))
                         (refuse :shape :vocabulary ":residency is {:ends <qualified symbol> :clock <qualified symbol> :idle-ms <ms>}"))
-                      (cond-> {}
+                      ;; :declared is what a key's directory entry is computed by; :idle-ms is read when asked
+                      (cond-> {:declared (into {} (filter val) {:ends ends :clock clock})}
                         ends (assoc :ends (resolve-fn! :vocabulary ":ends" ends))
                         clock (assoc :clock (resolve-fn! :vocabulary ":clock" clock))
                         idle-ms (assoc :idle-ms idle-ms)))

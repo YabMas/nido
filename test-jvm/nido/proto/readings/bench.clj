@@ -63,7 +63,7 @@
             [nido.platform.core :as core]
             [nido.coordinator.record.workstream :as ws]
             [nido.proto.readings.across :as across]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.deep :as deep]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.oracle :as oracle]
@@ -204,7 +204,7 @@
         per-n (volatile! {})]
     (with-redefs-fn {repair-var (fn [vocab state pos rel plan gkey ops]
                                   (let [t (System/nanoTime)
-                                        r (binding [blobcache/*rel* rel] (orig vocab state pos rel plan gkey ops))]
+                                        r (orig vocab state pos rel plan gkey ops)]
                                     (vswap! per update rel (fnil + 0) (- (System/nanoTime) t))
                                     (vswap! per-n update rel (fnil inc 0))
                                     r))}

@@ -179,3 +179,125 @@
     (engine/flush! (:ok (store/cold-start {:log lg :vocab closed :store g})))
     (is (= {["a"] {:s "a" :closed false}}
            (:ok (engine/read-rel (:ok (store/cold-start {:log lg :vocab live :store g})) :r))))))
+
+(deftest a-group-keeps-where-its-output-last-changed-across-a-restart
+  (let [lg (log/in-memory checked) g (store-at (tmp-dir))
+        changed-at #(get-in @(:db %) [:state :rels :standing ["a"] :trace :changed-at])]
+    (log/append! lg [{:op :assert :rel :unit :key ["a"] :row {:project "p" :closed false}}
+                     {:op :assert :rel :ask :key ["a" 1] :row {:open true :v 5}}])
+    (let [e (:ok (store/cold-start {:log lg :vocab checked :store g}))]
+      (is (= 1 (changed-at e)))
+      (engine/flush! e))
+    (let [e (:ok (store/cold-start {:log lg :vocab checked :store g}))]
+      (log/append! lg [{:op :assert :rel :ask :key ["a" 1] :row {:open true :v 6}}])
+      (engine/step! e)
+      (is (= 1 (changed-at e))))))
+
+(deftest a-store-cut-past-the-logs-end-is-never-read-back
+  (let [g (store-at (tmp-dir)) lg (log/in-memory checked) shorter (log/in-memory checked)]
+    (log/append! lg (first txs))
+    (is (= 1 (engine/flush! (:ok (store/cold-start {:log lg :vocab checked :store g})))))
+    (let [{e :ok from :from} (store/cold-start {:log shorter :vocab checked :store g})]
+      (is (= 0 from))
+      (is (= (batch-of shorter checked) (all-rows e checked)) "no row of the log the store was cut from")
+      (log/append! shorter [{:op :assert :rel :unit :key ["z"] :row {:project "p" :closed false}}])
+      (is (:ok (engine/step! e)))
+      (is (= #{["z"]} (set (keys (:ok (engine/read-rel e :unit))))) "the next transaction is not skipped")
+      (is (= (batch-of shorter checked) (all-rows e checked))))))
+
+(deftest a-lazy-relations-group-count-holds-in-the-store-and-across-a-cold-start
+  (let [lg (log/in-memory checked) g (store-at (tmp-dir))
+        policies (fn [n] {:summary {:policy :lazy :evict {:max-groups n}}})
+        start (fn [n] (:ok (store/cold-start {:log lg :vocab checked :policies (policies n) :store g})))
+        stored #(set (map :gkey (groups/of-rel g :summary)))
+        held #(set (keys (get-in (engine/value %) [:state :rels :summary])))
+        read-and-flush! (fn [e k] (engine/read-rel e :summary {:s k}) (engine/flush! e))]
+    (doseq [t txs] (log/append! lg t))
+    (testing "a group evicted from memory leaves the store at the next flush"
+      (let [e (start 1)]
+        (read-and-flush! e "a")
+        (is (= #{["a"]} (stored)))
+        (read-and-flush! e "b")
+        (is (= #{["b"]} (held e) (stored)))
+        (is (= #{["b"]} (held (start 1))))))
+    (testing "a store holding more than the policies now allow is cut down to them"
+      (let [e (start 2)]
+        (read-and-flush! e "a")
+        (is (= #{["a"] ["b"]} (stored))))
+      (let [e (start 1)]
+        (is (= 1 (count (held e))))
+        (engine/flush! e)
+        (is (= (held e) (stored)))))))
+
+(deftest a-state-handed-to-an-engine-over-a-store-is-written-whole-at-its-first-flush
+  (let [lg (log/in-memory checked)]
+    (doseq [t txs] (log/append! lg t))
+    (let [held (engine/engine {:log lg :vocab checked :policies {}})
+          _ (engine/batch! held)
+          g (store-at (tmp-dir))
+          e (engine/engine {:log lg :vocab checked :policies {} :state (:state (engine/value held)) :store g})]
+      (engine/flush! e)
+      (is (= (all-rows held checked) (all-rows (:ok (store/cold-start {:log lg :vocab checked :store g})) checked))))))
+
+(deftest a-state-handed-to-an-engine-replaces-what-its-store-held
+  (let [lg (log/in-memory checked) other (log/in-memory checked) g (store-at (tmp-dir))]
+    (doseq [t txs] (log/append! lg t))
+    (log/append! other [{:op :assert :rel :unit :key ["z"] :row {:project "z" :closed false}}])
+    (engine/flush! (:ok (store/cold-start {:log other :vocab checked :store g})))
+    (let [held (engine/engine {:log lg :vocab checked})
+          _ (engine/batch! held)
+          e (engine/engine {:log lg :vocab checked :state (:state (engine/value held)) :store g})]
+      (engine/flush! e)
+      (let [{r :ok from :from} (store/cold-start {:log lg :vocab checked :store g})]
+        (is (= (count txs) from))
+        (is (= (all-rows held checked) (all-rows r checked)) "no group of the log the store was cut from")))))
+
+(deftest a-state-from-another-engine-adopted-over-a-store-is-written-whole-at-its-next-flush
+  (doseq [other [nil (store-at (tmp-dir))]]
+    (testing (if other "one keeping a store of its own, flushed to it" "one keeping no store")
+      (let [lg (log/in-memory checked) g (store-at (tmp-dir))
+            e (:ok (store/cold-start {:log lg :vocab checked :store g}))]
+        (doseq [t txs] (log/append! lg t))
+        (engine/step! e)
+        (engine/flush! e)
+        (groups/clear! g)
+        (let [held (engine/engine (cond-> {:log lg :vocab checked} other (assoc :store other)))]
+          (engine/batch! held)
+          (when other (engine/flush! held))
+          (is (= {:ok 5} (engine/adopt! e {:state (:state (engine/value held))})))
+          (engine/flush! e)
+          (let [{r :ok from :from} (store/cold-start {:log lg :vocab checked :store g})]
+            (is (= 5 from))
+            (is (= (all-rows held checked) (all-rows r checked)))))))))
+
+(deftest a-lazy-relations-group-count-holds-in-the-store-across-an-adoption
+  (let [lg (log/in-memory checked) g (store-at (tmp-dir))
+        policies {:summary {:policy :lazy :evict {:max-groups 1}}}
+        e (:ok (store/cold-start {:log lg :vocab checked :policies policies :store g}))
+        read-and-flush! (fn [k] (engine/read-rel e :summary {:s k}) (engine/flush! e))]
+    (doseq [t txs] (log/append! lg t))
+    (engine/step! e)
+    (read-and-flush! "a")
+    (let [before (:state (engine/value e))]
+      (read-and-flush! "b")
+      (is (= {:ok 5} (engine/adopt! e {:state before})))
+      (engine/flush! e)
+      (is (= #{["a"]} (set (map :gkey (groups/of-rel g :summary))))))))
+
+(deftest what-left-before-an-adoption-and-was-not-flushed-leaves-the-store-with-it
+  (let [v (:ok (vocab/vocabulary {:base (:base fns/decl) :derived {:r {:select {:from :unit :where `fns/live?}}}}))
+        lg (log/in-memory v) g (store-at (tmp-dir))
+        e (:ok (store/cold-start {:log lg :vocab v :store g}))]
+    (log/append! lg [{:op :assert :rel :unit :key ["a"] :row {:project "p" :closed false}}])
+    (engine/step! e)
+    (engine/flush! e)
+    (log/append! lg [{:op :retract :rel :unit :key ["a"]}])
+    (engine/step! e)
+    (let [held (engine/engine {:log lg :vocab v})]
+      (engine/batch! held)
+      (is (= {:ok 2} (engine/adopt! e {:state (:state (engine/value held))}))))
+    (engine/flush! e)
+    (let [{r :ok from :from} (store/cold-start {:log lg :vocab v :store g})]
+      (is (= 2 from))
+      (is (= (batch-of lg v) (all-rows r v)))
+      (is (= {} (:ok (engine/read-rel r :unit)))))))

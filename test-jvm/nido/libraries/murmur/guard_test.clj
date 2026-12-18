@@ -7,6 +7,7 @@
    bench's guard test, under the core's flags.)"
   (:require [clojure.test :refer [deftest is testing]]
             [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.fns :as fns]
             [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.log :as log]
@@ -95,6 +96,48 @@
           (is (= 1 (count (filter #(= :restart-failed (:event %)) @(:log gd)))))))
       (finally (guard/disarm! gd) (groups/close-store! g)))))
 
+(deftest a-trip-during-the-restart-halts-at-the-next-boundary
+  (let [lg (log/in-memory rt/resident)
+        g (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db"))
+        e (:ok (store/cold-start {:log lg :vocab rt/resident :store g}))
+        gd (guard/guard {:engine e :hard-mb 1000000 :soft-mb 1000000 :backoff-ms 0})
+        restart! engine/restart!]
+    (try
+      (reset! (:tripped gd) true)
+      (is (= :halted (guard/tick! gd)))
+      (testing "a trip heard while halted is spent by the restart"
+        (reset! (:tripped gd) true)
+        (is (= :restarted (guard/tick! gd)))
+        (is (= :running (guard/tick! gd))))
+      (reset! (:tripped gd) true)
+      (is (= :halted (guard/tick! gd)))
+      (testing "one heard while the engine rebuilds is not"
+        (with-redefs [engine/restart! (fn [e] (let [r (restart! e)] (reset! (:tripped gd) true) r))]
+          (is (= :restarted (guard/tick! gd))))
+        (is (= :halted (guard/tick! gd)))
+        (is (engine/halted? e)))
+      (is (= :restarted (guard/tick! gd)))
+      (finally (guard/disarm! gd) (groups/close-store! g)))))
+
+(deftest a-halt-hook-that-throws-stops-neither-the-other-hooks-nor-the-restart
+  (let [lg (log/in-memory rt/resident)
+        g (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db"))
+        e (:ok (store/cold-start {:log lg :vocab rt/resident :store g}))
+        ran (atom [])
+        gd (guard/guard {:engine e :hard-mb 1000000 :soft-mb 1000000 :backoff-ms 0
+                         :on-halt [#(swap! ran conj :first)
+                                   #(throw (ex-info "hook broke" {}))
+                                   #(throw (AssertionError. "hook broke too"))
+                                   #(swap! ran conj :last)]})]
+    (try
+      (reset! (:tripped gd) true)
+      (is (= :halted (guard/tick! gd)))
+      (is (= [:first :last] @ran))
+      (is (= [:halted :hook-failed :hook-failed] (filterv #{:halted :hook-failed} (map :event @(:log gd)))))
+      (is (= :restarted (guard/tick! gd)))
+      (is (not (engine/halted? e)))
+      (finally (guard/disarm! gd) (groups/close-store! g)))))
+
 (deftest a-key-admitted-after-the-last-flush-survives-the-guard-s-halt-and-restart
   (let [lg (log/in-memory rt/resident)
         g (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db"))
@@ -131,8 +174,34 @@
     (engine/step! e)
     (let [held (engine/value e)]
       (engine/halt! e)
-      (is (= {[1] {:k 1 :n 1}} (:ok (engine/read-value e held :c {}))))
+      (is (= :unavailable (get-in (engine/read-value e held :c {}) [:failed :rule])))
       (is (= {:pos 1 :halted true :maintained #{}} (:state (engine/value e)))))))
+
+(deftest a-halted-engine-answers-no-read-from-a-value-captured-before-the-halt
+  (let [v (:ok (vocab/vocabulary {:base (select-keys (:base fns/decl) [:entry])
+                                  :derived {:c {:group-by {:from :entry :by [:s] :agg {:n :count}}}
+                                            :f (get-in fns/decl [:derived :entry-count])}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v :policies {}})
+        rule #(get-in % [:failed :rule])
+        acc #(try (engine/fold-accumulator % :f ["a"])
+                  (catch clojure.lang.ExceptionInfo x (:rule (:failure (ex-data x)))))]
+    (log/append! lg [{:op :assert :rel :entry :key ["a" 1] :row {:kind :x}}])
+    (is (:ok (engine/step! e)))
+    (let [held (engine/value e)
+          {:keys [locate rerun]} (:explain e)
+          rerun-c #(rerun held :c ["a"] (fn [_ rows] rows))
+          rows {["a"] {:s "a" :n 1}}]
+      (is (= rows (:ok (engine/read-value e held :c {}))))
+      (is (= 1 (:count (acc held))))
+      (is (= rows (:ok (rerun-c))))
+      (engine/halt! e)
+      (doseq [rel [:entry :c :f]]
+        (is (= :unavailable (rule (engine/read-value e held rel {}))) (str rel)))
+      (is (= :unavailable (acc held)) "a resident group's accumulator")
+      (is (= :unavailable (acc (engine/value e))) "never nil, as if the group held no row")
+      (is (= :unavailable (rule (locate held :c ["a"]))))
+      (is (= :unavailable (rule (rerun-c))) "an explain begun before the halt"))))
 
 (deftest claims-posted-while-halted-name-the-keys-they-name-to-an-engine-that-never-halted
   (let [lg (log/in-memory rt/resident)
@@ -191,3 +260,33 @@
         (when (engine/halted? e) (guard/tick! gd) (engine/step! e))
         (is (= (answers twin) (answers e)) (str "seed " seed))
         (finally (guard/disarm! gd) (groups/close-store! g) (groups/close-store! g'))))))
+
+(deftest each-guard-trips-at-its-own-hard-threshold
+  (let [gc! (fn [] (System/gc) (guard/after-collection-mb))
+        base (gc!)
+        arm (fn [over] (guard/guard {:engine nil :hard-mb (+ base over) :soft-mb 0}))
+        tripped? (fn [gd] (loop [n 100]
+                            (cond @(:tripped gd) true (zero? n) false :else (do (Thread/sleep 50) (recur (dec n))))))
+        low (arm 40)
+        high (arm 130)
+        hold (fn [mb] (vec (repeatedly (quot mb 10) #(byte-array (* 10 1048576)))))
+        held (atom (hold 80))]
+    (try
+      (testing "a guard armed later with a higher threshold leaves the lower one's in force"
+        (gc!)
+        (is (tripped? low))
+        (is (not @(:tripped high)) "and trips at its own only"))
+      (testing "though the lower was crossed already, the higher trips once crossed"
+        (swap! held into (hold 80))
+        (gc!)
+        (is (tripped? high)))
+      (testing "disarming the lower leaves the higher one's in force"
+        (guard/disarm! low)
+        (reset! (:tripped low) false)
+        (reset! (:tripped high) false)
+        (gc!)
+        (is (tripped? high))
+        (is (not @(:tripped low))))
+      (is (= 16 (count @held)) "held until here")
+      (finally (when (contains? @@#'guard/armed (:listener low)) (guard/disarm! low))
+               (guard/disarm! high)))))

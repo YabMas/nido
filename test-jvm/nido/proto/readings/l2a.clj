@@ -27,7 +27,7 @@
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.bounded :as b]
             [nido.proto.readings.fact-select :as fact-select]
             [nido.proto.readings.group :as group]
@@ -178,7 +178,7 @@
                 (b/evict-due! h)
                 (reset! (:dirty h) #{})
                 ;; the engine alone: the parse service emptied first (it refills from here)
-                (blobcache/clear! svc)
+                (blobcache/empty! svc)
                 (swap! res update :heap-by-tenth (fnil conj [])
                        {:pos p :heap-mb (bench/heap-mb) :directory (:by-state (b/directory-stats h))
                         :load (load-avg)}))
@@ -208,7 +208,7 @@
       (when pe (reset! (:db (:e pe)) nil))
       (let [full (bench/heap-mb)
             m (blobcache/metrics svc)
-            _ (blobcache/clear! svc)
+            _ (blobcache/empty! svc)
             engine-only (bench/heap-mb)]
         (swap! res assoc
                :heap-mb full :heap-mb-without-parse-service engine-only

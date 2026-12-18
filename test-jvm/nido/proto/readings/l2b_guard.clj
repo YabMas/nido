@@ -20,7 +20,7 @@
             [nido.libraries.murmur.guard :as mguard]
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.guard :as g]
             [nido.proto.readings.l2a :as l2a]
@@ -84,12 +84,15 @@
         (swap! res assoc :at-window-start {:heap-mb (bench/heap-mb)})
         (println "engine at window start" (:at-window-start @res))
         (reset! gd (mguard/guard {:engine e :hard-mb hard-mb :soft-mb soft-mb :backoff-ms 5000
-                                  :on-halt [#(blobcache/clear! svc) #(reset! inflating false) #(reset! evicting true)]}))
+                                  :on-halt [#(blobcache/empty! svc) #(reset! inflating false) #(reset! evicting true)]}))
         (let [committed (atom from)
               w (g/writer! home scratch txs speed committed (atom false))
               t0 (System/currentTimeMillis)
               inflate-pos (+ from (long (* inflate-at window)))
               halted-since (atom nil)]
+          ;; a restart folds the log's tail, whose derivations read blobs: the fetch is bound
+          ;; around every tick, as around every step
+          (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* nil]
           (loop []
             (let [c @committed
                   halted (engine/halted? e)]
@@ -109,7 +112,7 @@
                     (if (or halted (>= (get-in (engine/value e) [:state :pos]) c))
                       (do (mguard/tick! @gd) (Thread/sleep 5))
                       (step-to! c))
-                    (recur)))))
+                    (recur))))))
           (.join ^Thread (:thread w))
           (swap! res assoc
                  :writer-with-derivation (lat @(:latencies w))
@@ -137,6 +140,7 @@
                                            (= window (get-in r [:writer-alone :n]))
                                            (= window (get-in r [:writer-with-derivation :n])))
               :after-drop-below-soft (and (nil? (:gave-up r)) (every? #(< (:after-collection-mb %) soft-mb) restarts))
+              :restart-failures (count (filter #(= :restart-failed (:event %)) glog))
               :halts (count halts) :restarts (count restarts) :trips (count trips)
               :halts-after-first-restart (when-let [t (:at (first restarts))] (count (filter #(> (:at %) t) halts)))
               :commit-p99-ratio (when (and alone with (pos? alone)) (/ (Math/round (* 100 (/ with alone))) 100.0))

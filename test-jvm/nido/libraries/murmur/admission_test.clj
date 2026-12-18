@@ -16,6 +16,7 @@
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.serve :as serve]
             [nido.libraries.murmur.store :as store]
+            [nido.libraries.murmur.trace :as trace]
             [nido.libraries.murmur.vocab :as vocab])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
@@ -155,6 +156,32 @@
         (is (:ok (engine/step! e)))
         (is (= (reference txs 4 #{"w1" "x1" "x2"}) (rows-of e)))))))
 
+(deftest an-admission-during-a-step-is-applied-at-the-step-s-position
+  (let [v (:ok (vocab/vocabulary
+                {:base {:ev {:key [:s :n] :attrs {:s :string :n :int :g :string :v :int} :append-only true}
+                        :claim {:key [:s :n] :attrs {:s :string :n :int :target :string} :append-only true}}
+                 :derived {:by-g {:group-by {:from :ev :by [:g] :agg {:sum [:sum :v]}}}
+                           :by-s {:group-by {:from :ev :by [:s] :agg {:sum [:sum :v]}}}
+                           :progress {:join {:left :claim :right :by-s :on [[:target :s]] :bounded {:left 64}}
+                                      :key [:s :n :target]}}
+                 :admission {:attr :s :admits `admits?}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v})
+        post (fn [s n g v] {:op :assert :rel :ev :key [s n] :row {:g g :v v}})
+        changed-at #(get-in (engine/value e) [:state :rels :by-g [%] :trace :changed-at])]
+    (log/append! lg [(post "w1" 1 "back" 10) (post "w1" 2 "moved" 1) (post "w1" 3 "still" 1)
+                     (post "x1" 1 "back" 5) (post "x1" 2 "moved" 5)])
+    (engine/step! e)
+    (is (= [1 1 1] (map changed-at ["back" "moved" "still"])))
+    (log/append! lg [{:op :assert :rel :claim :key ["w1" 4] :row {:target "x1"}} (post "w1" 5 "back" -5)])
+    (let [{[{:keys [pos deltas]}] :ok} (engine/step! e)]
+      (is (= 2 pos (get-in (engine/value e) [:state :pos])))
+      (testing "a group the admission moves and the transaction moves back emits nothing"
+        (is (= #{["moved"]} (set (keys (:by-g deltas)))))
+        (is (= 10 (get-in (engine/read-rel e :by-g {:g "back"}) [:ok ["back"] :sum]))))
+      (testing "both applications are at the transaction's position, and cut off there"
+        (is (= [2 2 1] (map changed-at ["back" "moved" "still"])))))))
+
 (deftest a-key-of-the-admission-attribute-alone-has-its-history-read
   (let [d {:base {:unit {:key [:s] :attrs {:s :string :v :int}}
                   :ev {:key [:s :n] :attrs {:s :string :n :int}}}
@@ -204,6 +231,62 @@
           (is (= (now {}) (view-of (now {}) all)))
           (is (= (now {:s "w2"}) (view-of (assoc o0 :pos 2) one))))))))
 
+(deftest a-resume-of-a-slice-naming-an-unread-key-reads-it
+  (doseq [from [1 2]]
+    (testing (str "from " from)
+      (let [lg (log/in-memory admitting)
+            e (engine/engine {:log lg :vocab admitting})
+            srv (serve/server e {})
+            tx! (fn [& cs] (log/append! lg (vec cs)) (assert (:ok (serve/publish! srv))))
+            now (fn [] {:pos (get-in (engine/value e) [:state :pos])
+                        :rows (into {} (filter #(= "x1" (:s (val %)))) (:ok (engine/read-rel e :st {})))})]
+        (tx! (ev "x1" 1 5))
+        (tx! (ev "x1" 2 6))
+        (let [sub (serve/subscribe! srv :st {:where {:s "x1"} :from from})
+              view (view-of {:pos from :rows {}} sub)]
+          (is (contains? (:admitted (:state (engine/value e))) "x1"))
+          (is (= 11 (get-in view [:rows ["x1"] :sum])) "its history reaches the view")
+          (is (= (now) view))
+          (tx! (ev "x1" 3 1))
+          (let [view (view-of view sub)]
+            (is (= 12 (get-in view [:rows ["x1"] :sum])) "and so does what follows")
+            (is (= (now) view))))))))
+
+(deftest subscribing-to-a-relation-not-maintained-admits-the-keys-it-reads
+  (doseq [policy [:none :lazy]]
+    (testing policy
+      (let [lg (log/in-memory admitting)
+            e (engine/engine {:log lg :vocab admitting :policies {:progress {:policy policy}}})
+            srv (serve/server e {:digest-every 1})
+            tx! (fn [& cs] (log/append! lg (vec cs)) (assert (:ok (serve/publish! srv))))
+            now (fn [] {:pos (get-in (engine/value e) [:state :pos]) :rows (:ok (engine/read-rel e :progress {}))})]
+        ;; w1's target x1 names x2 in turn
+        (tx! (ev "x2" 1 6) (ev "x1" 2 5))
+        (tx! (claim "x1" 3 "x2"))
+        (tx! (claim "w1" 4 "x1"))
+        (let [sub (serve/subscribe! srv :progress {})
+              view (view-of {:pos 0 :rows {}} sub)]
+          (is (= #{["w1" "x1"] ["x1" "x2"]} (set (keys (:rows view)))))
+          (is (= (now) view))
+          (is (= #{"x1" "x2"} (:admitted (:state (engine/value e)))))
+          (tx! (ev "x2" 5 1))
+          (is (= (now) (view-of view sub)) "and is served on"))))))
+
+(deftest subscribing-to-a-relation-not-maintained-while-keys-are-evicted-brings-them-back
+  (let [lg (log/in-memory admitting)
+        g (groups/open-store (str (tmp) "/store.db"))
+        e (:ok (store/cold-start {:log lg :vocab admitting :store g :policies {:progress {:policy :none}}}))
+        srv (serve/server e {})]
+    (try
+      (log/append! lg [(claim "w1" 1 "w2") (ev "w2" 2 6)])
+      (serve/publish! srv)
+      (engine/evict! e ["w1"])
+      (is (= #{"w1"} (:evicted (:state (engine/value e)))))
+      (is (= {:pos 1 :rows {["w1" "w2"] {:s "w1" :target "w2" :total 6}}}
+             (update-in (view-of {:pos 0 :rows {}} (serve/subscribe! srv :progress {}))
+                        [:rows ["w1" "w2"]] select-keys [:s :target :total])))
+      (finally (groups/close-store! g)))))
+
 (deftest an-admission-outlives-a-halt-and-a-cold-start
   (let [lg (log/in-memory admitting)
         g (groups/open-store (str (tmp) "/store.db"))
@@ -235,6 +318,50 @@
         (is (= before (rows-of e))))
       (finally (groups/close-store! g)))))
 
+(deftest a-cold-start-reads-the-keys-an-unprocessed-tail-names-as-steps-do
+  (let [with-residency (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits?} :residency {})))]
+    (testing "a target a later claim replaces, over an empty store and over a cut"
+      (doseq [cut (range 4)]
+        (let [lg (log/in-memory with-residency)
+              g (groups/open-store (str (tmp) "/store.db"))
+              e (:ok (store/cold-start {:log lg :vocab with-residency :store g}))
+              twin (engine/engine {:log lg :vocab with-residency})]
+          (try
+            (doseq [[i tx] (map-indexed vector [[(ev "x1" 1 5)] [(claim "w1" 2 "x1")] [(claim "w1" 3 "x2")]])]
+              (when (= i cut) (engine/flush! e))
+              (log/append! lg tx)
+              (when (< i cut) (engine/step! e)))
+            (engine/step! twin)
+            (let [cold (:ok (store/cold-start {:log lg :vocab with-residency :store g}))]
+              (is (contains? (:st (rows-of twin)) ["x1"]))
+              (is (= (rows-of twin) (rows-of cold)))
+              (log/append! lg [(ev "x1" 4 1) (ev "x2" 5 1)])
+              (run! engine/step! [twin cold])
+              (is (= (rows-of twin) (rows-of cold))))
+            (finally (groups/close-store! g))))))
+    (testing "a key a read named is read from the position it was named at, neither before nor after"
+      (doseq [cut? [false true] halt? [false true]]
+        (let [lg (log/in-memory with-residency)
+              g (groups/open-store (str (tmp) "/store.db"))
+              e (:ok (store/cold-start {:log lg :vocab with-residency :store g}))
+              twin (engine/engine {:log lg :vocab with-residency})
+              tx! (fn [es & cs] (log/append! lg (vec cs)) (run! engine/step! es))]
+          (try
+            (when cut? (engine/flush! e))
+            (tx! [e twin] (ev "x2" 1 1) (ev "x3" 2 2) (ev "x4" 3 3))
+            (tx! [e twin] (claim "x1" 4 "x2"))
+            (tx! [e twin] (claim "x1" 5 "x3"))
+            (run! #(engine/admit! % ["x1"]) [e twin])
+            ;; named again while halted, it was still named before
+            (when halt? (engine/halt! e))
+            (tx! [twin] (claim "x1" 6 "x4"))
+            (tx! [twin] (claim "x1" 7 "x3"))
+            (when halt? (engine/admit! e ["x1"]))
+            (let [cold (:ok (store/cold-start {:log lg :vocab with-residency :store g}))]
+              (is (= #{["x1"] ["x3"] ["x4"]} (set (keys (:st (rows-of twin))))))
+              (is (= (rows-of twin) (rows-of cold))))
+            (finally (groups/close-store! g))))))))
+
 (defn admits-all? [_] true)
 
 (deftest a-store-cut-under-another-admission-is-folded-again
@@ -253,3 +380,251 @@
             (try (is (= (rows-of (:ok (store/cold-start {:log lg :vocab all :store g2}))) (rows-of wide)))
                  (finally (groups/close-store! g2))))))
       (finally (groups/close-store! g)))))
+
+(deftest a-store-cut-under-a-wider-admission-keeps-no-row-of-a-key-the-new-one-rejects
+  (let [all (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits-all?})))
+        lg (log/in-memory all)
+        g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (log/append! lg [(ev "x1" 1 5) (ev "w1" 2 1)])
+      (let [e (:ok (store/cold-start {:log lg :vocab all :store g}))]
+        (engine/flush! e)
+        (is (= #{["x1"] ["w1"]} (set (keys (:st (rows-of e)))))))
+      (let [{e :ok from :from} (store/cold-start {:log lg :vocab admitting :store g})]
+        (is (= 0 from))
+        (is (= (reference [[(ev "x1" 1 5) (ev "w1" 2 1)]] 0 #{"w1"}) (rows-of e)))
+        (is (= #{["w1" 2]} (set (keys (get-in (engine/value e) [:state :base :ev]))))))
+      (finally (groups/close-store! g)))))
+
+(deftest a-running-engine-is-not-moved-onto-another-admission
+  (let [all (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits-all?})))]
+    (doseq [[from to] [[admitting all] [all admitting] [plain admitting] [admitting plain]]]
+      (let [lg (log/in-memory from)
+            e (engine/engine {:log lg :vocab from})]
+        (log/append! lg [(ev "x1" 1 5) (ev "w1" 2 1)])
+        (engine/step! e)
+        (let [before (rows-of e)]
+          (is (= :admission-redefined (get-in (store/rebuild! e to) [:failed :rule])))
+          (is (= before (rows-of e))))))))
+
+(deftest a-rebuild-whose-new-definition-reads-an-unread-key-admits-it
+  (let [old (:ok (vocab/vocabulary (-> decl
+                                       (assoc-in [:derived :progress] {:select {:from :claim-target :where `claiming?}})
+                                       (assoc :admission {:attr :s :admits `admits?} :residency {}))))
+        new (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits?} :residency {})))
+        txs [[(ev "x1" 1 5) (ev "x2" 2 3)] [(claim "w1" 3 "x1") (ev "w2" 4 1)]]]
+    (is (and old new))
+    (doseq [[why evicted] {"every read key resident" [] "keys evicted" ["w1" "w2"]}]
+      (testing why
+        (let [lg (log/in-memory old)
+              g (groups/open-store (str (tmp) "/store.db"))
+              e (:ok (store/cold-start {:log lg :vocab old :store g}))]
+          (try
+            (doseq [tx txs] (log/append! lg tx))
+            (is (:ok (engine/step! e)))
+            (is (contains? (:unread (:state (engine/value e))) "x1") "the old definition reads no target")
+            (engine/evict! e evicted)
+            (is (= {:ok {:rebuilt [:progress]}} (store/rebuild! e new)))
+            (is (= (reference txs 1 #{"w1" "w2" "x1"}) (rows-of e)))
+            (is (contains? (:unread (:state (engine/value e))) "x2") "a key nothing reads stays unread")
+            (testing "and the engine steps on under it"
+              (let [txs (conj txs [(ev "x1" 5 2) (claim "w2" 6 "x2")])]
+                (log/append! lg (peek txs))
+                (is (:ok (engine/step! e)))
+                (is (= (reference txs 2 #{"w1" "w2" "x1" "x2"}) (rows-of e)))))
+            (finally (groups/close-store! g))))))))
+
+(deftest a-keyed-read-a-step-overtakes-still-admits-its-key
+  (let [lg (log/in-memory admitting)
+        e (engine/engine {:log lg :vocab admitting})]
+    (log/append! lg [(ev "x1" 1 5)])
+    (engine/step! e)
+    (let [held (engine/value e)]
+      (log/append! lg [(ev "x1" 2 2)])
+      (engine/step! e)
+      (is (= {["x1"] {:s "x1" :total 5}} (:ok (engine/read-value e held :target-sum {:s "x1"}))) "at the value's position")
+      (is (= {["x1"] {:s "x1" :total 7}} (:ok (engine/read-rel e :target-sum {}))) "and read by the engine from here on"))))
+
+(deftest a-lazy-group-read-before-an-admission-is-computed-again-after-it
+  (let [v (:ok (vocab/vocabulary {:base {:item {:key [:s :n] :attrs {:s :string :n :int :p :string}}}
+                                  :derived {:per-p {:group-by {:from :item :by [:p] :agg {:n :count}}}}
+                                  :admission {:attr :s :admits `admits?}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v :policies {:per-p {:policy :lazy}}})]
+    (log/append! lg [{:op :assert :rel :item :key ["w1" 1] :row {:p "a"}}
+                     {:op :assert :rel :item :key ["x1" 2] :row {:p "a"}}])
+    (engine/step! e)
+    (is (= {["a"] {:p "a" :n 1}} (:ok (engine/read-rel e :per-p {}))))
+    (engine/admit! e ["x1"])
+    (is (= {["a"] {:p "a" :n 2}} (:ok (engine/read-rel e :per-p {}))))))
+
+(deftest a-relation-not-maintained-is-computed-from-the-evicted-keys-rows-too
+  (let [v (:ok (vocab/vocabulary {:base {:item {:key [:s :n] :attrs {:s :string :n :int :p :string} :append-only true}}
+                                  :derived {:per-p {:group-by {:from :item :by [:p] :agg {:n :count}}}
+                                            :per-s {:group-by {:from :item :by [:s] :agg {:n :count}}}}
+                                  :admission {:attr :s :admits `admits?}}))
+        item (fn [s n] {:op :assert :rel :item :key [s n] :row {:p "a"}})
+        reads [[:per-s {}] [:per-s {:s "w1"}] [:per-s {:n 1}] [:per-p {}] [:per-p {:p "a"}]]]
+    (doseq [policy [:lazy :none] [rel where] reads before? [true false] restart? [false true]]
+      (testing (pr-str policy rel where before? restart?)
+        (let [lg (log/in-memory v)
+              g (groups/open-store (str (tmp) "/store.db"))
+              start #(:ok (store/cold-start {:log lg :vocab v :store g :policies {:per-p {:policy policy} :per-s {:policy policy}}}))
+              read (fn [e] (:ok (engine/read-rel e rel where)))
+              e (start)
+              plain (engine/engine {:log lg :vocab v :policies {}})]
+          (log/append! lg [(item "w1" 1) (item "w2" 1)])
+          (engine/step! e) (engine/step! plain)
+          (when before? (is (= (read plain) (read e))))
+          (engine/evict! e ["w1"])
+          (engine/flush! e)
+          (let [e (if restart? (start) e)]
+            (is (= #{"w1"} (:evicted (:state (engine/value e)))))
+            (is (= (read plain) (read e)))
+            (log/append! lg [(item "w1" 2)])
+            (engine/step! e) (engine/step! plain)
+            (is (= (read plain) (read e))))
+          (groups/close-store! g))))))
+
+(defn seen-add [acc row] (conj acc (:n row)))
+(defn seen-extract [acc [g]] (when acc {:g g :seen acc}))
+
+(deftest history-admitted-late-reaches-an-ordered-fold-as-the-restricted-log-would
+  (let [v (:ok (vocab/vocabulary {:base {:post {:key [:s :n] :attrs {:s :string :n :int :g :string} :append-only true}}
+                                  :derived {:seen {:group [:g] :key [:g] :reads {:p {:rel :post :by [:g] :on [:g]}}
+                                                   :fold {:init [] :add `seen-add :extract `seen-extract :order `by-n}}}
+                                  :admission {:attr :s :admits `admits?}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v :policies {}})]
+    (log/append! lg [{:op :assert :rel :post :key ["x1" 1] :row {:g "a"}}])
+    (log/append! lg [{:op :assert :rel :post :key ["w1" 2] :row {:g "a"}}])
+    (engine/step! e)
+    (is (= {["a"] {:g "a" :seen [2]}} (:ok (engine/read-rel e :seen {}))))
+    (engine/admit! e ["x1"])
+    (is (= {["a"] {:g "a" :seen [1 2]}} (:ok (engine/read-rel e :seen {}))))))
+
+(defn numbered-add [acc row] (assoc acc (:n row) (inc (count acc))))
+(defn numbered-touches [row] [[(:g row) (:n row)]])
+(defn numbered-extract [acc [g n]] (when-let [at (get acc n)] {:g g :n n :at at}))
+
+(deftest history-admitted-late-moves-an-ordered-fold-s-rows-it-does-not-touch
+  (let [v (:ok (vocab/vocabulary {:base {:post {:key [:s :n] :attrs {:s :string :n :int :g :string} :append-only true}}
+                                  :derived {:numbered {:group [:g] :key [:g :n] :reads {:p {:rel :post :by [:g] :on [:g]}}
+                                                       :fold {:init {} :add `numbered-add :touches `numbered-touches
+                                                              :extract `numbered-extract :order `by-n}}}
+                                  :admission {:attr :s :admits `admits?}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v :policies {}})]
+    (doseq [[s n] [["x1" 1] ["w1" 2]]]
+      (log/append! lg [{:op :assert :rel :post :key [s n] :row {:g "a"}}]))
+    (engine/step! e)
+    (is (= {["a" 2] {:g "a" :n 2 :at 1}} (:ok (engine/read-rel e :numbered {}))))
+    (engine/admit! e ["x1"])
+    (is (= {["a" 1] {:g "a" :n 1 :at 1} ["a" 2] {:g "a" :n 2 :at 2}} (:ok (engine/read-rel e :numbered {})))
+        "the group is recomputed, so the later row's own number moves too")))
+
+(defn- post [s n] {:op :assert :rel :post :key [s n] :row {:g "a"}})
+
+(deftest history-admitted-late-is-folded-with-the-rows-of-evicted-keys
+  (let [v (:ok (vocab/vocabulary {:base {:post {:key [:s :n] :attrs {:s :string :n :int :g :string} :append-only true}}
+                                  :derived {:by-s {:group-by {:from :post :by [:s] :agg {:n :count}}}
+                                            :seen {:group [:g] :key [:g] :reads {:p {:rel :post :by [:g] :on [:g]}}
+                                                   :fold {:init [] :add `seen-add :extract `seen-extract :order `by-n}}}
+                                  :admission {:attr :s :admits `admits?} :residency {}}))
+        lg (log/in-memory v)
+        g (groups/open-store (str (tmp) "/store.db"))
+        e (:ok (store/cold-start {:log lg :vocab v :store g}))
+        seen #(get-in (engine/read-rel e :seen {}) [:ok ["a"] :seen])
+        evicted #(:evicted (:state (engine/value e)))]
+    (try
+      (doseq [c [(post "x1" 1) (post "w1" 2) (post "x2" 3) (post "w2" 4)]] (log/append! lg [c]))
+      (engine/step! e)
+      (engine/evict! e ["w1"])
+      (is (= [2 4] (seen)))
+      (testing "a derived row of it is explained by every row it holds, the evicted key's too"
+        (is (= #{["w1" 2] ["w2" 4]} (set (keys (get-in (trace/explain e :seen ["a"]) [:ok :p]))))))
+      (engine/admit! e ["x1"])
+      (is (= [1 2 4] (seen)))
+      (is (= #{"w1"} (evicted)) "the evicted key stays away")
+      (testing "at a value the store has moved on from"
+        (let [held (engine/value e)]
+          (log/append! lg [(post "w1" 5)])
+          (engine/step! e)
+          (engine/evict! e ["w1" "x1"])
+          (is (= {["x2"] {:s "x2" :n 1}} (:ok (engine/read-value e held :by-s {:s "x2"}))))
+          (is (= [1 2 3 4 5] (seen)))
+          (is (= [1 2 4] (get-in (engine/read-value e held :seen {}) [:ok ["a"] :seen])))))
+      (finally (groups/close-store! g)))))
+
+(deftest a-base-relation-read-from-now-on-has-its-history-read
+  (let [base {:a {:key [:s :n] :attrs {:s :string :n :int} :append-only true}
+              :b {:key [:s :n] :attrs {:s :string :n :int}}
+              :z {:key [:n] :attrs {:n :int :g :string}}}
+        count-of (fn [rel] {:group-by {:from rel :by [:s] :agg {:count :count}}})
+        voc (fn [derived] (:ok (vocab/vocabulary {:base base :derived derived
+                                                  :admission {:attr :s :admits `admits?} :residency {}})))
+        v1 (voc {:c (count-of :a)})
+        v2 (voc {:c (count-of :b)})
+        v3 (voc {:c (count-of :b) :zs {:group-by {:from :z :by [:g] :agg {:count :count}}}})
+        as (fn [rel s n] {:op :assert :rel rel :key [s n] :row {}})
+        txs [[(as :a "w1" 1) (as :b "w1" 1) (as :b "w2" 1) (as :b "x1" 1) (as :b "x2" 1)]
+             [{:op :retract :rel :b :key ["w2" 1]} (as :b "w1" 2) {:op :assert :rel :z :key [7] :row {:g "g"}}]]
+        answers (fn [e v] (into {} (for [rel (concat [:a :b :z] (:order v))] [rel (:ok (engine/read-rel e rel {}))])))]
+    (is (and v1 v2 v3))
+    (doseq [v [v2 v3]
+            [why move!] {"a running engine" (fn [_ _ e] (is (= (set (:order v)) (set (:rebuilt (:ok (store/rebuild! e v)))))) e)
+                         "a running engine, keys evicted" (fn [_ _ e]
+                                                           (engine/evict! e ["w1" "x1"])
+                                                           (is (:ok (store/rebuild! e v))) e)
+                         "a cold start" (fn [lg g e]
+                                          (engine/flush! e)
+                                          (:ok (store/cold-start {:log lg :vocab v :store g})))
+                         "a rebuild, then a cold start" (fn [lg g e]
+                                                          (engine/flush! e)
+                                                          (store/rebuild! e v)
+                                                          (engine/flush! e)
+                                                          (:ok (store/cold-start {:log lg :vocab v :store g})))}]
+      (testing why
+        (let [lg (log/in-memory v1)
+              [g g2] (repeatedly 2 #(groups/open-store (str (tmp) "/store.db")))
+              e (:ok (store/cold-start {:log lg :vocab v1 :store g}))]
+          (try
+            (doseq [tx txs] (log/append! lg tx))
+            (engine/step! e)
+            (engine/admit! e ["x1"])
+            (let [e (move! lg g e)
+                  fresh (:ok (store/cold-start {:log lg :vocab v :store g2}))]
+              (engine/admit! fresh ["x1"])
+              (is (= {["w1"] {:s "w1" :count 2} ["x1"] {:s "x1" :count 1}} (:c (answers e v))))
+              (is (= (answers fresh v) (answers e v)))
+              (is (= {} (:a (answers e v))) "what nothing reads any more is not held")
+              (testing "a key read later, and a fact after, are as in an engine started under it"
+                (log/append! lg [(as :b "w3" 1) (as :b "w1" 3)])
+                (run! engine/step! [e fresh])
+                (run! #(engine/admit! % ["x2"]) [e fresh])
+                (is (= 1 (get-in (answers e v) [:c ["x2"] :count])))
+                (is (= (answers fresh v) (answers e v)))))
+            (finally (groups/close-store! g) (groups/close-store! g2))))))))
+
+(deftest a-lazy-read-of-a-value-from-before-an-admission-keeps-nothing
+  (let [v (:ok (vocab/vocabulary {:base {:item {:key [:s :n] :attrs {:s :string :n :int :p :string}}}
+                                  :derived {:per-p {:group-by {:from :item :by [:p] :agg {:n :count}}}}
+                                  :admission {:attr :s :admits `admits?}}))
+        lg (log/in-memory v)
+        e (engine/engine {:log lg :vocab v :policies {:per-p {:policy :lazy}}})]
+    (log/append! lg [{:op :assert :rel :item :key ["w1" 1] :row {:p "a"}}
+                     {:op :assert :rel :item :key ["x1" 2] :row {:p "a"}}])
+    (engine/step! e)
+    (let [before (engine/value e)]
+      (engine/admit! e ["x1"])
+      (is (= {["a"] {:p "a" :n 1}} (:ok (engine/read-value e before :per-p {}))))
+      (is (= {["a"] {:p "a" :n 2}} (:ok (engine/read-rel e :per-p {})))))))
+
+(deftest a-halted-engine-answers-no-read-of-a-value-taken-before-the-halt
+  (let [lg (log/in-memory admitting)
+        e (engine/engine {:log lg :vocab admitting :policies {}})]
+    (log/append! lg [(ev "w1" 1 1)])
+    (engine/step! e)
+    (let [before (engine/value e)]
+      (engine/halt! e)
+      (is (= :unavailable (get-in (engine/read-value e before :st {}) [:failed :rule]))))))

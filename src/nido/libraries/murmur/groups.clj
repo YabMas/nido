@@ -3,7 +3,7 @@
 
    HIDES how a group is kept. A SQLite table keyed (relation, group key) holds each group's state as
    printed EDN, with the definition key it was computed under and the key that owns it (the
-   admission attribute's value its group key names, or none); a second table holds what the engine
+   admission attribute's value its group key names — nil and false among them — or none); a second table holds what the engine
    keeps of itself beside its groups (its position, which keys it reads, holds unread or has
    evicted). A state is written only if its EDN reads back holding every value as it is held —
    `same-representation?`, the rule every restore relies on — and a batch holding one that does not
@@ -96,8 +96,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :any] [:maybe :map]] :int]}
   write!
-  "In one transaction: every entry of `puts` — {:rel :gkey :defkey :owner :state} — written over
-   what its (rel gkey) held, every [rel gkey] of `deletes` removed, and `meta` (a map, or nil)
+  "In one transaction: every entry of `puts` — {:rel :gkey :defkey :owner :state}, with no :owner
+   where no key owns it (nil is a key like any other) — written over what its (rel gkey) held, every [rel gkey] of `deletes` removed, and `meta` (a map, or nil)
    kept beside them. Refuses the whole batch, writing nothing, by an ex-info carrying the rule
    :unrepresentable and the relations whose state would come back otherwise. Answers the bytes
    written."
@@ -116,9 +116,9 @@
                    (.setString meta-st 1 (printed k)) (.setString meta-st 2 (printed v)) (.executeUpdate meta-st)))
                (with-open [put (.prepareStatement
                                 conn "INSERT OR REPLACE INTO murmur_group (rel, gkey, defkey, owner, state) VALUES (?,?,?,?,?)")]
-                 (reduce (fn [n {:keys [rel gkey defkey owner text]}]
+                 (reduce (fn [n {:keys [rel gkey defkey owner text] :as e}]
                            (.setString put 1 (printed rel)) (.setString put 2 (printed gkey))
-                           (.setString put 3 (str defkey)) (.setString put 4 (some-> owner printed))
+                           (.setString put 3 (str defkey)) (.setString put 4 (when (contains? e :owner) (printed owner)))
                            (.setString put 5 text) (.executeUpdate put)
                            (+ n (count text)))
                          0 printed-puts))))))
@@ -141,7 +141,8 @@
 
 (defn- entry [^ResultSet rs parse?]
   (cond-> {:rel (edn/read-string (.getString rs 1)) :gkey (edn/read-string (.getString rs 2))
-           :defkey (.getString rs 3) :owner (some-> (.getString rs 4) edn/read-string)}
+           :defkey (.getString rs 3)}
+    (.getString rs 4) (assoc :owner (edn/read-string (.getString rs 4)))
     parse? (assoc :state (edn/read-string (.getString rs 5)))
     (not parse?) (assoc :state-text (.getString rs 5))))
 

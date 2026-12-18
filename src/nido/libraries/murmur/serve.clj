@@ -190,11 +190,23 @@
         d (get (swap! (:inflight server) #(if (contains? % k) % (assoc % k build))) k)]
     (try @d (finally (swap! (:inflight server) #(if (identical? (get % k) d) (dissoc % k) %))))))
 
+(defn- admit-keys!
+  "Have the engine make the keys `ks` resident, for the relation `rel`, at the position `pos`. Throws
+   ex-info carrying the `:failure` when that fails."
+  [server rel pos ks]
+  (try (engine/admit! (:engine server) (vec ks))
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [rule (:murmur/rule (ex-data e))]
+           (let [f {:pos pos :rel (or (:murmur/rel (ex-data e)) rel) :rule rule :why (ex-message e)}]
+             (throw (ex-info (:why f) {:failure f})))
+           (throw e)))))
+
 (defn- keep-maintained!
   "Have the engine maintain `rel`, building it from the engine's value and adopting it only onto
-   that value's policies — built again when another adoption came between. Throws ex-info
-   carrying the `:failure` when building or adopting it fails, so no subscriber is registered
-   against a relation nothing maintains."
+   that value's policies — built again when another adoption came between, and when building it
+   needs keys not resident, those it reads or those evicted, once the engine has them, as a read
+   does. Throws ex-info carrying the `:failure` when admitting, building or adopting fails, so no
+   subscriber is registered against a relation nothing maintains."
   [server rel]
   (let [eng (:engine server)
         fail! (fn [f] (throw (ex-info (:why f) {:failure f})))]
@@ -202,12 +214,17 @@
       (let [{:keys [vocab policies state] :as v} (engine/value eng)]
         (when (and (contains? (:plans vocab) rel) (not (contains? (:maintained state) rel)))
           (let [p (assoc policies rel {:policy :eager})
-                r (engine/rebuilt vocab p state (:hashes vocab))
-                _ (when (:failed r) (fail! (:failed r)))
-                a (engine/adopt! eng {:policies p :state (:ok r) :expect v})]
+                {f :failed ks :admit built :ok} (engine/rebuilt vocab p state (:hashes vocab))
+                ks (if (= :evicted-keys (:rule f)) (:evicted state) ks)]
             (cond
-              (= :adopt-conflict (get-in a [:failed :rule])) (recur)
-              (:failed a) (fail! (:failed a)))))))))
+              ;; a halted engine admits nothing, so its failure stands
+              (and f (seq ks) (not (:halted state))) (do (admit-keys! server rel (:pos state) ks) (recur))
+              f (fail! f)
+              :else
+              (let [a (engine/adopt! eng {:policies p :state built :expect v})]
+                (cond
+                  (= :adopt-conflict (get-in a [:failed :rule])) (recur)
+                  (:failed a) (fail! (:failed a)))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword :map] :any]}
   subscribe!
@@ -217,7 +234,8 @@
    reach back to that position for `rel` as the engine now defines and maintains it; otherwise
    the subscriber gets a fresh snapshot. A subscriber's position does not say which definition its
    view was computed under, so a resume from the very position at which `rel` was last made
-   maintained or redefined is answered with a snapshot too."
+   maintained or redefined is answered with a snapshot too. However it starts, a slice naming
+   a key by the vocabulary's admission attribute has the engine read that key from then on."
   [server rel {:keys [where from] :or {where {} from :now}}]
   (keep-maintained! server rel)
   (let [eng (:engine server)
@@ -257,6 +275,12 @@
                                          (swap! (:subs server) dissoc id)
                                          (throw t)))))))]
     (or (when (int? from)
+          ;; A resume reads its slice as a snapshot does: the key the slice names is made resident
+          ;; first. One not read before moves the relation's span to the position now, so a view
+          ;; that lacks its history is answered with a snapshot, not resumed.
+          (let [{:keys [vocab state]} (engine/value eng)]
+            (when-let [[_ k] (find where (get-in vocab [:admission :attr]))]
+              (admit-keys! server rel (:pos state) [k])))
           (under-locks
            (fn [v]
              (when (retained-after? v from nil)

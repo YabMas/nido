@@ -8,7 +8,7 @@
    1. Steps the engine to head − tail·5, writes a snapshot (A); to head − tail, writes another (B),
       with each step's cost and allocation by tenth of history, the steps that repaired standing
       apart, and the repair cost of the relations the jobs split moves — the parsed blobs read
-      through the host's byte-bounded parse service (`nido.proto.readings.blobcache`) at :budget-mb.
+      through the host's byte-bounded parse service (`nido.libraries.murmur.parse`) at :budget-mb.
       A snapshot is written as `murmur.store/snapshot!` writes one, its print, read-back check and
       write timed apart.
    2. THE READ STAMPEDE (at head − tail): a subscription server (`murmur.serve`) and 28 subscribers
@@ -49,7 +49,7 @@
             [nido.libraries.murmur.trace :as trace]
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.fact-select :as fact-select]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.oracle :as oracle]
@@ -329,7 +329,7 @@
   (when (:store e) (engine/flush! e))
   (let [full (bench/heap-mb)
         m (blobcache/metrics svc)
-        _ (blobcache/clear! svc)
+        _ (blobcache/empty! svc)
         empty (bench/heap-mb)]
     {:heap-mb full :heap-mb-without-parse-service empty
      :parse-service (assoc m :heap-held-mb (- full empty)
@@ -366,7 +366,7 @@
         same-rows (fn [] {:pipeline (= (:pipeline before-rows) (digest-of e :pipeline))
                           :board-row (= (:board-row before-rows) (digest-of e :board-row))})
         rebuild (fn [version cold?]
-                  (when cold? (blobcache/clear! svc))
+                  (when cold? (blobcache/empty! svc))
                   (let [v0 (engine/value e)
                         vocab1 (checked (bump decl :pipeline version))
                         changed (vec (filter #(not= (get-in v0 [:vocab :hashes %]) (get-in vocab1 [:hashes %])) (:order vocab1)))
@@ -377,14 +377,18 @@
                      :rows-unchanged (when-not (:failed r) (with-fetch fetch (same-rows)))}))
         cold (rebuild 2 true)
         warm (rebuild 3 false)
+        residency? (get-in (engine/value e) [:vocab :residency])
         gates [:gate-ops :gate-needs-left :gate :gate-ask :gate-needs]
         decl2 (-> (bump decl :pipeline 3) (bump :board-row 2) (update :derived #(apply dissoc % gates)))
         vocab2 (checked decl2)
         policies {:board-row {:policy :lazy}}
         v1 (engine/value e)
-        [r2 t2] (with-fetch fetch
-                  (timed #(let [r (engine/rebuilt vocab2 policies (:state v1) (get-in v1 [:vocab :hashes]))]
-                            (if (:failed r) r (engine/adopt! e {:vocab vocab2 :policies policies :state (:ok r) :expect v1})))))
+        [r2 t2] (if residency?
+                  ;; a residency refuses a lazy policy: its eviction is how memory is bounded
+                  [{:not-applicable "a :residency refuses a :lazy policy"} 0]
+                  (with-fetch fetch
+                    (timed #(let [r (engine/rebuilt vocab2 policies (:state v1) (get-in v1 [:vocab :hashes]))]
+                              (if (:failed r) r (engine/adopt! e {:vocab vocab2 :policies policies :state (:ok r) :expect v1}))))))
         ;; the workstream with the most ledger entries; a log with none has no row to read alone
         ws (some->> (seq (frequencies (map :ws (vals (read-ok e :ledger-index))))) (apply max-key val) key)
         before (blobcache/counts svc)
@@ -392,14 +396,15 @@
         [all t-all] (with-fetch fetch (timed #(engine/read-rel e :board-row {})))
         [_ t-again] (with-fetch fetch (timed #(engine/read-rel e :board-row {})))]
     {:hot-eager {:redefined :pipeline :cache-emptied cold :cache-warm warm}
-     :cold-lazy {:redefined :board-row :readers-dropped gates :adopt-ms t2 :failed (:failed r2)
+     :cold-lazy (if residency? {:not-applicable "a :residency refuses a :lazy policy"}
+                {:redefined :board-row :readers-dropped gates :adopt-ms t2 :failed (:failed r2)
                  :first-read-one (if ws
                                    {:ws ws :ms t-one :rows (count (:ok one)) :failed (:failed one)}
                                    {:not-exercised "no ledger entry on this copy"})
                  :first-read-all {:ms t-all :rows (count (:ok all)) :failed (:failed all)
                                   :rows-unchanged (when (:ok all) (= (:board-row before-rows) (client/digest (:ok all))))}
                  :read-all-again {:ms t-again}
-                 :parse (blobcache/since svc before)}
+                 :parse (blobcache/since svc before)})
      :cannot-be-lazy (str ":pipeline is read by :board-row, so the engine maintains it whatever its policy "
                           "(`maintained-set`): a landing that changes it rebuilds it eagerly")
      :pipeline-downstream (vec (sort (downstream (checked decl) :pipeline)))}))
@@ -438,7 +443,7 @@
    board-row and standing digests — and every other relation `digests` names. Answers
    [result engine]."
   [home vocab posts head dir digests svc split?]
-  (blobcache/clear! svc)
+  (blobcache/empty! svc)
   (reset! @#'rv/completed-cache [nil nil])
   (let [stamp (atom nil)
         {:keys [log cap fetch]} (open-capped home vocab posts stamp)
@@ -496,7 +501,7 @@
         loops-read (count (filter #(contains? claimed (first (second %))) (:loop by-class)))
         drop! (fn [gs] (swap! db update :state (fn [s] (reduce (fn [s [rel gk]] (update-in s [:rels rel] dissoc gk)) s gs))))
         p0 (bench/heap-mb)
-        _ (some-> @rv/parse-service blobcache/clear!)
+        _ (some-> @rv/parse-service blobcache/empty!)
         b0 (bench/heap-mb)
         _ (drop! (:ws-not-live by-class)) b1 (bench/heap-mb)
         _ (drop! (:loop by-class)) b2 (bench/heap-mb)
@@ -583,7 +588,11 @@
                (= "l2b" variant) ((constantly @(requiring-resolve 'nido.proto.readings.l2b/declaration))))
         vocab (fact-select/checked decl)
         posts (posts-for home head)
-        svc (blobcache/declare-readers! (blobcache/service budget) blob-readers)
+        ;; under L2b the parse service keeps every parse on disk too (F3): a parse evicted from
+        ;; memory, or emptied by a restart, is read back rather than parsed again
+        svc (blobcache/declare-readers! (blobcache/service budget (when (= "l2b" variant)
+                                                                     {:disk (str home "-r4-parse-" (System/currentTimeMillis) ".db")}))
+                                        blob-readers)
         _ (reset! rv/parse-service svc)
         _ (bench/empty-entry-caches!)
         _ (reset! rv/stamped {})
@@ -673,7 +682,9 @@
             (swap! res assoc :parts (parts fe))
             (println "parts" (:parts @res)))))
       (finally
-        ;; the snapshots are the bench's scratch: removed whatever happened
+        ;; the snapshots and the parse service's disk are the bench's scratch: removed whatever happened
+        (blobcache/close-service! svc)
+        (when-let [p (:disk-path svc)] (doseq [x ["" "-wal" "-shm"]] (.delete (io/file (str p x)))))
         (let [d (io/file dir)]
           (when (.exists d)
             (doseq [f (reverse (file-seq d))] (.delete ^java.io.File f))))))

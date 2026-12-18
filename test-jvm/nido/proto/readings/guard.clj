@@ -32,7 +32,7 @@
             [nido.libraries.murmur.log :as mlog]
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.blobcache :as blobcache]
+            [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.bounded :as b]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.groupstore :as gs]
@@ -239,7 +239,7 @@
               (cond
                 @halted
                 (let [t-halt (System/currentTimeMillis)]
-                  (b/drop-all! h) (blobcache/clear! svc)
+                  (b/drop-all! h) (blobcache/empty! svc)
                   (reset! inflating false)
                   (reset! evicting true)
                   ;; hysteresis: halted until the old generation after a collection is under soft.

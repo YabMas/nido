@@ -1,7 +1,7 @@
 (ns nido.libraries.murmur.reach-test
   "murmur-reaches-no-band: every namespace under nido.libraries.murmur requires only namespaces
    under nido.libraries.murmur and Clojure's own, and imports only the JDK; SQLite — java.sql, or
-   a jdbc:sqlite URL — is reached by the log, blob, groups, store and replay modules alone, and only
+   a jdbc:sqlite URL — is reached by the log, blob, groups, parse, store and replay modules alone, and only
    through JDBC, never next.jdbc."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
@@ -24,13 +24,13 @@
   (for [spec (clause form :import)]
     (str (if (sequential? spec) (first spec) spec))))
 
-(def ^:private sqlite-modules #{"log" "blob" "groups" "store" "replay"})
+(def ^:private sqlite-modules #{"log" "blob" "groups" "parse" "store" "replay"})
 
 (defn- module-of [f] (-> f fs/file-name str (str/replace #"\.cljc?$" "")))
 
 (deftest murmur-reaches-nothing-outside-itself
   (let [srcs (sources)]
-    (is (= #{"blob" "client" "engine" "groups" "guard" "log" "ops" "replay" "serve" "store" "trace" "vocab" "zset"}
+    (is (= #{"blob" "client" "engine" "groups" "guard" "log" "ops" "parse" "replay" "serve" "store" "trace" "vocab" "zset"}
            (set (map (comp module-of first) srcs))))
     (doseq [[f text] srcs
             :let [form (ns-form text)]]

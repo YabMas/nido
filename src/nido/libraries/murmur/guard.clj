@@ -9,7 +9,8 @@
    - HARD: a collection-usage threshold on the old generation. Crossed, derivation halts at its next
      step boundary (`tick!`): the engine drops everything it holds (`engine/halt!`), every halt hook
      runs (a server cutting its subscribers off, a parse service emptying), and every read answers
-     :unavailable while the writer goes on. Derivation stays halted until the old generation after
+     :unavailable while the writer goes on. The pool has one such threshold for the whole process, so
+     it is kept at the lowest budget of the guards armed, and each guard trips at its own. Derivation stays halted until the old generation after
      a collection is below the soft budget, then waits a backoff that doubles at each trip, then
      restarts from the engine's store (`engine/restart!`), faulting keys back in on demand.
 
@@ -33,6 +34,18 @@
   []
   (some-> (.getCollectionUsage (old-pool)) .getUsed (quot 1048576)))
 
+(defonce ^:private ^{:doc "The hard budget in bytes of every guard armed in this process, by its listener."}
+  armed (atom {}))
+
+(defn- watch!
+  "Change which guards are armed by `f` of the budgets by listener and `args`, and set the pool's one
+   threshold to the lowest budget left — 0, which turns it off, when none is. The JVM notifies at
+   every collection that leaves the pool at or above it, so a guard with a higher budget hears of
+   its own crossing too."
+  [f & args]
+  (locking armed
+    (.setCollectionUsageThreshold (old-pool) (long (reduce min (or (vals (apply swap! armed f args)) [0]))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   guard
   "A guard over `(:engine opts)` with a hard threshold of `(:hard-mb opts)` and a soft budget of
@@ -43,22 +56,27 @@
            :tripped (atom false) :halted-at (atom nil) :backoff (atom (or backoff-ms 5000))
            :log (atom [])}
         pool (old-pool)
+        ;; a threshold past what the pool can hold is the pool's maximum: it never trips early
+        hard (let [mx (.getMax (.getUsage pool))]
+               (cond-> (* hard-mb 1048576) (pos? mx) (min mx)))
         l (reify NotificationListener
             (handleNotification [_ n _]
               (when (= MemoryNotificationInfo/MEMORY_COLLECTION_THRESHOLD_EXCEEDED (.getType n))
-                (swap! (:log g) conj {:at (System/currentTimeMillis) :event :threshold
-                                      :mb (quot (.getUsed (.getUsage (MemoryNotificationInfo/from (.getUserData n)))) 1048576)})
-                (reset! (:tripped g) true))))]
-    ;; a threshold past what the pool can hold is the pool's maximum: it never trips early
-    (.setCollectionUsageThreshold pool (let [mx (.getMax (.getUsage pool))]
-                                         (cond-> (* hard-mb 1048576) (pos? mx) (min mx))))
+                (let [info (MemoryNotificationInfo/from (.getUserData n))
+                      used (.getUsed (.getUsage info))]
+                  ;; the pool's threshold may be another guard's, lower than this one's
+                  (when (and (= (.getName pool) (.getPoolName info)) (<= hard used))
+                    (swap! (:log g) conj {:at (System/currentTimeMillis) :event :threshold :mb (quot used 1048576)})
+                    (reset! (:tripped g) true))))))]
     (.addNotificationListener ^NotificationEmitter (ManagementFactory/getMemoryMXBean) l nil nil)
+    (watch! assoc l hard)
     (assoc g :listener l)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]}
   disarm!
-  "Unregister the guard's listener."
+  "Unregister the guard's listener; the guards still armed go on tripping at their own thresholds."
   [g]
+  (watch! dissoc (:listener g))
   (.removeNotificationListener ^NotificationEmitter (ManagementFactory/getMemoryMXBean) (:listener g))
   nil)
 
@@ -66,18 +84,25 @@
   tick!
   "At a step boundary: halt derivation if the hard threshold tripped since; restart it once the old
    generation after a collection is below the soft budget and the backoff has passed (the backoff
-   then doubles). Answers :running, :halted or :restarted."
+   then doubles). A trip during the restart halts the next tick. A halt hook that throws is noted in
+   the guard's log, and the hooks after it still run. Answers :running, :halted or :restarted."
   [{:keys [engine soft-mb tripped halted-at backoff on-halt log]}]
   (cond
     (and @tripped (not (engine/halted? engine)))
     (do (engine/halt! engine)
-        (doseq [f on-halt] (f))
+        ;; before the hooks: whatever they do, the backoff has a time to run from
         (reset! halted-at (System/currentTimeMillis))
         (swap! log conj {:at @halted-at :event :halted})
+        (doseq [f on-halt]
+          (try (f)
+               (catch Throwable t
+                 (swap! log conj {:at (System/currentTimeMillis) :event :hook-failed :failed (str t)}))))
         :halted)
 
     (engine/halted? engine)
-    (let [after (after-collection-mb)]
+    ;; a trip heard while halted is spent, its collection's usage being what `after` reads; cleared
+    ;; before that read, so one heard from here on — the restart itself crossing — halts the next tick
+    (let [after (do (reset! tripped false) (after-collection-mb))]
       (if (and after (< after soft-mb) (<= (+ @halted-at @backoff) (System/currentTimeMillis)))
         (let [r (engine/restart! engine)
               now (System/currentTimeMillis)]
@@ -89,7 +114,6 @@
                 :halted)
             (do (swap! log conj {:at now :event :restarted :after-collection-mb after
                                  :backoff-ms (quot @backoff 2) :pos (:ok r)})
-                (reset! tripped false)
                 :restarted)))
         :halted))
 
@@ -105,8 +129,8 @@
     (if (or (<= excess 0) (engine/halted? engine))
       {:evicted 0 :excess-mb 0}
       (let [cs (sort-by (comp :last-pos val) (engine/charges engine))
-            victims (loop [[[k {:keys [bytes]}] & more] cs acc [] freed 0]
-                      (if (or (nil? k) (>= freed excess)) acc (recur more (conj acc k) (+ freed bytes))))]
+            victims (loop [[[k {:keys [bytes]}] & more :as cs] cs acc [] freed 0]
+                      (if (or (empty? cs) (>= freed excess)) acc (recur more (conj acc k) (+ freed bytes))))]
         (engine/evict! engine victims)
         (swap! log conj {:at (System/currentTimeMillis) :event :softened :evicted (count victims)
                          :excess-mb (quot excess 1048576)})

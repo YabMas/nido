@@ -343,6 +343,42 @@
     "The old generation's usage after its last collection."
     {:signature [:=> [:catn] [:maybe :int]]}))
 
+(Module murmur-parse
+  "The parse service.
+
+   HIDES how what derivations parse out of blobs is kept: by [digest kind] under the parser's hash,
+   bounded by bytes in memory with the least recently read evicted, and kept on disk too, keyed
+   [digest kind parser-hash], so a parse evicted or lost to a restart is read back rather than
+   parsed again; reads counted under the relation the engine repairs, an undeclared reader apart."
+  (Operation service
+    "A parse service bounded at a byte budget in memory, with an optional disk store and parser hash."
+    {:signature [:=> [:catn [:budget :int] [:opts [:? :map]]] :map]})
+  (Operation close-service!
+    "Release the service's disk store."
+    {:signature [:=> [:catn [:svc :map]] :nil]})
+  (Operation declare-readers!
+    "Declare the relations whose derivations read parsed blobs."
+    {:signature [:=> [:catn [:svc :map] [:rels [:sequential :keyword]]] :map]})
+  (Operation parsed
+    "A blob's parse as a kind: from memory, else from disk under the parser's hash, else parsed and
+     kept in both."
+    {:signature [:=> [:catn [:svc :map] [:kind :any] [:digest :any] [:parse :any]] :any]})
+  (Operation empty!
+    "Empty the service's memory, keeping its disk store."
+    {:signature [:=> [:catn [:svc :map]] :nil]})
+  (Operation metrics
+    "What the engine reports of the service."
+    {:signature [:=> [:catn [:svc :map]] :map]})
+  (Operation counts
+    "The service's counters so far."
+    {:signature [:=> [:catn [:svc :map]] :map]})
+  (Operation since
+    "What the service did since some counts."
+    {:signature [:=> [:catn [:svc :map] [:before :map]] :map]})
+  (Operation charge
+    "An estimate of the heap bytes a value holds, by a walk of its structure."
+    {:signature [:=> [:catn [:x :any]] :int]}))
+
 (Module murmur-groups
   "The per-group store.
 
