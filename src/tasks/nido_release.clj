@@ -135,15 +135,20 @@
     (cond
       (= commit held) {}
 
+      ;; Origin holding the name on another commit is a collision whether or not the local tag
+      ;; could be set: a tag another release published from this same checkout is kept as origin
+      ;; holds it, and setting it to `commit` without moving it fails.
+      held
+      (do (forget-local-tag! dir tag)
+          {:taken held})
+
       (not (zero? (:exit set)))
       {:failed (str "the tag " tag " could not be made: " (:err set))}
 
       :else
       (do (forget-local-tag! dir tag)
-          (if held
-            {:taken held}
-            {:failed (str "origin does not hold " tag " on " (short-id commit)
-                          (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))})))))
+          {:failed (str "origin does not hold " tag " on " (short-id commit)
+                        (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))
 
 (def ^:private max-publish-attempts 10)
 

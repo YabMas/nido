@@ -121,3 +121,19 @@
       (is (= older (origin-tag origin (:tag r1))))
       (is (= main (origin-tag origin (:tag r2))))
       (finally (fs/delete-tree root)))))
+
+(deftest two-releases-sharing-one-checkout-and-one-name-both-end-tagged
+  (let [{:keys [root origin co main older]} (released-repo!)
+        date "2026-12-17"
+        t1   "release/2026-12-17-1"
+        t2   "release/2026-12-17-2"]
+    (try
+      ;; both releases read origin's tags in the one checkout before either publishes
+      (let [seen (#'release/origin-tags co)]
+        (is (= {:tag t1} (#'release/publish-release! co older date seen)) "the first release takes t1")
+        (is (= {:tag t2} (#'release/publish-release! co main date seen))
+            "the second, finding t1 published from its own checkout, takes the next name"))
+      (is (= older (origin-tag origin t1)) "origin's first tag is unmoved")
+      (is (= main (origin-tag origin t2)))
+      (is (= older (#'release/local-tag-target co t1)) "the checkout holds t1 as origin does")
+      (finally (fs/delete-tree root)))))
