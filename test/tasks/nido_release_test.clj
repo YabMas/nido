@@ -232,13 +232,32 @@
     (try
       (is (= 2 (:exit (run-release co locks (constantly nil) nil))) "refused: no verdict")
       (is (free?))
-      (is (nil? (#'release/lock-holder path)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"boom"
                             (run-release co locks (fn [_] (throw (ex-info "boom" {}))) nil))
           "a throw, which `release` turns into a failure")
       (is (free?))
-      (is (nil? (#'release/lock-holder path)))
       (finally (fs/delete-tree root)))))
+
+(deftest every-home-locks-the-one-same-file-for-a-checkout
+  (let [{:keys [root co]} (released-repo!)]
+    (try
+      (let [a (with-redefs [lock/locks-dir (constantly (fs/path root "home-a" "locks"))] (#'release/checkout-lock co))
+            b (with-redefs [lock/locks-dir (constantly (fs/path root "home-b" "locks"))] (#'release/checkout-lock co))]
+        (is (= (str a) (str b)) "two homes registering the checkout lock the same file")
+        (is (str/starts-with? (str a) (str (fs/canonicalize co))) "the lock lives with the checkout"))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-release-refused-names-the-holder-even-once-it-has-let-go
+  (let [{:keys [root co]} (released-repo!)
+        path  (#'release/checkout-lock co)
+        other (hold-lock! path)
+        pid   (.pid ^java.lang.Process (:proc other))]
+    (try
+      (.destroyForcibly ^java.lang.Process (:proc other))
+      @other
+      (is (= pid (:pid (#'release/lock-holder path)))
+          "what the holder wrote stays once it has let go, so a release it refused can still name it")
+      (finally (.destroyForcibly ^java.lang.Process (:proc other)) (fs/delete-tree root)))))
 
 (deftest a-release-that-finds-no-free-name-fails-loudly-and-tags-nothing
   (let [{:keys [root origin co main older]} (released-repo!)
