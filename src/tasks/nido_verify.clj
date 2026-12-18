@@ -10,8 +10,8 @@
    HIDES the workspace the verification runs in (a jj workspace of the nido project's registered
    checkout, at the commit, in a directory of its own under the checkout's ignored
    `.cpcache/nido-verify/` — inside the checkout, so `bb nido:design:check` there reads it as the
-   nido project's — forgotten and removed by the run, or swept by the next one when it could
-   not), the order of its steps, how it reads which tests failed (the SuiteReport
+   nido project's — which the run tries to forget and remove, and a later run tries again where it
+   could not), the order of its steps, how it reads which tests failed (the SuiteReport
    `bb nido:test :report` writes), and how it bisects."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -136,19 +136,28 @@
   "Forget every verification workspace `checkout`'s repository still lists and remove every
    directory under `workspace-root`: what a run ended past its own cleanup left (a SIGKILL, a host
    that went down, a cleanup step that kept failing). Run under the machine's test slot, so no
-   other verification's workspace is live. Each one that could not be cleaned is said on stderr."
+   other verification's workspace is live. Each one that could not be cleaned is said on stderr,
+   and so is a listing that could not be read. It never throws: a cleanup that fails costs the
+   verification nothing."
   [checkout]
-  (doseq [name (lines (jj-out checkout "workspace" "list" "-T" "name ++ \"\\n\""))
-          :when (str/starts-with? name ws-prefix)]
-    (say "forgetting workspace " name ", left by an earlier verification")
-    (when-let [why (forget-workspace! checkout name)]
-      (binding [*out* *err*] (say "could not forget workspace " name ": " why))))
-  (let [root (workspace-root checkout)]
-    (when (fs/directory? root)
-      (doseq [d (fs/list-dir root)]
-        (say "removing " d ", left by an earlier verification")
+  (let [warn   (fn [& parts] (binding [*out* *err*] (apply say parts)))
+        listed (atom nil)]
+    (when-let [why (attempt #(if-let [out (jj-out checkout "workspace" "list" "-T" "name ++ \"\\n\"")]
+                               (do (reset! listed (lines out)) nil)
+                               "jj could not list them"))]
+      (warn "could not read which workspaces are left in " checkout ": " why))
+    (doseq [name @listed :when (str/starts-with? name ws-prefix)]
+      (say "forgetting workspace " name ", left by a verification")
+      (when-let [why (forget-workspace! checkout name)]
+        (warn "could not forget workspace " name ": " why)))
+    (let [root (workspace-root checkout)
+          dirs (atom nil)]
+      (when-let [why (attempt #(do (reset! dirs (when (fs/directory? root) (vec (fs/list-dir root)))) nil))]
+        (warn "could not read which workspace directories are left in " root ": " why))
+      (doseq [d @dirs]
+        (say "removing " d ", left by a verification")
         (when-let [why (remove-dir! d)]
-          (binding [*out* *err*] (say "could not remove " d ": " why)))))))
+          (warn "could not remove " d ": " why))))))
 
 (defn- on-shutdown!
   "Run `f` once: from the shutdown hook this registers, when the process ends before the returned
@@ -273,21 +282,38 @@
   (boolean (some (fn [f] (and (= ns (:ns f)) (or (nil? test) (= test (:test f)))))
                  (:failing report))))
 
+(defn- inconclusive
+  "Why a bisection run whose SuiteReport `report` does not name test `t` failing cannot say that it
+   passes, or nil when it can: a child that failed naming no failing test, a run that failed naming
+   none, or `t`'s namespace failing as a whole, may each have ended before `t` ran."
+  [report {:keys [ns]}]
+  (cond
+    (some :unnamed-failure (:children report))
+    "had a child that failed naming no failing test"
+
+    (and (not= 0 (:exit report 0)) (not-any? :test (:failing report)))
+    (str "failed (exit " (:exit report) ") naming no failing test")
+
+    (some #(and (= ns (:ns %)) (nil? (:test %))) (:failing report))
+    (str "failed " ns " as a whole")))
+
 (defn- bisect
   "The first commit of `range` — the commits after the green base up to the red one, oldest first,
    the red one last and known to fail — at which test `t` fails while at the one before it (or the
    green base) it does not, by halving: `run-at` (fn [commit ns]) answers that commit's SuiteReport
-   of the namespace alone, or {:failed why}. {:first-failing commit} or {:unbisected why}."
+   of the namespace alone, or {:failed why}. {:first-failing commit} or {:unbisected why} — the
+   latter too when a run that does not name `t` failing is `inconclusive`: it is no pass."
   [range t run-at]
   (loop [lo -1 hi (dec (count range))]
     (if (<= (- hi lo) 1)
       {:first-failing (nth range hi)}
       (let [mid (quot (+ lo hi) 2)
             r   (run-at (nth range mid) (:ns t))]
-        (cond
-          (:failed r)    {:unbisected (str "the bisection run at " (short-id (nth range mid)) " " (:failed r))}
-          (fails? r t)   (recur lo mid)
-          :else          (recur mid hi))))))
+        (if (and (not (:failed r)) (fails? r t))
+          (recur lo mid)
+          (if-let [why (or (:failed r) (inconclusive r t))]
+            {:unbisected (str "the bisection run at " (short-id (nth range mid)) " " why)}
+            (recur mid hi)))))))
 
 (def ^:private no-green-base "no green ancestor is recorded")
 
@@ -309,7 +335,7 @@
                                                (let [{:keys [exit report]} (suite! dir hold-env ns)]
                                                  (cond (nil? exit)    {:failed "did not run to an exit"}
                                                        (nil? report)  {:failed (str "wrote no report (exit " exit ")")}
-                                                       :else          report))))]
+                                                       :else          (assoc report :exit exit)))))]
                          (swap! cache assoc [commit ns] r)
                          r)))]
       (if (or (empty? range) (not= c (peek range)))

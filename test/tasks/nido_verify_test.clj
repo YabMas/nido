@@ -52,17 +52,54 @@
       (is (= {:first-failing first-bad} (bisect range t (at first-bad))) first-bad)
       (is (every? #(= "a-test" (second %)) @runs) "each run runs only the test's namespace")
       (is (not (some #{["c6" "a-test"]} @runs)) "the red commit is known to fail and not run again"))
-    (testing "a commit where the namespace only failed to load is not where the named test first failed"
+    (testing "a run that failed some other test, named, says the bisected one passes"
       (let [at (fn [c _]
-                 (case c
-                   ("c1" "c2") {:failing []}
-                   ("c3" "c4") {:failing [{:ns "a-test" :test nil}]}
-                   {:failing [t]}))]
+                 (if (#{"c1" "c2" "c3" "c4"} c)
+                   {:exit 1 :failing [{:ns "a-test" :test "other"}] :children [{:child "x" :exit 1 :unnamed-failure false}]}
+                   {:exit 1 :failing [t] :children [{:child "x" :exit 1 :unnamed-failure false}]}))]
         (is (= {:first-failing "c5"} (bisect range t at)))))
     (testing "a single commit after the green base is it"
       (is (= {:first-failing "c1"} (bisect ["c1"] t (fn [& _] (throw (ex-info "not run" {})))))))
     (testing "a bisection run that did not run to an exit says why"
       (is (:unbisected (bisect range t (fn [_ _] {:failed "did not run to an exit"})))))))
+
+(deftest an-inconclusive-bisection-run-is-no-pass
+  (let [range   ["c1" "c2" "c3" "c4" "c5" "c6"]
+        t       {:ns "a-test" :test "t"}
+        unnamed [{:child "bb shard 1/1" :exit 1 :unnamed-failure true}]
+        named   [{:child "x" :exit 1 :unnamed-failure false}]]
+    (doseq [[label report why]
+            [["a child failed naming no failing test"
+              {:exit 1 :failing [] :children unnamed} #"naming no failing test"]
+             ["one child failed so beside one that named another test"
+              {:exit 1 :failing [{:ns "a-test" :test "other"}] :children (into named unnamed)} #"naming no failing test"]
+             ["the run failed with no child and no failure named"
+              {:exit 2 :failing [] :children []} #"exit 2\) naming no failing test"]
+             ["the namespace did not load"
+              {:exit 1 :failing [{:ns "a-test" :test nil}] :children unnamed} #"naming no failing test"]
+             ["the namespace named another test and never ended"
+              {:exit 1 :failing [{:ns "a-test" :test "other"} {:ns "a-test" :test nil}] :children named} #"as a whole"]]]
+      (testing label
+        (let [r (bisect range t (fn [_ _] report))]
+          (is (nil? (:first-failing r)) "no commit is blamed")
+          (is (re-find why (str (:unbisected r))))
+          (is (re-find #"the bisection run at c3 " (str (:unbisected r))) "naming the commit"))))
+    (testing "a run that reports the test failing is a failure, whatever else failed unnamed"
+      (is (= {:first-failing "c1"}
+             (bisect range t (fn [_ _] {:exit 1 :failing [t] :children (into named unnamed)})))))
+    (testing "a namespace bisected whole fails where it fails as a whole"
+      (is (= {:first-failing "c1"}
+             (bisect range {:ns "a-test" :test nil}
+                     (fn [_ _] {:exit 1 :failing [{:ns "a-test" :test nil}] :children unnamed})))))))
+
+(deftest a-bisection-run-answers-for-its-own-exit
+  (with-redefs [tasks.nido-verify/jj-out       (fn [& _] "c1\nc2\n")
+                tasks.nido-verify/in-workspace (fn [_ _ f] (f "/ws/tree"))
+                tasks.nido-verify/suite!       (fn [& _] {:exit 2 :report {:exit 0 :failing [] :children []}})]
+    (with-out-str
+      (let [[r] (#'tasks.nido-verify/bisect-all "/co" "c2" "base" [{:ns "a-test" :test "t"}] {})]
+        (is (nil? (:first-failing r)))
+        (is (re-find #"exit 2" (str (:unbisected r))))))))
 
 (deftest a-red-verdict-says-when-its-suite-named-no-failure
   (let [why #'tasks.nido-verify/red-why]
@@ -147,6 +184,62 @@
       (#'tasks.nido-verify/sweep! co))
     (is (= ["nido-verify-abc"] @forgot) "only a verification's workspaces")
     (is (not (babashka.fs/exists? left)))))
+
+(defn- stderr-of [f]
+  (let [err (java.io.StringWriter.)]
+    (with-out-str (binding [*err* err] (f)))
+    (str err)))
+
+(deftest a-cleanup-step-is-tried-a-bounded-number-of-times
+  (let [n (atom 0)]
+    (with-redefs [tasks.nido-verify/tries 3]
+      (is (= "no" (#'tasks.nido-verify/attempt #(do (swap! n inc) "no"))))
+      (is (= 3 @n) "given up after that many tries")
+      (reset! n 0)
+      (is (nil? (#'tasks.nido-verify/attempt #(when (< (swap! n inc) 2) (throw (ex-info "busy" {}))))))
+      (is (= 2 @n) "and tried no more once it did"))))
+
+(deftest a-cleanup-given-up-on-is-named-and-tried-again-by-a-later-sweep
+  (let [co     (str (babashka.fs/create-temp-dir {:prefix "uncleaned"}))
+        left   (babashka.fs/path (#'tasks.nido-verify/workspace-root co) "nido-verify-old")
+        broken (atom true)
+        forgot (atom [])
+        ws     {:name "nido-verify-abc" :dir (str (babashka.fs/path left "tree"))}
+        delete babashka.fs/delete-tree
+        named? (fn [err]
+                 (is (re-find #"could not forget workspace nido-verify-abc: jj is busy" err))
+                 (is (re-find #"could not remove \S*nido-verify-old: it is held" err)))]
+    (try
+      (babashka.fs/create-dirs (:dir ws))
+      (with-redefs [tasks.nido-verify/tries      1
+                    tasks.nido-verify/jj-out     (fn [& _] "default\nnido-verify-abc\n")
+                    nido.platform.jj/jj!         (fn [_ & args]
+                                                   (if @broken {:exit 1 :err "jj is busy"}
+                                                       (do (swap! forgot conj (last args)) {:exit 0})))
+                    babashka.fs/delete-tree      (fn [& args]
+                                                   (if @broken (throw (ex-info "it is held" {})) (apply delete args)))]
+        (testing "by the run that made it" (named? (stderr-of #(#'tasks.nido-verify/forget! co ws))))
+        (testing "by a sweep" (named? (stderr-of #(#'tasks.nido-verify/sweep! co))))
+        (is (babashka.fs/exists? left))
+        (reset! broken false)
+        (is (= "" (stderr-of #(#'tasks.nido-verify/sweep! co))))
+        (is (= ["nido-verify-abc"] @forgot))
+        (is (not (babashka.fs/exists? left)) "a later sweep cleaned it"))
+      (finally (delete co {:force true})))))
+
+(deftest a-sweep-that-cannot-read-what-is-left-says-so-and-still-removes-the-directories
+  (doseq [[label jj-out] {"jj failed" (constantly nil)
+                          "jj threw"  (fn [& _] (throw (ex-info "jj ran out of its time" {})))}]
+    (testing label
+      (let [co   (str (babashka.fs/create-temp-dir {:prefix "unlisted"}))
+            left (babashka.fs/path (#'tasks.nido-verify/workspace-root co) "nido-verify-old")]
+        (try
+          (babashka.fs/create-dirs left)
+          (with-redefs [tasks.nido-verify/tries 1 tasks.nido-verify/jj-out jj-out]
+            (is (re-find #"could not read which workspaces are left"
+                         (stderr-of #(#'tasks.nido-verify/sweep! co)))))
+          (is (not (babashka.fs/exists? left)))
+          (finally (babashka.fs/delete-tree co {:force true})))))))
 
 ;; ── what a run records however it ends ──────────────────────────────────────
 
@@ -245,6 +338,19 @@
         (is (not-empty (:why (first recorded))) "saying why")
         (is (= 2 exit))))))
 
+(deftest a-cleanup-that-fails-leaves-the-verdict-as-it-was
+  (let [sweep @#'tasks.nido-verify/sweep!
+        boom  (fn [& _] (throw (ex-info "jj is busy" {})))
+        green {:exit 0 :wall-ms 5 :report {:exit 0 :failing [] :children []}}]
+    (doseq [[suite verdict exit] [[green :green 0] [red-suite :red 1]]]
+      (let [r   (atom nil)
+            err (stderr-of #(reset! r (with-redefs [tasks.nido-verify/jj-out boom]
+                                        (verifying {:suite (constantly suite) :design (constantly 0) :sweep sweep}))))]
+        (is (= [verdict] (mapv :verdict (:recorded @r))))
+        (is (= exit (:exit @r)))
+        (is (= 2 (count (re-seq #"could not read which workspaces are left" err)))
+            "the sweep before and the sweep after each said so")))))
+
 (deftest every-attempt-to-record-is-made-while-the-slot-is-held
   (let [holding  (atom false)
         attempts (atom [])
@@ -294,6 +400,8 @@
         boom     (fn [& _] (throw (ex-info "jj ran out of its time" {})))]
     (with-redefs [tasks.nido-verify/nido-checkout (constantly {:dir "/co"})
                   nido.platform.jj/fetch-origin!  boom
+                  tasks.nido-verify/sweep!        (constantly nil)
+                  nido.platform.test-slot/with-slot (fn [_ _ f] (f {:id "h"}))
                   nido.platform.verdict/record!   #(swap! recorded conj %)]
       (let [exit (atom nil)
             out  (with-out-str (reset! exit (#'tasks.nido-verify/verify* nil)))]
