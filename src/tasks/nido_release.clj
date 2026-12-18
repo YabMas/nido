@@ -180,12 +180,14 @@
           (do (forget-local-tag! dir tag)
               {:taken held})
 
+          ;; The tag is made in the checkout only to push it: a tag that could not be made is a
+          ;; push that could not be made.
           (not (zero? (:exit set)))
-          {:failed (str "the tag " tag " could not be made: " (:err set))}
+          {:failed (str "the push of " tag " failed: the tag could not be made in the checkout to push it: " (:err set))}
 
           :else
           (do (forget-local-tag! dir tag)
-              {:failed (str "origin does not hold " tag " on " (short-id commit)
+              {:failed (str "the push of " tag " failed: origin does not hold " tag " on " (short-id commit)
                             (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))))
 
 (defn- one-release-per-commit!
