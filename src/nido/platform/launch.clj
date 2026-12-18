@@ -1008,4 +1008,12 @@
 ;; the one bounded call made in no Enclosure on a machine that holds a clutch: it decides how any
 ;; Enclosure is made, so it precedes the first, the process's own among them; systemd's places
 ;; the program it runs in a probe scope of its own.
-(enclosure/bind-call! #(run-call %1 %2 {}))
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
+  probe-call!
+  "A bounded call of `argv` under `opts`, as `call!` describes it, made in no Enclosure: the host
+   probe's alone, which decides how any Enclosure is made and so precedes the first. Handed to the
+   Enclosure port below; nothing else calls it."
+  [argv opts]
+  (run-call argv opts {}))
+
+(enclosure/bind-call! probe-call!)

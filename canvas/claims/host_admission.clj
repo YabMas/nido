@@ -6,6 +6,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.canvas.core.structure :refer [defrelation]]
+            [canvas.vocab.launch]
             [canvas.coordinator.agent :as agent]
             [canvas.core.buffer :as buffer]
             [canvas.core.provision :as provision]
@@ -19,6 +21,7 @@
             [canvas.metrology.sample :as sample]
             [canvas.metrology.throughput :as throughput]
             [canvas.platform.admission :as admission]
+            [canvas.platform.launch :as launch]
             [canvas.platform.process :as process]
             [canvas.session.briefing :as briefing]
             [canvas.session.lifecycle :as lifecycle]
@@ -105,8 +108,29 @@
   {:evidence "round" :owner postgres/run-in-enclosure! :reads [postgres/run-in-enclosure!] :kind "guarantee" :source "judged"})
 
 (Claim bypass-is-closed-undeclared-launch-refused
-  "Every operation that reaches platform-process's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared."
-  {:evidence "round" :owner process/platform-process :reads [process/platform-process] :kind "guarantee" :source "judged"})
+  "Every operation that reaches platform-launch's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared: the seam's every entry — a public function of it reaching the primitive through its private ones — is declared one or the other by its SpawnSeam, and any other operation reaches the primitive only through an entry, which classifies it, since starting a process anywhere else is refused [one-spawn-seam]."
+  {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
+
+(defrelation :host-admission-undeclared-launch-breached
+  "The claim `?c`, bypass-is-closed-undeclared-launch-refused, and something breaks it: a spawn
+   seam's entry its seam declares neither a launcher nor a tool call — what the SpawnSeam law
+   :launch/entry-undeclared finds, read again here so a rule answers the claim."
+  [?c]
+  [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
+   (spawn-entry-undeclared ?_f)])
+
+(defrelation :host-admission-undeclared-launch-fails
+  "bypass-is-closed-undeclared-launch-refused fails: a spawn seam's entry is undeclared."
+  (:sub :fabric-computed-fails)
+  [?c ?c]
+  [(host-admission-undeclared-launch-breached ?c)])
+
+(defrelation :host-admission-undeclared-launch-holds
+  "bypass-is-closed-undeclared-launch-refused holds: every spawn seam's entry is declared."
+  (:sub :fabric-computed-holds)
+  [?c ?c]
+  [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
+   (not (host-admission-undeclared-launch-breached ?c))])
 
 (Claim bypass-is-closed-unadmitted-reading
   "The throughput reading counts as unadmitted every process outside an allocation in the jobs slice, and every process of a named kind one of nido's long-running services starts outside an allocation — one whose command is a form a declared launcher starts; the services' own processes, their tool calls and the light verbs they run are not counted."

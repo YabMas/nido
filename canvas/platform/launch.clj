@@ -8,10 +8,6 @@
             [canvas.platform.enclosure :as enclosure]
             [fukan.common.typing.malli]))
 
-(SpawnSeam job-launch
-  "The job launcher is the only namespace that starts a process."
-  {:names ["nido.platform.launch"]})
-
 (Kind Recorded
   "What the recorder port answers when the launcher asks the core to commit an Attempt's record,
    or asks whether an owned process's Owner is durable, one of three: committed, refused by the
@@ -179,6 +175,9 @@
     "Run a short command to its end or its deadline, inside the caller's Enclosure: the one the calling process was started inside, else the one its composition root bound, into which the call is wrapped; refused where there is neither, unless the caller is the desk on a machine that holds no clutch."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]
      :delegates [enclosure/wrap]})
+  (Operation probe-call!
+    "Run a short command to its end or its deadline in no Enclosure — the host probe's alone, which decides how any Enclosure is made, so precedes the first; handed to platform-enclosure as its bounded call, and called by nothing else."
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
   (Operation desk-unenclosed!
     "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone [desk-owned-by-its-lifetime]; offered to the desk alone."
     {:signature [:=> [:catn] :nil]})
@@ -196,3 +195,13 @@
     {:signature [:function [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]]] :any]
                  [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]] [:enclosure :map]] :any]]
      :delegates [argv-in enclosure/wrap]}))
+
+(SpawnSeam job-launch
+  "The job launcher is the only namespace that starts a process. Its launchers start what its
+   caller's deadline does not end — a Job's Attempt, a session's service, an owned process, the
+   desk's tethered one, a person's hand-off; its tool calls are the bounded call, which sh! and
+   every Enclosure driver's command reach it through, and the host probe's call, made before any
+   Enclosure exists."
+  {:names      ["nido.platform.launch"]
+   :launchers  [start-attempt! start-service! start-owned! start-tethered! exec!]
+   :tool-calls [call! probe-call!]})
