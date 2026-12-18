@@ -382,7 +382,7 @@
                                           :change change :redefined (:redefined agenda)}
                                          (mapv :id (:fixer r0)) nil)
             r       (impl/route tip agenda {:raised raised :pre (keys (:pre bv))})
-            owed    (concat (:judge r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
+            owed    (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
             unseen  (cond
                       (nil? outcome)                 "no review has seen the change as it is"
                       (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
@@ -404,6 +404,10 @@
                             "  change, or owed to the design. Run bb nido:review:loop — it judges what moved,\n"
                             "  repairs what the change broke and names what the design still owes — and land\n"
                             "  once it is clear."))
+              (when (seq (:judge-just r))
+                (println (str "  An argument at stake is unjudged at what it reads now ("
+                              (str/join ", " (:judge-just r)) "): the claim it argues for waits on\n"
+                              "  the judge's verdict, not on an acceptance — bb nido:review:loop judges it.")))
               1))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] :int]}

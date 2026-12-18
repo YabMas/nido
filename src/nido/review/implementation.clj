@@ -14,7 +14,10 @@
    THE ACTORS (`route`, by `envision/claim-actor`):
 
    - the JUDGE: an at-stake guarantee nothing valid answers for — never judged at these digests,
-     or with a finding open against it and no failing evidence beside it. Its verdict is recorded
+     or with a finding open against it and no failing evidence beside it — and an at-stake
+     ARGUMENT (a justification) in the same state, as the Design stage asks its arguments
+     (`ev/argument-open?`): one that argues for an at-stake claim, one the change moved, or one an
+     at-stake claim is due for (`:argument-not-met`), such as a rely's discharge. Its verdict is recorded
      as the Design stage records one, traced at the tip's digests, in the project's fabric ledger,
      so a reading of the same tree — the landing's — finds it live and asks nothing again. So is a
      claim the change states itself whose failing evidence never read the code it reads now — taken before its
@@ -26,7 +29,9 @@
      make it private), a design GAP the lens found (a claim the design is missing), a claim the
      fixer disputes, a computed claim no rule answers, a compound claim, and a claim waiting on a
      premise not met.
-   - the PERSON: an at-stake assumption nobody accepted, or one a finding stands against.
+   - the PERSON: an at-stake assumption nobody accepted, or one a finding stands against — never
+     one an argument targets that is not met: that argument is the judge's, and the assumption
+     waits on its verdict, not on an acceptance.
 
    THE LENS replaces the old reviewers: one read-only agent per run, beside the first round's
    judge, hunting defects in the change. A defect it reports must name the claim it BREAKS — then
@@ -36,7 +41,8 @@
    here. Those are counted, never routed.
 
    A change is CLEAR when every at-stake claim is live or failed at the change's base already, no
-   assumption it rests on is rebutted, and nothing is owed to the judge, the fixer or the agent. An
+   assumption it rests on is rebutted or due for an argument not met, and nothing is owed to the
+   judge, the fixer or the agent — no at-stake argument among it. An
    assumption the person has not yet accepted is theirs to answer and does not hold the change, as
    in the Design stage."
   (:require [babashka.fs :as fs]
@@ -149,8 +155,10 @@
    public functions of the namespaces in `changed-nss` the tip leaves unaccounted for that are the
    change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
    `:unresolved`, the names the change's design brought that the tip still answers nothing to
-   (`ev/unresolved-of-change`), and `:redefined`, every claim the tip holds whose own digest differs from the base's
-   (or that the base does not hold): its statement or subjects are the change's.
+   (`ev/unresolved-of-change`), `:redefined`, every claim the tip holds whose own digest differs from the base's
+   (or that the base does not hold): its statement or subjects are the change's, and `:arguments`,
+   every justification the tip holds whose own digest moved the same way — an argument the change
+   wrote or rewrote.
 
    The tip reads the whole code and the base only the change's files: a member the base does not
    hold, of a code namespace (`code-nss`, the tip's — a function, or the namespace itself) the
@@ -174,6 +182,10 @@
      ;; about, or brought them: what the base found of them was found of another guarantee. The
      ;; Design stage reads the same claims as the change's own (`ev/own-claims`)
      :redefined   (ev/own-claims base tip)
+     ;; the arguments the change wrote or rewrote: at stake whatever they argue for
+     :arguments   (vec (sort (for [r (:nodes tip)
+                                   :when (and (= :justification (:kind r)) (moved? (:node r)))]
+                               (:node r))))
      :unaccounted (ev/unaccounted-of-change base tip (comp nss ns-of))
      ;; a name the change's design brought for code it was to write: the Design stage let it wait
      ;; on the build, so a build that never answered it owes it here
@@ -194,7 +206,8 @@
    what is at stake — and the claims `:raised` names besides — over the project's fabric ledger
    and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, with the
    claims whose truth stands on a judgement not traced at the judge's rule marked
-   (`ev/with-unruled`), and every judgement is traced at its digests, over every footprint whole.
+   (`ev/with-unruled`) and the claims due for an argument not met read so (`ev/with-arguments`),
+   and every judgement is traced at its digests, over every footprint whole.
 
    `ctx`: `:project :worktree`, optional `:ws-id`, `:design` (the workstream's governing design
    record), `:raised`, `:change` when the caller has read it already, and `:bases`, an atom of
@@ -243,9 +256,10 @@
       (let [ag    (agenda base plain changed (code-nss worktree src))
             keeps (concat (:claims ag) raised)]
         (try
-          (let [tip (ev/with-unruled (if (seq keeps) (read-tip src keeps nil) plain)
-                                     (concat (when ws-id (rf/read-records project ws-id))
-                                             (rf/read-project-records project)))]
+          (let [tip (ev/with-arguments
+                     (ev/with-unruled (if (seq keeps) (read-tip src keeps nil) plain)
+                                      (concat (when ws-id (rf/read-records project ws-id))
+                                              (rf/read-project-records project))))]
             ;; a tip the fabric could not read routes nothing — every claim at stake would drop out
             ;; and the change read as clear — so it is this reading's error, never a reading
             (cond-> (assoc out :agenda ag :tip tip)
@@ -294,8 +308,15 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :map :map] :map]}
   route
-  "Who must act on the change, read off the tip `reading`: `{:judge [id] :fixer [{:id :found}]
-   :agent [{:id :why …}] :person [id] :live [id] :at-stake [id] :clear?}`.
+  "Who must act on the change, read off the tip `reading`: `{:judge [id] :judge-just [id] :fixer
+   [{:id :found}] :agent [{:id :why …}] :person [id] :live [id] :at-stake [id] :clear?}`.
+
+   `:judge-just` are the at-stake arguments the judge owes a verdict on (`ev/argument-open?`). An
+   argument is at stake when it argues for an at-stake claim (or for an obligation an at-stake claim
+   lays), when the change wrote or rewrote it (`agenda`'s `:arguments`), or when an at-stake claim
+   is due for it (`:argument-not-met`). One valid evidence refutes is the agent's to amend
+   (`:refuted-argument`). A claim due for an argument not met is neither the person's nor waiting:
+   its argument is routed, and the change is not clear while it is due.
 
    `agenda` is what the change put at stake (`agenda`). `run` is what this run learned beside the
    reading: `:raised` (claims the lens found broken — at stake too, whatever moved), `:gaps`
@@ -312,7 +333,22 @@
         compound (set (map :claim (get-in reading [:flags :compound])))
         must     (set must-hold)
         stale    (vec (sort (remove rows must)))
-        ids      (vec (sort (distinct (filter rows (concat (:claims agenda) raised must)))))
+        put      (distinct (filter rows (concat (:claims agenda) raised must)))
+        ;; a premise a claim at stake waits on, at any depth, that is due only for want of a
+        ;; verdict, is at stake too: what waits on it cannot hold until it is judged, and nothing
+        ;; else asks for it — a neighbour's guarantee discharging a rely the change wrote, which
+        ;; the change never moved, or that guarantee's own premise. Followed through every unmet
+        ;; premise in this reading, so a premise waiting on a deeper one never hides it.
+        waited   (loop [todo (vec put) seen (set put) out []]
+                   (if-let [id (peek todo)]
+                     (let [ps (for [{:keys [because premises]} (:why (rows id))
+                                    :when (= :premise-not-met because)
+                                    p premises :when (and (rows p) (not (seen p)))]
+                                p)]
+                       (recur (into (pop todo) ps) (into seen ps)
+                              (into out (filter #(= :judge (ev/claim-actor (rows %) (contains? compound %))) ps))))
+                     out))
+        ids      (vec (sort (distinct (concat put waited))))
         at       (map rows ids)
         blind    (blind-refutations reading agenda records)
         ;; refuted before its code existed: asked again of the judge, at the code there is now
@@ -320,6 +356,20 @@
                     (if (and (= :refuted a) (blind (:node %))) :judge a))
         texts    (open-texts at records)
         of       (fn [a] (filter #(= a (actor %)) at))
+        ;; the arguments at stake: for a claim at stake, or the claim an obligation it argues for
+        ;; names (link ⊗ claim); written or rewritten by the change; or one an at-stake claim is
+        ;; due for
+        stake    (set ids)
+        argued-by (fn [r] (mapcat :justifications (filter #(= :argument-not-met (:because %)) (:why r))))
+        named    (into (set (:arguments agenda)) (mapcat argued-by at))
+        claim-of (fn [t] (last (str/split (str t) #"⊗")))
+        at-j     (filter #(and (= :justification (:kind %))
+                               (or (stake (:target %)) (stake (claim-of (:target %))) (named (:node %))))
+                         (:nodes reading))
+        judge-j  (vec (sort (distinct (map :node (filter ev/argument-open? at-j)))))
+        refuted-j (sort-by :node (filter #(and (= :rebutted (:status %)) (:failed %)) at-j))
+        routed-j (into (set judge-j) (map :node refuted-j))
+        note     (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)
         pre      (into #{} (remove must) pre)
         fixer    (for [r (of :refuted) :when (not (or (contains? disputed (:node r)) (pre (:node r))))]
                    {:id (:node r) :found (get texts (:node r) [])})
@@ -330,6 +380,11 @@
                   (for [r (of :unanswered)] {:id (:node r) :why :unanswered})
                   (for [r at :when (and (= :due (:status r)) (nil? (actor r)))]
                     {:id (:node r) :why :waiting})
+                  (for [j refuted-j]
+                    {:id (:node j) :why :refuted-argument :found (vec (keep note (:rebutted-by j)))})
+                  ;; due for an argument nothing here routes — one the reading does not hold
+                  (for [r (of :argument) :when (not-any? routed-j (argued-by r))]
+                    {:id (:node r) :why :argument})
                   (for [f (:unaccounted agenda)] {:id f :why :unaccounted})
                   (for [x (:unresolved agenda)] {:id x :why :unresolved})
                   (for [id stale] {:id id :why :stale})
@@ -337,6 +392,7 @@
         judge    (map :node (of :judge))
         person   (map :node (of :person))]
     {:judge    (vec judge)
+     :judge-just judge-j
      :fixer    (vec fixer)
      :agent    (vec agent)
      :person   (vec person)
@@ -344,7 +400,7 @@
      :live     (vec (keep #(when (and (= :live (:status %)) (not (:unruled %))) (:node %)) at))
      :pre-existing (vec (filter pre ids))
      :at-stake ids
-     :clear?   (boolean (and (empty? judge) (empty? fixer) (empty? agent)
+     :clear?   (boolean (and (empty? judge) (empty? judge-j) (empty? fixer) (empty? agent)
                              (every? #(or (and (= :live (:status %)) (not (:unruled %)))
                                           (pre (:node %))
                                           (and (:assumption %) (= :person (actor %))
@@ -598,18 +654,22 @@
 
 (defn- judge-all
   "`judge`'s verdicts on the claims `ids` at `reading`, asked in batches of `judge-batch` — the
-   claims of one owner together, as far as the batches allow — at most `judge-parallel` at once."
-  [judge ctx reading ids]
+   claims of one owner together, as far as the batches allow — at most `judge-parallel` at once.
+   Asked of their truth, or under `aspect` `:judge-just`, as arguments — the judge the Design stage
+   asks its arguments of, asked the same way (`ev/judge-prompt`)."
+  ([judge ctx reading ids] (judge-all judge ctx reading ids :judge-truth))
+  ([judge ctx reading ids aspect]
   (when (seq ids)
     (let [owner   (into {} (map (juxt :node #(or (first (:footprint %)) (:node %)))) (:nodes reading))
           batches (partition-all judge-batch (sort-by (juxt #(get owner % %) identity) ids))
           sem     (java.util.concurrent.Semaphore. judge-parallel)]
       (->> batches
            (mapv (fn [b] (future (.acquire sem)
-                                 (try (judge ctx reading {:judge-truth (vec b) :judge-form [] :judge-just []})
+                                 (try (judge ctx reading (assoc {:judge-truth [] :judge-form [] :judge-just []}
+                                                                aspect (vec b)))
                                       (catch Exception _ [])
                                       (finally (.release sem))))))
-           (into [] (mapcat deref))))))
+           (into [] (mapcat deref)))))))
 
 (defn- now [] (java.util.Date.))
 
@@ -915,7 +975,8 @@
                                                 (update :judge into (filter rejudge (map :id (:fixer routedr))))))
                     lens-k  (change-key (:worktree ctx) change)
                     routed  routed1
-                    found   (+ (count (:judge routed)) (count (:fixer routed)) (count (:agent routed)))
+                    found   (+ (count (:judge routed)) (count (:judge-just routed)) (count (:fixer routed))
+                               (count (:agent routed)))
                     ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
                     ;; claim reads is the gap it is there to find: at the first reading, and again
                     ;; whenever the fixer has moved the change since it last looked
@@ -933,10 +994,15 @@
 
                   :else
                   (let [_        (tell {:round round :phase :judge :findings found})
-                        verdicts (judge-all judge ctx tip (:judge routed))
+                        ;; the at-stake arguments are judged beside the claims, and their verdicts
+                        ;; recorded as the Design stage records an argument's: traced at the
+                        ;; argument, what it argues for and its premises
+                        verdicts (concat (judge-all judge ctx tip (:judge routed))
+                                         (judge-all judge ctx tip (:judge-just routed) :judge-just))
                         written  (rf/write-project-records!
-                                  project (:run ctx) (impl-ids token (ev/records tip {:judge-truth (:judge routed)} (or verdicts [])
-                                                                (now) "judge")))
+                                  project (:run ctx) (impl-ids token (ev/records tip {:judge-truth (:judge routed)
+                                                                                      :judge-just  (:judge-just routed)}
+                                                                                 (vec verdicts) (now) "judge")))
                         answer   (when lensed @lensed)
                         lf       (when lensed (lens-findings tip (or answer []) (now) token))
                         _        (when (seq (:records lf)) (rf/write-project-records! project (:run ctx) (:records lf)))
@@ -965,9 +1031,10 @@
                                      (seq unmoved))
                         silent   (cond (seq unanswered)
                                        (unclassified unanswered routed0 bv)
-                                       (and (seq (:judge routed)) (empty? written))
-                                       (str "the judge answered none of the " (count (:judge routed))
-                                            " claims it was asked — its launches are kept under " (:dir ctx))
+                                       (and (seq (concat (:judge routed) (:judge-just routed))) (empty? written))
+                                       (str "the judge answered none of the "
+                                            (+ (count (:judge routed)) (count (:judge-just routed)))
+                                            " claims and arguments it was asked — its launches are kept under " (:dir ctx))
                                        (and lensed (nil? answer))
                                        (str "the lens answered nothing — no defect search was made; its launch is kept under "
                                             (:dir ctx)))]

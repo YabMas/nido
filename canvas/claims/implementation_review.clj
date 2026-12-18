@@ -56,3 +56,11 @@
 (Claim a-change-owes-the-names-it-took-the-answer-from
   "When main's design could be read at the commit the change left main at, converge-cmd owes a change, of the names its design mentions that nothing answers to, exactly those main's design answered there — a name whose code the change deleted or moved away among them. Main's design answered a name when its reading there carries code by it — a digest or a realization — or, in a design nido holds, when it mentions the name anywhere and does not leave it unanswered. A name main's design already left unanswered there is main's, printed as such and owed by no change; any other is the change's own, for code not written yet, and waits on the build."
   {:evidence "round" :owner canvas.tasks.nido-envision/converge-cmd :reads [canvas.tasks.nido-envision/converge-cmd] :kind "guarantee" :source "judged"})
+
+(Claim an-argument-at-stake-is-judged
+  "review-cmd's review asks the judge of every argument at stake that no verdict answers — one for a claim at stake or the obligation such a claim names, one the change wrote or rewrote, or one a claim at stake is due for — and of one a finding stands against with no failing verdict beside it; a claim due only because such an argument does not stand is never the person's to accept, and the change is not clear while any is unjudged."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim an-unjudged-premise-waited-on-is-judged
+  "review-cmd's review follows every unmet premise from the claims at stake, at any depth, within one reading, and asks the judge of each one it reaches that is due only for want of a verdict, so a claim at stake never waits on a premise nothing asks to be judged."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})

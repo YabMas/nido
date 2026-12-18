@@ -450,3 +450,94 @@
     (is (= ["a/never-written"] (:unresolved ag)) "main's own unanswered name is not this change's")
     (is (= [{:id "a/never-written" :why :unresolved}] (:agent r)))
     (is (false? (:clear? r)))))
+
+(defn- argument [id target status & {:as more}]
+  (merge {:node id :kind :justification :target target :premises ["g"] :status status} more))
+
+(deftest an-argument-at-stake-is-the-judge-s-and-holds-the-change-until-judged
+  (testing "a rely whose discharge is unjudged — read by an older fukan as unaccepted — is not the
+            person's: its discharge is routed to the judge, and the change is not clear"
+    (let [tip (ev/with-arguments
+                (reading {} (claim "rely" :due :assumption true :why [{:because :unaccepted}])
+                         (argument "discharge" "rely" :unjudged)))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
+      (is (= [{:because :argument-not-met :justifications ["discharge"]}]
+             (:why (first (filter #(= "rely" (:node %)) (:nodes tip))))))
+      (is (= ["discharge"] (:judge-just r)))
+      (is (empty? (:person r)))
+      (is (empty? (:agent r)) "neither waiting nor owed by the agent: its argument is the judge's")
+      (is (false? (:clear? r)))))
+  (testing "a fukan that reads it :argument-not-met itself is routed the same"
+    (let [tip (reading {} (claim "rely" :due :assumption true
+                                 :why [{:because :argument-not-met :justifications ["discharge"]}])
+                       (argument "discharge" "rely" :rebutted :rebutted-by ["rb-1"]))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
+      (is (= ["discharge"] (:judge-just r)) "rebutted with nothing failing beside it: asked again")
+      (is (empty? (:person r)))
+      (is (false? (:clear? r)))))
+  (testing "a refuted discharge is the agent's to amend"
+    (let [tip (reading {} (claim "rely" :due :assumption true
+                                 :why [{:because :argument-not-met :justifications ["discharge"]}])
+                       (argument "discharge" "rely" :rebutted :failed true :rebutted-by ["rb-1"]))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []}
+                          {:records [{:id "rb-1" :aim "discharge" :text "the guarantee does not cover retries"}]})]
+      (is (empty? (:judge-just r)))
+      (is (= [{:id "discharge" :why :refuted-argument :found ["the guarantee does not cover retries"]}] (:agent r)))
+      (is (false? (:clear? r)))))
+  (testing "an argument for a claim not at stake is nobody's here; one the change wrote is at stake
+            whatever it argues for"
+    (let [tip (reading {} (claim "elsewhere" :due :why [{:because :no-valid-evidence}])
+                       (argument "j-old" "elsewhere" :unjudged)
+                       (argument "j-new" "elsewhere" :unjudged))
+          r   (impl/route tip {:claims [] :unaccounted [] :arguments ["j-new"]} {})]
+      (is (= ["j-new"] (:judge-just r)))))
+  (testing "a discharged rely whose discharge was judged reads live, and the change is clear"
+    (let [tip (ev/with-arguments
+                (reading {} (claim "rely" :live :assumption true)
+                         (argument "discharge" "rely" :holds)))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
+      (is (empty? (:judge-just r)))
+      (is (true? (:clear? r)))))
+  (testing "an assumption nothing argues for stays the person's, and does not hold the change"
+    (let [tip (ev/with-arguments
+                (reading {} (claim "assumed" :due :assumption true :why [{:because :unaccepted}])))
+          r   (impl/route tip {:claims ["assumed"] :unaccounted []} {})]
+      (is (= ["assumed"] (:person r)))
+      (is (empty? (:judge-just r)))
+      (is (true? (:clear? r))))))
+
+(deftest an-unjudged-premise-a-claim-at-stake-waits-on-is-at-stake
+  (testing "a neighbour's guarantee the change never moved, that a rely it wrote waits on through
+            its discharge, is the judge's: nothing else asks for it"
+    (let [tip (reading {} (claim "rely" :due :assumption true
+                                 :why [{:because :premise-not-met :justification "discharge" :premises ["g"]}])
+                       (claim "g" :due :root-cause true :why [{:because :no-valid-evidence}])
+                       (argument "discharge" "rely" :holds))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
+      (is (= ["g" "rely"] (:at-stake r)))
+      (is (= ["g"] (:judge r)))
+      (is (false? (:clear? r)))))
+  (testing "a premise that waits on its own unjudged premise leads to it: the deeper one is asked"
+    (let [tip (reading {} (claim "rely" :due :assumption true
+                                 :why [{:because :premise-not-met :justification "discharge" :premises ["g"]}])
+                       (claim "g" :due :why [{:because :premise-not-met :justification "j" :premises ["h"]}])
+                       (claim "h" :due :root-cause true :why [{:because :no-valid-evidence}])
+                       (argument "discharge" "rely" :holds))
+          r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
+      (is (= ["h" "rely"] (:at-stake r)))
+      (is (= ["h"] (:judge r))))))
+
+(deftest the-judge-is-asked-the-change-s-arguments-and-its-verdicts-are-recorded
+  (let [asked (atom [])
+        tip   (reading {"rely" "r1" "discharge" "j1" "g" "g1"}
+                       (claim "rely" :due :assumption true :why [{:because :argument-not-met :justifications ["discharge"]}])
+                       (argument "discharge" "rely" :unjudged))
+        judge (fn [_ _ routed] (swap! asked conj routed)
+                (for [id (:judge-just routed)] {:id id :aspect "truth" :verdict "holds" :reason "enough"}))
+        vs    (#'impl/judge-all judge {} tip ["discharge"] :judge-just)
+        recs  (ev/records tip {:judge-truth [] :judge-just ["discharge"]} (vec vs) (java.util.Date. 1) "judge")]
+    (is (= [{:judge-truth [] :judge-form [] :judge-just ["discharge"]}] @asked))
+    (is (= [["discharge" "j1"] ["rely" "r1"] ["g" "g1"]] (:trace (first recs)))
+        "traced at the argument, what it argues for and its premises")
+    (is (str/includes? (ev/judge-prompt tip {:judge-truth [] :judge-form [] :judge-just ["discharge"]})
+                       "argues for: `rely`"))))

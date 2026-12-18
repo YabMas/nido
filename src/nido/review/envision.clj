@@ -296,6 +296,41 @@
       (cond-> (assoc reading :unruled u)
         (seq u) (update :nodes (fn [rows] (mapv #(cond-> % (contains? u (:node %)) (assoc :unruled true)) rows)))))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  argument-open?
+  "Whether the justification row `j` is the judge's: never judged, or a finding stands against it
+   with no valid failing evidence beside it (fukan marks a refuted one `:failed`) — an amended
+   refutation, as for claims. The Design stage and the implementation review ask the judge the same
+   arguments."
+  [j]
+  (boolean (or (= :unjudged (:status j))
+               (and (= :rebutted (:status j)) (not (:failed j))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  with-arguments
+  "`reading` with every due claim that an argument not met targets read as due for that argument:
+   its `:why` `[{:because :argument-not-met :justifications [id …]}]`. A fukan that reads such a
+   claim so itself is left as it is; an older one reads a rely whose discharge is unjudged or
+   rebutted as `:unaccepted`, as if nothing argued for it — which hands the person an assumption to
+   accept that the judge owes a verdict on. Only that reading is rewritten: an assumption nothing
+   argues for stays `:unaccepted`. A reading that was not read is returned as it is."
+  [reading]
+  (if (not= :read (:status reading))
+    reading
+    (let [unmet (reduce (fn [m j] (if (and (= :justification (:kind j)) (not= :holds (:status j)))
+                                    (update m (:target j) (fnil conj []) (:node j))
+                                    m))
+                        {} (:nodes reading))]
+      (update reading :nodes
+              (fn [rows]
+                (mapv (fn [r]
+                        (let [js (get unmet (:node r))]
+                          (if (and (= :claim (:kind r)) (= :due (:status r)) (seq js)
+                                   (= #{:unaccepted} (set (map :because (:why r)))))
+                            (assoc r :why [{:because :argument-not-met :justifications (vec (sort js))}])
+                            r)))
+                      rows))))))
+
 ;; ── the reading ──────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string] [:enum :canvas :facts]]}
@@ -659,7 +694,7 @@
 
 (defn- becauses [row] (set (map :because (:why row))))
 
-(defn ^{:malli/schema [:=> [:cat :map :boolean] [:maybe [:enum :judge :refuted :unanswered :compound :person]]]}
+(defn ^{:malli/schema [:=> [:cat :map :boolean] [:maybe [:enum :judge :refuted :unanswered :compound :person :argument]]]}
   claim-actor
   "Who must act on the claim a reading's `row` describes, by why it is due — the one rule the
    Design stage and the implementation review share — or nil when nobody must: it is not due, or
@@ -668,7 +703,12 @@
    - nil for an instance of a generic whose element has no code yet (`:realized` false): it is
      due, and waits for its element to be built.
    - `:compound` — split it.
-   - `:person` — an assumption nobody accepted, or one a finding stands against.
+   - `:person` — an assumption nobody accepted, or one a finding stands against, and due for
+     nothing else: every reason it is due is `:unaccepted` or `:rebutted`.
+   - `:argument` — due because an argument for it is not met (`:argument-not-met`, naming the
+     justifications), and for no reason another actor answers: the argument is the judge's to rule
+     on, never the person's to accept — even of an assumption, such as a rely whose discharge is
+     unjudged — and the claim does not wait on anyone else.
    - `:refuted` — valid evidence says it fails (`:failed`), or its rule fails: the claim or what
      it reads must change.
    - `:unanswered` — a computed claim no rule answers.
@@ -687,12 +727,15 @@
       ;; until a batch builds it, and a verdict now would be traced at no code at all
       (and (:instance-of row) (false? (:realized row))) nil
       compound?                                 :compound
-      (:assumption row)                         (when (some b [:unaccepted :rebutted]) :person)
+      (:assumption row)                         (cond (b :argument-not-met) :argument
+                                                      (and (some b [:unaccepted :rebutted])
+                                                           (every? #{:unaccepted :rebutted} b)) :person)
       (b :unanswered)                           :unanswered
       (or (b :failed) (and (:computed row) (:root-cause row))) :refuted
       (and (:root-cause row) (not (:computed row))
            (not-any? b [:compound :premise-not-met])
            (some b [:no-valid-evidence :rebutted])) :judge
+      (b :argument-not-met)                     :argument
       :else                                     nil)))
 
 (def ^:private truth-reasons
@@ -794,9 +837,7 @@
                             (for [g (sort stated) :when (and (unformed g) (not (g-compound g)))] g))
         ;; an argument never judged, or one a finding stands against with no valid failing evidence
         ;; beside it (fukan marks a refuted one :failed) — an amended refutation, as for claims
-        judge-just  (for [j justs :when (or (= :unjudged (:status j))
-                                            (and (= :rebutted (:status j)) (not (:failed j))))]
-                      (:node j))
+        judge-just  (for [j justs :when (argument-open? j)] (:node j))
         scope       (set (:scope design))
         unserved    (let [served (set (mapcat val (merge-with into (:serves design) (:establishes design))))]
                       (for [i (range 1 (inc (count (:done-when intent)))) :when (not (served i))]
@@ -918,18 +959,21 @@
                                                (str "\n    raised against it: " (str/trim (str t))))))))
             "\n\n"))
      (when (seq (:judge-just routed))
-       (str "## ARGUMENTS — does the design meet each part of what the change is for?\n"
-            "Each argument says why a design element meets one Done-when part, resting on the\n"
-            "claims it names. `holds` when those claims, if true, are enough for the part to be\n"
-            "met by that element; `fails` when they are not, saying what is missing. Answer aspect\n"
-            "\"truth\".\n"
+       (str "## ARGUMENTS — is what each argument argues for met, if what it rests on is true?\n"
+            "Each argument says why what it argues for is met — one Done-when part a design element\n"
+            "is to meet, or a claim such as a rely, what an element needs of a neighbour — resting on\n"
+            "the claims it names. `holds` when those claims, if true, are enough for what it argues\n"
+            "for; `fails` when they are not, saying what is missing. Answer aspect \"truth\".\n"
             "The premises may be the change's own claims about code not built yet: judge whether\n"
             "they would suffice if true, never whether the code does this today.\n\n"
             (str/join "\n" (for [j (:judge-just routed)
                                  :let [{:keys [target premises]} (n j)
-                                       part (second (str/split target #"⊗"))]]
+                                       ;; an obligation is named link ⊗ claim: the part is its claim
+                                       part (second (str/split (str target) #"⊗"))]]
                              (str (line j)
-                                  "\n    the part: " (str/trim (doc part))
+                                  (if part
+                                    (str "\n    the part: " (str/trim (doc part)))
+                                    (str "\n    argues for: `" target "` " (str/trim (doc target))))
                                   "\n    resting on: "
                                   (str/join "; " (for [p premises] (str "`" p "` " (str/trim (doc p))))))))
             "\n\n"))

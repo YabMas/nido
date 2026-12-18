@@ -571,3 +571,16 @@
       (fs/delete-if-exists (fs/path wt "deps.edn"))
       (is (= ["src"] (ev/tip-src wt)) "with no deps.edn, the conventional roots, read from the outermost held")
       (finally (fs/delete-tree wt)))))
+
+(deftest a-claim-due-for-an-argument-not-met-is-the-argument-s-never-the-person-s
+  (let [row (fn [& why] {:node "c" :kind :claim :status :due :root-cause true :assumption true
+                         :why (vec (for [b why] {:because b}))})]
+    (is (= :argument (ev/claim-actor (assoc (row) :why [{:because :argument-not-met :justifications ["j"]}]) false))
+        "an assumption a discharge argues for: the judge's argument, not the person's acceptance")
+    (is (= :argument (ev/claim-actor (row :argument-not-met :rebutted) false)))
+    (is (= :person (ev/claim-actor (row :unaccepted) false)) "nothing argues for it: the person's")
+    (is (= :person (ev/claim-actor (row :rebutted) false)))
+    (is (= :argument (ev/claim-actor (dissoc (row :argument-not-met) :assumption) false))
+        "a guarantee due only for its argument")
+    (is (= :judge (ev/claim-actor (dissoc (row :no-valid-evidence :argument-not-met) :assumption) false))
+        "a guarantee with no valid evidence is still judged for its truth")))
