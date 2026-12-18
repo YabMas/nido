@@ -318,6 +318,14 @@
 
 (def ^:private cpu-default 100)
 
+(def ^:private cpu-unmeasured
+  "The JobTypes that request their static figure whatever their rows measured. An agent's Attempt
+   spends most of its run waiting on its model, and it holds its reservation for the whole run, so
+   a peak reached while it built would reserve those cores through every wait. The gate already
+   admits on the host's measured load, which covers such a burst while it happens, and what an
+   agent starts as a Job of its own — a test suite, a fukan check — holds a lease of its own."
+  #{:agent :review-fixer})
+
 (defn ^{:malli/schema [:=> [:cat [:or :keyword :string] [:sequential :map]] :Request]}
   cpu-request
   "JobType `job-type`'s CPU Request, in centicores, given its AccountingRows of the last fourteen
@@ -325,10 +333,10 @@
    `:usage :cpu-pct` its rows measured once five rows measured one — never lowered by them. Every
    such reading is partial, the peak of a decaying average sampled now and then over a membership
    reconstructed, so it is a lower bound on what the Job used: it may raise the request, never
-   take it below the static figure."
+   take it below the static figure. A JobType in `cpu-unmeasured` is never raised."
   [job-type rows]
   (let [static (get cpu-static (keyword job-type) cpu-default)
-        peaks  (->> rows
+        peaks  (->> (if (cpu-unmeasured (keyword job-type)) [] rows)
                     (keep #(let [v (get-in % [:usage :cpu-pct :value])] (when (int? v) v)))
                     sort vec)]
     {:resource "cpu"

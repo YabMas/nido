@@ -171,7 +171,11 @@
     (is (= {:resource "cpu" :amount 384} (job/cpu-request :fukan-check (mapv row (range 290 390))))
         "the 95th percentile of the peaks, partial as every macOS reading is")
     (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [10 20 30 40 50])))
-        "readings below the static figure never lower it: a partial peak is a lower bound")))
+        "readings below the static figure never lower it: a partial peak is a lower bound")
+    (is (= {:resource "cpu" :amount 200} (job/cpu-request :agent (mapv row (range 300 500))))
+        "an agent requests its static figure whatever its peaks: it holds it through its model waits")
+    (is (= {:resource "cpu" :amount 200} (job/cpu-request "review-fixer" (mapv row (range 300 500))))
+        "a review fixer, named by a string, likewise")))
 
 (deftest an-admission-the-gate-no-longer-covers-is-given-back-and-stops-its-budget
   ;; [waiting-spends-no-wall-clock-turn] [budget-counts-admitted-time]: an admitted Job whose
