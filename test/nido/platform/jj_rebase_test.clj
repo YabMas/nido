@@ -101,3 +101,18 @@
     (is (str/blank? (sh! co "jj" "log" "--no-graph" "-r" (str main " & ::@") "-T" "commit_id"))
         "main's newer commit is no longer under the working copy")
     (is (= "mine\n" (slurp (str (fs/path co "own.txt")))))))
+
+(deftest a-merge-of-newer-main-under-an-arc-already-on-the-release-is-refused
+  ;; a documentation-only arc already based on the release, holding a merge whose other parent is
+  ;; origin's main past it: the arc's root is on the release already, so the rebase moves nothing,
+  ;; and only the target being an ancestor would let main's newer code reach the release
+  (let [{:keys [co main]} (repo! "mine\n" "other.txt")
+        release (commit-id co "main@origin-")
+        _      (sh! co "jj" "new" "@-" "main@origin" "-m" "merge main")
+        _      (sh! co "jj" "new")
+        before (commit-id co "@")
+        r      (jj/rebase-onto-main! co release release)]
+    (is (str/includes? (str (:failed r)) "origin's main past") (pr-str r))
+    (is (str/includes? (str (:failed r)) (subs main 0 12)) "it names main's commit it would carry")
+    (is (not (:not-undone r)) (pr-str r))
+    (is (= before (commit-id co "@")) "the working copy is where it was")))

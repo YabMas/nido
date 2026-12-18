@@ -58,7 +58,8 @@
   (Operation rebase-onto-main!
     "Rebase the working copy's arc of a checkout onto origin's main, as the checkout last fetched
      it — or onto the revision `onto` names, when given — and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
-     when it recorded none — once the checkout holds the commit it must hold cleanly, so a caller
+     when it recorded none — once the checkout holds the commit it must hold cleanly, with no commit
+     of origin's main beyond that destination under it, so a caller
      can revert that rebase later, or {:op-unknown <why>} when it holds it but its operation could
      not be found, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
      restoring the repository — and answer {:failed <why>}; or {:failed <why> :not-undone true}

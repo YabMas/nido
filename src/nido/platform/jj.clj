@@ -132,7 +132,8 @@
   rebase-onto-main!
   "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
    it — or onto the revision `onto` names, when given (a release tag's commit) — and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
-   when it recorded none — once the checkout holds commit `must-hold` cleanly, so a caller can
+   when it recorded none — once the checkout holds commit `must-hold` cleanly, with no commit of
+   origin's main beyond that destination under it (a merge's other parent the rebase left in place), so a caller can
    revert that rebase later, or {:op-unknown <why>} when it holds it but the operation log could not
    be read to find that operation, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
    restoring the repository, which would also revert what another workspace of the shared store
@@ -153,23 +154,36 @@
         conflicted (:out (jj! dir "log" "--no-graph" "-r" (str "(" dest "..@) & conflicts()") "-T" "change_id.short()"))
         holds? (let [{:keys [exit out]} (jj! dir "log" "--no-graph" "-r" (str "present(" must-hold ") & ::@")
                                              "-T" "commit_id")]
-                 (and (zero? exit) (not (str/blank? out))))]
-    (if (and (zero? exit) (str/blank? conflicted) holds?)
+                 (and (zero? exit) (not (str/blank? out))))
+        ;; onto the target and nothing else: every commit under the working copy that is not the
+        ;; checkout's own (on origin's main) must be under the target — its being an ancestor is not
+        ;; enough, since a merge's other parent on main past it rides along untouched by the rebase
+        beyond (let [{:keys [exit out err]} (jj! dir "log" "--no-graph" "-r"
+                                                 (str "heads((::@ ~ ::" dest ") & ::main@origin)")
+                                                 "-T" "commit_id.short(12) ++ \" \"")]
+                 (if (zero? exit) (str/trim out) (str "unreadable: " err)))
+        beyond (when-not (str/blank? beyond) beyond)
+        nothing-recorded? (and (zero? (:exit oplog)) (nil? op))]
+    (if (and (zero? exit) (str/blank? conflicted) holds? (nil? beyond))
       (if (zero? (:exit oplog))
         {:op op}
         {:op-unknown (str "its operation could not be found: " (:err oplog))})
-      (let [undo (cond op            (let [r (jj! dir "op" "revert" op)]
-                                         (when-not (zero? (:exit r))
-                                           (str "reverting its operation " op " failed: " (:err r))))
-                       (zero? exit) "its operation could not be found to revert"
-                       :else        nil)
+      (let [undo (cond op                (let [r (jj! dir "op" "revert" op)]
+                                             (when-not (zero? (:exit r))
+                                               (str "reverting its operation " op " failed: " (:err r))))
+                       nothing-recorded? nil
+                       (zero? exit)      "its operation could not be found to revert"
+                       :else             nil)
             why  (str "rebasing " dir " onto " (if onto onto "origin's main") " "
                       (cond (not (zero? exit)) (str "failed: " err)
                             (not (str/blank? conflicted)) "conflicts"
-                            :else (str "left it without " must-hold)))]
-        (if undo
-          {:failed (str why " — NOT undone: " undo) :not-undone true}
-          {:failed (str why " — undone")})))))
+                            (not holds?) (str "left it without " must-hold)
+                            :else (str "left commits of origin's main past it under the working copy ("
+                                       beyond ") — a merge's other parent, most likely; rebase that"
+                                       " merge off main, or drop it, and update again")))]
+        (cond undo                          {:failed (str why " — NOT undone: " undo) :not-undone true}
+              (and nothing-recorded? (zero? exit)) {:failed (str why " — the rebase changed nothing, so nothing to undo")}
+              :else                         {:failed (str why " — undone")})))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   current-change-id
