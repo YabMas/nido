@@ -49,7 +49,7 @@
 (defn- local-tag [co tag]
   (sh! co "jj" "tag" "list" (str "exact:" tag) "-T" "if(!remote, name ++ \"\\n\")"))
 
-(deftest a-release-tag-a-failed-push-left-locally-is-moved-not-in-the-way
+(deftest a-release-tag-a-failed-push-left-locally-is-not-in-the-way
   (let [{:keys [root co main older]} (released-repo!)
         tag "release/2026-12-17-1"]
     (try
@@ -68,4 +68,56 @@
         (is (str/includes? (str failed) (str "origin does not hold " tag)) failed))
       (testing "the local tag is deleted again, so a later release does not find it in the way"
         (is (str/blank? (local-tag co tag))))
+      (finally (fs/delete-tree root)))))
+
+(defn- origin-tag
+  "The commit origin's own repository names by tag `tag`, read from origin, not from a checkout."
+  [origin tag]
+  (let [{:keys [out]} (process/shell {:dir origin :out :string :err :string :continue true}
+                                     "git" "rev-parse" "--verify" "--quiet" (str "refs/tags/" tag "^{commit}"))]
+    (not-empty (str/trim (str out)))))
+
+(defn- second-checkout!
+  "Another checkout of `origin` beside the test's first, as a second release would run in."
+  [root origin]
+  (let [co2 (str (fs/path root "co2"))]
+    (sh! root "jj" "git" "clone" origin co2)
+    co2))
+
+(deftest two-releases-racing-for-one-name-both-end-tagged-and-the-first-tag-stays
+  (let [{:keys [root origin co main older]} (released-repo!)
+        co2  (second-checkout! root origin)
+        date "2026-12-17"
+        t1   "release/2026-12-17-1"
+        t2   "release/2026-12-17-2"]
+    (try
+      ;; both releases read origin's tags before either publishes: both are about to take t1
+      (let [seen-by-1 (#'release/origin-tags co)
+            seen-by-2 (#'release/origin-tags co2)]
+        (is (= t1 (release/next-tag date (keys seen-by-1)) (release/next-tag date (keys seen-by-2))))
+        (is (= {:tag t1} (#'release/publish-release! co older date seen-by-1)) "the first release takes t1")
+        (is (= {:tag t2} (#'release/publish-release! co2 main date seen-by-2))
+            "the second release, refused t1, takes the next name"))
+      (testing "origin's first tag is unmoved, and the loser holds the next name"
+        (is (= older (origin-tag origin t1)))
+        (is (= main (origin-tag origin t2))))
+      (testing "the loser's checkout holds t1 as origin does, so nothing it pushes later moves it"
+        (is (= older (#'release/local-tag-target co2 t1)))
+        (sh! co2 "jj" "git" "push" "--tracked")
+        (sh! co2 "jj" "git" "push" "--deleted")
+        (is (= older (origin-tag origin t1))))
+      (finally (fs/delete-tree root)))))
+
+(deftest two-releases-published-at-the-same-time-each-hold-a-tag-of-their-own
+  (let [{:keys [root origin co main older]} (released-repo!)
+        co2   (str (second-checkout! root origin))
+        date  "2026-12-17"
+        seen  (#'release/origin-tags co)
+        [r1 r2] (mapv deref [(future (#'release/publish-release! co older date seen))
+                             (future (#'release/publish-release! co2 main date seen))])]
+    (try
+      (is (every? :tag [r1 r2]) [r1 r2])
+      (is (= #{"release/2026-12-17-1" "release/2026-12-17-2"} (set (map :tag [r1 r2]))))
+      (is (= older (origin-tag origin (:tag r1))))
+      (is (= main (origin-tag origin (:tag r2))))
       (finally (fs/delete-tree root)))))

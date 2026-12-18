@@ -8,8 +8,9 @@
    verification only records verdicts. It is the only code of nido's that makes or pushes a
    release tag [release-tags-only-by-release].
 
-   HIDES how the tag is made and pushed (jj's tag, pushed by name), and how the next tag's name is
-   read from the release tags origin already holds."
+   HIDES how the tag is made and pushed (jj's tag, pushed by name against where jj last saw
+   origin's, so the push only creates), and how the next tag's name is read from the release tags
+   origin already holds — read again when another release published that name first."
   (:require [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
@@ -98,27 +99,77 @@
                         :timeout-ms (* 6 60 60 1000)}
                        "bb" "--config" (str src "/bb.edn") "nido:verify" ":rev" commit))))
 
+(defn- local-tag-target
+  "The commit checkout `dir`'s own tag `tag` names, or nil when it has none."
+  [dir tag]
+  (some-> (jj-out dir "tag" "list" (str "exact:" tag) "-T" "if(!remote && normal_target, normal_target.commit_id() ++ \"\\n\")")
+          lines first))
+
+(defn- forget-local-tag!
+  "Leave checkout `dir`'s own tag `tag` as origin holds it, so that nothing pushed from `dir` later
+   moves or deletes origin's: on the commit origin's tag names when origin holds one (the local tag
+   is set back to it), deleted when origin holds none."
+  [dir tag]
+  (if-let [held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+    (when (not= held (local-tag-target dir tag))
+      (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" held "--allow-move"))
+    (when (local-tag-target dir tag)
+      (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag)))))
+
 (defn- publish-tag!
-  "Make tag `tag` on `commit` in checkout `dir`, push it to origin and fetch: {} once origin holds
-   it there, else {:failed why}. `tag` is a name origin does not hold, so a local tag of that name
-   is what an earlier release whose push failed left, and is moved; a tag origin did not take is
-   deleted again, so no later release finds it in the way."
+  "Make tag `tag` on `commit` in checkout `dir`, push it to origin and fetch. `tag` is a name origin
+   held when `dir` last read it, so the push only creates: jj pushes a tag against where it last
+   saw origin's, and origin refuses it when it gained that name since. {} once origin holds `tag` on
+   `commit`; {:taken held} when origin holds it on another commit, which another release published
+   first; else {:failed why}. A local tag of that name origin does not hold is what an earlier
+   release whose push failed left, and is replaced; one this push did not place on origin is left
+   as origin holds it (`forget-local-tag!`)."
   [dir tag commit]
-  (let [set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit "--allow-move")
+  (let [left (local-tag-target dir tag)
+        _    (when left (forget-local-tag! dir tag))
+        set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
         push (when (zero? (:exit set))
                (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
         _    (jj/fetch-origin! dir {:ignore-working-copy? true})
         held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
     (cond
+      (= commit held) {}
+
       (not (zero? (:exit set)))
       {:failed (str "the tag " tag " could not be made: " (:err set))}
 
-      (not= commit held)
-      (do (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag))
-          {:failed (str "origin does not hold " tag " on " (short-id commit)
-                        (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))})
+      :else
+      (do (forget-local-tag! dir tag)
+          (if held
+            {:taken held}
+            {:failed (str "origin does not hold " tag " on " (short-id commit)
+                          (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))})))))
 
-      :else {})))
+(def ^:private max-publish-attempts 10)
+
+(defn- publish-release!
+  "Publish `commit` as a release tag of `date` in checkout `dir`, given `tags`, the release tags
+   origin held when `dir` last read them ({name commit}): {:tag name} once origin holds it on the
+   commit; {:released-as name} when another release published the commit meanwhile; else
+   {:failed why}. A name another release published first is left as origin holds it, and the next
+   one is taken, read from origin's tags again."
+  [dir commit date tags]
+  (loop [tags tags attempt 1]
+    (let [tag (next-tag date (keys tags))
+          {:keys [taken failed]} (publish-tag! dir tag commit)]
+      (cond
+        failed {:failed failed}
+        (nil? taken) {:tag tag}
+        :else
+        (let [tags  (try (origin-tags dir) (catch Exception _ (assoc tags tag taken)))
+              named (some (fn [[n c]] (when (= c commit) n)) tags)]
+          (cond
+            named {:released-as named}
+            (>= attempt max-publish-attempts)
+            {:failed (str "another release published each of the " attempt " names tried, last " tag)}
+            :else
+            (do (say tag " was published by another release on " (short-id taken) " — taking the next name")
+                (recur (assoc tags tag taken) (inc attempt)))))))))
 
 (defn- failing-words [{:keys [failing why]}]
   (str (when why (str " — " why))
@@ -155,11 +206,12 @@
                           named (some (fn [[n c]] (when (= c commit) n)) tags)]
                       (if named
                         (do (say "REFUSED — " (short-id commit) " is released already as " named) 2)
-                        (let [tag (next-tag (str (java.time.LocalDate/now)) (keys tags))
-                              {:keys [failed]} (publish-tag! dir tag commit)]
-                          (if failed
-                            (do (say "FAILED — " failed) 1)
-                            (do (say "released " (short-id commit) " as " tag) 0)))))))))))))))
+                        (let [{:keys [tag released-as failed]}
+                              (publish-release! dir commit (str (java.time.LocalDate/now)) tags)]
+                          (cond
+                            failed      (do (say "FAILED — " failed) 1)
+                            released-as (do (say "REFUSED — " (short-id commit) " was released meanwhile as " released-as) 2)
+                            :else       (do (say "released " (short-id commit) " as " tag) 0)))))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   release
@@ -168,8 +220,10 @@
    given) to a full commit id, refusing one that is not main@origin or an ancestor of it. Read its
    verdict; when it has none, run `bb nido:verify :rev <commit>` as a child and read the verdict it
    recorded. Refuse, naming the verdict and its failing tests or why, unless that verdict is green.
-   Refuse a commit a release tag already names. Otherwise make the tag `next-tag` names on the
-   commit, push it to origin, and print it; exit 0 only once origin holds it."
+   Refuse a commit a release tag already names. Otherwise publish the tag `next-tag` names on the
+   commit by a push that only creates, so no tag origin holds is moved or deleted; a release that
+   lost the name to another reads origin's tags again and takes the next one. Print the tag; exit 0
+   only once origin holds it on the commit."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:rev})
         code (try (release* (some-> (:rev opts) str))
