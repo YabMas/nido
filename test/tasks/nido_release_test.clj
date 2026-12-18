@@ -64,16 +64,42 @@
       (is (= main (get (#'release/origin-tags co) tag)) "origin holds the tag on the released commit")
       (finally (fs/delete-tree root)))))
 
-(deftest a-release-tag-origin-did-not-take-is-not-kept-locally
-  (let [{:keys [root co main]} (released-repo!)
+;; The checkout's own tags have no part in publishing: a release the checkout cannot make a local
+;; tag for still leaves origin holding its tag.
+(deftest a-release-needs-no-tag-of-the-checkouts-own
+  (let [{:keys [root origin co main older]} (released-repo!)
         tag "release/2026-12-17-1"
         jj! jj/jj!]
     (try
+      (sh! co "jj" "tag" "set" tag "-r" older)
+      (with-redefs [jj/jj! (fn [d & args]
+                             (if (and (some #{"tag"} args) (some #{"set" "delete"} args))
+                               {:exit 1 :out "" :err "no local tag can be made"}
+                               (apply jj! d args)))]
+        (is (= {:tag tag} (#'release/publish-release! co main "2026-12-17" {}))))
+      (is (= main (sh! origin "git" "rev-parse" (str "refs/tags/" tag))))
+      (finally (fs/delete-tree root)))))
+
+;; another release takes the name, on this commit or another, after this one's last read of origin
+(deftest a-push-never-moves-a-tag-and-tells-one-it-created-from-one-already-there
+  (let [{:keys [root origin co main older]} (released-repo!)
+        tag "release/2026-12-17-1"]
+    (try
+      (is (= {:created? true} (#'release/push-tag! co tag older)))
+      (is (= {:created? false} (#'release/push-tag! co tag older)) "origin held it there already")
+      (let [{:keys [created? why]} (#'release/push-tag! co tag main)]
+        (is (false? created?))
+        (is (not (str/blank? why))))
+      (is (= older (sh! origin "git" "rev-parse" (str "refs/tags/" tag))) "origin's tag is unmoved")
+      (finally (fs/delete-tree root)))))
+
+(deftest a-release-tag-origin-did-not-take-is-not-kept-locally
+  (let [{:keys [root co main]} (released-repo!)
+        tag "release/2026-12-17-1"]
+    (try
+      (sh! co "jj" "tag" "set" tag "-r" main)
       ;; origin refuses the push, and is read again
-      (let [{:keys [failed]} (with-redefs [jj/jj! (fn [d & args]
-                                                    (if (some #{"push"} args)
-                                                      {:exit 1 :out "" :err "origin refused the push"}
-                                                      (apply jj! d args)))]
+      (let [{:keys [failed]} (with-redefs [release/push-tag! (constantly {:created? false :why "origin refused the push"})]
                                (#'release/publish-tag! co tag main))]
         (is (str/includes? (str failed) (str "origin does not hold " tag)) failed))
       (testing "the local tag is deleted again, so a later release does not find it in the way"
@@ -277,15 +303,15 @@
 ;; Two releases of one commit from two checkouts, either side of midnight: each takes a name of its
 ;; own date, so neither push collides, and each checked origin's tags before the other pushed.
 (defn- publish-meanwhile
-  "A jj/jj! that, the first time it is asked to make tag `tag` in `dir`, first has `other` run —
-   another release publishing between this one's checks and its push."
+  "A push-tag! that, the first time it pushes from `dir`, first has `other` run — another release
+   publishing between this one's checks and its push."
   [dir other]
-  (let [jj!  jj/jj!
-        once (atom false)]
-    (fn [d & args]
-      (when (and (= (str d) (str dir)) (some #{"set"} args) (compare-and-set! once false true))
+  (let [push! @#'release/push-tag!
+        once  (atom false)]
+    (fn [d tag commit]
+      (when (and (= (str d) (str dir)) (compare-and-set! once false true))
         (other))
-      (apply jj! d args))))
+      (push! d tag commit))))
 
 (deftest a-commit-released-under-another-date-at-the-same-time-is-refused-and-keeps-both-tags
   (let [{:keys [root origin co co2 main]} (released-repo!)
@@ -293,7 +319,7 @@
         mine  "release/2026-12-18-1"]
     (try
       (let [seen (#'release/origin-tags co)
-            r    (with-redefs [jj/jj! (publish-meanwhile co #(is (= {} (#'release/publish-tag! co2 other main))))]
+            r    (with-redefs [release/push-tag! (publish-meanwhile co #(is (= {} (#'release/publish-tag! co2 other main))))]
                    (#'release/publish-release! co main "2026-12-18" seen))]
         (is (= {:released-as other :kept mine} r)))
       (is (= [other mine] (origin-release-tags origin)) "no published tag is deleted")
@@ -306,7 +332,7 @@
         locks (str (fs/path root "locks"))
         other "release/2000-01-01-1"]
     (try
-      (with-redefs [jj/jj! (publish-meanwhile co #(#'release/publish-tag! co2 other main))]
+      (with-redefs [release/push-tag! (publish-meanwhile co #(#'release/publish-tag! co2 other main))]
         (let [{:keys [exit err]} (run-release co locks green nil)]
           (is (= 2 exit))
           (is (str/includes? err (str "released meanwhile as " other)) err)

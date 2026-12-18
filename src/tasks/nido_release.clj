@@ -8,8 +8,8 @@
    verification only records verdicts. It is the only code of nido's that makes or pushes a
    release tag [release-tags-only-by-release].
 
-   HIDES how the tag is made and pushed (jj's tag, pushed by name against where jj last saw
-   origin's, so the push only creates), and how the next tag's name is read from the release tags
+   HIDES how the tag is made and pushed (the commit pushed unforced to the tag's name on origin, so
+   the push only creates and needs no tag of the checkout's own), and how the next tag's name is read from the release tags
    origin already holds — read again when another release published that name first."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -126,22 +126,35 @@
     (when (local-tag-target dir tag)
       (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag)))))
 
-(defn- nothing-pushed?
-  "Whether jj push result `push` says it pushed nothing: it saw origin already holding what it
-   would push."
-  [{:keys [out err]}]
-  (str/includes? (str out err) "Nothing changed"))
+(def ^:private push-ms "The deadline of the push of one tag." 600000)
+
+(defn- push-tag!
+  "Create tag `tag` on `commit` at origin from the git store behind checkout `dir`, as
+   {:created? :why}. The commit is pushed straight to the tag's name, so no tag of the checkout's
+   own is needed or in the way; unforced, so origin refuses it when it holds the name on another
+   commit. :created? is false when the push failed, with :why, and when origin already held `tag`
+   on `commit`, so that nothing was pushed."
+  [dir tag commit]
+  (if-let [store (jj/git-store dir)]
+    (let [ref (str "refs/tags/" tag)
+          {:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms push-ms}
+                                             "git" "--git-dir" store "push" "--porcelain" "--no-verify"
+                                             "--no-follow-tags" "origin" (str commit ":" ref))]
+      (if (zero? exit)
+        ;; --porcelain flags a ref it created with `*`, and one already up to date with `=`
+        {:created? (boolean (some #(and (str/starts-with? % "*") (str/includes? % (str ":" ref "\t")))
+                                  (str/split-lines (str out))))}
+        {:created? false :why (str/trim (str err "\n" out))}))
+    {:created? false :why (str "jj names no git store for " dir)}))
 
 (defn- publish-tag!
-  "Make tag `tag` on `commit` in checkout `dir`, push it to origin and fetch. `tag` is a name origin
-   held when `dir` last read it, so the push only creates: jj pushes a tag against where it last
-   saw origin's, and origin refuses it when it gained that name since. {} once origin holds `tag` on
-   `commit` by this push; {:released-as name} when origin holds a release tag on `commit` that this
-   push did not place there, which another release published meanwhile; {:taken held} when origin
-   holds `tag` on another commit, which another release published first; else {:failed why}. A
-   local tag of that name origin does not hold is what an earlier release whose push failed left,
-   and is replaced; one this push did not place on origin is left as origin holds it
-   (`forget-local-tag!`)."
+  "Publish tag `tag` on `commit` at origin from checkout `dir`, reading origin before and after. The
+   push only creates (`push-tag!`). {} once origin holds `tag` on `commit` by this push;
+   {:released-as name} when origin holds a release tag on `commit` that this push did not place
+   there, which another release published meanwhile; {:taken held} when origin holds `tag` on
+   another commit, which another release published first; else {:failed why}. The checkout's own tag
+   of that name, such as an interrupted release may have left, has no part in the push and is left
+   as origin holds it (`forget-local-tag!`)."
   [dir tag commit]
   (let [fetched (jj/fetch-origin! dir {:ignore-working-copy? true})
         before  (when (zero? (:exit fetched)) (try (origin-tags dir) (catch Exception _ nil)))
@@ -153,42 +166,23 @@
       named             {:released-as named}
       (get before tag)  (do (forget-local-tag! dir tag) {:taken (get before tag)})
       :else
-      (let [left (local-tag-target dir tag)
-            _    (when left (forget-local-tag! dir tag))
-            set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
-            push (when (zero? (:exit set))
-                   (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
-            again (jj/fetch-origin! dir {:ignore-working-copy? true})
-            held (when (zero? (:exit again)) (try (get (origin-tags dir) tag) (catch Exception _ nil)))]
-        (cond
+      (let [{:keys [created? why]} (push-tag! dir tag commit)
+            again (jj/fetch-origin! dir {:ignore-working-copy? true})]
+        (if-not (zero? (:exit again))
           ;; what origin holds is unknown: it may hold another release's tag on the commit
-          (not (zero? (:exit again)))
           {:failed (str "origin could not be fetched after pushing " tag
-                        (when (and push (not (zero? (:exit push)))) (str " (the push failed: " (:err push) ")"))
+                        (when why (str " (the push failed: " why ")"))
                         ": " (:err again))}
-
-          ;; origin holds it on the commit by this push only when the push succeeded and pushed
-          (and (= commit held) push (zero? (:exit push)) (not (nothing-pushed? push))) {}
-
-          ;; on the commit, but not by this push: another release published it meanwhile
-          (= commit held) {:released-as tag}
-
-          ;; Origin holding the name on another commit is a collision whether or not the local tag
-          ;; could be set: a tag another release published from this same checkout is kept as origin
-          ;; holds it, and setting it to `commit` without moving it fails.
-          held
-          (do (forget-local-tag! dir tag)
-              {:taken held})
-
-          ;; The tag is made in the checkout only to push it: a tag that could not be made is a
-          ;; push that could not be made.
-          (not (zero? (:exit set)))
-          {:failed (str "the push of " tag " failed: the tag could not be made in the checkout to push it: " (:err set))}
-
-          :else
-          (do (forget-local-tag! dir tag)
+          (let [held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+            (forget-local-tag! dir tag)
+            (cond
+              (and (= commit held) created?) {}
+              ;; on the commit, but not by this push: another release published it meanwhile
+              (= commit held) {:released-as tag}
+              held            {:taken held}
+              :else
               {:failed (str "the push of " tag " failed: origin does not hold " tag " on " (short-id commit)
-                            (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))))
+                            (when why (str ": " why)))})))))))
 
 (defn- one-release-per-commit!
   "Having published `tag` on `commit` from checkout `dir`, read origin's tags again: another release
