@@ -20,7 +20,7 @@
    slice because its ledger holds a :slice one; the recipe version is the seq of the :recipe entry. The
    roster is on the DRAIN's ledger, so a drain lists its slices from its own records."
   (Operation answer-misfit!
-    "The coordinator's answer to an open misfit, by D7: {:as :design-change :design n} citing the drain's newer :design entry, {:as :disputed :rebuttal id}, {:as :moved :move n} citing the :moved entry that took the misfit's instance off its batch, or {:as :escalated :asks s}. Refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance. Answers the :misfit-answered seq."
+    "The coordinator's answer to an open misfit, by D7: {:as :design-change :design n} citing the drain's newer :design entry, {:as :disputed :rebuttal id}, {:as :moved :move n} citing the :moved entry that took the misfit's instance off its batch, or {:as :escalated :asks s} — which first appends, under the same lock, a :blocker on the drain asking s about the misfit, cited by the answer as :blocker. Refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance. Answers the :misfit-answered seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:misfit-seq :any] [:answer :any]] :any]})
   (Operation approve-recipe!
     "The person's approval of a pending proposal: a :recipe carrying its recipe, whose seq is the new version. Refuses a proposal already approved or older than the current recipe. Answers the seq."

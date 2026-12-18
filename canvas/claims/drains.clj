@@ -89,3 +89,19 @@
 (Claim a-misfit-is-answered-by-d7
   "A misfit names an instance of the slice's batch, and the coordinator answers it as the claim changed (citing the drain's newer :design), disputed by an open rebuttal, moved off the batch (citing the :moved naming that instance), or escalated; answer-misfit! refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance."
   {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})
+
+(Claim an-escalated-misfit-raises-a-blocker
+  "answer-misfit! of {:as :escalated :asks s} appends a :blocker on the drain whose question is s and whose context names the misfit's instance, slice and note."
+  {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})
+
+(Claim an-escalated-answer-cites-its-blocker
+  "The :misfit-answered that answer-misfit! appends for an escalated misfit cites, as :blocker, the seq of the :blocker it appended before it."
+  {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})
+
+(Claim a-refused-escalation-appends-nothing
+  "An escalated answer that answer-misfit! refuses appends neither a :blocker nor a :misfit-answered."
+  {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})
+
+(Claim an-escalated-misfit-stays-open-until-answered
+  "The :blocker an escalated misfit raised is among open-escalations from the misfit's answer until a :blocker-answered on the drain names it."
+  {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/open-escalations canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})

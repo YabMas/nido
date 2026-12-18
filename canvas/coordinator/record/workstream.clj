@@ -326,8 +326,9 @@
      :delegates [append-lock-path read-ws]})
   (Operation appending-drain!
     "Answer a function, under the workstream's append lock, of the workstream read under it and an
-     append that takes only a drain's kinds — the one path they join a ledger by, which the generic
-     appends refuse. Every other check an append makes holds."
+     append that takes only a drain's kinds, and the :blocker a drain's escalated misfit raises — the
+     one path a drain's kinds join a ledger by, which the generic appends refuse. Every other check
+     an append makes holds."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation appending-establish!
