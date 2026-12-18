@@ -6,8 +6,8 @@
    the attributes that group its rows, the keyed slices each group reads, and either a derivation
    over those slices or a fold over the one slice it reads:
 
-   - :select  groups by its input's key, so a group is one input row, kept when the predicate
-     holds of it;
+   - :select  groups by its input's key, so a group is one input row; it is kept only while the
+     predicate holds of that row — a refused row holds no group (`:drop-empty`);
    - :union   groups by the output key, reading each input's rows at that key — two inputs
      holding one key is a failure, never a choice between them;
    - :join    groups by the join attributes of its left side, reading both sides' rows at those
@@ -36,6 +36,8 @@
     {:group k :key k
      :reads {:from {:rel from :by k :on k :bounded 1}}
      :compute (fn [_ {rows :from}] (filter pred (vals rows)))
+     ;; a row the predicate refuses holds no group: one is kept only while it answers a row
+     :drop-empty true
      :rel rel}))
 
 (defn- union-plan [rel rels {k :key} relations]

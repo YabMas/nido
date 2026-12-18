@@ -191,6 +191,13 @@
   [{:keys [reads]} rs]
   (boolean (some (fn [[n {:keys [rows]}]] (and (not (:broadcast (get reads n))) (seq rows))) rs)))
 
+(defn- kept?
+  "Whether a group computed by a derivation is kept: it exists, and — for a plan declaring
+   :drop-empty (a :select) — it answers some row. A group function's state is its output alone,
+   computed again whenever a slice it reads moves, so a group answering nothing need not be held."
+  [{:keys [drop-empty]} exists? out]
+  (boolean (and exists? (or (not drop-empty) (seq out)))))
+
 (defn- rows->out
   "The rows a derivation returned, by row key; a row outside its group, two at one key, or one the
    client's canonical serialization does not write faithfully (`client/representable?` — a
@@ -373,7 +380,7 @@
         rs (if computed (:reads computed) (group-reads vocab state rel plan gkey))
         [g ex delta]
         (case kind
-          :fn (let [g (:group computed)] [g (:exists? computed) (zset/diff old-out (:out g))])
+          :fn (let [g (:group computed)] [g (kept? plan (:exists? computed) (:out g)) (zset/diff old-out (:out g))])
           ;; A fold's output moves only at the keys the rows that reached it touch: those alone are
           ;; extracted and diffed, whatever else the group holds.
           :fold (guarded rel
@@ -393,7 +400,10 @@
                          (:trace prior) (boolean (seq delta)))
         state (if ex
                 (assoc-in state [:rels rel gkey] (assoc g :trace tr))
-                (update-in state [:rels rel] dissoc gkey))]
+                ;; a group never kept leaves nothing behind, not even an empty relation entry
+                (if (contains? (get-in state [:rels rel]) gkey)
+                  (update-in state [:rels rel] dissoc gkey)
+                  state))]
     [(update-hot state rel plan gkey (and ex (not (cold? vocab state plan gkey)))) delta]))
 
 (defn- advance
@@ -454,7 +464,7 @@
         state (drop-rel state rel)
         state (reduce (fn [state gkey]
                         (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))]
-                          (if exists?
+                          (if (kept? plan exists? (:out group))
                             (-> (assoc-in state [:rels rel gkey]
                                           (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
                                                                             (get-in vocab [:hashes rel]) pos nil true)))
@@ -660,7 +670,7 @@
                       g (assoc (dissoc group :ms) :trace (trace/record (trace-reads vocab state plan reads gkey)
                                                           (get-in vocab [:hashes rel]) (:pos state)
                                                           (:trace held) (not= (:out held) (:out group))))]
-                  (if exists?
+                  (if (kept? plan exists? (:out g))
                     [(assoc groups gkey g) (assoc computed gkey g)]
                     [groups (assoc computed gkey nil)])))))
           [{} {}] gkeys))

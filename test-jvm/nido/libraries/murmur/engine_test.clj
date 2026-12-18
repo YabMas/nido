@@ -368,3 +368,20 @@
         (log/append! lg [(entry "a" 2)])
         (let [r (engine/step! (engine/engine {:log lg :vocab v :policies {}}))]
           (is (= :out-of-order (get-in r [:failed :rule])) (pr-str r)))))))
+
+(deftest a-select-keeps-a-group-only-for-a-row-it-admits
+  (let [w (fresh)
+        groups (fn [rel] (set (keys (get-in @(:db (:engine w)) [:state :rels rel]))))]
+    (tx! w (unit "a" "p" true) (unit "b" "p" false) (unit "c" "p" false))
+    (testing "a refused row holds no group"
+      (is (= #{["a"]} (groups :closed)))
+      (is (= #{["b"] ["c"]} (groups :live))))
+    (testing "a row the predicate comes to admit gains a group; one it comes to refuse loses it"
+      (tx! w (unit "b" "p" true))
+      (is (= #{["a"] ["b"]} (groups :closed)))
+      (is (= #{["c"]} (groups :live)))
+      (is (= #{["a"] ["b"]} (set (map (comp vector :s) (vals (rows w :closed)))))))
+    (testing "a row leaving its input takes its group"
+      (tx! w {:op :retract :rel :unit :key ["a"]})
+      (is (= #{["b"]} (groups :closed)))
+      (is (= #{["b"] ["c"]} (set (keys (rows w :units))))))))
