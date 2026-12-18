@@ -178,7 +178,7 @@
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
 
 (Claim release-tags-a-green-commit
-  "For a commit of main whose verdict is green and that no release tag names, bb nido:release, acting for the mothership, either leaves origin holding the tag next-tag names on that commit, or exits non-zero saying on stderr that it could not find a free release tag name."
+  "For a commit of main whose verdict is green and that no release tag names, bb nido:release, acting for the mothership, either leaves origin holding the tag next-tag names on that commit, or exits non-zero saying on stderr that it could not find a free release tag name, or exits non-zero saying on stderr why it could not publish the tag: origin could not be fetched, the push failed, or another release tag named the commit once it was pushed."
   {:evidence "round" :owner nido-release/nido-release :reads [nido-release/release nido-release/next-tag] :kind "guarantee" :source "judged"})
 
 (Claim release-pushes-the-tag
@@ -194,7 +194,7 @@
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
 
 (Claim release-refuses-while-another-runs
-  "A run of bb nido:release started while another run holds the registered checkout's release lock exits 2."
+  "A run of bb nido:release that finds another run holding the registered checkout's release lock exits 2, having fetched and published nothing."
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
 
 (Claim release-names-the-running-release

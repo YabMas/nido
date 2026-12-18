@@ -29,8 +29,11 @@
      tag already names. Otherwise publish the tag `next-tag` names on the commit, by a push that
      only creates: origin refuses it when it holds that name already, and a release that lost the
      name to another reads origin's tags again and takes the next one, up to ten names; when all ten
-     were taken, fail, exit 1, saying on stderr that no free name could be found. Print the tag;
-     exit 0 only once origin holds it on the commit."
+     were taken, fail, exit 1, saying on stderr that no free name could be found. Once the tag is
+     published, read origin's tags again: when another release tag names the commit — another
+     release, from another checkout and on another date, published it at the same time — withdraw
+     the tag this one pushed and refuse, exit 2, naming the tag that released the commit. Print the
+     tag; exit 0 only once origin holds it, and no other release tag, on the commit."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [next-tag clutch/current jj/fetch-origin! jj/jj! project/get-project verdict/verdict-of]})
   (Operation next-tag

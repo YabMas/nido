@@ -268,3 +268,43 @@
       (is (not-any? #{main} (vals (#'release/origin-tags co))) "the green commit stays untagged")
       (is (empty? (origin-release-tags origin)))
       (finally (fs/delete-tree root)))))
+
+;; Two releases of one commit from two checkouts, either side of midnight: each takes a name of its
+;; own date, so neither push collides, and each checked origin's tags before the other pushed.
+(defn- publish-meanwhile
+  "A jj/jj! that, the first time it is asked to make tag `tag` in `dir`, first has `other` run —
+   another release publishing between this one's checks and its push."
+  [dir other]
+  (let [jj!  jj/jj!
+        once (atom false)]
+    (fn [d & args]
+      (when (and (= (str d) (str dir)) (some #{"set"} args) (compare-and-set! once false true))
+        (other))
+      (apply jj! d args))))
+
+(deftest a-commit-released-under-another-date-at-the-same-time-is-left-with-one-tag
+  (let [{:keys [root origin co co2 main]} (released-repo!)
+        other "release/2026-12-17-1"
+        mine  "release/2026-12-18-1"]
+    (try
+      (let [seen (#'release/origin-tags co)
+            r    (with-redefs [jj/jj! (publish-meanwhile co #(is (= {} (#'release/publish-tag! co2 other main))))]
+                   (#'release/publish-release! co main "2026-12-18" seen))]
+        (is (= {:released-as other :withdrawn mine} r)))
+      (is (= [other] (origin-release-tags origin)) "only the other release's tag names the commit")
+      (is (= main (origin-tag origin other)))
+      (is (str/blank? (local-tag co mine)) "this checkout keeps no tag origin does not hold")
+      (finally (fs/delete-tree root)))))
+
+(deftest a-whole-release-that-finds-its-commit-released-at-the-same-time-says-which-tag
+  (let [{:keys [root origin co co2 main]} (released-repo!)
+        locks (str (fs/path root "locks"))
+        other "release/2000-01-01-1"]
+    (try
+      (with-redefs [jj/jj! (publish-meanwhile co #(#'release/publish-tag! co2 other main))]
+        (let [{:keys [exit err]} (run-release co locks green nil)]
+          (is (= 2 exit))
+          (is (str/includes? err (str "released meanwhile as " other)) err)
+          (is (str/includes? err "withdrawn") err)))
+      (is (= [other] (origin-release-tags origin)) "the commit is left with one release tag")
+      (finally (fs/delete-tree root)))))
