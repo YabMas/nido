@@ -159,43 +159,62 @@
   [origin]
   (remove str/blank? (str/split-lines (sh! origin "git" "tag" "-l" "release/*"))))
 
+(defn- hold-lock!
+  "Start another process that takes the release lock file `path` as a release does and keeps it:
+   its babashka process, once the lock holds its pid."
+  [path]
+  (let [script (str "(import '[java.nio.channels FileChannel] '[java.nio.file OpenOption StandardOpenOption])"
+                    "(let [ch (FileChannel/open (.toPath (java.io.File. " (pr-str (str path)) "))"
+                    "          (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE StandardOpenOption/READ]))]"
+                    "  (.tryLock ch) (.truncate ch 0)"
+                    "  (.write ch (java.nio.ByteBuffer/wrap (.getBytes (pr-str {:pid (.pid (java.lang.ProcessHandle/current))"
+                    "                                                          :label \"bb nido:release\" :since \"2026-12-18T10:00:00Z\"}))))"
+                    "  (.force ch true) (Thread/sleep 60000))")
+        p      (process/process ["bb" "-e" script])
+        pid    (.pid ^java.lang.Process (:proc p))
+        until  (+ (System/currentTimeMillis) 30000)]
+    (loop []
+      (cond
+        (= pid (:pid (#'release/lock-holder path))) p
+        (> (System/currentTimeMillis) until) (throw (ex-info "the other process never took the lock" {}))
+        :else (do (Thread/sleep 100) (recur))))))
+
 (deftest a-release-while-another-holds-the-checkout-is-refused-and-touches-nothing
   (let [{:keys [root origin co main]} (released-repo!)
         locks  (str (fs/path root "locks"))
-        other  (process/process "sleep" "60")
+        path   (with-redefs [lock/locks-dir (constantly (fs/path locks))] (#'release/checkout-lock co))
+        _      (fs/create-dirs locks)
+        other  (hold-lock! path)
         pid    (.pid ^java.lang.Process (:proc other))]
     (try
-      ;; another release, a live process of its own, holds this checkout's release lock
-      (fs/create-dirs locks)
-      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
-        (spit (str (#'lock/lock-path (#'release/checkout-lock co)))
-              (pr-str {:pid pid :label "bb nido:release" :since "2026-12-18T10:00:00Z"})))
       (let [{:keys [exit err fetched]} (run-release co locks green nil)]
         (is (= 2 exit))
         (is (str/includes? err "another release is running") err)
         (is (str/includes? err (str "pid " pid)) "it names the release that holds the lock")
         (is (zero? fetched) "it fetched nothing")
         (is (empty? (origin-release-tags origin)) "it published nothing"))
-      (testing "once the other release has finished, a release runs"
-        (.destroy ^java.lang.Process (:proc other))
+      (testing "once the other release has ended — killed, its lock let go with it — a release runs"
+        (.destroyForcibly ^java.lang.Process (:proc other))
         @other
         (let [{:keys [exit out]} (run-release co locks green nil)]
           (is (zero? exit) out)
           (is (= [main] (vals (#'release/origin-tags co))))))
-      (finally (.destroy ^java.lang.Process (:proc other)) (fs/delete-tree root)))))
+      (finally (.destroyForcibly ^java.lang.Process (:proc other)) (fs/delete-tree root)))))
 
 (deftest a-release-leaves-the-checkout-unlocked-however-it-ends
   (let [{:keys [root co]} (released-repo!)
-        locks (str (fs/path root "locks"))]
+        locks (str (fs/path root "locks"))
+        path  (with-redefs [lock/locks-dir (constantly (fs/path locks))] (#'release/checkout-lock co))
+        free? #(when-let [ch (#'release/try-lock! path)] (#'release/unlock! ch) true)]
     (try
       (is (= 2 (:exit (run-release co locks (constantly nil) nil))) "refused: no verdict")
-      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
-        (is (nil? (lock/holder (#'release/checkout-lock co)))))
+      (is (free?))
+      (is (nil? (#'release/lock-holder path)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"boom"
                             (run-release co locks (fn [_] (throw (ex-info "boom" {}))) nil))
           "a throw, which `release` turns into a failure")
-      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
-        (is (nil? (lock/holder (#'release/checkout-lock co)))))
+      (is (free?))
+      (is (nil? (#'release/lock-holder path)))
       (finally (fs/delete-tree root)))))
 
 (deftest a-release-that-finds-no-free-name-fails-loudly-and-tags-nothing

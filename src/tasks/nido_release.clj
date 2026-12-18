@@ -12,6 +12,7 @@
    origin's, so the push only creates), and how the next tag's name is read from the release tags
    origin already holds — read again when another release published that name first."
   (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
@@ -20,7 +21,10 @@
             [nido.platform.lock :as lock]
             [nido.platform.task-args :as task-args]
             [nido.platform.project :as project]
-            [nido.platform.verdict :as verdict]))
+            [nido.platform.verdict :as verdict])
+  (:import [java.nio ByteBuffer]
+           [java.nio.channels FileChannel]
+           [java.nio.file OpenOption StandardOpenOption]))
 
 (def ^:private release-tag-re #"^release/(\d{4}-\d{2}-\d{2})-(\d+)$")
 
@@ -190,23 +194,73 @@
          (str " — failing: " (str/join ", " (map (fn [{:keys [ns test]}] (str ns (when test (str "/" test)))) failing))))))
 
 (defn- checkout-lock
-  "The name of the lock a release holds on checkout `dir` while it runs."
+  "The file a release holds locked on checkout `dir` while it runs: one per checkout, under the
+   clutch's locks directory. It is never deleted, so every release locks the one same file."
   [dir]
-  (str "nido-release-" (str (fs/canonicalize dir))))
+  (fs/path (lock/locks-dir)
+           (str (str/replace (str "nido-release-" (fs/canonicalize dir)) #"[^A-Za-z0-9._-]" "_") ".flock")))
+
+(defn- lock-holder
+  "The release holding lock file `path`, as {:pid :label :since}, read from what it wrote there;
+   nil when it names no live process (not held, held and not yet written, or what a killed
+   holder left before the next one wrote itself)."
+  [path]
+  (let [owner (try (edn/read-string (slurp (fs/file path))) (catch Exception _ nil))
+        pid   (when (map? owner) (:pid owner))]
+    (when (and (int? pid) (pos? pid)
+               (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.isAlive)))
+      owner)))
+
+(defn- try-lock!
+  "Lock file `path` for this process, or nil when another holds it. The lock is the operating
+   system's on the open file: taking it is atomic, and it is let go when its holder's process ends,
+   however it ends, so a killed release leaves nothing locked and no live holder's lock is ever
+   broken. The holder then writes itself into the file; letting go empties it first."
+  [path]
+  (fs/create-dirs (fs/parent path))
+  (let [ch (FileChannel/open (fs/path path) (into-array OpenOption [StandardOpenOption/CREATE
+                                                                     StandardOpenOption/WRITE
+                                                                     StandardOpenOption/READ]))
+        lk (try (.tryLock ch) (catch IllegalStateException _ nil))]
+    (if-not lk
+      (do (.close ch) nil)
+      (do (.truncate ch 0)
+          (.write ch (ByteBuffer/wrap (.getBytes (pr-str {:pid   (.pid (java.lang.ProcessHandle/current))
+                                                          :label "bb nido:release"
+                                                          :since (str (java.time.Instant/now))})
+                                                 "UTF-8")))
+          (.force ch true)
+          ch))))
+
+(defn- unlock!
+  "Let go of the lock `ch` holds: empty what its holder wrote, then close it, which lets it go."
+  [^FileChannel ch]
+  (try (.truncate ch 0) (.force ch true) (finally (.close ch))))
+
+(def ^:private holder-read-ms
+  "How long a release refused the lock keeps reading for who holds it, while the holder has taken
+   it and not yet written itself, or let it go and so frees it."
+  60000)
 
 (defn- with-checkout-lock
   "Run `(f)` holding the release lock of checkout `dir`, released however `f` leaves, and answer
    what it answers; when another release holds it, take nothing, wait for nothing and answer 2,
    having said who holds it."
   [dir f]
-  (let [lk (checkout-lock dir)]
-    (if (lock/acquire! lk "bb nido:release" {})
-      (try (f) (finally (lock/release! lk)))
-      (let [{:keys [pid since]} (lock/holder lk)]
-        (complain "REFUSED — another release is running in " dir
-                  (if pid (str " (pid " pid ", since " since ")") "")
-                  "; run this one again once it has finished")
-        2))))
+  (let [path     (checkout-lock dir)
+        deadline (+ (System/currentTimeMillis) holder-read-ms)]
+    (loop []
+      (if-let [ch (try-lock! path)]
+        (try (f) (finally (unlock! ch)))
+        (let [held (lock-holder path)]
+          (if (or held (> (System/currentTimeMillis) deadline))
+            (let [{:keys [pid since]} held]
+              (complain "REFUSED — another release is running in " dir
+                        (if pid (str " (pid " pid ", since " since ")") " (it has not said which)")
+                        "; run this one again once it has finished")
+              2)
+            ;; held, and its holder has not written itself yet or is letting go: look again
+            (do (Thread/sleep 50) (recur))))))))
 
 (defn- release-locked
   "The release of `rev` (main@origin when nil) from checkout `dir`, run under its release lock:
