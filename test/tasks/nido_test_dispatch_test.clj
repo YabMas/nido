@@ -94,6 +94,17 @@
     (is (= 0 (:exit (observed [":only" "nido.platform"] (assoc in :why "x"))))
         "a narrowed run is never held")))
 
+(deftest a-refused-run-of-nidos-own-suite-still-writes-its-report
+  (let [dir (str (fs/create-temp-dir))
+        f   (str (fs/path dir "r.edn"))]
+    (try
+      (let [r (observed [":suite" ":own" ":report" f]
+                        {:session {:project "nido" :session "feat" :worktree "/w"}
+                         :why     "the design is not cleared"})]
+        (is (= {:held 0 :exit 2} r) "refused, nothing run")
+        (is (= {:exit 2 :children [] :failing []} (read-string (slurp f)))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-full-suite-asks-whether-the-design-may-be-built
   (let [ask (fn [{:keys [ws entries design standing]}]
               (with-redefs [cws/turn-ws               (constantly nil)

@@ -301,6 +301,13 @@
       (is (= 0 (#'nido-test/reporting {} (fn [_] 0))) "no :report, nothing written")
       (finally (fs/delete-tree dir)))))
 
+(deftest a-namespace-that-does-not-load-is-its-one-error
+  (let [reported (atom [])
+        r        (binding [clojure.test/report #(swap! reported conj (:type %))]
+                   (#'nido-test/run-ns! 'no.such.namespace-test))]
+    (is (= {:test 0 :pass 0 :fail 0 :error 1} r))
+    (is (= [:error] @reported))))
+
 (deftest a-run-ended-before-its-children-all-exited-reports-what-they-reported
   (let [dir (str (fs/create-temp-dir))
         ff  (str (fs/path dir "failures.edn"))

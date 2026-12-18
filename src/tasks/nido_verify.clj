@@ -456,7 +456,7 @@
         (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
           (if (zero? exit)
             (merge {:dir dir} (resolve-main-commit dir rev))
-            {:refused (str "origin could not be fetched in " dir ": " err)}))))
+            {:dir dir :refused (str "origin could not be fetched in " dir ": " err)}))))
     (catch Exception e
       {:refused (str "no commit could be resolved: " (or (ex-message e) (str (class e))))})))
 
@@ -465,7 +465,19 @@
   [rev]
   (let [{:keys [dir commit refused]} (to-verify rev)]
     (if refused
-      (do (say "REFUSED — " refused) 2)
+      (do (say "REFUSED — " refused)
+          ;; a refusal still cleans what an earlier verification left, when it knows the checkout
+          (when dir
+            (try (test-slot/with-slot
+                   {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
+                    :command "bb nido:verify (sweep)"}
+                   {}
+                   (fn [_] (sweep! dir)))
+                 (catch Throwable e
+                   (binding [*out* *err*]
+                     (say "could not sweep earlier verifications' workspaces: "
+                          (or (ex-message e) (str (class e))))))))
+          2)
       (let [found     (atom {})
             ended     #(ended-verdict dir commit found %)
             lock      (Object.)

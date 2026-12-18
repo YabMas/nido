@@ -212,6 +212,17 @@
                          (report m))]
       (f))))
 
+(defn- run-ns!
+  "Load `ns-sym` and run its tests, answering their counts. A namespace that does not load is
+   reported as its one error, so the shard's later namespaces still run."
+  [ns-sym]
+  (try (require ns-sym)
+       (t/test-ns ns-sym)
+       (catch Throwable e
+         (t/do-report {:type :error :ns ns-sym :message (str "loading " ns-sym " failed")
+                       :expected nil :actual e})
+         {:test 0 :pass 0 :fail 0 :error 1})))
+
 (defn- run-tests!
   "The child: refuse unless the home is the fresh one made for it, then run its namespaces in
    this process, one after another, keeping the time each took — its load and its tests — in the
@@ -237,8 +248,7 @@
                      (for [ns-sym nses]
                        (let [t0 (System/nanoTime)
                              _  (mark! [:start (str ns-sym)])
-                             _  (require ns-sym)
-                             r  (recording-failures mark! ns-sym #(t/test-ns ns-sym))]
+                             r  (recording-failures mark! ns-sym #(run-ns! ns-sym))]
                          (mark! [:end (str ns-sym)])
                          (swap! times assoc ns-sym (max 1 (quot (- (System/nanoTime) t0) 1000000)))
                          r))))
@@ -880,11 +890,15 @@
             write!  (fn [exit]
                       (locking lock
                         (when (compare-and-set! written false true)
-                          (try (write-report! file (or @report {:exit exit :children [] :failing []}))
-                               (catch Exception e
-                                 (binding [*out* *err*]
-                                   (println (str "bb nido:test: its report could not be written to " file ": "
-                                                 (or (ex-message e) (str (class e)))))))))))
+                          (let [r (or @report {:exit exit :children [] :failing []})]
+                            (try (write-report! file r)
+                                 (catch Exception _
+                                   ;; the atomic rename failed: write it in place instead
+                                   (try (spit (str (fs/absolutize file)) (pr-str r))
+                                        (catch Exception e
+                                          (binding [*out* *err*]
+                                            (println (str "bb nido:test: its report could not be written to " file ": "
+                                                          (or (ex-message e) (str (class e))))))))))))))
             ;; shutdown hooks run at once: wait for the run's own release (`run-children!`), which
             ;; sets the report from what its children reported, before writing it
             ;; however long it waits, what the release has set by then is what is written: the
@@ -1104,7 +1118,10 @@
         :else
         (let [s (session-here)]
           (if-let [why (some-> s unbuildable)]
-            (refuse why)
+            (if (= :own (:suite opts))
+              ;; a refused run of nido's own suite still writes its report
+              (reporting opts (fn [_] (refuse why)))
+              (refuse why))
             (if (and s (not= :own (:suite opts)))
               (run-declared s)
               (own-suite (dissoc opts :suite) true))))))))

@@ -276,6 +276,22 @@
         (is (re-find #"REFUSED — .*jj ran out of its time" out))
         (is (= [] @recorded))))))
 
+(deftest a-refused-run-still-sweeps-what-an-earlier-run-left
+  (let [swept (atom [])
+        held  (atom false)]
+    (with-redefs [tasks.nido-verify/nido-checkout       (constantly {:dir "/co"})
+                  tasks.nido-verify/resolve-main-commit (constantly {:refused "nope does not resolve in /co"})
+                  tasks.nido-verify/sweep!              #(swap! swept conj [% @held])
+                  nido.platform.jj/fetch-origin!        (constantly {:exit 0})
+                  nido.platform.test-slot/with-slot     (fn [_ _ f] (reset! held true)
+                                                          (try (f {:id "h"}) (finally (reset! held false))))
+                  nido.platform.verdict/record!         (fn [_] (throw (ex-info "never recorded" {})))]
+      (let [exit (atom nil)
+            out  (with-out-str (reset! exit (#'tasks.nido-verify/verify* "nope")))]
+        (is (= 2 @exit))
+        (is (re-find #"REFUSED — nope does not resolve" out))
+        (is (= [["/co" true]] @swept) "the checkout is swept, under the slot")))))
+
 (deftest a-signalled-verification-keeps-the-red-it-found
   ;; A process of its own, ended by SIGTERM while its design check runs: the hook's recording, for
   ;; real, into a store of its own.
