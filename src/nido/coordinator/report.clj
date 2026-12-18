@@ -5050,8 +5050,9 @@
   "The coordinator's answer to one misfit, by D7: the claim changed (`:design-change`, citing the
    drain's newer :design), an open rebuttal disputing the instance (`:disputed`, naming it), the
    instance moved off its batch (`:moved`, citing the :moved entry; it stays due), or a question
-   escalated to the person. `:proposed` and `:carved` are answers from before claims, never
-   written."
+   escalated to the person (`:escalated`, citing as :blocker the :blocker it raised on the drain —
+   absent on one written before escalations raised one). `:proposed` and `:carved` are answers
+   from before claims, never written."
   [:map {:closed true}
    [:format [:= :misfit-answered]]
    [:misfit pos-int?]
@@ -5062,6 +5063,7 @@
              [:escalated [:map {:closed true} [:as [:= :escalated]] [:asks [:string {:min 1}]]]]
              [:proposed  [:map {:closed true} [:as [:= :proposed]] [:proposal pos-int?]]]
              [:carved    [:map {:closed true} [:as [:= :carved]] [:site [:string {:min 1}]]]]]]
+   [:blocker {:optional true} pos-int?]
    [:by     [:= :coordinator]]])
 
 (def Moved

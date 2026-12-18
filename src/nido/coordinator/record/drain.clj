@@ -820,14 +820,30 @@
                (append! (cond-> {:format :moved :instance instance :to to :by :coordinator}
                           from (assoc :from from))))))
 
+(defn- misfit-blocker
+  "The :blocker an escalated misfit `m` raises on its drain: the coordinator's question `asks`,
+   in the context of the misfit's slice, instance and note."
+  [m asks]
+  {:format  :blocker
+   :needs   asks
+   :summary (str "Slice " (:slice m) " met " (if (:instance m) (str "instance " (:instance m)) (str "site " (:site m)))
+                 " of its batch, which the drain's recipe does not establish as it stands (misfit #"
+                 (:seq m) "): " (:note m))
+   :after   (str "Your answer wakes the drain's coordinator, which acts on it for misfit #" (:seq m)
+                 " — changing the claim or recipe, disputing the instance or moving it off its batch."
+                 " Until then the escalation stays open.")})
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
   "The coordinator's answer to an open misfit, by D7: `{:as :design-change :design n}` — the
    claim changed, citing the drain's newer :design entry; `{:as :disputed :rebuttal id}` — an open
    rebuttal disputes the instance, which the census then reads exempt; `{:as :moved :move n}` —
    the :moved entry that took the misfit's instance off its batch, which stays due; or
-   `{:as :escalated :asks s}`. Refuses a :design that is no :design entry of the drain and a :move
-   that is no :moved naming the misfit's instance. Answers the :misfit-answered seq."
+   `{:as :escalated :asks s}` — the person's to answer: it first appends, under the same lock, a
+   :blocker on the drain asking s about the misfit (`misfit-blocker`), which the answer cites as
+   :blocker, so the escalation stays among `open-escalations` until a :blocker-answered names it.
+   Refuses a :design that is no :design entry of the drain and a :move that is no :moved naming
+   the misfit's instance; a refused answer appends nothing. Answers the :misfit-answered seq."
   [project ws-id misfit-seq answer]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
@@ -841,7 +857,14 @@
                             (refuse! (str "Entry " (:move answer) " is no move of " (:instance m))
                                      {:ws-id ws-id :move (:move answer)}))
                    nil)
-                 (append! {:format :misfit-answered :misfit misfit-seq :answer answer :by :coordinator})))))
+                 (let [answered {:format :misfit-answered :misfit misfit-seq :answer answer :by :coordinator}]
+                   (if (= :escalated (:as answer))
+                     (let [blocker (misfit-blocker m (:asks answer))]
+                       ;; Both shapes are asked before the first append, so a refusal leaves neither.
+                       (valid! blocker)
+                       (valid! (assoc answered :blocker 1))
+                       (append! (assoc answered :blocker (append! blocker))))
+                     (append! answered)))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   clear-slice!

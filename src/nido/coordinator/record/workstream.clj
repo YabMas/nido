@@ -2580,7 +2580,8 @@
    drain's records: `(append! payload)` appends one entry whose kind is a drain's, against the
    ledger as the last append left it, every check an append makes holding, and answers its seq.
    The one way a drain kind is written — called by `nido.coordinator.record.drain` alone, which
-   checks what its kinds cite before it appends, under this same lock."
+   checks what its kinds cite before it appends, under this same lock. It also takes a :blocker,
+   the question a drain's escalated misfit raises, so the two are appended under one lock."
   [project ws-id f]
   (locked project ws-id
     (fn []
@@ -2589,8 +2590,8 @@
         (f {:w       (read)
             :append! (fn [payload]
                        (let [kind (:format payload)]
-                         (when-not (contains? report/drain-kinds kind)
-                           (throw (ex-info (str "appending-drain! takes a drain's kinds, not " kind)
+                         (when-not (or (contains? report/drain-kinds kind) (= :blocker kind))
+                           (throw (ex-info (str "appending-drain! takes a drain's kinds and a :blocker, not " kind)
                                            {:kind kind})))
                          (let [w (read)]
                            (append-locked! project ws-id w {:kind kind} (pr-str payload))

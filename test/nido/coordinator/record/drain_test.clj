@@ -3,7 +3,9 @@
    append refuses what its citations do not support."
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.drain :as lane]
    [nido.platform.core :as core]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.fabric :as rf]
@@ -162,6 +164,66 @@
             (is (refused? #(drain/answer-misfit! p d m2 {:as :design-change :design 1})) "entry 1 is the charter")
             (drain/answer-misfit! p d m2 {:as :disputed :rebuttal "r-1"})
             (is (= {:as :disputed :rebuttal "r-1"} (:answer (last (drain/misfits (ws/read-ws p d))))))))))))
+
+(defn- escalatable
+  "A drain with an open misfit at g@a: [drain misfit-seq slice]."
+  []
+  (let [d (chartered)
+        {:keys [census]} (with-recipe-and-census d)
+        a (drain/plan-slice! p d {:instances ["g@a" "g@b"] :rests-on [] :census census})
+        s (drain/start-slice! p d a :nido)]
+    [d (drain/record-misfit! p d {:slice s :instance "g@a" :note "job shape"}) s]))
+
+(defn- entry [d n] (ws/entry-at-seq p d n))
+
+(deftest an-escalated-misfit-raises-a-blocker-its-answer-cites
+  (with-tmp
+    (fn [_]
+      (let [[d m s] (escalatable)
+            q  "Should g@a's job shape be in the claim?"
+            n  (drain/answer-misfit! p d m {:as :escalated :asks q})
+            answered (entry d n)
+            b  (entry d (:blocker answered))]
+        (testing "an-escalated-misfit-raises-a-blocker: on the drain, asking s, naming instance, slice and note"
+          (is (= :blocker (:format b)))
+          (is (= q (:needs b)))
+          (is (every? #(str/includes? (:summary b) %) ["g@a" s "job shape"])))
+        (testing "an-escalated-answer-cites-its-blocker: the blocker appended just before it"
+          (is (= (dec n) (:blocker answered)))
+          (is (= {:as :escalated :asks q} (:answer answered))))
+        (is (empty? (drain/open-misfits (ws/read-ws p d))) "the misfit itself is answered")))))
+
+(deftest a-refused-escalation-appends-nothing
+  (with-tmp
+    (fn [_]
+      (let [[d m] (escalatable)
+            before (count (:entries (ws/read-ws p d)))]
+        (is (thrown? Exception (drain/answer-misfit! p d m {:as :escalated :asks "not a question"}))
+            "a blocker's question ends in '?'")
+        (is (thrown? Exception (drain/answer-misfit! p d m {:as :escalated :asks ""})))
+        (is (refused? #(drain/answer-misfit! p d 999 {:as :escalated :asks "Why?"})) "no open misfit 999")
+        (let [w (ws/read-ws p d)]
+          (is (= before (count (:entries w))) "neither a :blocker nor a :misfit-answered")
+          (is (empty? (drain/open-escalations w)))
+          (is (= [m] (map :seq (drain/open-misfits w))) "the misfit stays open"))))))
+
+(deftest an-escalated-misfit-stays-open-until-answered
+  ;; The reported case: a misfit escalated, then the brief read "Open escalations: none".
+  (with-tmp
+    (fn [_]
+      (let [[d m] (escalatable)
+            q  "Should g@a's job shape be in the claim?"
+            n  (drain/answer-misfit! p d m {:as :escalated :asks q})
+            b  (:blocker (entry d n))]
+        (is (= [b] (map :seq (drain/open-escalations (ws/read-ws p d)))))
+        (is (str/includes? (lane/coordinator-brief p d) (str "Open escalations: " q)))
+        (testing "a later append on the drain does not close it"
+          (drain/record-misfit! p d {:slice (:slice (entry d m)) :instance "g@b" :note "other"})
+          (is (= [b] (map :seq (drain/open-escalations (ws/read-ws p d))))))
+        (ws/append-entry! p d {:kind :blocker-answered}
+                          (pr-str {:format :blocker-answered :blocker-seq b :summary "yes, widen the claim"}))
+        (is (empty? (drain/open-escalations (ws/read-ws p d))) "the person's answer closes it")
+        (is (str/includes? (lane/coordinator-brief p d) "Open escalations: none"))))))
 
 (deftest a-move-takes-an-instance-off-a-batch-and-never-unbinds-it
   (with-tmp

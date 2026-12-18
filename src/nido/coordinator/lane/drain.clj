@@ -289,7 +289,7 @@
          "- " lever-verb " nido:drain:clear :slice <ws-id>\n"
          "- " lever-verb " nido:drain:move :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out\n"
          "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :moved :move <seq>}' "
-         "(or {:as :design-change :design <seq>}, {:as :disputed :rebuttal \"…\"}, {:as :escalated :asks \"…\"})\n"
+         "(or {:as :design-change :design <seq>}, {:as :disputed :rebuttal \"…\"}, {:as :escalated :asks \"<one question, ending in ?>\"}, which asks the person that question about the misfit)\n"
          (mode-text (drain/autonomy w)) "\n\n"
          "This brief was read from the drain's records when your turn started.")))
 
