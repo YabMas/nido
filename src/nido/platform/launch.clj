@@ -546,6 +546,7 @@
   (try (let [pb (doto (ProcessBuilder. ^java.util.List
                                        ["perl" "-MPOSIX" "-e"
                                         "if (-t STDIN) { $SIG{TTOU}='IGNORE'; POSIX::tcsetpgrp(0, getpgrp()); }"])
+                  (.directory (start-dir))
                   (.redirectInput ProcessBuilder$Redirect/INHERIT)
                   (.redirectOutput (ProcessBuilder$Redirect/to (io/file "/dev/null")))
                   (.redirectError (ProcessBuilder$Redirect/to (io/file "/dev/null"))))
@@ -565,7 +566,8 @@
 (defn- end-group!
   "SIGKILL every process left in process group `pgid`."
   [pgid]
-  (try (let [k (.start (ProcessBuilder. ^java.util.List ["kill" "-KILL" "--" (str "-" pgid)]))]
+  (try (let [k (.start (doto (ProcessBuilder. ^java.util.List ["kill" "-KILL" "--" (str "-" pgid)])
+                          (.directory (start-dir))))]
          (.waitFor k 5 TimeUnit/SECONDS))
        (catch Exception _ nil)))
 
