@@ -626,7 +626,8 @@
   [verb name opts {:keys [project-name instance-id]} worktree-existed? start]
   (try
     (start)
-    (catch Exception e
+    ;; Throwable, not Exception: an Error a start throws is a failed start too, kept like any.
+    (catch Throwable e
       (if (:session-failure/id (ex-data e))
         (throw e)
         (let [kept (failure/record! {:verb              verb
@@ -1069,10 +1070,9 @@
                 (engine/start-session! wt-path (assoc opts :session-name name :profile profile
                                                       :runtime-key runtime-key))
                 (catch Throwable e
-                  ;; A boot that failed leaves the session down, so the entry that said it was
-                  ;; coming up goes with it.
-                  (when (instance? Exception e)
-                    (clear-placeholder! wt-path))
+                  ;; A boot that failed — by an Exception or an Error — leaves the session down,
+                  ;; so the entry that said it was coming up goes with it.
+                  (clear-placeholder! wt-path)
                   (throw e))))))))))]
     ;; A `:wait false` start that found its runtime up without a lease runs once more on one, and
     ;; joins it in place (`open!`) [one-boot-per-session].
@@ -1088,7 +1088,17 @@
   (let [{:keys [wt-path]} (with-context name opts)]
     (when-not (fs/exists? wt-path)
       (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
-    (with-lifecycle-locks name opts :down (fn [_] (engine/stop-session! wt-path)))))
+    (with-lifecycle-locks
+     name opts :down
+     (fn [ctx]
+       ;; A departure that restarts the runtime for the sessions still on it is a start, kept
+       ;; like any when it throws — under the member it restarts for, the one a restore brings
+       ;; back up [failed-start-kept].
+       (if-let [other (when (engine/departure-restarts? wt-path)
+                        (some-> (engine/resolve-instance-id wt-path) state/read-session state/members
+                                (dissoc (str wt-path)) first val))]
+         (keeping-failure :down other opts ctx true #(engine/stop-session! wt-path))
+         (engine/stop-session! wt-path))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :Path]]}
   sync!

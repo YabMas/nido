@@ -502,18 +502,18 @@
                (assoc-in [:service-states svc-name] state))))
        {:ctx ctx :service-defs [] :service-states {}}
        services)
-      ;; A failed start rolls back what it started.
+      ;; A failed start rolls back what it started, whatever was thrown: an Error leaves what it
+      ;; started running as surely as an Exception does.
       (catch Throwable e
-        (when (instance? Exception e)
-          (core/log-step (start-failure-report e (count @started)))
-          (doseq [{:keys [resolved-def state]} (reverse @started)]
-            (let [svc-name (:name resolved-def)]
-              (try
-                (core/log-step (str "Rolling back " (name svc-name) "..."))
-                (service/stop-service! resolved-def state)
-                (catch Exception e2
-                  (println (str "warning: rollback of " (name svc-name)
-                                " threw: " (ex-message e2))))))))
+        (core/log-step (start-failure-report e (count @started)))
+        (doseq [{:keys [resolved-def state]} (reverse @started)]
+          (let [svc-name (:name resolved-def)]
+            (try
+              (core/log-step (str "Rolling back " (name svc-name) "..."))
+              (service/stop-service! resolved-def state)
+              (catch Exception e2
+                (println (str "warning: rollback of " (name svc-name)
+                              " threw: " (ex-message e2)))))))
         (throw e)))))
 
 (defn- chat-dirs
