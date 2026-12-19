@@ -11,7 +11,7 @@
             [canvas.core.executor-codex :refer [executor-codex]]))
 
 (Claim each-response-counted-once
-  "Every model response the stores record individually counts exactly once in every total. Its dedupe key is the response's message id, which launch!'s stream log and the transcript Claude saves for the same session share. Where both hold a response, the copy in the run directory is kept, because its path carries the run's attribution. An aggregate observation (codex-from-rollouts) is not a response and is keyed by the path of the log it was read from, so each one is counted once."
+  "Every model response the stores record individually counts exactly once in every total. Its dedupe key is the response's message id, which launch!'s stream log and the transcript Claude saves for the same session share. Where both hold a response, the copy in the run directory is kept, because its path carries the run's attribution. An aggregate observation (a codex log's per-launch total, or codex-from-rollouts) is not a response and is keyed by the path of the log it was read from — with the launch's ordinal in it, path#n, for every launch after a log's first — so each launch's observation is counted once."
   {:evidence "round" :owner coordinator-agent :reads [launch! coordinator-agent] :kind "guarantee" :source "judged"})
 
 (Claim turn-attributed-by-session-id
