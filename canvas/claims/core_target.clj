@@ -69,7 +69,7 @@
   {:evidence "round" :reads [core-writer core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded
-  "Every call core-turn makes outside the daemon through its executor port — a turn's run, a command such as git or gh, an observation — carries a deadline; a turn past its deadline is cancelled, and any other call past its deadline is ended and its result is unknown, never success or empty."
+  "Every call core-turn makes outside the daemon carries a deadline: a turn's run is started through platform-launch with its start-to-close, and is ended at it, its outcome recorded cancelled, never success or empty; reading or ending an Enclosure and ending a legacy run's process group are bounded calls, whose unanswered result confirms nothing. The executor port's operations — building a run's command (:launch), reading its outcome (:outcome) and whether it reads settled (:settled?) — run inside the daemon over the Attempt's own files and start no process."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
@@ -81,7 +81,7 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold-cancels-after-commit
-  "core-turn cancels a held unit's turn process through the executor port only after the hold's commit, and discards whatever that turn reports afterwards."
+  "core-turn ends a held unit's turn process only after the hold's commit — through platform-launch, by interrupting the thread that awaits the Attempt, which ends its process tree and its Enclosure, no provider named [turn-knows-no-provider] — and discards whatever that turn reports afterwards."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/stop!] :kind "guarantee" :source "judged"})
 
 (Claim workstream-composes-units
