@@ -12,7 +12,7 @@
             [canvas.ui.surface :refer [ui-dev dev-state-for]]))
 
 (Claim addressable-before-services
-  "up! with :wait false returns once the worktree, the profile snapshot, the session home and a registry entry naming a live boot process exist, without waiting on any service of the session."
+  "up! with :wait false hands a cold runtime to a background boot and returns once the worktree, the session home and a registry entry naming that live boot process exist — the profile snapshot written first where this start made the worktree, a worktree that existed keeping the profile recorded with it — without waiting on any of the session's services. A start with nothing to wait for runs in place instead: a session whose profile provisions no services, and one joining a runtime already up, which it joins before up! returns — restarting that runtime's services under its members' profiles where they ask for more."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim blocking-up-is-the-default
