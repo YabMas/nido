@@ -19,7 +19,7 @@
             [canvas.review.passes :refer [review-launch]]))
 
 (Claim registry-alone-names-providers
-  "Of the modules that start or wire an agent call nido makes itself, executor-registry is the one outside an adapter that names a provider: it builds each installed adapter's Turn executor, and says which executor a turn whose spec names none runs on, which agent judges a review when nothing names one, which agent stands in for which and on which refusals, which agents run commands of their own choosing, and the health check each answers, for every other such module to take from it."
+  "Of the modules that start or wire an agent call nido makes itself, executor-registry is the one outside an adapter that names a provider: it builds each installed adapter's Turn executor, and says which executor a turn whose spec names none runs on, which agent judges a review when nothing names one, which agent stands in for which and on which refusals, which agents run commands of their own choosing, and the health check each answers, for every other such module to take from it. nido's cost bench is not such a module: its :agent-run sample runs a fixed claude -p command as the workload it measures, reading none of its answer, and the Session band it sits in may not reach the registry."
   {:evidence "round" :owner executor-registry :reads [canvas.core.executor-registry/executors canvas.core.executor-registry/default-executor canvas.core.executor-registry/default-agent canvas.core.executor-registry/stand-in canvas.core.executor-registry/executes? canvas.core.executor-registry/probes] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor
