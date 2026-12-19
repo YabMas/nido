@@ -243,11 +243,32 @@
       (spit pid-file "4242")
       (with-redefs [proc/process-alive? (constantly true)
                     proc/stop-process!  (constantly :killed)
-                    core/log-step       (constantly nil)]
+                    core/log-step       (constantly nil)
+                    nido.session.services.process/recorded-owner (constantly :ours)]
         (is (thrown? clojure.lang.ExceptionInfo
                      (service/stop-service! {:type :process :name :repl}
                                             {:pid 4242 :pid-file pid-file})))
         (is (fs/exists? pid-file) "the only record of a running process is not thrown away"))
+      (finally (delete-home! tmp)))))
+
+(deftest stop-service-leaves-a-saved-pid-the-file-names-when-its-owner-is-unknown
+  ;; The saved pid is the one the file names: it is stopped through the ownership check alone,
+  ;; never signalled first, so a process whose ownership cannot be shown keeps running and its
+  ;; record stays.
+  (let [tmp (fs/create-temp-dir)
+        pid-file (str (fs/path tmp "repl.pid"))
+        stopped (atom [])]
+    (try
+      (spit pid-file "4242")
+      (with-redefs [proc/process-alive? (constantly true)
+                    proc/stop-process!  (fn [p] (swap! stopped conj p) :killed)
+                    core/log-step       (constantly nil)
+                    nido.session.services.process/recorded-owner (constantly :unknown)]
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (service/stop-service! {:type :process :name :repl}
+                                            {:pid 4242 :pid-file pid-file})))
+        (is (empty? @stopped) "nothing is signalled")
+        (is (fs/exists? pid-file) "and the record is kept"))
       (finally (delete-home! tmp)))))
 
 (deftest stop-service-stops-what-the-pid-file-names-beside-a-dead-saved-pid

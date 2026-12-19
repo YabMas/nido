@@ -238,10 +238,12 @@
   ;; The saved :pid and the pid file can name different processes: a start that
   ;; never reached session.edn overwrites the file while session.edn still holds
   ;; an earlier start's pid. Both are stopped; the file only through the
-  ;; ownership check, since nothing but the file vouches for what it names.
+  ;; ownership check, since nothing but the file vouches for what it names — and
+  ;; so is a saved pid the file also names: it is stopped by that check alone, so
+  ;; one whose ownership cannot be shown is left running with its file kept.
   [saved-state]
   (let [{:keys [pid pid-file]} saved-state]
-    (when (pos-int? pid)
+    (when (and (pos-int? pid) (not (and pid-file (= pid (recorded-pid pid-file)))))
       (when (proc/process-alive? pid)
         (core/log-step (str "Stopping process (pid " pid ")"))
         (proc/stop-process! pid))
