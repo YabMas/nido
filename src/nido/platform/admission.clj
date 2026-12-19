@@ -1391,15 +1391,6 @@
   []
   (try (some-> launch/*operator* (#(%)) :owner) (catch Throwable _ nil)))
 
-(defn- cap-properties
-  "The unit properties that bound the allocation `enc` — its class's memory cap with no swap, and
-   its task cap — as `systemctl set-property` takes them: the cap its helpers run under
-   [nested-work-runs-on-its-allocation]."
-  [{:keys [caps]}]
-  (cond-> ["MemorySwapMax=0"]
-    (:memory caps) (conj (str "MemoryMax=" (:memory caps)))
-    (:tasks caps)  (conj (str "TasksMax=" (:tasks caps)))))
-
 (def ^:private cap-watch-ms
   "How often a watchdog-enforced allocation's members are sampled against its memory cap."
   5000)
@@ -1484,31 +1475,28 @@
 
 (defn- ^:dynamic *own-allocation!*
   "Make this running process an allocation of its own, before it waits, and answer the container
-   its description names: where the host places (systemd --user), a new :job Enclosure — this
-   clutch's operator's, else `owner`'s — into which this process is moved, the allocation's cgroup
-   capped at its class's memory cap, this process its first; and every bounded call it makes from
+   its description names: where the host's driver enforces caps in the kernel (systemd --user), a
+   new :job Enclosure — this clutch's operator's, else `owner`'s — into which the driver moves this
+   process (`enclosure/adopt!`) and holds it to the Enclosure's caps, the allocation's cgroup this
+   process its first; and every bounded call it makes from
    then on is placed in that Enclosure (`launch/*enclosure*`), so every process it starts runs
    inside the allocation, under its cap, never in an Enclosure beside it; on a host that places
    nothing (macOS), this process itself, as `{:pid :start :marker}`, its bounded calls placed in
    that Enclosure all the same, and its whole process tree — however each helper was started —
-   held to its cap by a watchdog (`watch-cap!`). Throws, naming why, where the move or
-   the cap fails."
+   held to its cap by a watchdog (`watch-cap!`). Throws, naming why, where the driver could not
+   move it under its caps."
   [owner]
   (let [op  (operator-owner)
         enc (enclosure/make (or op owner) :job {})]
-    (if (= :systemd (:driver enc))
+    ;; Whether the host's driver holds the Enclosure to its caps by placing a process in it (the
+    ;; kernel's) or by a watchdog over what it tags is the Capabilities the port gives it: how
+    ;; the process is moved and capped is the driver's alone [placement-is-platforms].
+    (if (= :kernel (get-in enc [:capabilities :enforcement]))
       (let [{:keys [adopted failed]} (enclosure/adopt! launch/call! enc [(self-pid)])]
         (when-not (seq adopted)
-          (throw (ex-info (str "could not move this process into an allocation of its own: "
+          (throw (ex-info (str "could not move this process into an allocation of its own, under its cap: "
                                (or (:why (first failed)) "the manager did not move it"))
                           {:reason :not-placed :failed failed})))
-        (let [{:keys [exit err] :as r} (launch/call! (into ["systemctl" "--user" "set-property" "--runtime" (:id enc)]
-                                                           (cap-properties enc))
-                                                     {:timeout-ms 30000})]
-          (when-not (= 0 exit)
-            (throw (ex-info (str "could not cap this process's allocation " (:id enc) ": "
-                                 (or (not-empty (some-> err str/trim)) (:message r) "systemctl refused"))
-                            {:reason :not-capped :enclosure (:id enc)}))))
         ;; Its bounded calls are wrapped into the allocation's own slice, beneath its cap, by an
         ;; Owner the recorder confirms — never into the operator Enclosure the root bound.
         (when op

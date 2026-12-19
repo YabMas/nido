@@ -1466,6 +1466,32 @@
       (is (nil? (#'admission/watch-cap! {:id "x" :caps {:memory GiB} :capabilities {:enforcement :kernel}}
                                         10 #{}))))))
 
+(deftest a-kernel-enforced-allocation-is-placed-by-the-port-alone
+  ;; [placement-is-platforms]: where the driver enforces caps in the kernel, the process is moved
+  ;; and capped by the port's adopt!; admission runs no platform command of its own.
+  (let [enc    {:id "nido-jobs-verb:x_0123456789abcdef.slice" :driver :systemd :class :job
+                :caps {:memory GiB} :capabilities {:enforcement :kernel}}
+        calls  (atom [])
+        adopts (atom [])]
+    (with-redefs-fn {#'launch/call!                 (fn [argv _] (swap! calls conj argv) {:exit 0 :out "" :err ""})
+                     #'launch/*enclosure*           nil
+                     #'launch/inherited-enclosure   (constantly nil)
+                     #'admission/operator-owner     (constantly nil)
+                     #'admission/*own-tag*          (constantly nil)
+                     (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
+                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ e pids] (swap! adopts conj [e pids])
+                                                                 {:adopted (vec pids) :failed []})}
+      #(do (is (= {:enclosure (:id enc)} (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
+           (is (= [[enc [(.pid (java.lang.ProcessHandle/current))]]] @adopts))
+           (is (empty? @calls) "no systemctl of admission's own")))
+    (with-redefs-fn {#'admission/operator-owner     (constantly nil)
+                     (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
+                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ _ pids]
+                                                                 {:adopted [] :failed [{:pid (first pids) :why "caps were refused"}]})}
+      #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"caps were refused"
+                             (#'admission/*own-allocation!* {:kind :verb :id "nido:x"}))
+           "a process the port could not place under its caps is no allocation"))))
+
 (deftest an-entered-verb-started-in-an-enclosure-tags-its-helpers-with-its-marker
   ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups, a verb that already carries
   ;; an Enclosure's tag (a background boot) places its bounded calls in its new allocation's

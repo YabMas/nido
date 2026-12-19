@@ -135,9 +135,10 @@
 (defn ^{:malli/schema [:=> [:cat fn? :Enclosure [:sequential :int]]
                         [:map [:adopted [:vector :int]] [:failed [:vector [:map [:pid :int] [:why :string]]]]]]}
   adopt!
-  "Move live processes into `enclosure`, any command run through `call`: answers the pids moved
-   and each it could not move with why. A process not moved stays where it was; a driver that
-   cannot move a running process answers every one not moved."
+  "Move live processes into `enclosure`, under its caps, any command run through `call`: answers
+   the pids moved and each it could not move with why — one moved where its caps could not be set
+   among them. A process not moved stays where it was; a driver that cannot move a running
+   process answers every one not moved."
   [call enclosure pids]
   ((impl (:driver enclosure) :adopt!) call enclosure (vec pids)))
 

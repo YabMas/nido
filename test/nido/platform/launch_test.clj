@@ -181,6 +181,33 @@
     (is ((:owns? systemd/driver) (:id job)))
     (is (not ((:owns? systemd/driver) "nido-jobs.slice")))))
 
+(deftest the-systemd-driver-holds-an-adopted-enclosure-to-its-caps
+  ;; [placement-is-platforms]: adopting a live process into an Enclosure places it under that
+  ;; Enclosure's caps — the driver's to do, never its caller's.
+  (let [me    (.pid (java.lang.ProcessHandle/current))
+        job   {:id "nido-jobs-verb:x_0123456789abcdef.slice" :class :job :caps {:memory 100 :tasks 7}
+               :owner {:kind :verb :id "x"} :driver :systemd :capabilities {}}
+        sess  (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {})
+        adopt (fn [enc answer]
+                (let [calls (atom [])]
+                  [(with-redefs-fn {#'systemd/nonce     (constantly "n")
+                                    #'systemd/read-proc (fn [path] (when (str/ends-with? (str path) "/cgroup")
+                                                                     "0::/user.slice/x/nido-adopted-n.scope\n"))}
+                     #((:adopt! systemd/driver) (fn [argv _] (swap! calls conj argv) (answer argv)) enc [me]))
+                   @calls]))
+        ok    (constantly {:exit 0 :out "" :err ""})
+        set-property? #(= "set-property" (nth % 2 nil))]
+    (let [[_ calls] (adopt job ok)
+          sp (first (filter set-property? calls))]
+      (is (= "nido-jobs-verb:x_0123456789abcdef.slice" (nth sp 4 nil)) "the Enclosure's slice is capped")
+      (is (every? (set sp) ["MemorySwapMax=0" "MemoryMax=100" "TasksMax=7"])))
+    (let [[_ calls] (adopt sess ok)]
+      (is (not-any? set-property? calls) "a class its driver leaves uncapped is set nothing"))
+    (let [[r _] (adopt job (fn [argv] (if (set-property? argv) {:exit 1 :out "" :err "refused"} {:exit 0 :out "" :err ""})))]
+      (is (empty? (:adopted r)))
+      (is (some #(str/includes? (:why %) "caps were refused") (:failed r))
+          "a process its caps could not be set on is answered failed, naming why"))))
+
 (deftest a-capped-job-enclosure-sizes-its-jvms-to-the-cap
   (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100}
               :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}

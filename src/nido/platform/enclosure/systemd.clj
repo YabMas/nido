@@ -283,10 +283,23 @@
 (defn- alive? [pid]
   (boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive)))
 
+(defn- cap-properties
+  "The unit properties that hold a slice to an Enclosure's `caps` — its memory cap with no swap, and
+   its task cap — as `systemctl set-property` takes them, or nil for an Enclosure its class leaves
+   uncapped."
+  [caps]
+  (when (or (:memory caps) (:tasks caps))
+    (cond-> ["MemorySwapMax=0"]
+      (:memory caps) (conj (str "MemoryMax=" (:memory caps)))
+      (:tasks caps)  (conj (str "TasksMax=" (:tasks caps))))))
+
 (defn- adopt!
   "Move the live `pids` into a new scope inside the Enclosure's slice, through the user manager's
-   StartTransientUnit (busctl, run through `call`), then give each moved one the class's rank."
-  [call {:keys [id class]} pids]
+   StartTransientUnit (busctl, run through `call`), hold that slice — the moved processes and every
+   one later placed in the Enclosure beside them — to the Enclosure's caps, then give each moved
+   one the class's rank. A process moved into a slice its caps could not be set on is answered
+   failed, with why: it runs in the Enclosure, uncapped."
+  [call {:keys [id class caps]} pids]
   (let [unit (str "nido-adopted-" (nonce) ".scope")
         live (filterv alive? pids)
         gone (mapv (fn [p] {:pid p :why "not running"}) (remove (set live) pids))]
@@ -307,6 +320,14 @@
                                                          (str/includes? (str "/" unit)))))]
             (loop [n 0] (when (and (< n 20) (not (every? in-scope? live))) (Thread/sleep 50) (recur (inc n))))
             (let [{moved true missed false} (group-by (comp boolean in-scope?) live)
+                  ;; Set once the scope runs in the slice: the slice is the Enclosure's cgroup, so
+                  ;; its caps hold every process placed in it, moved here or started there later.
+                  capped   (when-let [props (when (seq moved) (cap-properties caps))]
+                             (answered "systemctl set-property"
+                                       (call (into ["systemctl" "--user" "set-property" "--runtime" id] props)
+                                             {:timeout-ms 30000})))
+                  uncapped (:why capped)
+                  moved    (if uncapped [] moved)
                   rank (ranks class)
                   {ranked true unranked false}
                   (group-by (fn [p] (or (nil? rank)
@@ -316,6 +337,8 @@
               {:adopted (vec ranked)
                :failed  (-> gone
                             (into (map (fn [p] {:pid p :why "the manager did not move it"})) missed)
+                            (into (map (fn [p] {:pid p :why (str "moved, but its Enclosure's caps were refused: " uncapped)}))
+                                  (when uncapped (filter in-scope? live)))
                             (into (map (fn [p] {:pid p :why (str "moved, but its oom_score_adj " rank " was refused")}))
                                   unranked))})))))))
 

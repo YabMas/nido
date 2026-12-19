@@ -79,9 +79,10 @@
     {:signature [:=> [:catn [:enclosure Enclosure] [:argv [:sequential :string]]]
                  [:map [:argv [:sequential :string]] [:env [:map-of :string :string]]]]})
   (Operation adopt!
-    "Move live processes into `enclosure`, any command run through `call`: answers the pids moved
-     and each it could not move with why. A process not moved stays where it was; a driver that
-     cannot move a running process answers every one not moved."
+    "Move live processes into `enclosure`, under its caps, any command run through `call`: answers
+     the pids moved and each it could not move with why — one moved where its caps could not be set
+     among them. A process not moved stays where it was; a driver that cannot move a running
+     process answers every one not moved."
     {:signature [:=> [:catn [:call fn?] [:enclosure Enclosure] [:pids [:sequential :int]]]
                  [:map [:adopted [:vector :int]] [:failed [:vector [:map [:pid :int] [:why :string]]]]]]})
   (Operation members
