@@ -31,7 +31,7 @@
   {:evidence "round" :owner acp-transcript :reads [canvas.integration.acp/fold acp-transcript] :kind "guarantee" :source "judged"})
 
 (Claim transcript-is-derived
-  "A chat without a :history-file keeps only its ACP session id on disk, and its transcript is rebuilt by load-and-replay whenever its process is gone. A chat with one also keeps its transcript there — after each accepted message, at each turn's end and with each note, answer and start — and a process that does not hold the transcript seeds it from that file rather than replaying it. Either way a daemon restart costs a conversation nothing but its replay or reading time."
+  "A chat without a :history-file keeps only its ACP session id on disk, and its transcript is rebuilt by load-and-replay whenever its process is gone. A chat with one also keeps its transcript there — after each accepted message, at each turn's end and with each note, answer and start — and a process that does not hold the transcript seeds it from that file rather than replaying it. Either way a daemon restart costs a conversation nothing it kept but its replay or reading time; a chat without a :history-file loses the notes and errors this process alone held, which its agent's history never carried."
   {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
 (Claim chat-denied-the-named-push-and-land-forms

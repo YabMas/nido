@@ -49,9 +49,6 @@
   "The append refuses a later design of a generation whose generation-defining ids differ from the generation's fixed ones."
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/check-entry workstream/record-workstream] :kind "guarantee" :source "judged"})
 
-(Claim strata-fixed-within-generation-design-marks
-  "A design's model marks which of its elements define its generation; a design that keeps the ids but moves a generation-defining element's secret — rather than its interface growing by an operation or a data type — is not cleared by the design round, which asks for a :recut instead."
-  {:evidence "round" :owner model/report-model :reads [model/Element model/Model model/report-model] :kind "guarantee" :source "judged"})
 
 (Claim governing-design-one-reading
   "Which design governs a workstream is one ledger reading over the current generation's span, which record-generation provides — the design a :between-phases close or a gate newer than every design names, else the newest design — and record-status gives that design with its standing. Every reader within this record's bound that asks which design governs a workstream, the ledger's merge check and the landing included, takes it from one of those two and none takes the newest :design entry for it. A goal amendment's reading of a unit's newest design in the span asks which of that unit's designs answers its amended goal, not which design governs, and is not such a reader."

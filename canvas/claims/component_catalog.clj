@@ -17,11 +17,11 @@
   {:evidence "test" :owner ui-blocks :reads [ui-blocks] :kind "guarantee" :source "judged"})
 
 (Claim blocks-are-addressable
-  "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, plus shell, which the catalog's chat page is drawn in, and workstream-pane, which the server patches a pane with, and holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
+  "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, plus shell, which the catalog's chat page is drawn in, and workstream-pane, which the server patches a pane with; fleet-card and pickup-bar are public for their tests and catalog scenes alone, and no production namespace outside it calls them; it holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
   {:evidence "round" :owner ui-views :reads [ui-views shell canvas.ui.surface/operations-home-cards canvas.ui.surface/fire-signal canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim one-token-block
-  "Every colour and every font size the dashboard renders is declared once, as a token in resources/nido/tokens.edn, which the UI library emits as the single :root block of custom properties; every class rule that uses one reads it as var(--…), and every chrome that renders dashboard markup emits the stylesheet ui-registry assembles."
+  "Every colour and every font size the dashboard's pages and blocks render is declared once, as a token in resources/nido/tokens.edn, which the UI library emits as the single :root block of custom properties; every class rule that uses one reads it as var(--…), and every chrome that renders dashboard markup emits the stylesheet ui-registry assembles. The catalog page's own chrome (the UI library's catalog_page stylesheet) is the library's, apart from the dashboard's, and is not held to the tokens."
   {:evidence "test" :owner ui-stylesheet :reads [ui-stylesheet canvas.ui.surface/stylesheet] :kind "guarantee" :source "judged"})
 
 (Claim one-state-vocabulary
