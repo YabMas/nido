@@ -375,3 +375,34 @@
         (is (= {held {:hold :cap :cap 2 :slices [s1 s2]}} (sd/plan-holds p (ws/read-ws p d) 2))
             "its rest is met: the cap holds it, naming both slices filling it")
         (is (nil? (sd/next-start p (ws/read-ws p d) 2)) "and that is what the scheduler decides on")))))
+
+(deftest a-reading-that-newly-reads-a-generic-computed-is-recorded
+  ;; [a-census-reading-a-new-computed-generic-is-recorded]: the graduation a canvas drain's exit
+  ;; owes (D9) is read off the recorded censuses, so one that differs only in it is kept
+  (with-tmp
+    (fn [_]
+      (let [d        (with-recipe)
+            computed (fn [_ _] (assoc (census 0) :computed ["g"]))]
+        (is (contains? (sd/take-census! p d (counting 0)) :census))
+        (is (empty? (drain/graduation-owed (ws/read-ws p d))))
+        (is (contains? (sd/take-census! p d computed) :census) "same counts, newly computed: recorded")
+        (is (= ["g"] (drain/graduation-owed (ws/read-ws p d))))
+        (is (contains? (sd/take-census! p d computed) :unchanged) "and only once")
+        (is (contains? (sd/take-census! p d (fn [_ _] (assoc (census 0) :computed []))) :census)
+            "a census with none after one with some is recorded too")
+        (is (= ["g"] (drain/graduation-owed (ws/read-ws p d))) "and the debt stands")))))
+
+(deftest the-first-reading-after-a-claim-approval-is-recorded
+  ;; [a-census-after-a-claim-approval-is-recorded]: a census before the newest approval answers
+  ;; for no claim it approved, so the drain's debt is never read off it
+  (with-tmp
+    (fn [_]
+      (let [d        (with-recipe)
+            computed (fn [_ _] (assoc (census 0) :computed ["g"]))]
+        (is (contains? (sd/take-census! p d computed) :census))
+        (is (= ["g"] (drain/graduation-owed (ws/read-ws p d))))
+        (nido.test.drain-claim/claimed! p d)
+        (is (empty? (drain/graduation-owed (ws/read-ws p d))) "approved again: no census answers for the new claim yet")
+        (is (contains? (sd/take-census! p d computed) :census) "the same reading, after the approval: recorded")
+        (is (= ["g"] (drain/graduation-owed (ws/read-ws p d))) "and the debt is read off it")
+        (is (contains? (sd/take-census! p d computed) :unchanged) "then repeated readings are not")))))

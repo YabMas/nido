@@ -29,7 +29,12 @@
    are the person's acts. Autonomous, this lane's advance! — run by the intake host's drain pass,
    never by a turn — grants the landing of each cleared slice the land checks admit, renews such a
    slice's failed landing up to a cap, and closes the drain once its exit holds. Neither mode lets a
-   coordinator's or a slice's turn land or close."
+   coordinator's or a slice's turn land or close.
+
+   THE GRADUATION (D9). Where a generic of a canvas drain's claim is computed, the drain's exit owes
+   a canvas-only commit on main naming the drain that replaces the generic with a law, planned by
+   the coordinator as the drain's last slice; no close is taken until it is given or recorded. A
+   design nido holds carries no rules, so its drains owe none."
   (Operation answer-misfit!
     "The coordinator answering an open misfit."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:misfit-seq :any] [:answer :any]] :any]})
@@ -46,8 +51,13 @@
     "The coordinator clearing a slice for landing."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id]] :any]})
   (Operation close!
-    "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. Answers the :exit-observed seq."
-    {:signature [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id]] :any]})
+    "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. A canvas drain whose claim has a computed generic owes its graduation to a law at exit (D9): the person's close takes the canvas-only commit on main naming the drain that made it as :graduated, checked as the claim's landing is, unless the coordinator recorded one; until then every close is refused (:graduation-owed), and the :exit-observed and the close name the commit. Answers the :exit-observed seq."
+    {:signature [:function
+                 [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id]] :any]
+                 [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id] [:arg3 [:maybe :map]]] :any]]})
+  (Operation graduate!
+    "The coordinator recording the drain's graduation (D9): the canvas-only commit on main naming the drain that replaced each computed generic its exit owes one for with a law, checked as the claim's landing is. Answers the :graduated seq."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:commit :string]] :any]})
   (Operation coordinator-brief
     "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] :any]})

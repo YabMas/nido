@@ -60,8 +60,9 @@
   take-census!
   "Read drain `ws-id` on main through `read` — `(read project w)`, answering record-drain's
    `census-of` or {:failed cause} — and append the reading, citing the current recipe, unless it
-   reads the same as the newest under that recipe (its :bound, :remaining, :due, :exempt, :unbound
-   and the fabric laws it reads broken or undecided, `:laws`) and
+   reads the same as the newest under that recipe (its :bound, :remaining, :due, :exempt, :unbound,
+   the fabric laws it reads broken or undecided, `:laws`, and :computed), was taken after the
+   drain's newest claim approval, and
    no slice of the drain has landed since that one was taken (`landed-since?`). Answers {:census
    seq} for an appended reading, {:unchanged seq} for a repeated one, {:failed cause} for a failed
    one, {:failed :no-recipe} for a drain with none, and {:skipped :no-claim} — read nothing, fire
@@ -75,16 +76,23 @@
       :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
-            ;; a census records :unbound only when some instance is, and a reading always carries
-            ;; it; :laws, only when some fabric law is broken or undecided — a law broken or fixed
-            ;; is a reading that moved, and none is none either way
-            read-as (fn [c] (-> (select-keys c [:bound :remaining :due :exempt :unbound :laws])
+            ;; a census records :unbound and :computed only when some instance or generic is, and
+            ;; a reading always carries them; :laws, only when some fabric law is broken or
+            ;; undecided — a law broken or fixed is a reading that moved, and none is none either
+            ;; way. A reading that newly reads a generic computed is recorded, since the graduation
+            ;; the drain's exit owes (D9) is read off the recorded censuses
+            read-as (fn [c] (-> (select-keys c [:bound :remaining :due :exempt :unbound :laws :computed])
                                 (update :unbound (fnil vec []))
-                                (update :laws #(when (seq (:rows %)) %))))]
+                                (update :laws #(when (seq (:rows %)) %))
+                                (update :computed (fnil vec []))))]
         (cond
           (= :no-claim (:failed reading)) {:skipped :no-claim}
           (:failed reading) reading
+          ;; a census taken before the newest claim approval never answers for the claim it
+          ;; approved: the drain's records since that approval — what it owes, a graduation among
+          ;; them — are read off censuses taken after it, so the first reading after one is kept
           (and newest (= (read-as newest) (read-as reading))
+               (> (long (:seq newest)) (long (:seq (drain/claim-approval w))))
                (not (landed-since? project w newest)))
           {:unchanged (:seq newest)}
           :else {:census (drain/record-census! project ws-id (assoc reading :recipe v))})))))

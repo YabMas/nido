@@ -1,7 +1,7 @@
 ;; src/tasks/nido_drain.clj
 (ns tasks.nido-drain
   "bb-task entrypoints: a drain's verbs — the person's (start, approve, land, close), the
-   coordinator's levers (propose, plan, withdraw, clear, dispose, answer), a slice's misfit, and the
+   coordinator's levers (propose, plan, withdraw, clear, dispose, answer, graduate), a slice's misfit, and the
    census. Who may run each is lane-drain's and the commit gate's to refuse."
   (:require
    [clojure.edn :as edn]
@@ -113,11 +113,13 @@
     (refusing #(work/drain-land! p (str (:slice opts))))))
 
 (defn close-cmd
-  "The person closing the drain on its observed exit."
+  "The person closing the drain on its observed exit. A canvas drain whose claim has a computed
+   generic owes its graduation to a law (D9): `:graduated <commit>`, the canvas-only commit on main
+   naming the drain that made it, unless the coordinator recorded one."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         [p id]   (drain-target opts)]
-    (let [{:keys [ok refused]} (work/drain-act! p id :close nil)]
+    (let [{:keys [ok refused]} (work/drain-act! p id :close (some-> (:graduated opts) str))]
       (if refused
         (do (println (str "Refused — " refused)) (System/exit 1))
         (prn ok)))))
@@ -142,16 +144,18 @@
 
 (defn plan-cmd
   "The coordinator planning a batch: `:instances '[…]' :census <seq>` and optionally `:rests-on '[…]'
-   :start on-top|after-landing :replaces <seq> :note \"…\"`."
+   :start on-top|after-landing :replaces <seq> :note \"…\"` — or the drain's graduation (D9),
+   `:graduation true` with no `:instances`."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         [p id]   (drain-target opts)]
-    (refusing #(drain-lane/plan! p id (cond-> {:instances (vec (map str (edn-arg (:instances opts))))
+    (refusing #(drain-lane/plan! p id (cond-> {:instances (vec (map str (or (edn-arg (:instances opts)) [])))
                                                :rests-on (vec (or (edn-arg (:rests-on opts)) []))
                                                :census (int-arg (:census opts))}
                                         (:start opts)    (assoc :start (kw-arg (:start opts)))
                                         (:replaces opts) (assoc :replaces (int-arg (:replaces opts)))
-                                        (:note opts)     (assoc :note (str (:note opts))))))))
+                                        (:note opts)     (assoc :note (str (:note opts)))
+                                        (:graduation opts) (assoc :graduation true))))))
 
 (defn withdraw-cmd
   "The coordinator withdrawing open plan `:plan <seq>` with `:why \"…\"`."
@@ -176,6 +180,17 @@
         to       (let [t (edn-arg (:to opts))] (if (map? t) t (kw-arg (:to opts))))]
     (refusing #(drain-lane/move! p id (cond-> {:instance (str (:instance opts)) :to to}
                                          (:from opts) (assoc :from (int-arg (:from opts))))))))
+
+(defn graduate-cmd
+  "The coordinator recording the drain's graduation (D9): `:commit <rev>`, the canvas-only commit on
+   main naming the drain that replaced each computed generic its exit owes one for with a law."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        [p id]   (drain-target opts)]
+    (when (str/blank? (str (:commit opts)))
+      (println "Pass :commit <rev> — the canvas-only commit on main, naming the drain, that graduated it")
+      (System/exit 1))
+    (refusing #(drain-lane/graduate! p id (str (:commit opts))))))
 
 (defn answer-cmd
   "The coordinator answering open misfit `:misfit <seq>` with `:answer '{:as …}'`."

@@ -5281,7 +5281,8 @@
    :approve-claim the drain's claim — `arg` the :design seq, then, in a canvas project, the
    canvas-only commit that landed it (`lane-drain/approve-claim!`) — or
    :close the drain, which closes it in the core too (`lane-drain/close!`, handed the drain-core
-   map; every close of a drain comes through here). Answers {:ok result} or {:refused message}: a
+   map; every close of a drain comes through here) — `arg`, when given, the commit that graduated
+   its computed generics to laws (D9). Answers {:ok result} or {:refused message}: a
    refusal names what the act's records did not support."
   [project ws-id act arg]
   (let [project (keyword (name project))]
@@ -5300,7 +5301,8 @@
                         (drain-lane/reject! project ws-id (parse-long n) reason))
              :land    (:slice (drain-land! project (str arg)))
              :mode    (drain-lane/set-mode! project ws-id (keyword (str arg)))
-             :close   (drain-lane/close! drain-core project ws-id))}
+             :close   (drain-lane/close! drain-core project ws-id
+                                         (when-not (str/blank? (str arg)) {:graduated (str/trim (str arg))})))}
       (catch clojure.lang.ExceptionInfo e
         {:refused (ex-message e)}))))
 

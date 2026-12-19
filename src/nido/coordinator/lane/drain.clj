@@ -45,7 +45,14 @@
    Supervised, landing a slice and closing the drain are the person's. Autonomous, `advance!` — run
    by the intake host's drain pass after `wakes!`, never by a turn — grants the landing of each
    cleared slice the land checks admit, renews such a slice's failed landing up to
-   record-drain's cap, and closes the drain once its exit holds."
+   record-drain's cap, and closes the drain once its exit holds.
+
+   THE GRADUATION (D9). The drain's claim stays wanted after it exits; where a generic of a canvas
+   drain's claim is computed — a rule answers each instance, not a judge — its exit owes a
+   canvas-only commit on main, naming the drain, that replaces the generic with a law. The person's
+   close takes it as :graduated, the coordinator records it (`graduate!`), and every close is
+   refused until one does; the coordinator is woken to plan it as the drain's last slice. A design
+   nido holds carries no rules, so its guard stays judged and its drains owe none."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -57,6 +64,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
    [nido.coordinator.source.drain :as source-drain]
+   [nido.design.check :as design]
    [nido.platform.jj :as jj]
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]
@@ -156,7 +164,11 @@
    brief names no destination. The slice is moved to that recipe
    first (`drain/rebase-slice!`, a :slice-rebased when it ran an older version), and the brief is
    composed from the version the move answers: every brief a slice session is given — at its
-   start, a reseat, a recovery or an instruction — is of the version its ledger records."
+   start, a reseat, a recovery or an instruction — is of the version its ledger records. A
+   graduation plan's slice (D9) is briefed, beside the same batch and recipe, with the computed
+   generics whose graduation claims its batch holds — read off the batch, so the brief never asks
+   for work the batch does not assign — replaced with laws in one canvas-only commit naming the
+   drain."
   [project slice-id]
   (let [v    (drain/rebase-slice! project slice-id)
         sw   (ws/read-ws project slice-id)
@@ -165,31 +177,58 @@
         plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))
         held (drain/batch-held dw plan)
         off  (remove (set held) (:instances plan))
-        gens (:generics (drain/newest-census dw))]
+        gens (:generics (drain/newest-census dw))
+        held-text (when (seq held)
+                    (str (bullet-list (for [i held
+                                            :let [[g e] (str/split i #"@" 2)]]
+                                        (str i (when e (str " — element " e)) (when-let [doc (get gens g)] (str ": " doc)))))
+                         "\n"))
+        off-text  (when (seq off)
+                    (let [to (drain/moved-to dw)]
+                      (str "- moved off this batch by the drain's coordinator: "
+                           (str/join ", " (map #(str % (moved-destination (to %))) off))
+                           " — not yours\n")))
+        recipe (recipe-text (:recipe (ws/entry-at-seq project d v)))]
+    (if (:graduation plan)
+      (str "You are slice " slice-id " of drain " d ", under its recipe version " v ": its GRADUATION (D9). "
+           "Every instance of the drain's claim holds on main. These generics of it are computed — a rule "
+           "answers each instance, not a judge — and the drain's exit owes their graduation to laws:\n"
+           ;; the generics of the graduation claims its batch holds — never what the drain owes
+           ;; now, which a later census or a move may have changed — so brief and batch agree
+           (bullet-list (for [c held
+                              :let [g (str/replace c #"-graduated$" "")]]
+                          (str g (when-let [doc (get gens g)] (str ": " doc)))))
+           "\n\nReplace each with a law stating the same over the same role, so a regression refuses a "
+           "landing instead of reading due: remove its Generic form, write a (law \"…\" …) whose text is "
+           "the generic's statement, word for word, and beside it a (Claim <generic>-graduated \"…\" …) "
+           "in the generic's namespace whose statement says that this law enforces, of every element in "
+           "the generic's role, what the generic's instances did — quoting the generic's statement. That "
+           "claim is your batch: your review judges whether the law really does. The commit is refused as "
+           "the graduation without the law and the claim. Land it as ONE commit that changes only the canvas and whose "
+           "message names " d ": the drain's coordinator records it as the graduation, and the drain "
+           "closes on it. Write no code and no other design. Landing is never yours to start: it is "
+           "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
+           "conductor directs it.\n\n"
+           "Your batch (plan " (:seq plan) " on the drain) holds "
+           (if held-text (str "these claims:\n" held-text) "no claim.\n")
+           off-text
+           "\nThe drain's recipe, verbatim:\n" recipe)
     (str "You are slice " slice-id " of drain " d ", under its recipe version " v ". "
          "The drain's claim is established; your job is to make each instance of your batch hold, "
          "following its recipe — no more — and to write no design of your own. Your review holds "
          "you to exactly these instances.\n\n"
          "Your batch (plan " (:seq plan) " on the drain) — each instance is its generic's claim of "
          "one element, `<generic>@<element>`:\n"
-         (bullet-list (for [i held
-                            :let [[g e] (str/split i #"@" 2)]]
-                        (str i (when e (str " — element " e)) (when-let [doc (get gens g)] (str ": " doc)))))
-         "\n"
-         (when (seq off)
-           (let [to (drain/moved-to dw)]
-             (str "- moved off this batch by the drain's coordinator: "
-                  (str/join ", " (map #(str % (moved-destination (to %))) off))
-                  " — not yours\n")))
+         (or held-text "\n") off-text
          (when (seq (:rests-on plan))
            (str "- rests on plans " (str/join ", " (:rests-on plan)) " (" (name (:start plan)) ")\n"))
          (when (:note plan) (str "- note: " (:note plan) "\n"))
-         "\n" (recipe-text (:recipe (ws/entry-at-seq project d v))) "\n\n"
+         "\n" recipe "\n\n"
          "When an instance does not fit the recipe, record it — `bb nido:drain:misfit :instance \"…\" :note \"…\"` "
          "from this session — and end your turn: the drain's coordinator answers it. When every ready "
          "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
          "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
-         "conductor directs it.")))
+         "conductor directs it."))))
 
 (defn- slice-line [project {:keys [ws-id plan]}]
   (let [at (try (:at (pipeline/of project ws-id)) (catch Throwable _ :unplaceable))]
@@ -233,16 +272,18 @@
               " — a recipe change the person signs off keeps it so. A slice you clear that passes its checks "
               "is landed by nido — never ask the person to land it — and the drain closes itself "
               "once its exit holds: its newest census under the current recipe reads zero and names "
-              "no instance UNBOUND. A slice whose landing nido requested three times without it landing is the "
-              "person's to land.")
+              "no instance UNBOUND, and the graduation of any computed generic is recorded. A slice "
+              "whose landing nido requested three times without it landing is the person's to land.")
          (str "supervised" (when lapsed-from (str " — its autonomy on claim #" lapsed-from
                                                   " lapsed when the drain's claim changed"))
-              ". Landing a slice and closing the drain are the person's: when one is due, ask the person."))
+              ". Landing a slice and closing the drain are the person's: when one is due, ask the person"
+              " — a drain owing a graduation closes on it, recorded or given as :graduated <commit>."))
        " Approving or rejecting a recipe is always the person's, and what you escalate reaches the person."))
 
 (defn- claim-text
   "What the brief says of the drain's claim — the claim comes first (D6): approved, waiting on the
-   person, or owed, with what owing it asks of the coordinator."
+   person, or owed, with what owing it asks of the coordinator — and, on a canvas drain whose claim
+   has a computed generic, the graduation its exit owes (D9) or the commit that made it."
   [w]
   (let [a (drain/claim-approval w)
         p (drain/pending-claim w)]
@@ -252,7 +293,13 @@
            :else (str "owed — before any recipe, envision what the drain establishes in its Design stage (/design): "
                       "a :design entry whose :establishes names the holders and whose design states the generic "
                       "the drain makes hold of every player"))
-         (when p (str "; #" (:seq p) " waits on the person's approval as design")))))
+         (when p (str "; #" (:seq p) " waits on the person's approval as design"))
+         (when-let [owed (seq (drain/graduation-owed w))]
+           (str "\nGraduation owed at exit (D9): " (str/join ", " owed) " — computed, so each becomes a law "
+                "by a canvas-only commit on main naming the drain, which you plan as the drain's last "
+                "slice and record once it lands; the drain does not close until it is"))
+         (when-let [g (drain/graduation w)]
+           (str "\nGraduated to laws in " (:commit g) ": " (str/join ", " (:generics g)))))))
 
 (def ^:private lever-verb
   "How the brief prints a lever: with the config of the release the clutch installed, since the
@@ -332,10 +379,12 @@
          "Open escalations: " (if (seq bl) (str/join "; " (map report/blocker-question-text bl)) "none") "\n\n"
          "Your levers, each run as printed:\n"
          "- " lever-verb " nido:drain:propose :reason \"…\" :recipe '{:steps […] :ready-gates […] :standing-orders […]}'\n"
-         "- " lever-verb " nido:drain:plan :instances '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]\n"
+         "- " lever-verb " nido:drain:plan :instances '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]"
+         " — or :graduation true and no :instances for the graduation a drain owing one plans last\n"
          "- " lever-verb " nido:drain:withdraw :plan <seq> :why \"…\"\n"
          "- " lever-verb " nido:drain:clear :slice <ws-id>\n"
          "- " lever-verb " nido:drain:move :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out\n"
+         "- " lever-verb " nido:drain:graduate :commit <sha> (once the canvas-only commit naming the drain that replaces each computed generic with a law has landed on main)\n"
          "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :moved :move <seq>}' "
          "(or {:as :design-change :design <seq>}, {:as :disputed :rebuttal \"…\"}, {:as :escalated :asks \"<one question, ending in ?>\"}, which asks the person that question about the misfit)\n"
          (mode-text (drain/autonomy w)) "\n\n"
@@ -502,6 +551,107 @@
        :paths    (vec (remove str/blank? (str/split-lines (str (run ["git" "diff-tree" "--no-commit-id" "--name-only" "-r" (str id)])))))
        :message  (str (run ["git" "log" "-1" "--format=%B" (str id)]))})))
 
+(defn- canvas-landing!
+  "Refuse `commit` unless it is a canvas-only landing of drain `drain-id` on main, the way the
+   claim's landing is checked: held by the project (:no-such-commit), on main (:not-landed), and
+   changing only the spec dirs with a message naming the drain (`canvas-landing-problem`; refused
+   as `reason`). `what` names what it lands, for the refusal."
+  [project drain-id commit what reason]
+  (when-not (commit-held? project commit)
+    (refuse! (str (name project) " holds no commit " commit) :no-such-commit {:commit commit}))
+  (let [{:keys [on-main? paths message]} (commit-facts project commit)]
+    (when-not on-main?
+      (refuse! (str "Commit " commit " is not on main yet: " what " is taken once it has landed")
+               :not-landed {:commit commit}))
+    (when-let [why (canvas-landing-problem paths (spec-dirs project) message drain-id)]
+      (refuse! (str "Commit " commit " is not " what ": " why) reason {:commit commit}))))
+
+;; ── the graduation's commit ─────────────────────────────────────────────────
+
+(defn- materialize-canvas!
+  "A fresh directory holding the project's spec dirs as they stood at `rev`, beside a link to
+   everything else the project's checkout holds, so fukan runs there as it does in the checkout —
+   `jj/materialize-spec-dirs!` in a jj repository, a detached git worktree at `rev` otherwise.
+   Answers `{:dir :done!}`, `done!` removing it; nil when the revision names nothing."
+  [project rev]
+  (let [repo (project-dir project)]
+    (if (jj-repo? repo)
+      (when-let [d (jj/materialize-spec-dirs! repo rev (spec-dirs project))]
+        {:dir d :done! #(fs/delete-tree d)})
+      (let [d (str (fs/create-temp-dir {:prefix "nido-graduation-"}))
+            _ (fs/delete-tree d)
+            r (sh repo ["git" "worktree" "add" "--detach" d (str rev)])]
+        (when (zero? (:exit r))
+          {:dir d :done! #(sh repo ["git" "worktree" "remove" "--force" d])})))))
+
+(defn- canvas-elements
+  "The elements the project's canvas declares at `rev`, as fukan's element reading lists them —
+   the reading design:check loads — `{id {:sort :doc}}`; or `{:unread why}` when fukan did not
+   answer or the revision could not be read. Read, never parsed: whatever form declares an element
+   at load, it is one, and whatever does not, is not."
+  [project rev]
+  (if-let [{:keys [dir done!]} (materialize-canvas! project rev)]
+    (try
+      (let [r (design/elements (name project) dir)]
+        (case (:status r)
+          :listed     (into {} (map (juxt (comp str :id) #(select-keys % [:sort :doc]))) (:elements r))
+          :unmodelled {}
+          {:unread (str "fukan did not list its elements: " (or (:error r) (name (or (:cause r) :unanswered))))}))
+      (finally (done!)))
+    {:unread (str "the revision " rev " could not be read")}))
+
+(defn- statement
+  "A generic's statement as a graduation claim is compared with it: whitespace collapsed, no
+   closing period."
+  [s]
+  (str/replace (str/trim (str/replace (str s) #"\s+" " ")) #"\.$" ""))
+
+(defn- sort-of? [sort row] (= sort (name (or (:sort row) ""))))
+(defn- generic? [row] (sort-of? "Generic" row))
+
+(defn- ungraduated
+  "Why the commit whose canvas declares the elements `after`, its parent's declaring `before` (each
+   `canvas-elements`), does not graduate each of the generics `owed`, or nil when it does: the
+   parent declares the generic, the commit declares it no more, and the commit declares the
+   generic's graduation claim (record-drain's `graduation-claim`), whose statement quotes the
+   generic's statement as the parent declares it. Only what the element reading decides is checked;
+   that a law states the generic and enforces what it did is the graduation claim's to say, judged
+   by the graduation slice's review."
+  [before after owed]
+  (if-let [why (or (:unread before) (:unread after))]
+    why
+    (some (fn [g]
+            (let [was   (get before g)
+                  c     (drain/graduation-claim g)
+                  claim (get after c)]
+              (cond
+                (not (generic? was))      (str "its parent declares no generic " g " to replace")
+                (generic? (get after g))  (str "it still declares the computed generic " g)
+                (not (sort-of? "Claim" claim))
+                (str "it declares no claim " c ", that a law enforces what the generic's instances did")
+                (not (str/includes? (statement (:doc claim)) (statement (:doc was))))
+                (str "its claim " c " does not quote the generic's statement: \"" (statement (:doc was)) "\""))))
+          (sort owed))))
+
+(defn- graduation-landing!
+  "Refuse `commit` unless it graduates drain `drain-id`: the canvas-only landing on main the claim's
+   own commit is checked as (`canvas-landing!`), whose canvas, read by fukan at it and at its parent
+   (`canvas-elements`), graduates each computed generic the drain's exit owes a graduation for
+   (`ungraduated`) — :not-a-graduation otherwise. Answers the generics it checked, sorted, which is
+   all the record may take it to graduate: the ledger may move between this reading and the
+   record's."
+  [project drain-id commit]
+  (let [what "the graduation of the drain's computed generics"
+        owed (drain/graduation-owed (ws/read-ws project drain-id))]
+    (canvas-landing! project drain-id commit what :not-a-graduation)
+    (when (seq owed)
+      (let [jj?    (jj-repo? (project-dir project))
+            before (canvas-elements project (str commit (if jj? "-" "^")))
+            after  (canvas-elements project (str commit))]
+        (when-let [why (ungraduated before after owed)]
+          (refuse! (str "Commit " commit " is not " what ": " why) :not-a-graduation {:commit commit}))))
+    (vec (sort owed))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
   approve-claim!
   "The person approving the drain's CLAIM — the generic(s) the :design entry at `:design` states —
@@ -516,15 +666,8 @@
         (refuse! (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
                       drain-id ", which the approval names as :commit")
                  :no-commit {:ws-id drain-id}))
-      (when-not (commit-held? project commit)
-        (refuse! (str (name project) " holds no commit " commit) :no-such-commit {:commit commit}))
-      (let [{:keys [on-main? paths message]} (commit-facts project commit)]
-        (when-not on-main?
-          (refuse! (str "Commit " commit " is not on main yet: the claim is approved once it has landed")
-                   :not-landed {:commit commit}))
-        (when-let [why (canvas-landing-problem paths (spec-dirs project) message drain-id)]
-          (refuse! (str "Commit " commit " is not the drain's claim landing: " why) :not-a-claim-landing {:commit commit}))
-        (drain/approve-claim! project drain-id {:design design :commit (str commit)})))
+      (canvas-landing! project drain-id commit "the drain's claim landing" :not-a-claim-landing)
+      (drain/approve-claim! project drain-id {:design design :commit (str commit)}))
     (do
       (when commit
         (refuse! (str (name project) " has no canvas: its claim is folded into the design nido holds, with no commit")
@@ -533,7 +676,9 @@
 
 (declare close-as!)
 
-(defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id] :any]}
+(defn ^{:malli/schema [:function
+                       [:=> [:cat :map :project/id :workstream/id] :any]
+                       [:=> [:cat :map :project/id :workstream/id [:maybe :map]] :any]]}
   close!
   "The person closing the drain — or nido's advance! closing an autonomous one (`close-as!` :nido,
    which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already; then the exit observed
@@ -543,30 +688,63 @@
    the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no
    more, and only then the drain closed done on its ledger, the one close record-workstream takes as
    a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed.
-   Answers the :exit-observed seq."
-  [core project drain-id]
-  (close-as! core project drain-id :person))
+
+   THE GRADUATION (D9). A canvas drain whose claim has a computed generic owes, at its exit, a
+   canvas-only commit on main naming the drain that replaces each such generic with a law
+   (record-drain's `graduation-owed`). The person's close takes it as `{:graduated <commit>}`,
+   checked as the claim's landing is, and to replace each one owed (`graduation-landing!`,
+   :not-a-graduation); the coordinator
+   records it otherwise (`graduate!`). Until one or the other, the exit is refused
+   (:graduation-owed) — nido's close included, which the coordinator is woken to plan the
+   graduation for as the drain's last slice. The :exit-observed and the :closed name the commit. A
+   drain whose design nido holds, and a canvas drain with no computed generic, owe none and take
+   none. Answers the :exit-observed seq."
+  ([core project drain-id] (close! core project drain-id nil))
+  ([core project drain-id {:keys [graduated]}]
+   (close-as! core project drain-id :person graduated)))
 
 (defn- close-as!
-  "`close!`, the :exit-observed and the close naming `by` — :person or :nido — as who closed it."
-  [core project drain-id by]
+  "`close!`, the :exit-observed and the close naming `by` — :person or :nido — as who closed it,
+   and the graduation commit `graduated` the person gave, if any."
+  [core project drain-id by & [graduated]]
   (let [w (ws/read-ws project drain-id)]
      (when (some-> w ws/closure)
        (refuse! (str drain-id " is closed already") :closed {:ws-id drain-id}))
      ;; An exit an earlier close observed and went no further with stands only while it still
      ;; holds as observed: it cites the newest census, the exit holds now, and — for nido — the
      ;; drain is still autonomous. Otherwise it is observed again, which refuses what no longer holds.
-     (let [o (drain/exit-observed w)
+     (let [;; what the graduation commit was checked to replace: all the record may take it to
+           checked (when graduated (graduation-landing! project drain-id graduated))
+           o (drain/exit-observed w)
            n (if (and o (= (:census o) (:seq (last (drain/censuses w))))
                       (drain/exit-holds? w)
                       (or (= :person by) (= :autonomous (:mode (drain/autonomy w)))))
                (:seq o)
-               (drain/observe-exit! project drain-id by))]
+               (try (drain/observe-exit! project drain-id by graduated checked)
+                    (catch clojure.lang.ExceptionInfo e
+                      ;; record-drain's refusals carry their reason in the data; surface the one
+                      ;; a caller acts on as the lane's
+                      (if (= :graduation-owed (:reason (ex-data e)))
+                        (refuse! (ex-message e) :graduation-owed (select-keys (ex-data e) [:ws-id :generics]))
+                        (throw e)))))
+           g (:graduated (ws/entry-at-seq project drain-id n))]
        (retire! core project drain-id)
        (ws/append-entry! project drain-id {:kind :closed}
                          (pr-str {:format :closed :outcome :done :by by
-                                  :note (str "the drain's exit was observed at entry " n)}))
+                                  :note (str "the drain's exit was observed at entry " n
+                                             (when g (str "; its computed generics graduated to laws in " g)))}))
        n)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string] :any]}
+  graduate!
+  "The coordinator recording drain `drain-id`'s graduation (D9): `commit`, once it has landed, is
+   the canvas-only commit on main naming the drain that replaced each computed generic its exit owes
+   a graduation for with a law — checked as the person's is (`graduation-landing!`,
+   :not-a-graduation). record-drain refuses a drain that owes none. Answers the :graduated seq."
+  [project drain-id commit]
+  (must-coordinate! project drain-id)
+  (let [checked (graduation-landing! project drain-id commit)]
+    (drain/record-graduation! project drain-id (str commit) checked)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :any]}
   set-mode!
@@ -607,7 +785,8 @@
 (defn- wake-events
   "The events drain `w` wakes its coordinator for, each {:key :text} keyed by its event: its charter
    while it has no recipe version and no pending proposal, every rejected proposal with the
-   person's reason, every census reading, each landed slice
+   person's reason, every census reading, each landed slice, an exit that holds while it owes a
+   graduation (D9) — keyed by the generics owed —
    and each failed slice landing, a turn or a refused or ejected :landing step — every one, never a newest per kind, so one appended before the
    last pass is woken too; the keys post each once. Grouped by kind, not ordered by when each
    happened."
@@ -636,6 +815,15 @@
      {:key (str "wake:landing-failed:" slice ":" turn)
       :text (str "Slice " slice "'s landing failed: its turn " turn " ended " (name status)
                  " while its landing was granted.")})
+   ;; The exit holds but owes a graduation (D9): every close — nido's too — is refused until it is
+   ;; given, so the coordinator is woken, once per set of generics owed, to plan it as the last slice.
+   (when-let [owed (and (drain/exit-holds? w) (seq (drain/graduation-owed w)))]
+     [{:key  (str "wake:graduation-owed:" (str/join "," owed))
+       :text (str "Drain " (:id w) "'s exit holds, but it owes a graduation: " (str/join ", " owed)
+                  " " (if (next owed) "are" "is") " computed, so each becomes a law (D9). Its close is refused until a "
+                  "canvas-only commit on main, naming " (:id w) ", replaces " (if (next owed) "each" "it")
+                  " with a law of the same statement. Plan that as the drain's last slice — nido:drain:plan :graduation true, naming no "
+                  "instance — and, once it has landed, record it with nido:drain:graduate :commit <sha>.")}])
    (for [{:keys [slice seq step]} (refused-landing-steps core project w)]
      {:key (str "wake:landing-refused:" slice ":" seq)
       :text (str "Slice " slice "'s landing failed: its :landing step (entry " seq ") was "
@@ -1025,7 +1213,8 @@
    making its keyed core writes again under the same keys, then grant the landing of each such
    slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
    person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per
-   slice; and close the drain (`close!`'s close, by :nido) once its exit holds. Nothing on a supervised
+   slice; and close the drain (`close!`'s close, by :nido) once its exit holds and it owes no
+   graduation (D9) the coordinator has not recorded. Nothing on a supervised
    drain, and no grant given before it turned supervised is withdrawn. A refusal on one slice or
    drain is logged and leaves the rest to act on; the next pass asks again. Answers what each grant
    and close answered."
@@ -1045,6 +1234,9 @@
                       (grantable project w))
               (logged (str "closing " (:id w))
                       #(let [w' (ws/read-ws project (:id w))]
-                         (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (drain/exit-holds? w'))
+                         ;; A drain owing a graduation is not tried: its close would be refused
+                         ;; (:graduation-owed) on every pass, and the coordinator is woken for it.
+                         (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (drain/exit-holds? w')
+                                    (empty? (drain/graduation-owed w')))
                            [{:closed (:id w) :exit (close-as! core project (:id w) :nido)}]))))]
        r))))

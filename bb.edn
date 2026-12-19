@@ -1148,7 +1148,7 @@
   nido:drain:close
   {:admission :light
    :requires ([tasks.nido-drain :as nido-drain])
-   :doc "The person closes a drain once its census reads zero and its residue is covered by landed slices. [:project <p> :drain <ws-id>]"
+   :doc "The person closes a drain once its census reads zero and its residue is covered by landed slices. A canvas drain whose claim has a computed generic owes its graduation to a law (D9): :graduated <rev>, the canvas-only commit on main naming the drain that replaced it, unless the coordinator recorded it. [:graduated <rev>] [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/close-cmd *command-line-args*)}
 
   nido:drain:mode
@@ -1166,7 +1166,7 @@
   nido:drain:plan
   {:admission :light
    :requires ([tasks.nido-drain :as nido-drain])
-   :doc "The coordinator plans a batch of due instances from the newest census. :instances '[…]' :census <seq> [:rests-on '[…]' :start on-top|after-landing :replaces <seq> :note \"…\"]"
+   :doc "The coordinator plans a batch of due instances from the newest census — or, :graduation true with no :instances, the graduation (D9) a drain owing one plans last. :instances '[…]' :census <seq> [:rests-on '[…]' :start on-top|after-landing :replaces <seq> :note \"…\"]"
    :task (apply nido-drain/plan-cmd *command-line-args*)}
 
   nido:drain:withdraw
@@ -1186,6 +1186,12 @@
    :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator moves an instance between batches; it stays due until it holds. :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out"
    :task (apply nido-drain/move-cmd *command-line-args*)}
+
+  nido:drain:graduate
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
+   :doc "The coordinator records the drain's graduation (D9): the canvas-only commit on main, naming the drain, that replaced each computed generic its exit owes one for with a law. :commit <rev>"
+   :task (apply nido-drain/graduate-cmd *command-line-args*)}
 
   nido:drain:answer
   {:admission :light

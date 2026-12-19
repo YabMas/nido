@@ -624,3 +624,146 @@
         (drain/record-census! p d {:recipe version :remaining 0 :bound 2 :due [] :exempt []})
         (is (drain/exit-holds? (ws/read-ws p d)) "the role restated, it holds")
         (is (= :drain-exhausted (drain/drain-standing (ws/read-ws p d))))))))
+
+;; ── the graduation of a computed generic (D9) ──────────────────────────────
+
+(deftest a-census-names-the-computed-generics
+  (let [reading {:generics [{:generic "pure" :holder "rule" :doc "Pure." :source "computed"}
+                            {:generic "lean" :holder "rule" :doc "Lean." :source "judged"}
+                            {:generic "tidy" :holder "rule" :doc "Tidy."}
+                            {:generic "other" :holder "elsewhere" :doc "Not this drain's." :source "computed"}]
+                 :nodes    [{:node "pure@a" :kind :claim :status :live :instance-of "pure" :computed true}
+                            {:node "tidy@a" :kind :claim :status :live :instance-of "tidy" :computed true}
+                            {:node "lean@a" :kind :claim :status :live :instance-of "lean"}]}]
+    (is (= ["pure" "tidy"] (:computed (drain/census-of reading ["rule"])))
+        "computed by its generic row's :source, or by an instance row; only the drain's own generics")
+    (is (not (contains? (drain/census-of (update reading :generics #(remove (comp #{"pure" "tidy"} :generic) %))
+                                         ["rule"])
+                        :computed))
+        "a claim of judged generics carries no :computed")))
+
+(defn- exhausted!
+  "Drain `d` with a recipe and a census reading zero that names `computed`; the recipe version."
+  [d computed]
+  (let [{:keys [version]} (with-recipe-and-census d)]
+    (drain/record-census! p d (cond-> {:recipe version :remaining 0 :bound 2 :due [] :exempt []}
+                                (seq computed) (assoc :computed computed)))
+    version))
+
+(deftest a-canvas-drain-with-a-computed-generic-owes-its-graduation
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            v (exhausted! d ["pure"])
+            w #(ws/read-ws p d)]
+        (is (drain/exit-holds? (w)))
+        (is (= ["pure"] (drain/graduation-owed (w))))
+        (testing "the exit is refused until the graduation is given"
+          (is (refused? #(drain/observe-exit! p d :person)))
+          (is (= :graduation-owed (try (drain/observe-exit! p d :person) nil
+                                       (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))))
+        (testing "the graduation removes the generic from the reading, and it is still owed"
+          (drain/record-census! p d {:recipe v :remaining 0 :bound 0 :due [] :exempt []})
+          (is (= ["pure"] (drain/graduation-owed (w)))))
+        (testing "given to the close, the observation names it"
+          (let [n (drain/observe-exit! p d :person "9a9a9a9a")]
+            (is (= "9a9a9a9a" (:graduated (ws/entry-at-seq p d n))))))))))
+
+(deftest a-recorded-graduation-lets-the-drain-close
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            _ (exhausted! d ["pure"])
+            w #(ws/read-ws p d)]
+        (drain/grant-autonomy! p d)
+        (is (refused? #(drain/observe-exit! p d :nido)) "nido's close too, until it is recorded")
+        (let [g (drain/record-graduation! p d "7b7b7b7b")]
+          (is (= {:commit "7b7b7b7b" :generics ["pure"] :seq g}
+                 (select-keys (drain/graduation (w)) [:commit :generics :seq]))))
+        (is (empty? (drain/graduation-owed (w))))
+        (is (refused? #(drain/record-graduation! p d "7b7b7b7b")) "a drain owing none records none")
+        (let [n (drain/observe-exit! p d :nido)]
+          (is (= "7b7b7b7b" (:graduated (ws/entry-at-seq p d n))) "the observation names the recorded commit"))))))
+
+(deftest a-graduation-settles-only-the-generics-it-names
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            v (exhausted! d ["pure"])
+            w #(ws/read-ws p d)]
+        (drain/record-graduation! p d "7b7b7b7b")
+        (drain/record-census! p d {:recipe v :remaining 0 :bound 2 :due [] :exempt [] :computed ["pure" "tidy"]})
+        (is (= ["tidy"] (drain/graduation-owed (w))) "one first read computed after it is owed still")
+        (is (refused? #(drain/observe-exit! p d :person)))
+        (drain/record-graduation! p d "8c8c8c8c")
+        (is (= ["tidy"] (:generics (drain/graduation (w)))))
+        (is (empty? (drain/graduation-owed (w))))
+        (is (= "7b7b7b7b, 8c8c8c8c" (:graduated (ws/entry-at-seq p d (drain/observe-exit! p d :person))))
+            "the observation names each commit")))))
+
+(deftest a-graduation-records-only-what-was-checked
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            v (exhausted! d ["pure"])
+            w #(ws/read-ws p d)]
+        ;; the commit was checked to replace pure; tidy is first read computed after the check
+        (drain/record-census! p d {:recipe v :remaining 0 :bound 2 :due [] :exempt [] :computed ["pure" "tidy"]})
+        (testing "the coordinator's record takes only the generics checked"
+          (drain/record-graduation! p d "7b7b7b7b" ["pure"])
+          (is (= ["pure"] (:generics (drain/graduation (w)))))
+          (is (= ["tidy"] (drain/graduation-owed (w))))
+          (is (refused? #(drain/record-graduation! p d "7b7b7b7b" ["pure"])) "none checked is owed"))
+        (testing "the person's close is refused for a generic its commit was not checked for"
+          (is (= :graduation-owed (try (drain/observe-exit! p d :person "9a9a9a9a" []) nil
+                                       (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))
+          (is (pos-int? (drain/observe-exit! p d :person "9a9a9a9a" ["tidy"]))))))))
+
+(deftest a-drain-owing-a-graduation-is-not-placed-for-the-drain-pass
+  ;; [stall-needs-you-as-error-four-waits]: :drain-closing waits on nido's drain pass, which does
+  ;; not close a drain owing a graduation — so such a drain is not placed there
+  (with-tmp
+    (fn [_]
+      (let [d  (chartered)
+            _  (exhausted! d ["pure"])
+            at #(drain/drain-position p (ws/read-ws p d))]
+        (drain/grant-autonomy! p d)
+        (is (= :drain-exhausted (at)) "owing its graduation: the person's, not the drain pass's")
+        (drain/record-graduation! p d "7b7b7b7b")
+        (is (= :drain-closing (at)) "recorded, nido's drain pass closes it")))))
+
+(deftest a-drain-owing-no-graduation-closes-as-before
+  (with-tmp
+    (fn [_]
+      (testing "a canvas drain with no computed generic"
+        (let [d (chartered)]
+          (exhausted! d nil)
+          (is (empty? (drain/graduation-owed (ws/read-ws p d))))
+          (is (refused? #(drain/observe-exit! p d :person "9a9a9a9a")) "and is given none")
+          (is (nil? (:graduated (ws/entry-at-seq p d (drain/observe-exit! p d :person)))))))
+      (testing "a held design: its guard stays judged, whatever the census reads computed"
+        (let [d   (unclaimed)
+              dsn (claim-design! d pure)]
+          (drain/approve-claim! p d {:design dsn :held true})
+          (exhausted! d ["pure"])
+          (is (empty? (drain/graduation-owed (ws/read-ws p d))))
+          (is (pos-int? (drain/observe-exit! p d :person))))))))
+
+(deftest the-graduation-is-planned-as-a-slice-of-its-graduation-claims
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            _ (exhausted! d nil)
+            c (:seq (drain/newest-census (ws/read-ws p d)))]
+        (is (refused? #(drain/plan-slice! p d {:graduation true :census c})) "owing none, none is planned")
+        (is (refused? #(drain/plan-slice! p d {:instances [] :census c})) "an ordinary batch names an instance"))
+      (let [d (chartered)
+            _ (exhausted! d ["pure"])
+            c (:seq (drain/newest-census (ws/read-ws p d)))]
+        (is (refused? #(drain/plan-slice! p d {:graduation true :instances ["g@a"] :census c})))
+        (let [n (drain/plan-slice! p d {:graduation true :census c})]
+          ;; [a-graduation-is-judged-by-its-slice]: its batch is each owed generic's graduation claim
+          (is (= {:graduation true :instances ["pure-graduated"]}
+                 (select-keys (assoc (first (filter #(= n (:seq %)) (drain/plans (ws/read-ws p d))))
+                                     :instances (:instances (ws/entry-at-seq p d n)))
+                              [:graduation :instances]))))))))

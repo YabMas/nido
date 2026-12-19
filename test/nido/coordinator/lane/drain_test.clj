@@ -1078,3 +1078,183 @@
           (is (str/includes? line (str s2 " started")))
           (is (not (str/includes? residue "g@quiz")) "the held plan's instance is no residue")
           (is (str/includes? residue "g@x") "an instance no plan holds still is"))))))
+
+;; ── the graduation of a computed generic (D9) ──────────────────────────────
+
+(defn- owing-graduation
+  "A drain whose canvas claim has the computed generic `pure`, every instance live: its exit holds
+   and owes a graduation. [drain drain]."
+  []
+  (let [[d c] (coordinated-drain)]
+    (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due [] :computed ["pure"]})
+    [d c]))
+
+(def ^:private pure-generic
+  "The generic `pure` as fukan's element reading lists it."
+  {:sort :fukan.fabric.generic/Generic :doc "A rule is\n   pure."})
+
+(def ^:private pure-claim
+  "Its graduation claim as the element reading lists it."
+  {:sort :canvas.vocab.claim/Claim
+   :doc  "The law 'A rule is pure.' enforces, of every element playing its role, what the generic's instances did."})
+
+(def ^:private before-graduation {"pure" pure-generic "other" {:sort :canvas.vocab.claim/Claim :doc "Else."}})
+(def ^:private after-graduation  {"pure-graduated" pure-claim "other" {:sort :canvas.vocab.claim/Claim :doc "Else."}})
+
+(defn- with-commits
+  "Run `f` with the project's repository answering every commit as held, and `facts` — {:on-main?
+   :paths :message} — of each, fukan's element reading of its canvas going from `:before` at its
+   parent to `:after` at it (the generic `pure` graduated, unless `facts` says otherwise)."
+  [facts f]
+  (let [{:keys [before after]} (merge {:before before-graduation :after after-graduation} facts)]
+    (with-redefs-fn {#'lane/commit-held?    (constantly true)
+                     #'lane/canvas-elements (fn [_ rev] (if (re-find #"[-^]$" rev) before after))
+                     #'lane/commit-facts    (fn [_ _] facts)}
+      f)))
+
+(def ^:private graduation-facts
+  {:on-main? true :paths ["canvas/claims/pure.clj"]})
+
+(deftest a-drain-owing-a-graduation-is-not-closed-without-it
+  (with-tmp
+    (fn []
+      (let [[d _] (owing-graduation)]
+        (is (= :graduation-owed (refused #(lane/close! *core* p d))))
+        (is (nil? (ws/closure (ws/read-ws p d))) "the drain stays open")
+        (is (not (:closed? ((:state *core*) p d))) "and open in the core")
+        (testing "a commit that is not the graduation is refused as one"
+          (with-commits (assoc graduation-facts :message (str "Graduate pure\n\nDrain: " d) :paths ["canvas/claims/pure.clj" "src/app.clj"])
+            #(is (= :not-a-graduation (refused (fn [] (lane/close! *core* p d {:graduated "9a9a9a9a"}))))))
+          (with-commits (assoc graduation-facts :message "Graduate pure")
+            #(is (= :not-a-graduation (refused (fn [] (lane/close! *core* p d {:graduated "9a9a9a9a"}))))))
+          (with-commits (assoc graduation-facts :message (str "Drain: " d) :on-main? false)
+            #(is (= :not-landed (refused (fn [] (lane/close! *core* p d {:graduated "9a9a9a9a"})))))))
+        (testing "nor is one that does not graduate the generic"
+          (doseq [canvas [{:after (assoc after-graduation "pure" pure-generic)}
+                          {:after (dissoc after-graduation "pure-graduated")}
+                          {:after (assoc after-graduation "pure-graduated" {:sort :canvas.vocab.claim/Claim :doc "A law holds."})}
+                          {:before (dissoc before-graduation "pure")}
+                          {:after {:unread "fukan did not list its elements: timeout"}}]]
+            (with-commits (merge graduation-facts {:message (str "Drain: " d)} canvas)
+              #(is (= :not-a-graduation (refused (fn [] (lane/close! *core* p d {:graduated "9a9a9a9a"})))) (pr-str canvas))))
+          (is (nil? (ws/closure (ws/read-ws p d)))))
+        (testing "the person's close takes the graduation, and the records name it"
+          (with-commits (assoc graduation-facts :message (str "Graduate pure to a law\n\nDrain: " d))
+            #(lane/close! *core* p d {:graduated "9a9a9a9a"}))
+          (is (= :done (:outcome (ws/closure (ws/read-ws p d)))))
+          (is (= "9a9a9a9a" (:graduated (last (ws/entries-of p d :exit-observed)))))
+          (is (str/includes? (str (:note (last (ws/entries-of p d :closed)))) "9a9a9a9a")))))))
+
+(deftest a-graduation-is-checked-on-the-element-reading
+  ;; [a-computed-generic-graduates-at-exit]: fukan's reading of the canvas decides the generic is
+  ;; gone and its graduation claim declared; whether a law enforces it is the graduation claim's,
+  ;; judged by the slice's review [a-graduation-is-judged-by-its-slice]
+  (let [why    @#'lane/ungraduated
+        before {"canvas.a/pure" pure-generic "canvas.b/pure" pure-generic "canvas.b/tidy" (assoc pure-generic :doc "Tidy.")}
+        after  {"canvas.a/pure-graduated" pure-claim "canvas.b/pure" pure-generic}]
+    (is (nil? (why before after ["canvas.a/pure"]))
+        "the generic gone and its graduation claim declared; another namespace's generic of the same name is not the one owed")
+    (is (re-find #"still declares" (why before (assoc after "canvas.a/pure" pure-generic) ["canvas.a/pure"])))
+    (is (re-find #"declares no claim canvas.a/pure-graduated" (why before (dissoc after "canvas.a/pure-graduated") ["canvas.a/pure"])))
+    (is (re-find #"declares no claim canvas.a/pure-graduated"
+                 (why before (assoc after "canvas.a/pure-graduated" (assoc pure-claim :sort :Module)) ["canvas.a/pure"]))
+        "an element of the graduation claim's id that is no Claim is not the claim")
+    (is (re-find #"does not quote the generic's statement: \"A rule is pure\""
+                 (why before (assoc after "canvas.a/pure-graduated" (assoc pure-claim :doc "The law holds.")) ["canvas.a/pure"])))
+    (is (re-find #"canvas.b/tidy" (why before after ["canvas.a/pure" "canvas.b/tidy"]))
+        "each one owed, not the first alone")
+    (is (re-find #"declares no generic" (why (dissoc before "canvas.a/pure") after ["canvas.a/pure"]))
+        "a commit whose parent declares no such generic replaces none")
+    (is (re-find #"declares no generic" (why (assoc before "canvas.a/pure" pure-claim) after ["canvas.a/pure"]))
+        "an element of that id that is no Generic is not the generic")
+    (is (re-find #"timeout" (why before {:unread "fukan did not list its elements: timeout"} ["canvas.a/pure"]))
+        "a reading that did not answer graduates nothing")))
+
+(deftest a-commits-canvas-is-materialized-from-the-repository
+  (let [dir (str (fs/create-temp-dir {:prefix "graduation-"}))
+        git (fn [& args] (let [r (#'lane/sh dir (into ["git" "-c" "user.name=t" "-c" "user.email=t@t"] args))]
+                           (assert (zero? (:exit r)) (:err r))
+                           (str/trim (:out r))))
+        put (fn [text] (spit (str (fs/path dir "canvas" "a.clj")) text) (git "add" ".") (git "commit" "-qm" "c"))]
+    (try
+      (fs/create-dirs (fs/path dir "canvas"))
+      (git "init" "-q")
+      (put "(ns canvas.a) (Generic pure \"A rule is pure.\" {})\n")
+      (put "(ns canvas.a) (Claim pure-graduated \"…\" {})\n")
+      (with-redefs-fn {#'lane/project-dir (constantly dir) #'lane/jj-repo? (constantly false)
+                       #'lane/spec-dirs (constantly ["canvas"])}
+        #(let [{at :dir done! :done!} (#'lane/materialize-canvas! p (str (git "rev-parse" "HEAD") "^"))]
+           (is (str/includes? (slurp (str (fs/path at "canvas" "a.clj"))) "Generic pure") "the canvas as it stood at the revision")
+           (done!)
+           (is (not (fs/exists? at)) "and gone once done")))
+      (finally (fs/delete-tree dir)))))
+
+(deftest a-drain-owing-none-is-given-no-graduation
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)]
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+        (with-commits (assoc graduation-facts :message (str "Drain: " d))
+          #(is (thrown? clojure.lang.ExceptionInfo (lane/close! *core* p d {:graduated "9a9a9a9a"}))))
+        (is (nil? (ws/closure (ws/read-ws p d))))
+        (is (int? (lane/close! *core* p d)) "and closes as before without one")))))
+
+(deftest the-coordinator-is-woken-to-plan-the-graduation-and-records-it
+  (with-tmp
+    (fn []
+      (let [[d c] (owing-graduation)]
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (is (nil? (ws/closure (ws/read-ws p d))) "nido does not close a drain owing a graduation")
+        (is (= :graduation-owed (refused #(#'lane/close-as! *core* p d :nido))) "its close is refused")
+        (lane/wakes! p *core*)
+        (lane/wakes! p *core*)
+        (let [ws (filter #(str/starts-with? (:id %) "wake:graduation-owed:") (wakes d))]
+          (is (= ["wake:graduation-owed:pure"] (map :id ws)) "woken once for the generics owed")
+          (is (str/includes? (:text (first ws)) ":graduation true")))
+        (is (str/includes? (lane/coordinator-brief p d) "Graduation owed at exit (D9): pure"))
+        (is (str/includes? (lane/coordinator-brief p d) "nido:drain:graduate :commit"))
+        (testing "the graduation is planned as a slice briefed on the generics it replaces"
+          (deliver-wakes! d)
+          (let [census (:seq (drain/newest-census (ws/read-ws p d)))
+                plan   (in-turn c #(lane/plan! p d {:graduation true :rests-on [] :census census}))
+                s      (:slice (start-slice! d plan))
+                b      (lane/slice-brief! p s)]
+            (is (str/includes? b "its GRADUATION (D9)"))
+            (is (str/includes? b "- pure"))
+            (is (str/includes? b (str "whose message names " d)))
+            (is (str/includes? b "holds these claims:\n- pure-graduated")
+                "its batch is the graduation claim of the generic owed [a-graduation-is-judged-by-its-slice]")
+            (is (= ["pure-graduated"] (drain/batch-held (ws/read-ws p d) (first (filter #(= plan (:seq %)) (drain/plans (ws/read-ws p d))))))
+                "which its review holds the slice's tip to")
+            (is (str/includes? b "(Claim <generic>-graduated"))
+            (is (str/includes? b "Steps:\n") "beside the recipe verbatim")
+            (is (str/includes? b "Ready gates — every one passes"))
+            (is (str/includes? b "Standing orders:\n"))))
+        (testing "only the coordinator records it"
+          (with-commits (assoc graduation-facts :message (str "Drain: " d))
+            #(is (= :not-the-coordinator (refused (fn [] (lane/graduate! p d "7b7b7b7b")))))))
+        (with-commits (assoc graduation-facts :message (str "Drain: " d) :after before-graduation)
+          #(is (= :not-a-graduation (refused (fn [] (in-turn c (fn [] (lane/graduate! p d "7b7b7b7b"))))))))
+        (with-commits (assoc graduation-facts :message (str "Graduate pure\n\nDrain: " d))
+          #(in-turn c (fn [] (lane/graduate! p d "7b7b7b7b"))))
+        (is (str/includes? (lane/coordinator-brief p d) "Graduated to laws in 7b7b7b7b: pure"))
+        (lane/advance! p *core*)
+        (is (= :done (:outcome (ws/closure (ws/read-ws p d)))) "recorded, nido closes it")
+        (is (= "7b7b7b7b" (:graduated (last (ws/entries-of p d :exit-observed)))))))))
+
+(deftest a-graduation-slice-is-briefed-on-its-batch-not-on-the-debt
+  ;; [a-slice-is-briefed-on-its-batch]: a generic first read computed after the plan is not this
+  ;; slice's — its brief follows the batch, which batch-held reads
+  (with-tmp
+    (fn []
+      (let [[d c] (owing-graduation)]
+        (deliver-wakes! d)
+        (let [census (:seq (drain/newest-census (ws/read-ws p d)))
+              plan   (in-turn c #(lane/plan! p d {:graduation true :rests-on [] :census census}))
+              s      (:slice (start-slice! d plan))]
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due [] :computed ["pure" "tidy"]})
+          (is (= ["pure" "tidy"] (drain/graduation-owed (ws/read-ws p d))))
+          (let [b (lane/slice-brief! p s)]
+            (is (str/includes? b "- pure"))
+            (is (not (str/includes? b "tidy")))))))))

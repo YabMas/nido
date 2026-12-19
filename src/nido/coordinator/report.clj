@@ -4968,8 +4968,9 @@
   "One reading of the drain, taken by nido on main under the recipe it cites: the instances of the
    drain's generics the fabric's reading binds (`:bound`), those still due (`:due`, their ids;
    `:remaining` their count), those exempt — due, but disputed by an open rebuttal (D7), each
-   with why — each generic's statement (`:generics`), and the fabric laws main's model breaks
-   (`:laws`, when any). A reading from before claims was a
+   with why — each generic's statement (`:generics`), the fabric laws main's model breaks
+   (`:laws`, when any), and which generics are computed (`:computed`), each owing a graduation to
+   a law at a canvas drain's exit. A reading from before claims was a
    counter's: `:groups` and site exemptions, which are read and never written."
   [:map {:closed true}
    [:format    [:= :census]]
@@ -4991,6 +4992,8 @@
                                                   [:key {:optional true} :string]
                                                   [:offenders {:optional true} nat-int?]
                                                   [:undecided {:optional true} :keyword]]]]]]
+   ;; the generics a rule answers rather than a judge — present only when some are (D9)
+   [:computed  {:optional true} [:vector [:string {:min 1}]]]
    [:groups    {:optional true} [:vector any?]]
    [:exempt    {:optional true} [:vector [:or
                                           [:map {:closed true}
@@ -5002,8 +5005,9 @@
    [:by        [:= :nido]]])
 
 (def SlicePlanned
-  "A slice the coordinator wants: its BATCH — the ids of the due instances it is to make live — the
-   plans of the slices it rests on, whether it starts on top of their unlanded work or after they
+  "A slice the coordinator wants: its BATCH — the ids of the due instances it is to make live, or,
+   for the drain's graduation (`:graduation`), the graduation claim of each generic it replaces
+   with a law — the plans of the slices it rests on, whether it starts on top of their unlanded work or after they
    land, the census it was planned from, and the plan it replaces when it replaces one. A plan from
    before claims named sites instead, which no reader acts on."
   [:map {:closed true}
@@ -5015,6 +5019,10 @@
    [:census   pos-int?]
    [:replaces {:optional true} pos-int?]
    [:note     {:optional true} [:string {:min 1}]]
+   ;; the drain's GRADUATION (D9): the slice replaces each computed generic the drain's exit owes a
+   ;; graduation for with a law, in a canvas-only commit naming the drain; :instances then name
+   ;; each generic's graduation claim
+   [:graduation {:optional true} [:= true]]
    [:by       [:= :coordinator]]])
 
 (def SliceWithdrawn
@@ -5117,12 +5125,23 @@
 (def ExitObserved
   "The drain's exit observed against the census it cites — reading zero — before its close, by the
    person, or by nido closing a drain the person made autonomous; carrying the charter's exit label
-   where it has one."
+   where it has one, and the commit that graduated its computed generics to laws where the exit owed
+   one (D9) — comma-separated where more than one did."
   [:map {:closed true}
-   [:format [:= :exit-observed]]
-   [:exit   {:optional true} [:string {:min 1}]]
-   [:census pos-int?]
-   [:by     [:enum :person :nido]]])
+   [:format    [:= :exit-observed]]
+   [:exit      {:optional true} [:string {:min 1}]]
+   [:census    pos-int?]
+   [:graduated {:optional true} [:string {:min 1}]]
+   [:by        [:enum :person :nido]]])
+
+(def Graduated
+  "The coordinator recording a canvas drain's graduation (D9): the canvas-only commit on main,
+   naming the drain, that replaced each of its computed generics with a law — and those generics."
+  [:map {:closed true}
+   [:format   [:= :graduated]]
+   [:commit   [:string {:min 1}]]
+   [:generics [:vector {:min 1} [:string {:min 1}]]]
+   [:by       [:= :coordinator]]])
 
 (def ClaimApproved
   "The person approving the drain's CLAIM — the generic(s) a :design entry on the drain states — as
@@ -5238,7 +5257,7 @@
   #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
     :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted
-    :claim-approved :moved})
+    :claim-approved :moved :graduated})
 
 (def Generation
   "A person opening a new generation of the workstream's design from a :recut.
@@ -5365,6 +5384,7 @@
    :residue-disposed         ResidueDisposed
    :moved                    Moved
    :exit-observed            ExitObserved
+   :graduated                Graduated
    :claim-approved           ClaimApproved
    :start-refused            StartRefused
    :autonomy-granted         AutonomyGranted
@@ -7413,7 +7433,10 @@
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
      :moved                    (str "Moved " (:instance report) (when (:from report) (str " off plan " (:from report)))
                                     " → " (let [t (:to report)] (if (map? t) (str "plan " (:plan t)) (name t))))
-     :exit-observed            (str "Exit observed at census " (:census report))
+     :exit-observed            (str "Exit observed at census " (:census report)
+                                    (when-let [g (:graduated report)] (str ", graduated as " (str/join ", " (map #(subs % 0 (min 8 (count %))) (str/split g #", "))))))
+     :graduated                (str "Graduated to a law: " (str/join ", " (:generics report))
+                                    " (" (subs (:commit report) 0 (min 8 (count (:commit report)))) ")")
      :claim-approved           (str "Claim approved: design " (:design report)
                                     (if (:commit report) (str ", landed as " (subs (:commit report) 0 8)) ", folded into the held design"))
      :start-refused            (str "Start of plan " (:plan report) " refused: " (first-line (:detail report)))

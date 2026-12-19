@@ -205,7 +205,9 @@
   {:prefix ["nido.coordinator.lane."]
    ;; Core, for nido.core.client: a lane that names a workstream to the core names it by the
    ;; core's own stream key, so the key's spelling stays the client's.
-   :may-depend [Platform Integration Session Record Source View Report Agent Core]})
+   ;; Design, for nido.design.check: a drain's exit reads the declared design at a commit — the
+   ;; graduation of its computed generics is checked on fukan's element reading of the canvas there.
+   :may-depend [Platform Integration Session Design Record Source View Report Agent Core]})
 
 (Band Control
   "`nido.coordinator.control` — daemon control, as its callers ask for it: is the coordinator

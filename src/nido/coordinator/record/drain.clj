@@ -1,7 +1,8 @@
 (ns nido.coordinator.record.drain
   "A drain's records: its charter, its claim, recipe versions, census readings, slice plans — each
    a BATCH of instance ids — and roster, misfits, clearances, moves of instances between batches,
-   its mode and nido's landing requests under it, and its exit observation — all on the drain's ledger — and each slice's birth and
+   its mode and nido's landing requests under it, the graduation of its computed generics to laws (D9),
+   and its exit observation — all on the drain's ledger — and each slice's birth and
    rebase entries naming its drain and recipe version. One reading joins more than the drain's
    ledger: whether a slice's landing is under way (`landing-grants`), read off the slice's units as
    record-workstream gives them from the core.
@@ -245,7 +246,7 @@
   (let [answered (into #{} (map :blocker-seq) (entries-in w :blocker-answered))]
     (filterv #(not (answered (:seq %))) (entries-in w :blocker))))
 
-(declare claim-approval pending-claim)
+(declare claim-approval pending-claim graduation-owed graduation-claim)
 
 (defn ^{:malli/schema [:=> [:cat :any] :keyword]}
   drain-standing
@@ -284,7 +285,9 @@
   "Where drain `w` stands on the drain recipe — its claim first, :claim-proposed or :claim-owed
    (`drain-standing`) whatever recipe proposal is pending, then :recipe-proposed while one is,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
-   :drain-closing, nido's to close rather than the person's, while its exit holds (`exit-holds?`). Read
+   :drain-closing, nido's to close rather than the person's, while its exit holds (`exit-holds?`)
+   and it owes no graduation (`graduation-owed`) — one that owes one stays :drain-exhausted, since
+   nido's drain pass does not close it until the graduation is recorded. Read
    off its records and its slices'. The one reading of it: lane-pipeline places a drain by it and
    view-drains shows it."
   [project w]
@@ -292,7 +295,10 @@
     (cond
       (#{:claim-proposed :claim-owed} standing)                                standing
       (seq (pending-proposals w))                                              :recipe-proposed
-      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w))       :drain-closing
+      ;; nido's drain pass closes it only once it owes no graduation (D9): one owing it stays
+      ;; :drain-exhausted, the person's, rather than waiting on a pass that will not move it
+      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w)
+           (empty? (graduation-owed w)))                                        :drain-closing
       :else                                                                    standing)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
@@ -500,7 +506,11 @@
    unbound by a fix. `:generics` carries each
    generic's statement, for the briefs that list instances. `:laws`, only when the reading breaks
    or could not decide some fabric law (`census-laws`), is main's whole model's — for a design nido
-   holds, the only law check there is — and a reading, never a figure the drain's exit reads."
+   holds, the only law check there is — and a reading, never a figure the drain's exit reads.
+   `:computed` names the generics a rule answers rather than a judge — the reading's generic row
+   says `:source \"computed\"`, or an instance row of it says `:computed` — present only when
+   there is one: on a canvas drain each owes a graduation to a law at the drain's exit (D9,
+   `graduation-owed`)."
   ([reading holders] (census-of reading holders nil))
   ([reading holders approved-at]
   (merge
@@ -510,7 +520,11 @@
         inst (filter #(and (= :claim (:kind %)) (gid (str (:instance-of %)))) (:nodes reading))
         due? #(#{:due :unread} (:status %))
         ex   (filter #(and (due? %) (rebutted %)) inst)
-        due  (sort (map (comp str :node) (filter #(and (due? %) (not (rebutted %))) inst)))]
+        due  (sort (map (comp str :node) (filter #(and (due? %) (not (rebutted %))) inst)))
+        computed (into (sorted-set)
+                       (concat (keep #(when (= "computed" (some-> (:source %) name)) (str (:generic %))) gens)
+                               (keep #(when (:computed %) (str (:instance-of %))) inst)))]
+    (cond->
     {:bound     (count inst)
      :remaining (count due)
      :due       (vec due)
@@ -523,7 +537,8 @@
                                             (or (nil? approved-at)
                                                 (> (long (:held-at u)) (long approved-at))))]
                              (str (:instance u)))))
-     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))})
+     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))}
+      (seq computed) (assoc :computed (vec computed))))
     (census-laws (:laws reading)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
@@ -622,7 +637,7 @@
   record-census!
   "nido's census reading (`census-of`) under the recipe it cites, which must be the current one.
    Answers its seq."
-  [project ws-id {:keys [recipe remaining bound due exempt generics unbound laws]}]
+  [project ws-id {:keys [recipe remaining bound due exempt generics unbound laws computed]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
@@ -632,18 +647,30 @@
                          :bound (or bound (+ remaining (count exempt))) :due (vec due)
                          :exempt (vec exempt) :generics (into {} generics) :by :nido}
                          (seq unbound) (assoc :unbound (vec unbound))
-                         (seq (:rows laws)) (assoc :laws laws))))))
+                         (seq (:rows laws)) (assoc :laws laws)
+                         (seq computed) (assoc :computed (vec computed)))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan-slice!
-  "The coordinator's :slice-planned: a BATCH of the drain's due instances. Refuses one planned from
+  "The coordinator's :slice-planned: a BATCH of the drain's due instances — or, `:graduation true`,
+   the drain's GRADUATION (D9), given no instance, refused unless the drain owes one
+   (`graduation-owed`), whose batch is the graduation claim of each generic owed
+   (`graduation-claim`): what its review must find holding. Refuses an empty batch otherwise, and one planned from
    any census but the newest citing the current recipe, naming an instance that census does not
    read due — the reading no longer produces it, it holds already, or it is exempt — resting on
    anything but a plan of this drain, or replacing a plan that is not open. Answers its seq."
-  [project ws-id {:keys [instances rests-on start census replaces note]}]
+  [project ws-id {:keys [instances rests-on start census replaces note graduation]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (let [newest (newest-census w)]
+                 (when graduation
+                   (when (seq instances)
+                     (refuse! "A graduation plan holds no instance: it replaces computed generics with laws"
+                              {:ws-id ws-id :instances (vec instances)}))
+                   (when (empty? (graduation-owed w))
+                     (refuse! (str ws-id " owes no graduation to plan") {:ws-id ws-id})))
+                 (when (and (not graduation) (empty? instances))
+                   (refuse! "A batch names at least one due instance" {:ws-id ws-id}))
                  (when-not (and newest (= census (:seq newest)))
                    (refuse! (str "A plan is made from the newest census of the current recipe ("
                                  (:seq newest) "), not " census)
@@ -657,8 +684,13 @@
                    (when-not (some #(= replaces (:seq %)) (open-plans w))
                      (refuse! (str "Plan " replaces " is not open, so it cannot be replaced")
                               {:ws-id ws-id :replaces replaces})))
-                 (append! (cond-> {:format :slice-planned :instances (vec instances) :rests-on (vec rests-on)
+                 (append! (cond-> {:format :slice-planned :rests-on (vec rests-on)
                                    :start (or start :after-landing) :census census :by :coordinator}
+                            (seq instances) (assoc :instances (vec instances))
+                            ;; its batch: the graduation claim of each generic owed, which the
+                            ;; slice's review holds its tip to, as it does any batch's instances
+                            graduation (assoc :graduation true
+                                              :instances (mapv graduation-claim (graduation-owed w)))
                             replaces (assoc :replaces replaces)
                             note     (assoc :note note)))))))
 
@@ -923,25 +955,113 @@
   (let [to (moved-to w)]
     (filterv #(= :out (to %)) (:due (newest-census w)))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:enum :person :nido]] :any]}
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  graduation-claim
+  "The id of the claim a graduation commit states beside the law that replaces computed generic
+   `g` — `<g>-graduated`, in the generic's namespace: that the law enforces of every element in the
+   generic's role what the generic's instances did. A graduation plan's batch is these claims
+   (`plan-slice!`), so the slice's review holds its tip to each (:must-hold): it is the review that
+   judges the law's meaning, which no reading of the commit's text decides."
+  [g]
+  (str g "-graduated"))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  graduation
+  "The :graduated entry recording drain `w`'s graduation under its current claim — the newest one
+   written after its newest claim approval — stamped with :seq, or nil."
+  [w]
+  (let [after (or (:seq (claim-approval w)) 0)]
+    (last (filter #(> (:seq %) after) (entries-in w :graduated)))))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  graduation-owed
+  "The computed generics drain `w`'s exit owes a GRADUATION for (D9), sorted: every generic a census
+   taken since its newest claim approval read computed (`census-of`'s `:computed`) — read across
+   those censuses, not the newest alone, since the graduation removes the generic from the reading
+   it replaces with a law. Only a canvas drain — its claim approved by the canvas commit that landed
+   it — owes one: a design nido holds carries no rules, so its guard stays judged. A :graduated
+   since that approval settles the generics it names and no other: one a later census first reads
+   computed is owed a graduation of its own."
+  [w]
+  (let [a     (claim-approval w)
+        since (fn [es] (filter #(> (:seq %) (:seq a)) es))]
+    (if (nil? (:commit a))
+      []
+      (vec (sort (reduce disj
+                         (into #{} (mapcat :computed) (since (censuses w)))
+                         (mapcat :generics (since (entries-in w :graduated)))))))))
+
+(defn ^{:malli/schema [:function
+                       [:=> [:cat :project/id :workstream/id :string] :any]
+                       [:=> [:cat :project/id :workstream/id :string [:maybe [:sequential :string]]] :any]]}
+  record-graduation!
+  "The coordinator's :graduated: `commit`, the canvas-only commit on main naming the drain that
+   replaced each computed generic it owes a graduation for with a law — which the lane has checked —
+   and the generics it graduated. `checked`, when given, is the set of generics the lane checked the
+   commit replaces: only those of them still owed are recorded, so a generic a census first read
+   computed after the check stays owed. Refuses a closed drain and one that owes no graduation the
+   commit was checked for. Answers its seq."
+  ([project ws-id commit] (record-graduation! project ws-id commit nil))
+  ([project ws-id commit checked]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (when (ws/closure w) (refuse! (str ws-id " is closed") {:ws-id ws-id}))
+               (let [owed (cond->> (graduation-owed w)
+                            (some? checked) (filterv (set checked)))]
+                 (when (empty? owed)
+                   (refuse! (str ws-id " owes no graduation: no computed generic of a canvas claim waits on one")
+                            {:ws-id ws-id}))
+                 (append! {:format :graduated :commit (str commit) :generics owed :by :coordinator}))))))
+
+(defn ^{:malli/schema [:function
+                       [:=> [:cat :project/id :workstream/id [:enum :person :nido]] :any]
+                       [:=> [:cat :project/id :workstream/id [:enum :person :nido] [:maybe :string]] :any]
+                       [:=> [:cat :project/id :workstream/id [:enum :person :nido] [:maybe :string]
+                             [:maybe [:sequential :string]]] :any]]}
   observe-exit!
   "The exit observed against the newest census under the current recipe, which must read zero —
    every instance of the claim live on main, or exempt (`exit-holds?`) — `by` the person, or by
-   :nido closing an autonomous drain, whose mode it then checks under the same lock. Answers the
-   :exit-observed seq."
-  [project ws-id by]
-  (in-drain! project ws-id
-             (fn [{:keys [w append!]}]
-               (let [c (newest-census w)]
-                 (when-not (exit-holds? w)
-                   (refuse! (str "The drain's newest census reads " (if c (:remaining c) "nothing")
-                                 " remaining, not zero"
-                                 (when-let [due (seq (:due c))] (str ": " (str/join ", " due) " still due")))
-                            {:ws-id ws-id}))
-                 (when (and (= :nido by) (not= :autonomous (:mode (autonomy w))))
-                   (refuse! (str ws-id " is not autonomous: its close is the person's") {:ws-id ws-id}))
-                 (append! (cond-> {:format :exit-observed :census (:seq c) :by by}
-                            (:exit (charter w)) (assoc :exit (:exit (charter w)))))))))
+   :nido closing an autonomous drain, whose mode it then checks under the same lock. A drain that
+   owes a graduation (`graduation-owed`) is refused (:graduation-owed) unless `graduated` names the
+   commit that made it — the person's, which the lane has checked — and a `graduated` given where
+   none is owed is refused. The observation names the graduation commit, given or recorded — each of
+   them, comma-separated, where the claim's generics graduated in more than one. `checked`, when
+   given, is the set of generics the lane checked `graduated` replaces: a generic owed now that is
+   not among them — one a census first read computed after the check — is refused (:graduation-owed)
+   as owed. Answers the :exit-observed seq."
+  ([project ws-id by] (observe-exit! project ws-id by nil))
+  ([project ws-id by graduated] (observe-exit! project ws-id by graduated nil))
+  ([project ws-id by graduated checked]
+   (in-drain! project ws-id
+              (fn [{:keys [w append!]}]
+                (let [c    (newest-census w)
+                      owed (graduation-owed w)
+                      after   (or (:seq (claim-approval w)) 0)
+                      commits (distinct (cond-> (mapv :commit (filter #(> (:seq %) after) (entries-in w :graduated)))
+                                          graduated (conj (str graduated))))]
+                  (when-not (exit-holds? w)
+                    (refuse! (str "The drain's newest census reads " (if c (:remaining c) "nothing")
+                                  " remaining, not zero"
+                                  (when-let [due (seq (:due c))] (str ": " (str/join ", " due) " still due")))
+                             {:ws-id ws-id}))
+                  (when (and (= :nido by) (not= :autonomous (:mode (autonomy w))))
+                    (refuse! (str ws-id " is not autonomous: its close is the person's") {:ws-id ws-id}))
+                  (when-let [unchecked (and graduated (some? checked)
+                                            (seq (remove (set checked) owed)))]
+                    (refuse! (str ws-id "'s exit owes a graduation " graduated " was not checked for: "
+                                  (str/join ", " unchecked)
+                                  " computed since — each becomes a law by a canvas-only commit on main naming the drain (D9)")
+                             {:ws-id ws-id :reason :graduation-owed :generics (vec unchecked)}))
+                  (when (and (seq owed) (nil? graduated))
+                    (refuse! (str ws-id "'s exit owes a graduation: " (str/join ", " owed)
+                                  " computed — each becomes a law by a canvas-only commit on main naming the drain"
+                                  " (D9), given to the close as :graduated <commit> or recorded by the coordinator")
+                             {:ws-id ws-id :reason :graduation-owed :generics owed}))
+                  (when (and graduated (empty? owed))
+                    (refuse! (str ws-id " owes no graduation, so none is given to its close") {:ws-id ws-id}))
+                  (append! (cond-> {:format :exit-observed :census (:seq c) :by by}
+                             (:exit (charter w)) (assoc :exit (:exit (charter w)))
+                             (seq commits) (assoc :graduated (str/join ", " commits)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :keyword]}
   landing-outcome
