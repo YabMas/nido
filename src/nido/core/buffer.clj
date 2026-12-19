@@ -733,8 +733,11 @@
   "What the conductor is told the recipe owes now, from `owed` — `bb nido:owed`'s answer
    ({:at :stage :mode :person :held-by :project :ws-id}). The stage is the pipeline's; only the
    wording of how a unit does it is said here. A refused landing is never told here: `recipe-lines` tells it, whatever the recipe's
-   state (`refusal-direction`)."
-  [{:keys [at stage mode person held-by project ws-id]}]
+   state (`refusal-direction`). `granted?` says the core holds the person's :merge grant, which the
+   pipeline cannot see: under it a candidate or a published change is the unit's to land, told in
+   every brief until a merge spends the grant, so a landing cut off before it merged or was refused
+   is directed again."
+  [{:keys [at stage mode person held-by project ws-id]} granted?]
   (let [at   (some-> at name)
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it, and look again once it has let go."))]
@@ -742,6 +745,14 @@
      (cond
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
+
+       (and granted? (= :land stage) (#{"release-candidate" "published" "land-granted"} at))
+       (str "  Owed now: the landing the person granted with Land — at " at ". Their Land still stands and no "
+            "landing has merged under it: never ask them to press Land again. Unless a job of that unit is "
+            "active — then wait to hear it end — or it owes a rebase said under Rebase, which goes first, direct the "
+            "unit whose working copy holds the change, without asking, to run `" nido-verb
+            " nido:workstream:pr:land` in that working copy and to report what it printed. An earlier attempt may "
+            "have been cut off: tell the unit to check first whether main already holds the change.")
 
        person
        (str "  Owed: " (name person) " — at " at ", and it is the person's to do. Direct no unit to do it; "
@@ -855,7 +866,7 @@
           :else
           ["Recipe: running, and the design is cleared: unit jobs may change code, to build what the cleared design says."
            (if owed
-             (owed-direction owed)
+             (owed-direction owed (contains? (:grants state) :merge))
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
                   ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
                   "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "

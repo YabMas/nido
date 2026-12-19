@@ -516,6 +516,28 @@
     (is (not (str/includes? (said "nido") "the person pressed Land")))
     (is (str/includes? (said "person") "the person pressed Land"))))
 
+;; Four granted landings sat for a day (2026-12-19): the grant was told once, its landing was cut off,
+;; and every later brief said the person lands it with Land, which the board no longer offered.
+(deftest a-held-land-is-directed-in-every-brief-until-it-merges
+  (let [state {:units  {}
+               :ledger [{:seq 1 :kind :activated} {:seq 2 :kind :design} {:seq 3 :kind :design-cleared} {:seq 4 :kind :review}]}
+        held  (assoc state :grants {:merge {:by "person" :occurrence 1}})
+        ended [{:kind :job-ended :unit "u1" :job "u1-a" :outcome :failed}]]
+    (doseq [owed [{:at :release-candidate :stage :land :mode :release :project :nido :ws-id "ws-1"}
+                  {:at :published :stage :land :mode :human :person :person :project :nido :ws-id "ws-1"}]]
+      (testing (str (:at owed) " under a held Land, hearing only that a job ended")
+        (let [b (b/brief "nido/ws-1" held ended owed)]
+          (is (str/includes? b "Owed now: the landing the person granted with Land"))
+          (is (str/includes? b "nido:workstream:pr:land"))
+          (is (not (str/includes? b "the person lands it with Land")))
+          (is (not (str/includes? b "Direct no unit to do it")))))
+      (testing (str (:at owed) " with no Land held stays the person's")
+        (is (not (str/includes? (b/brief "nido/ws-1" state ended owed) "nido:workstream:pr:land")))))
+    (testing "a Land held directs no landing where something else is owed first"
+      (is (not (str/includes? (b/brief "nido/ws-1" held ended {:at :qa-owed :stage :walk-qa :mode :working-copy
+                                                              :project :nido :ws-id "ws-1"})
+                              "nido:workstream:pr:land"))))))
+
 (deftest every-conductor-is-told-a-design-run-s-question-is-the-loop-s
   (let [rule  #"A design review run's question reaches the person only on the blocker that run appends when it stops\. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person\."
         s     (state-after [{:command :create-workstream :identity {:project :brian :external-refs [] :created-at "2026-11-24T00:00:00Z"}}])
@@ -667,7 +689,7 @@
 (deftest each-position-owing-address-findings-is-told-its-own-record
   ;; :findings-open and :review-owed share the stage, but what settles each is a different record
   (let [told (fn [at] (#'b/owed-direction {:at at :stage :address-findings :mode :working-copy
-                                           :project :nido :ws-id "ws-1"}))
+                                           :project :nido :ws-id "ws-1"} false))
         findings (told :findings-open)
         review   (told :review-owed)]
     (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")
