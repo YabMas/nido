@@ -38,7 +38,7 @@
   {:evidence "round" :owner view-activity :reads [view-activity canvas.coordinator.view.activity/of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim dead-loop-ends-by-lapse-tree
-  "A reading tree is removed only once the loop stream of the run it was read for has ended and no unexpired claim names that run; a re-survey run inside a design review reads for the design review's run."
+  "reap-ended! removes a reading tree only once the loop stream of the run it was read for has ended and no unexpired claim names that run; a re-survey run inside a design review reads for the design review's run. The one other removal is by hand, remove-reading!, which checks neither and is run only by a clutch's adopt or split, each refusing while any turn or session of the projects it moves runs, so no live loop's tree is taken from under it."
   {:evidence "round" :owner review-tree :reads [review-tree canvas.review.tree/reap-ended!] :kind "guarantee" :source "judged"})
 
 (Claim old-loops-imported
