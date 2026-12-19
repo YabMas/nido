@@ -31,7 +31,7 @@
   {:evidence "test" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
 
 (Claim retracted-position-advises-its-own-repair
-  "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :premise-retracted a baseline, :intent-retracted an intent."
+  "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :intent-retracted an intent, and :premise-retracted — whose premise lived in no record of its own once the design stage stopped writing a baseline before it — a design envisioned again over the design as it stands now, which is the record that premise is restated in."
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Role record-status-readers
