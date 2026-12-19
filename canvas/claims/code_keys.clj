@@ -3,6 +3,7 @@
    and that a release records them at install."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.core.code-key :as ck]
+            [canvas.core.readings :as readings]
             [canvas.core.release :as release]
             [fukan.common.typing.malli]))
 
@@ -17,3 +18,15 @@
 (Claim local-library-coordinates-are-pinned
   "A library a tree reaches by :local/root is pinned by its own deps.edn as well as its source, so changing a dependency coordinate that library declares changes the pins and every namespace's code key; a test asserts it."
   {:evidence "round" :owner ck/pins :reads [ck/pins] :kind "guarantee" :source "judged"})
+
+(Claim unfollowed-resolve-found-conservatively
+  "code-key's unfollowed names every place a source names requiring-resolve, resolve, ns-resolve, find-var or require, under any qualifier, other than as the head of a call handed only literal symbols, qualified for a resolve, requiring-resolve or find-var — a call given a symbol computed at run time or an unqualified one, looked up in whatever *ns* is bound to, the name passed as a value, rebound or renamed in an ns form, or in quoted data — with the top-level definition it stands in; what it cannot read as literal it names, so it over-counts and never misses; a test asserts each case."
+  {:evidence "round" :owner ck/unfollowed :reads [ck/unfollowed] :kind "guarantee" :source "judged"})
+
+(Claim readings-reach-no-io
+  "readings' check refuses a tree whose declared reading's closure holds a namespace the declaration names as I/O (by name or prefix), naming the path its edges take there, or an unfollowed resolve outside a function the declaration exempts, or a root the tree does not hold; a tree with no readings declaration is never refused; install-release! installs nothing of a refused release and throws the refusal; a test asserts each, on synthetic trees and on nido's own, whose declared readings (ws-state, parse) pass and whose pipeline, standing and board readings are refused."
+  {:evidence "round" :owner readings/core-readings :reads [readings/check readings/refusals readings/declaration] :kind "guarantee" :source "judged"})
+
+(Claim murmur-resolve-exemption-sound
+  "The resolves nido's readings declaration exempts — murmur.vocab's resolve-fn! and murmur.ops' select-plan — resolve only the qualified symbols a vocabulary declares as its functions, the declaration's own; where the vocabulary declares :code, the namespace of every function a relation, the admission or the residency names is keyed, and the :path-resolver's for each base relation holding a path — otherwise it is in no relation's hash, since resolving a path is a reader's act and no part of a derivation; without :code a relation's hash moves with its declared :version, as Murmur's vocabulary documents; the exemption is declared data naming each function, never a namespace test inside the check, and any other unfollowed resolve in murmur is refused; a test asserts both."
+  {:evidence "round" :owner readings/refusals :reads [readings/refusals] :kind "guarantee" :source "judged"})

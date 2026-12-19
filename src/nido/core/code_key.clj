@@ -128,10 +128,11 @@
                         [(assoc on :start start :meta (cons m (:meta on))) j])
       (= "#" t) (if (kinds (first (get ts (inc i))))
                   (read-node features ts (inc i))                  ; #(…) and #{…}
-                  (prefixed :other 2))                    ; a tag, and what it is on
+                  (update (prefixed :other 2) 0 assoc :tag true)) ; a tag, and what it is on: what its reader makes of it is unknown
       (#{"#?" "#?@"} t) (let [[{:keys [nodes]} j] (read-node features ts (inc i))]
                           [(or (branch features nodes) {:kind :none}) j])
-      (#{"~" "~@" "@" "#'" "##" "#="} t) (prefixed :other 1)
+      (= "#=" t) (update (prefixed :other 1) 0 assoc :tag true)          ; read-time eval: as unknown as a tag
+      (#{"~" "~@" "@" "#'" "##"} t) (prefixed :other 1)
       (str/starts-with? t "#:") (let [[n j] (read-node features ts (inc i))] [(assoc n :start start) j])
       :else [{:kind :atom :text t :start start :end (+ start (count t))} (inc i)])))
 
@@ -216,6 +217,129 @@
         :when (re-find #"^[^\":\\#0-9+\-.'`~@^()\[\]{}]|^[+\-](?![0-9])|^\." t)
         :let [i (str/index-of t "/")]]
     (symbol (if (and i (pos? i)) (subs t 0 i) t))))
+
+(def ^:private resolving
+  "The names of the calls that load or look up code by a symbol: what an unfollowed one hides."
+  #{"requiring-resolve" "resolve" "ns-resolve" "find-var" "require"})
+
+(defn- simple-name
+  "The name of the symbol whose text is `t`, whatever qualifies it."
+  [t]
+  (let [i (str/last-index-of t "/")]
+    (if (and i (pos? i) (< i (dec (count t)))) (subs t (inc i)) t)))
+
+(defn- literal-symbols?
+  "Whether `node` is made of nothing but symbols and, below its top, keywords: what stands there is
+   what a quote over it makes. An unquote, a deref, a tag or any other form is not."
+  [{:keys [kind nodes] :as node}]
+  (case kind
+    :atom (symbol? (literal true node))
+    (:list :vector) (and (seq nodes)
+                         (every? #(or (and (= :atom (:kind %)) (keyword? (literal true %)))
+                                      (and (#{:list :vector} (:kind %)) (empty? (:nodes %)))
+                                      (literal-symbols? %))
+                                 nodes))
+    false))
+
+(defn- gensyms?
+  "Whether `node`, under a syntax quote, holds a symbol the reader makes a new one of (`g#`), so
+   that what is written is not what is looked up. A qualified one counts too: runtimes differ on it."
+  [{:keys [kind text nodes]}]
+  (if (= :atom kind) (str/ends-with? text "#") (boolean (some gensyms? nodes))))
+
+(defn- followed-call?
+  "Whether the list `node` is a call of `resolving` handed only literal symbols, or, for a require,
+   literal libspecs and flags. The symbol a resolve, requiring-resolve or find-var is handed must be
+   qualified: an unqualified one is looked up in whatever *ns* is bound to at run time."
+  [{[head & args] :nodes}]
+  ;; ns-resolve in *ns* is no exception: *ns* is bound at run time, so the namespace is unknown
+  (let [call (when (= :atom (:kind head)) (resolving (simple-name (:text head))))]
+    (and (some? call)
+         (some? (seq args))
+         (every? (fn [arg]
+                   (if-let [x (quoted arg)]
+                     (and (literal-symbols? x)
+                          (not (and (= :syntax-quote (:kind arg)) (gensyms? x)))
+                          (or (= "require" call) (= :atom (:kind x)))
+                          (or (not (#{"resolve" "requiring-resolve" "find-var"} call))
+                              (some? (namespace (literal true x)))))
+                     (and (= "require" call) (= :atom (:kind arg)) (str/starts-with? (:text arg) ":"))))
+                 args))))
+
+(defn- threading?
+  "Whether the list `node` hands a value on into the forms it holds (`->`, `some->>`, `doto`, …), so
+   that a call there is handed more than is written in it."
+  [{[head] :nodes}]
+  (and (= :atom (:kind head)) (some? (re-find #"->>?$|^doto$" (simple-name (:text head))))))
+
+(defn- followed-heads
+  "The start of every token that heads a call of `resolving` handed only literal symbols (or, for
+   a require, literal libspecs) in every runtime's reading of `text` that holds it. A form in
+   quoted data or metadata is no call; one under a tag or a read-time eval is what an unknown
+   reader makes of it, so none is followed; and one a threading form hands a value is handed more
+   than its literals."
+  [text]
+  (letfn [(walk [data? threaded? {:keys [kind nodes meta] :as node}]
+            (let [data? (or data? (some? (quoted node)) (:tag node))
+                  list? (= :list kind)
+                  followed? (and list? (not data?) (not threaded?) (followed-call? node))
+                  threads? (and list? (threading? node))]
+              (concat (when (= :atom kind) [[(:start node) false]])
+                      (when followed? [[(:start (first nodes)) true]])
+                      (mapcat #(walk true false %) meta)
+                      (mapcat (fn [i n]
+                                ;; a threading form's first argument is handed what the form itself is
+                                (walk data? (and threads? (if (= 1 i) threaded? (< 1 i))) n))
+                              (if followed? (rest (range)) (range))
+                              (if followed? (rest nodes) nodes)))))]
+    (let [marks (group-by second (mapcat #(walk false false %) (apply concat (readings text))))]
+      (reduce disj (set (map first (marks true))) (map first (marks false))))))
+
+(def ^:private defining
+  "The names of the forms that define what they are handed first, under any qualifier."
+  #{"def" "defn" "defn-" "defmacro" "definline" "defonce" "defmulti" "defmethod" "defprotocol"
+    "definterface" "defrecord" "deftype"})
+
+(defn- defined-over
+  "The name the def form over position `at` in the top-level `node` defines, or nil; the forms of a
+   `do` at the top level are top-level themselves."
+  [{:keys [kind nodes]} at]
+  (let [head (when (and (= :list kind) (= :atom (:kind (first nodes)))) (simple-name (:text (first nodes))))]
+    (cond
+      (= "do" head) (some #(when (and (:start %) (<= (:start %) at) (< at (:end %))) (defined-over % at))
+                          (rest nodes))
+      (defining head) (let [x (second nodes)]
+                        (when (= :atom (:kind x))
+                          (let [n (literal true x)] (when (symbol? n) n)))))))
+
+(defn- enclosing
+  "The name the top-level def form standing over position `at` of `text` defines, or nil. Every
+   runtime whose reading has a form over `at` must read the same name there: one that reads another,
+   or no def, leaves it nil, so a name is never one runtime's alone."
+  [text at]
+  (let [names (for [top (readings text)
+                    {:keys [start end] :as node} top
+                    :when (and start (<= start at) (< at end))]
+                (defined-over node at))]
+    (when (and (seq names) (apply = names)) (first names))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:sequential :map]]}
+  unfollowed
+  "Every place in the code of `text` that names a call loading or looking up code by a symbol —
+   requiring-resolve, resolve, ns-resolve, find-var or require, under any qualifier — other than as
+   the head of a call handed only literal symbols: a call given a symbol computed at run time, and
+   any other use of the name (passed as a value, rebound, renamed in an ns form, in quoted data). A
+   call is handed only literal symbols when every runtime that reads it reads it so, with nothing
+   unquoted in them, no symbol a syntax quote makes anew (`g#`) and nothing threaded in beside them. It over-counts, never misses: a use it
+   cannot read as literal is unfollowed. Each is its :name, its
+   :at in `text`, and the top-level definition it stands in (:in), or nil when it stands in none or
+   the runtimes do not all read the same one."
+  [text]
+  (when (re-find #"resolve|require|find-var" text)
+    (let [followed (followed-heads text)]
+      (vec (for [[t at] (tokens text)
+                 :when (and (resolving (simple-name t)) (not (str/starts-with? t ":")) (not (followed at)))]
+             {:name (simple-name t) :at at :in (enclosing text at)})))))
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :symbol :string]] [:map-of :symbol :map]]}
   graph

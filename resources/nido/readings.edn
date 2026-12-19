@@ -1,0 +1,23 @@
+;; The readings nido declares, and what their code may not reach (L2b F10).
+;;
+;; Read by nido.core.readings/check at release install, out of the release's own tree: a reading's
+;; closure (nido.core.code-key) must reach no I/O namespace and hold no unfollowed resolve but one
+;; the exemptions name. A release without this file declares no readings and is never refused.
+;;
+;; :readings, each by the namespaces of the functions it names (its roots). Declared so far: what
+;; passes today. :pipeline, :standing and :board are refused as R5 predicted and join as L3
+;; rewrites them (person's decision, 2026-12-19).
+{:io {:prefixes ["nido.platform."]
+      :namespaces [nido.core.client nido.core.api nido.core.local nido.core.release nido.core.replica
+                   nido.core.feed nido.core.read nido.core.store nido.core.writer]}
+
+ ;; Each exemption names the function whose resolve it allows, and why that resolve is sound.
+ :resolve-exempt
+ [{:in nido.libraries.murmur.vocab/resolve-fn!
+   :why "It resolves the qualified symbols a vocabulary declares as its functions, the declaration's own: where the vocabulary declares :code, every function a relation, the admission or the residency names is keyed, and the :path-resolver's for each base relation holding a path (otherwise it derives nothing); without :code a relation's :version moves its hash."}
+  {:in nido.libraries.murmur.ops/select-plan
+   :why "It resolves a :select's :where, a symbol the vocabulary declares and resolve-fn! has checked, the declaration's own: keyed where the vocabulary declares :code."}]
+
+ :readings
+ {:ws-state {:roots [nido.core.fold nido.core.domain nido.core.job nido.core.policy]}
+  :parse    {:roots [nido.coordinator.report]}}}

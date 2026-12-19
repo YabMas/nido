@@ -34,6 +34,7 @@
   (:refer-clojure :exclude [run!])
   (:require [clojure.edn :as edn]
             [nido.core.code-key :as code-key]
+            [nido.core.readings :as readings]
             [nido.core.policy :as policy]
             [clojure.java.io :as io]
             [clojure.set :as set]
@@ -880,6 +881,12 @@
   "The file install-release! writes into a release holding every namespace's code key."
   "code-keys.edn")
 
+(defn- refusal-text [{:keys [reading rule ns path name in root]}]
+  (str reading " " rule " "
+       (cond path (str/join " → " path)
+             root (str root)
+             :else (str ns " " name (when in (str " in " in))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
    deps name by :local/root) into release `rev`, recording in
@@ -887,7 +894,9 @@
    answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
    commit of origin's main the checkout's working copy contains, as the checkout then knew
    main@origin, which `release-base` reads back; and every namespace's code key, computed over the
-   release's own tree, which `release-code-keys` reads back. Answers its directory. A release already
+   release's own tree, which `release-code-keys` reads back. Answers its directory. A release whose
+   declared readings `nido.core.readings/check` refuses is not installed: its copy is removed and
+   the refusal thrown, naming what was found; a release that declares no readings is never refused. A release already
    installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
    at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
    no upgrade runs but a test may, writes no source mark."
@@ -909,6 +918,12 @@
           (io/make-parents (io/file tmp base-mark))
           (spit (io/file tmp base-mark) (str (str/trim base) "\n")))
         (spit (io/file tmp code-keys-file) (pr-str (code-key/of-tree (str tmp))))
+        (let [r (readings/check (str tmp))]
+          (when-let [found (:refused r)]
+            (doseq [^java.io.File f (reverse (file-seq tmp))] (.delete f))
+            (throw (ex-info (str "release " rev " is refused: a reading it declares reaches I/O or an unfollowed resolve — "
+                                 (str/join "; " (map refusal-text (take 5 found))))
+                            {:release rev :refused found}))))
         (.renameTo tmp dest)))
     (str dest)))
 

@@ -17,6 +17,11 @@
   (Operation closure
     "A namespace and every namespace its edges reach, transitively."
     {:signature [:=> [:catn [:g [:map-of :symbol :map]] [:n :symbol]] [:set :symbol]]})
+  (Operation unfollowed
+    "Every place a source names a call that loads or looks up code by a symbol, other than as the
+     head of a call handed only literal symbols, with the definition it stands in; it over-counts,
+     never misses."
+    {:signature [:=> [:catn [:text :string]] [:sequential :map]]})
   (Operation code-keys
     "Every namespace of a source map to its code key under the pins."
     {:signature [:=> [:catn [:sources [:map-of :symbol :string]] [:pins :string]] [:map-of :symbol :string]]})
