@@ -251,7 +251,7 @@
   {:evidence "round" :owner store/core-store :reads [store/core-store store/commit!] :kind "guarantee" :source "judged"})
 
 (Claim legacy-names-upcast
-  "core-store applies one upcasting table, kept as data outside src/nido/core and the only place naming the event kinds, stream keys and projection tables that once named a turn or a run, to each stored event as it reads it, so folding sees only Job, Attempt and UnitOfWork events and no stored event is rewritten; a run stream's events read as those of a UnitOfWork with no workstream, and a review claim's :run-id as the loop it names."
+  "One upcasting table, kept as data outside src/nido/core (legacy-names.edn) and the only place naming the event kinds, stream keys and projection tables that once named a turn or a run, is what the release that carried the old store onto the core's log applied to each stored event, so the log holds only Job, Attempt and UnitOfWork events and no stored event was rewritten in place. Today's core-store reads only the table's stream prefixes: a stream key asked for under a legacy prefix (a run stream's, read as a UnitOfWork's with no workstream) reads as the same key under the new one, as core-turn reads a Job's directory made before the change."
   {:evidence "round" :owner store/core-store :reads [store/core-store store/open-reader] :kind "guarantee" :source "judged"})
 
 (Claim operator-enclosure
