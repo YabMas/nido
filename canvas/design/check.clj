@@ -311,7 +311,7 @@
     {:signature [:=> [:catn [:days [:? [:maybe :int]]]] [:vector :map]]})
   (Operation domain
     "The project's Lexicon readings as fukan answers them for the code in a tree — a vocabulary
-     declared, none, or why fukan did not answer. A heavy reading like the check: it takes a slot,
+     declared, none, or why fukan did not answer. A heavy reading like the check: the gate admits it,
      and an identical earlier reading answers it. Reads; never judges."
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]] DomainReadings]
      :delegates [fukan-argv fukan-revision]})

@@ -19,3 +19,7 @@
 (Claim readings-slower-names-newest-fukan
   "The summary calls a project, verb and scope slower only of its newest fukan, when that fukan has at least three runs that exited — not answered from memory, not timed out, not left waiting for a turn — and a median more than 25% above the latest earlier fukan with as many; a newest fukan with fewer readings gets no call-out, whatever the fukans before it did."
   {:evidence "round" :owner nido-design/readings-summary :reads [nido-design/readings-summary] :kind "guarantee" :source "judged"})
+
+(Claim readings-held-back-by-the-gate-alone
+  "A heavy fukan reading is held back only by the host's admission gate, in the gate's order: it takes no host-wide lock before its Job is admitted, and holds its inputs' in-flight lock only from the moment one of its Jobs runs until that Job's answer is remembered — giving it up before it asks for a second Job, never holding it while a Job of it waits for admission — so an identical reading waits only on one that runs, and one that waits past the in-flight wait answers as not finished, logged unrun."
+  {:evidence "round" :owner design-check/design-check :reads [design-check/check design-check/elements design-check/domain design-check/liveness] :kind "guarantee" :source "judged"})

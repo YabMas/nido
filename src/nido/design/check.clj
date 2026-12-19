@@ -422,16 +422,22 @@
 ;; inside its budget (five at once on a loaded 14-core host each got ~7% of a core and all timed
 ;; out at 600s), and every design check and review on the host answered undecidable together.
 ;; Two things stop that: a reading whose inputs were already read is answered from what was
-;; printed then, and at most `fukan-slots` readings run on the host at once, each one's budget
-;; starting only once it holds a slot.
+;; printed then, or from the identical reading running now; and every reading is a :fukan-check
+;; Job, admitted by the host's gate against the machine's memory and cores, so no more of them run
+;; at once than the machine can take.
+;;
+;; Nothing here holds a reading back in front of the gate. A host-wide slot taken before a
+;; reading's Job was admitted, and held while it waited there, put a second line in front of the
+;; gate's own, ordered by who locked first: a reading made inside a Job, which the gate asks for
+;; ahead of every start that is not nested [order-is-class-then-arrival], queued behind readings
+;; the gate held — and where those waited on memory its own ancestors held, it never got its turn
+;; (2026-12-18: two landings' checks sat an hour each behind two readings starved at the gate,
+;; behind the landing's own leases). An identical reading is waited on only once it runs, which
+;; its Job's budget bounds.
 
-(def ^:private fukan-slots
-  "How many heavy fukan readings may run on the host at once."
-  2)
-
-(def ^:private slot-wait-ms
-  "How long a heavy reading waits for its turn — an identical reading in flight, then a slot —
-   before it answers as one that did not finish. Not counted against its run budget."
+(def ^:private inflight-wait-ms
+  "How long a heavy reading waits for the identical reading running now to answer before it
+   answers as one that did not finish. Not counted against its run budget."
   (* 60 60 1000))
 
 (def ^:private cache-max-age-ms
@@ -439,23 +445,58 @@
   (* 3 24 60 60 1000))
 
 (defn- gate-dir
-  "The machine's directory for fukan's slots, in-flight locks and remembered readings: one per
+  "The machine's directory for fukan's in-flight locks and remembered readings: one per
    machine directory, so every clutch on the host shares it and a test run (its own
    NIDO_MACHINE) has its own."
   []
   (fs/path (clutch/machine-dir) "fukan-gate"))
 
+(def ^:private held-here
+  "The lock files this process holds. The host drops a process's lock on a file when the process
+   closes any channel of it, so a file held here is never opened a second time to try it."
+  (atom #{}))
+
 (defn- try-lock
-  "The open channel of `f` holding its exclusive lock, or nil when another holds it."
+  "`f`'s exclusive lock, for `unlock!`, or nil when another reading — of this process or another —
+   holds it."
   [f]
-  (fs/create-dirs (fs/parent f))
-  (let [ch (FileChannel/open (.toPath (fs/file f))
-                             (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
-    (try
-      (if (.tryLock ch) ch (do (.close ch) nil))
-      ;; OverlappingFileLockException: another thread of this process holds it
-      (catch IllegalStateException _ (.close ch) nil)
-      (catch Throwable t (.close ch) (throw t)))))
+  (locking held-here
+    (when-not (contains? @held-here (str f))
+      (fs/create-dirs (fs/parent f))
+      (let [ch (FileChannel/open (.toPath (fs/file f))
+                                 (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+        (try
+          (if (.tryLock ch)
+            (do (swap! held-here conj (str f)) {:file (str f) :channel ch})
+            (do (.close ch) nil))
+          (catch Throwable t (.close ch) (throw t)))))))
+
+(defn- unlock! [{:keys [file ^FileChannel channel]}]
+  (locking held-here
+    (try (.close channel)
+         (finally (swap! held-here disj file)))))
+
+;; Two identical readings can both be admitted before either runs, and then both run. Each holds
+;; a lock of its own, so the inputs read as in flight until the last of them is done: were only
+;; the first to hold one, its crash would leave the other running with nothing to say so.
+
+(defn- inflight-files
+  "The lock files of the readings of inputs `k`, without end: the first is every reading's first
+   choice, and each later one is created only while all before it are held."
+  [k]
+  (let [dir (fs/path (gate-dir) "inflight")]
+    (map #(fs/path dir (str k (when (pos? %) (str "." %)) ".lock")) (range))))
+
+(defn- claim-inflight
+  "The first of the in-flight locks of inputs `k` that is free, held."
+  [k]
+  (some try-lock (inflight-files k)))
+
+(defn- inflight?
+  "Whether a reading of inputs `k` runs now. Takes nothing: each lock is probed and let go at once."
+  [k]
+  (boolean (some #(if-let [l (try-lock %)] (do (unlock! l) false) true)
+                 (take-while fs/exists? (inflight-files k)))))
 
 ;; What a reading reads of the code, when it is not the whole tree: the base reading of an
 ;; implementation review, made over a tree holding only the change's files and the spec dirs.
@@ -533,16 +574,16 @@
           (concat (filter #(and (source-file? roots %) (fs/regular-file? (fs/path worktree %))) changed)
                   (keep #(ns-file worktree roots %) (concat scope held)))))))
 
-(defn- with-any-lock
-  "Call `(f)` holding the lock of the first of `files` that can be taken, waiting until one can;
-   `::busy` when none could by `deadline` (epoch ms)."
-  [files deadline f]
+(defn- await-unlocked
+  "Wait while an identical reading of inputs `k` runs, and answer `:free` once none does or
+   `answered?` says one of them has answered, or `::busy` when neither held at `deadline`
+   (epoch ms). Holds nothing."
+  [k answered? deadline]
   (loop []
-    (if-let [ch (some try-lock files)]
-      (try (f) (finally (.close ch)))
-      (if (> (System/currentTimeMillis) deadline)
-        ::busy
-        (do (Thread/sleep 1000) (recur))))))
+    (cond
+      (or (not (inflight? k)) (answered?))      :free
+      (> (System/currentTimeMillis) deadline)   ::busy
+      :else (do (Thread/sleep 1000) (recur)))))
 
 (defn- hex [^bytes bs] (apply str (map #(format "%02x" (bit-and 0xff %)) bs)))
 
@@ -671,10 +712,12 @@
 (defn- run-measured!
   "Run fukan verb `verb` as `run-fukan` does, with `--stats` asked for, and the record of what it
    cost beside its answer: [done rec]. `:ms` is the call's whole wall clock, and `:admission-ms`
-   how much of it its Job waited to be admitted, when the job port said when it started. A fukan
-   from before `--stats` refuses the flag, and is asked again without it — that run's admission
-   counted too."
-  [design worktree verb flags timeout-ms]
+   how much of it its Job waited to be admitted, when the job port said when it started; `on-run`,
+   when given, is called each time a Job of it is admitted and runs. A fukan from before `--stats`
+   refuses the flag, and is asked again without it — that run's admission counted too — and
+   `before-retry`, when given, is called once the first Job ended and before the second is asked
+   for, so what a caller holds while a Job runs it can give up before the next one waits."
+  [design worktree verb flags timeout-ms & [{:keys [on-run before-retry]}]]
   (let [;; nowhere to write the stats is no reason not to read: fukan is then asked without them
         stats (try (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})
                    (catch Exception _ nil))
@@ -682,13 +725,14 @@
         run!  (fn [flags]
                 (let [asked (System/currentTimeMillis)]
                   (run-fukan design worktree verb flags timeout-ms
-                             #(swap! admission (fnil + 0) (- (System/currentTimeMillis) asked)))))]
+                             #(do (swap! admission (fnil + 0) (- (System/currentTimeMillis) asked))
+                                  (when on-run (on-run))))))]
     (try
       (let [t0   (System/currentTimeMillis)
             done (run! (cond-> (vec flags) stats (into ["--stats" (str stats)])))
             done (if (and stats (map? done) (= 2 (some-> (:exit done) long))
                           (str/includes? (str (:out done) (:err done)) "--stats"))
-                   (run! flags)
+                   (do (when before-retry (before-retry)) (run! flags))
                    done)
             ms   (- (System/currentTimeMillis) t0)]
         [done (merge {:remembered false :ms ms}
@@ -702,39 +746,41 @@
 
 (defn- run-reading
   "Run heavy fukan verb `verb` (`check`, `elements`) over `worktree` as `run-fukan` does, but
-   answered from a remembered reading of the same inputs when there is one, behind an identical
-   reading already in flight, and in one of the host's `fukan-slots`. `timeout-ms` is the run's
-   own budget and starts once it holds a slot; `::timeout` when it ran out, or when no turn came
-   within `slot-wait-ms`. Every reading answered is recorded in the readings log
-   (`record-reading!`) — a remembered one, and one that timed out waiting for its turn, too —
-   with `:wait-ms` the time it waited for the in-flight reading and a slot."
+   answered from a remembered reading of the same inputs when there is one, or from the identical
+   reading running now once it answers. A reading holds an in-flight lock of its inputs only from the
+   moment one of its Jobs runs until that Job's answer is remembered — given up before a second Job
+   of it is asked for, never held while one waits at the gate — so one waits only on an identical
+   reading that runs, and never on one the gate still holds: what holds a reading back is the gate
+   alone, in the gate's own order. `timeout-ms` is the run's own budget and starts once
+   its Job is admitted; `::timeout` when it ran out, or when the running identical reading had not
+   answered within `inflight-wait-ms`. Every reading answered is recorded in the readings log
+   (`record-reading!`) — a remembered one, and one that timed out waiting for its turn, too — with
+   `:wait-ms` the time it waited for the identical reading."
   ([design worktree verb flags timeout-ms]
    (run-reading design worktree verb flags timeout-ms (fukan-revision design worktree)))
   ([design worktree verb flags timeout-ms revision]
    (let [k        (reading-key design worktree verb flags revision)
          t0       (System/currentTimeMillis)
-         deadline (+ t0 slot-wait-ms)
-         slots    (for [i (range fukan-slots)] (fs/path (gate-dir) "slots" (str i ".lock")))
+         held     (atom nil)
          log!     #(record-reading! design verb flags revision %)
-         unrun!   (fn [waiting-for]
-                    (log! {:remembered false :timeout true :unrun waiting-for
-                           :wait-ms (- (System/currentTimeMillis) t0)})
-                    ::timeout)
-         run      (fn []
-                    (if-let [r (some-> k remembered)]
-                      (do (log! {:remembered true}) r)
-                      (let [done (with-any-lock slots deadline
-                                   #(let [waited (- (System/currentTimeMillis) t0)
-                                          [done rec] (run-measured! design worktree verb flags timeout-ms)]
-                                      (log! (assoc rec :wait-ms waited))
-                                      done))]
-                        (cond (= ::busy done) (unrun! :slot)
-                              (map? done)     (do (remember! k done) done)
-                              :else           ::timeout))))]
-     (if k
-       (let [done (with-any-lock [(fs/path (gate-dir) "inflight" (str k ".lock"))] deadline run)]
-         (if (= ::busy done) (unrun! :inflight) done))
-       (run)))))
+         from-memory #(when-let [r (some-> k remembered)] (log! {:remembered true}) r)]
+     (try
+       (or (from-memory)
+           (if (and k (= ::busy (await-unlocked k #(remembered k) (+ t0 inflight-wait-ms))))
+             (do (log! {:remembered false :timeout true :unrun :inflight
+                        :wait-ms (- (System/currentTimeMillis) t0)})
+                 ::timeout)
+             (or (from-memory)
+                 (let [waited     (- (System/currentTimeMillis) t0)
+                       ;; held from its Job's run until its answer is remembered, beside that of
+                       ;; any identical reading running too
+                       claim!     #(when (and k (nil? @held)) (reset! held (claim-inflight k)))
+                       release!   #(when-let [l @held] (reset! held nil) (unlock! l))
+                       [done rec] (run-measured! design worktree verb flags timeout-ms
+                                                 {:on-run claim! :before-retry release!})]
+                   (log! (assoc rec :wait-ms waited))
+                   (if (map? done) (do (remember! k done) done) ::timeout)))))
+       (finally (some-> @held unlock!))))))
 
 (defn ^{:malli/schema [:=> [:cat [:? [:maybe :int]]] [:vector :map]]}
   readings
@@ -928,7 +974,7 @@
    context map, the footprint, the languages, the translators, the unread claims, the coverage and
    the unspoken words — read and never judged here. The code read is the design's `:src`, which
    must exist in `worktree`; the spec dirs are passed only where they do, since a vocabulary needs
-   no canvas. A heavy reading like `check`: in one of the host's slots, and answered from what was
+   no canvas. A heavy reading like `check`: admitted by the host's gate, and answered from what was
    printed for the same inputs before.
 
    `:cause` says why there is no reading, as data: `:timeout` when fukan did not finish,

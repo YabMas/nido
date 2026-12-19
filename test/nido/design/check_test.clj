@@ -3,6 +3,7 @@
    substitutes a shell script that answers the way fukan would and asserts what nido makes of it."
   (:require
    [babashka.fs :as fs]
+   [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.design.check :as design]
@@ -593,34 +594,190 @@
                (is (= {:exit -1 :unrun :start} (select-keys line [:exit :unrun]))))))
         (finally (fs/delete-tree wt) (fs/delete-tree gate))))))
 
-(deftest a-heavy-reading-waits-for-a-slot-and-gives-up-past-the-wait
-  (testing "at most fukan-slots readings run on the host; one that finds every slot taken waits,
-            and past the wait answers as a reading that did not finish — without running"
-    (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+;; A job port standing in for the core's: a reading over a worktree in `held` waits at the gate —
+;; its Job never admitted, its on-start never called — until `release` is delivered; one over a
+;; worktree in `running` is admitted (on-start called) and then waits for `release`; any other is
+;; admitted and answers at once. Every call is counted per worktree in `asked`.
+(defn- gate-port [{:keys [held running release asked]}]
+  (fn [_argv {:keys [dir on-start]}]
+    (swap! asked update dir (fnil inc 0))
+    (cond
+      (contains? held dir)    (do @release (when on-start (on-start {})) {:exit 0 :out "{:elements []}" :err ""})
+      (contains? running dir) (do (when on-start (on-start {})) @release {:exit 0 :out "{:elements []}" :err ""})
+      :else                   (do (when on-start (on-start {})) {:exit 0 :out "{:elements []}" :err ""}))))
+
+(deftest a-reading-the-gate-holds-holds-no-other-reading-back
+  (testing "2026-12-18: a landing's check, a Job's nested reading, queued behind readings the gate
+            held for memory the landing's own leases kept; those readings held the host's fukan
+            slots while they waited, so the check never reached the gate, and the landing never
+            ended to free what they waited on. Only the gate holds a reading back: one made while
+            others wait there — an identical one among them — reaches it and runs"
+    (let [nested  (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          same    (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          others  (for [i (range 3)] (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" (str "(ns a" i ")")}))
           gate    (fs/create-temp-dir)
-          counter (str (fs/path gate "count"))
-          g       (fs/path gate "g")
-          held    (doall (for [i (range @#'design/fukan-slots)]
-                           (#'design/try-lock (fs/path g "slots" (str i ".lock")))))]
+          release (promise)
+          asked   (atom {})
+          port    (gate-port {:held (set (map str (cons same others))) :release release :asked asked})]
       (try
-        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd (counting counter "{:elements []}" 0)}})
-                         #'design/gate-dir (constantly g)}
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))
+                         #'design/*runner* port}
           (fn []
-            (with-redefs-fn {#'design/slot-wait-ms 1500}
-              #(let [r (design/elements "p" wt)]
-                 (is (= :undecidable (:status r)))
-                 (is (= :timeout (:cause r)))
-                 (is (zero? (runs counter)) "nothing ran while every slot was held")
-                 (let [[line :as lines] (design/readings)]
-                   (is (= 1 (count lines)) "a reading that never got its turn is logged all the same")
-                   (is (= {:verb "elements" :remembered false :timeout true :unrun :slot}
-                          (select-keys line [:verb :remembered :timeout :unrun])))
-                   (is (>= (:wait-ms line) 1000) "with how long it waited"))))
-            (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
-            (is (= :listed (:status (design/elements "p" wt))) "a freed slot is taken")
-            (is (= 1 (runs counter)))))
-        (finally (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
-                 (fs/delete-tree wt) (fs/delete-tree gate))))))
+            (let [waiting (mapv #(future (design/elements "p" (str %))) (cons same others))
+                  _       (loop [n 0] (when (and (< n 100) (< (count @asked) 4)) (Thread/sleep 50) (recur (inc n))))
+                  _       (is (= 4 (count @asked)) "every other reading is waiting at the gate")
+                  mine    (future (design/elements "p" (str nested)))
+                  answer  (deref mine 10000 ::stuck)]
+              (is (not= ::stuck answer) "the reading made while others wait at the gate was not held back")
+              (is (= :listed (:status answer)))
+              (is (= 1 (get @asked (str nested))) "it ran, rather than waiting on the identical reading the gate holds")
+              (future-cancel mine)
+              (deliver release true)
+              (is (every? #(= :listed (:status (deref % 10000 nil))) waiting) "and the held ones run once admitted"))))
+        (finally (deliver release true)
+                 (doseq [d (concat [nested same gate] others)] (fs/delete-tree d)))))))
+
+(deftest an-identical-reading-that-runs-is-waited-on-not-run-again
+  (testing "a reading whose identical reading runs now — its Job admitted — waits for that one's
+            answer and runs nothing; past the wait it answers as a reading that did not finish"
+    (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          twin    (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          gate    (fs/create-temp-dir)
+          asked   (atom {})
+          ready   #(loop [n 0] (when (and (< n 100) (not (get @asked (str twin)))) (Thread/sleep 50) (recur (inc n))))]
+      (try
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))}
+          (fn []
+            (let [release (promise)]
+              (with-redefs-fn {#'design/*runner* (gate-port {:running #{(str twin)} :release release :asked asked})}
+                (fn []
+                  (let [first-one (future (design/elements "p" (str twin)))
+                        _         (ready)
+                        mine      (future (design/elements "p" (str wt)))]
+                    (Thread/sleep 1500)
+                    (is (not (realized? mine)) "it waits while the identical reading runs")
+                    (deliver release true)
+                    (is (= :listed (:status (deref mine 10000 nil))))
+                    (is (= :listed (:status (deref first-one 10000 nil))))
+                    (is (nil? (get @asked (str wt))) "and is answered by it, running nothing")))))
+            (reset! asked {})
+            (spit (str (fs/path wt "src/a.clj")) "(ns a) (def x 1)")
+            (spit (str (fs/path twin "src/a.clj")) "(ns a) (def x 1)")
+            (let [release (promise)]
+              (try
+                (with-redefs-fn {#'design/*runner* (gate-port {:running #{(str twin)} :release release :asked asked})
+                                 #'design/inflight-wait-ms 1500}
+                  (fn []
+                    (future (design/elements "p" (str twin)))
+                    (ready)
+                    (let [r (design/elements "p" (str wt))]
+                      (is (= :undecidable (:status r)))
+                      (is (= :timeout (:cause r)))
+                      (is (nil? (get @asked (str wt))) "nothing ran while it waited")
+                      (let [line (last (filter #(:unrun %) (design/readings)))]
+                        (is (= {:verb "elements" :remembered false :timeout true :unrun :inflight}
+                               (select-keys line [:verb :remembered :timeout :unrun])))
+                        (is (>= (:wait-ms line) 1000) "with how long it waited")))))
+                (finally (deliver release true))))))
+        (finally (fs/delete-tree wt) (fs/delete-tree twin) (fs/delete-tree gate))))))
+
+;; Whether another process can lock `f`: what this process's own lock table says is not asked.
+(defn- lockable-elsewhere? [f]
+  (= "free" (:out (babashka.process/shell {:out :string}
+                              "bb" "-e"
+                              (str "(with-open [c (java.nio.channels.FileChannel/open (.toPath (java.io.File. " (pr-str (str f)) "))"
+                                   " (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/WRITE]))]"
+                                   " (print (if (.tryLock c) \"free\" \"held\")))")))))
+
+(deftest every-identical-reading-that-runs-is-waited-on
+  (testing "two identical readings admitted before either ran both run; when the first crashes,
+            leaving no answer, the second still runs, and a third waits on it and runs nothing"
+    (let [tree    #(worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          [a b c] [(tree) (tree) (tree)]
+          gate    (fs/create-temp-dir)
+          admit   (promise)
+          ends    {(str a) (promise) (str b) (promise)}
+          asked   (atom #{})
+          running (atom #{})
+          upto    (fn [n at] (loop [i 0] (when (and (< i 100) (< (count @at) n)) (Thread/sleep 50) (recur (inc i)))))
+          port    (fn [_argv {:keys [dir on-start]}]
+                    (swap! asked conj dir)
+                    (when (ends dir) @admit)
+                    (on-start {})
+                    (swap! running conj dir)
+                    (if-let [end (ends dir)] @end {:exit 0 :out "{:elements []}" :err ""}))]
+      (try
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))
+                         #'design/*runner* port}
+          (fn []
+            (let [read! #(future (design/elements "p" (str %)))
+                  one   (read! a)
+                  two   (read! b)]
+              (upto 2 asked)
+              (is (= 2 (count @asked)) "both wait at the gate")
+              (deliver admit true)
+              (upto 2 running)
+              (is (= 2 (count @running)) "both run")
+              (let [locks (fs/glob (fs/path gate "g" "inflight") "*.lock")]
+                (is (= 2 (count locks)))
+                (is (not-any? lockable-elsewhere? locks) "each holds a lock every process sees"))
+              (deliver (ends (str a)) {:exit 137 :out "" :err ""})
+              (is (= :undecidable (:status (deref one 10000 nil))))
+              (let [three (read! c)]
+                (Thread/sleep 1500)
+                (is (not (realized? three)) "the third waits on the one that still runs")
+                (is (= 1 (count (remove lockable-elsewhere? (fs/glob (fs/path gate "g" "inflight") "*.lock"))))
+                    "and its waiting dropped nobody's lock")
+                (deliver (ends (str b)) {:exit 0 :out "{:elements []}" :err ""})
+                (is (= :listed (:status (deref two 10000 nil))))
+                (is (= :listed (:status (deref three 10000 nil))))
+                (is (not (contains? @asked (str c))) "answered by it, running nothing")))))
+        (finally (deliver admit true)
+                 (doseq [p (vals ends)] (deliver p {:exit 137 :out "" :err ""}))
+                 (doseq [d [a b c gate]] (fs/delete-tree d)))))))
+
+(deftest a-reading-asked-again-without-stats-holds-no-identical-reading-back-while-it-waits
+  (testing "a fukan that refuses --stats is asked again by a second Job; the first one's in-flight
+            lock is given up before that Job waits at the gate, so an identical reading made then
+            reaches the gate and runs"
+    (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          twin    (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          gate    (fs/create-temp-dir)
+          release (promise)
+          asked   (atom [])
+          port    (fn [argv {:keys [dir on-start]}]
+                    (swap! asked conj [dir (boolean (some #{"--stats"} argv))])
+                    (cond
+                      (not= dir (str wt))         (do (when on-start (on-start {}))
+                                                      {:exit 0 :out "{:elements []}" :err ""})
+                      (some #{"--stats"} argv)    (do (when on-start (on-start {}))
+                                                      {:exit 2 :out "" :err "unknown option --stats"})
+                      :else                       (do @release (when on-start (on-start {}))
+                                                      {:exit 0 :out "{:elements []}" :err ""})))]
+      (try
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))
+                         #'design/*runner* port}
+          (fn []
+            (let [retrying (future (design/elements "p" (str wt)))
+                  _        (loop [n 0] (when (and (< n 100) (< (count @asked) 2)) (Thread/sleep 50) (recur (inc n))))
+                  _        (is (= [[(str wt) true] [(str wt) false]] @asked) "its second Job waits at the gate")
+                  mine     (future (design/elements "p" (str twin)))
+                  answer   (deref mine 10000 ::stuck)]
+              (is (not= ::stuck answer) "the identical reading was not held back by the one the gate holds")
+              (is (= :listed (:status answer)))
+              (future-cancel mine)
+              (deliver release true)
+              (is (= :listed (:status (deref retrying 10000 nil)))))))
+        (finally (deliver release true)
+                 (fs/delete-tree wt) (fs/delete-tree twin) (fs/delete-tree gate))))))
 
 (deftest a-claims-subjects-are-its-reads-or-a-pre-fabric-about
   (let [listing {:status :listed
