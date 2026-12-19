@@ -630,8 +630,10 @@
    its :job) metered from its conversation's transcript [every-attempt-is-metered]: the tokens
    `tokens-of` (fn [conversation since-ms]) reads of the conversation the command names, else the
    one the Attempt's record names in `state-of` (fn [ws]), since that record's committed start.
-   Where neither names one, or its transcript reads nothing — the host holds none of it — the
-   tokens the executor read stand. A read that throws is a read of nothing."
+   `tokens-of` answers nil where the host holds no transcript of the conversation, and the tokens
+   it spent — none, as {}, where it spent none since that start — where it does. Where neither names
+   a conversation, or the host holds no transcript of it, the tokens the executor read stand; a
+   transcript held is the count even when it reads none. A read that throws is a read of nothing."
   [submit state-of tokens-of]
   (fn [{:keys [ws command] :as envelope}]
     (submit
@@ -648,9 +650,20 @@
                              ;; conversation is its own
                              (or since (= 1 (or attempt 1))))
                     (try (tokens-of conv since) (catch Throwable _ nil)))]
-       (if (seq read)
+       (if (map? read)
          (assoc-in envelope [:command :measured :tokens] read)
          envelope)))))
+
+(defn- transcript-held?
+  "Whether the host holds a transcript of conversation `id`: a Claude Code conversation's under
+   `claude-root`, or a Codex conversation's rollout under `codex-root`."
+  [claude-root codex-root id]
+  (boolean
+   (or (some (fn [^java.io.File d] (.isFile (io/file d (str id ".jsonl"))))
+             (.listFiles (io/file claude-root)))
+       (some (fn [^java.io.File f] (let [n (.getName f)]
+                                     (and (str/starts-with? n "rollout-") (str/ends-with? n (str id ".jsonl")))))
+             (file-seq (io/file codex-root))))))
 
 (def ^:private this-host
   (delay (or (System/getenv "HOSTNAME")
@@ -780,9 +793,10 @@
                    #((req 'nido.core.writer/submit!) w %)
                    #(get @reaped %)
                    (fn [conv since]
-                     ((req 'nido.metrology.sample/conversation-tokens)
-                      (str (io/file home-dir ".claude" "projects")) (str (io/file home-dir ".codex" "sessions"))
-                      conv since)))
+                     (let [claude (str (io/file home-dir ".claude" "projects"))
+                           codex  (str (io/file home-dir ".codex" "sessions"))]
+                       (when (transcript-held? claude codex conv)
+                         ((req 'nido.metrology.sample/conversation-tokens) claude codex conv since)))))
                   (:expect! machine)
                   (:admit! machine))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.

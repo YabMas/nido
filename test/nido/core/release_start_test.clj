@@ -92,7 +92,7 @@
                                                  {:started-at 200 :executor-state {:conversation "c2"}}]}}}}
         submit (#'release/transcript-metered #(reset! sent %) {"ws" state}
                                              (fn [conv since] (swap! reads conj [conv since])
-                                               (if (= "none" conv) {} {"m" {:output 7}})))
+                                               (case conv "none" nil "quiet" {} {"m" {:output 7}})))
         ended  (fn [cmd] {:ws "ws" :key "k" :command (merge {:command :record-outcome :job "j"} cmd)})]
     (submit (ended {:attempt 2 :measured {:tokens {"m" {:output 1}}}}))
     (is (= {"m" {:output 7}} (get-in @sent [:command :measured :tokens])) "the transcript's count, not the executor's")
@@ -101,5 +101,8 @@
     (submit (ended {:attempt 2 :measured {:conversation "none" :tokens {"m" {:output 1}}}}))
     (is (= {"m" {:output 1}} (get-in @sent [:command :measured :tokens]))
         "where the host holds no transcript, the executor's read stands")
+    (submit (ended {:attempt 2 :measured {:conversation "quiet" :tokens {"m" {:output 1}}}}))
+    (is (= {} (get-in @sent [:command :measured :tokens]))
+        "a transcript held that spent nothing since the start is the count, not the executor's read")
     (submit {:ws "ws" :key "k2" :command {:command :open-job :job "x"}})
     (is (= {:command :open-job :job "x"} (:command @sent)) "a command that reports no end is passed on as it is")))
