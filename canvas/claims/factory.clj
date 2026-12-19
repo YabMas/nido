@@ -291,7 +291,7 @@
   {:evidence "round" :owner desk/platform-desk :reads [desk/platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim desk-owned-by-its-lifetime-tethered-start
-  "start-tethered! asks no recorder port, places what it starts in no Enclosure, and ends it with every process under it when its starter ends."
+  "start-tethered! asks no recorder port, places what it starts in no Enclosure, starts it as the leader of a process group of its own, and ends that group — SIGTERM, then SIGKILL after five seconds — when its starter ends while the process still runs. A descendant that left the group, or one still running after the process itself exited, is not reached: no Enclosure holds them, which is why only a process that starts no such descendant, as the desk's ssh connection does not, is started this way."
   {:evidence "round" :owner launch/platform-launch :reads [launch/start-tethered! launch/Tethered] :kind "guarantee" :source "judged"})
 
 (Claim reap-converges
