@@ -8,6 +8,7 @@
    A declaration:
 
        {:path-resolver ns/sym                                       ; optional, see `resolve-paths`
+        :code    {ns-sym code-key}     ; optional: each namespace's code key, a string (below)
         :base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
         :admission {:attr attr :admits fq-symbol}   ; optional: which keys are derived (below)
         :residency {:ends fq-symbol :clock fq-symbol :idle-ms n}   ; optional: when keys leave memory
@@ -50,10 +51,17 @@
    changes). The engine evicts on `sweep!` and faults a key back in when a fact lands in it or a
    read names it.
 
-   A relation's definition hash is the SHA-256 of its declaration together with the hash of every
-   relation it reads, so a changed base relation moves every hash downstream of it. Functions are
-   named by qualified symbol and only the symbol is hashed: the code behind it moves no hash unless
-   the relation's :version moves with it."
+   A relation's definition hash is the SHA-256 of its whole declaration — its :path types and :paths,
+   and for a base relation holding a path the :path-resolver, among it — together with the hash of
+   every relation it reads, so a changed base relation moves every hash downstream of it. Functions are
+   named by qualified symbol. Without :code only the symbol is hashed, and the code behind it moves
+   no hash unless the relation's :version moves with it. With :code — every namespace's code key,
+   which the host computes over the source the namespace reaches — a relation's hash holds the code
+   key of the namespace of every function its declaration names (its :path-resolver's too, for a
+   base relation holding a path), so changed code moves the hash of every relation that names it
+   and of everything downstream; a function whose namespace has no key is refused. A relation's
+   :version is hashed beside them, never in their place: moving it forces a rebuild the code did
+   not, and it never keeps changed code from moving the hash."
   (:require [clojure.string :as str]
             [nido.libraries.murmur.client :as client]
             [nido.libraries.murmur.ops :as ops])
@@ -78,6 +86,26 @@
       (and (vector? t) (= 2 (count t)) (#{:vector :set :maybe} (first t)) (type-ok? (second t)))))
 
 (defn- refuse [rule rel why] (throw (ex-info why {:murmur/refused rule :murmur/rel rel})))
+
+(declare path-type?)
+
+(defn- functions-of
+  "Every function the declaration `d` names, read off the places that name one: a :fn, a :fold's
+   functions and a :select's :where. A symbol anywhere else — in a fold's :init, say — is data."
+  [{:keys [fold select] f :fn}]
+  (filter qualified-symbol?
+          (concat [f (:where select)] (map #(get fold %) [:add :retract :touches :extract :order]))))
+
+(defn- code-of
+  "The code keys, by namespace, of every function the declaration `d` of `rel` names, and of the
+   functions `also`, under the declaration's `code`: nil without :code."
+  [rel d code also]
+  (when code
+    (into (sorted-map)
+          (for [s (concat (functions-of d) also)
+                :let [n (symbol (namespace s))]]
+            [n (or (get code n)
+                   (refuse :code-unkeyed rel (str rel " names " s ", whose namespace " n " has no code key")))]))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Hashing
@@ -404,11 +432,6 @@
       (doseq [rel (keys derived)] (plan! rel #{}))
       @plans)))
 
-(defn- walk-path->string [t]
-  (cond (= :path t) :string
-        (vector? t) (mapv walk-path->string t)
-        :else t))
-
 (defn- check! [decl]
   (when-not (map? decl) (refuse :shape :vocabulary "a declaration is a map of :base and :derived"))
   (let [base (or (:base decl) {})
@@ -416,6 +439,9 @@
         known (into (set (keys base)) (keys derived))]
     (when-let [both (seq (filter (set (keys base)) (keys derived)))]
       (refuse :shape (first both) (str (first both) " is declared both base and derived")))
+    (when-let [code (:code decl)]
+      (when-not (and (map? code) (every? simple-symbol? (keys code)) (every? string? (vals code)))
+        (refuse :shape :vocabulary ":code maps namespace symbols to code keys (strings)")))
     (doseq [[rel d] base] (check-functions! rel d) (check-base! rel d))
     (let [relations (merge (update-vals base #(assoc % :base true)) derived)
           plans (plans-of base derived known)
@@ -436,13 +462,18 @@
                              (assoc hs rel
                                     (sha256 (client/canonical
                                              (if (contains? base rel)
-                                               ;; :path accepts what :string does; reading it
-                                               ;; resolved is a reader's act, so it hashes as one
-                                               {:base (update (get base rel) :attrs
-                                                              (fn [as] (when as (update-vals as #(walk-path->string %)))))}
-                                               {:derived (dissoc (get derived rel) :paths)
-                                                :reads (into {} (map (fn [d] [d (get hs d)]))
-                                                             (deps-of (get plans rel)))})))))
+                                               (let [d (get base rel)
+                                                     ;; one that is no qualified symbol is refused below, by resolve-fn!
+                                                     resolver (when (and (qualified-symbol? (:path-resolver decl)) (some path-type? (vals (:attrs d))))
+                                                                [(:path-resolver decl)])]
+                                                 (cond-> {:base d}
+                                                   resolver (assoc :path-resolver (first resolver))
+                                                   (:code decl) (assoc :code (code-of rel d (:code decl) resolver))))
+                                               (let [d (get derived rel)]
+                                                 (cond-> {:derived d
+                                                          :reads (into {} (map (fn [d] [d (get hs d)]))
+                                                                       (deps-of (get plans rel)))}
+                                                   (:code decl) (assoc :code (code-of rel d (:code decl) nil)))))))))
                            {} (concat (sort-by str (keys base)) order))
             ;; a union of base relations keyed as it is, attribute for attribute in order, is
             ;; pass-through: it holds no group, so it reads no slice of its inputs by key — the engine
@@ -459,7 +490,11 @@
          :admission (when-let [{:keys [attr admits] :as a} (:admission decl)]
                       (when-not (and (map? a) (keyword? attr) (qualified-symbol? admits))
                         (refuse :shape :vocabulary ":admission is {:attr <attribute> :admits <qualified symbol>}"))
-                      {:attr attr :admits (resolve-fn! :vocabulary ":admits" admits) :declared {:attr attr :admits admits}})
+                      {:attr attr :admits (resolve-fn! :vocabulary ":admits" admits)
+                       ;; what a store's cut is compared by: the predicate's code is in it, so a cut
+                       ;; taken under other code is folded again
+                       :declared (cond-> {:attr attr :admits admits}
+                                   (:code decl) (assoc :code (code-of :vocabulary {} (:code decl) [admits])))})
          :residency (when-let [{:keys [ends clock idle-ms] :as r} (:residency decl)]
                       (when-not (:admission decl)
                         (refuse :shape :vocabulary ":residency keys its residents by the :admission attribute; declare one"))
@@ -467,7 +502,10 @@
                                      (or (nil? idle-ms) (pos-int? idle-ms)))
                         (refuse :shape :vocabulary ":residency is {:ends <qualified symbol> :clock <qualified symbol> :idle-ms <ms>}"))
                       ;; :declared is what a key's directory entry is computed by; :idle-ms is read when asked
-                      (cond-> {:declared (into {} (filter val) {:ends ends :clock clock})}
+                      ;; and, under :code, by their code: a cut whose directory was computed by other
+                      ;; code is not reused
+                      (cond-> {:declared (cond-> (into {} (filter val) {:ends ends :clock clock})
+                                           (:code decl) (assoc :code (code-of :vocabulary {} (:code decl) (remove nil? [ends clock]))))}
                         ends (assoc :ends (resolve-fn! :vocabulary ":ends" ends))
                         clock (assoc :clock (resolve-fn! :vocabulary ":clock" clock))
                         idle-ms (assoc :idle-ms idle-ms)))

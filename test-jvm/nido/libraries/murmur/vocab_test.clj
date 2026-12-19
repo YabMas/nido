@@ -276,11 +276,13 @@
       (is (= {:refused :path-depth :rel :spec}
              (select-keys (vocab/vocabulary (assoc-in decl [:base :spec :attrs :logs] [:vector [:vector :path]]))
                           [:refused :rel]))))
-    (testing "neither the resolver nor :paths is part of any relation's definition"
-      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (dissoc decl :path-resolver))))))
-      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (update-in decl [:derived :cwds] dissoc :paths))))))
-      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (assoc-in decl [:base :spec :attrs :cwd] :string)))))
-          "a :path hashes as the :string it accepts"))))
+    (testing "a :path type, the resolver and :paths are each part of the definition they are declared in"
+      (let [moved (fn [d] (let [h (hashes d)] (is h) (set (filter #(not= (get h %) (get-in v [:hashes %])) (keys h)))))]
+        (is (= #{:spec :cwds} (moved (assoc-in decl [:base :spec :attrs :cwd] :string))) "and every hash reading it")
+        (is (= #{:spec :cwds} (moved (dissoc decl :path-resolver))))
+        (is (= #{:cwds} (moved (update-in decl [:derived :cwds] dissoc :paths))))
+        (is (= (hashes {:base base}) (hashes {:base base :path-resolver `fns/under-home}))
+            "a resolver is no part of a base relation holding no path")))))
 
 (deftest a-union-of-append-only-relations-is-append-only
   (let [decl {:base {:a {:key [:s :n] :attrs {:s :string :n :int} :append-only true}
@@ -315,3 +317,79 @@
              (:refused (vocab/vocabulary (assoc-in decl [:derived :f]
                                                    (assoc ordered :reads {:x {:rel :c-odd}}
                                                           :fold (assoc (:fold ordered) :retract `clojure.core/-))))))))))
+
+(defn- coded [code]
+  {:base {:unit (get base :unit)}
+   :code code
+   :derived {:closed {:select {:from :unit :where `fns/closed?}}
+             :maps {:select {:from :unit :where `clojure.core/map?}}
+             :by-project {:group-by {:from :maps :by [:project] :agg {:units :count}}}}})
+
+(deftest a-code-key-moves-the-relations-naming-its-namespace-and-everything-downstream
+  (let [h1 (hashes (coded {'nido.libraries.murmur.fns "f1" 'clojure.core "c1"}))
+        h2 (hashes (coded {'nido.libraries.murmur.fns "f1" 'clojure.core "c2"}))]
+    (is (and h1 h2))
+    (is (= (select-keys h1 [:unit :closed]) (select-keys h2 [:unit :closed])))
+    (is (not= (:maps h1) (:maps h2)))
+    (is (not= (:by-project h1) (:by-project h2)) "downstream of a moved relation moves")
+    (testing "without :code only the symbol is hashed"
+      (is (= (hashes (dissoc (coded nil) :code)) (hashes (dissoc (coded {'clojure.core "x"}) :code)))))))
+
+(deftest a-version-is-hashed-beside-the-code
+  (let [d (fn [fkey version]
+            (assoc-in (coded {'nido.libraries.murmur.fns fkey 'clojure.core "c1"})
+                      [:derived :count] (cond-> {:group [:s] :key [:s] :fn `fns/standing :reads {:u {:rel :unit :bounded 1}}}
+                                          version (assoc :version version))))]
+    (is (not= (:count (hashes (d "f1" nil))) (:count (hashes (d "f2" nil)))) "without one, its code moves it")
+    (is (not= (:count (hashes (d "f1" 3))) (:count (hashes (d "f2" 3)))) "with one, a changed body still moves it")
+    (is (not= (:count (hashes (d "f1" 3))) (:count (hashes (d "f1" 4)))) "and so does the version")))
+
+(deftest a-function-whose-namespace-has-no-code-key-is-refused
+  (testing "a select's predicate"
+    (is (= {:refused :code-unkeyed :rel :maps} (refusal (coded {'nido.libraries.murmur.fns "f1"})))))
+  (let [only-core {'clojure.core "c1"}]
+    (testing "a reading's group function"
+      (is (= {:refused :code-unkeyed :rel :count}
+             (refusal {:base {:unit (get base :unit)} :code only-core
+                       :derived {:count {:group [:s] :key [:s] :fn `fns/standing :reads {:u {:rel :unit :bounded 1}}}}}))))
+    (testing "a fold's functions"
+      (is (= {:refused :code-unkeyed :rel :entry-count}
+             (refusal {:base {:entry (get base :entry)} :code only-core
+                       :derived {:entry-count (get-in fns/decl [:derived :entry-count])}}))))))
+
+(deftest a-symbol-a-declaration-holds-as-data-needs-no-code-key
+  (let [fold (fn [f] {:base {:entry (get base :entry)} :code {'nido.libraries.murmur.fns "f1"}
+                      :derived {:entry-count (update (get-in fns/decl [:derived :entry-count]) :fold f)}})
+        plain (hashes (fold identity))
+        tagged (hashes (fold #(assoc-in % [:init 'data/tag] 0)))]
+    (is plain)
+    (is tagged "a qualified symbol in a fold's :init names no function")
+    (is (not= (:entry-count plain) (:entry-count tagged)) "and is hashed with the declaration"))
+  (testing "every function a fold names still needs one"
+    (doseq [k [:add :retract :touches :extract :order]]
+      (is (= {:refused :code-unkeyed :rel :f}
+             (refusal {:base {:ask (get base :ask)} :code {'nido.libraries.murmur.fns "f1"}
+                       :derived {:f {:group [:s] :key [:s] :reads {:a {:rel :ask}}
+                                     :fold (assoc {:init {} :add `fns/asks-add :retract `fns/asks-add
+                                                   :extract `fns/asks-extract :needs-rows true :order `fns/ask-v}
+                                                  k `clojure.core/vector)}}}))
+          k))))
+
+(deftest a-residency-s-code-is-in-what-a-store-cut-is-compared-by
+  (let [v (fn [ckey] (:ok (vocab/vocabulary {:base {:entry (get base :entry)}
+                                             :code {'nido.libraries.murmur.fns "f1" 'clojure.core ckey}
+                                             :admission {:attr :s :admits `fns/live?}
+                                             :residency {:ends `clojure.core/identity :clock `clojure.core/identity}
+                                             :derived {:entry-count (get-in fns/decl [:derived :entry-count])}})))
+        a (v "c1") b (v "c2")]
+    (is (and a b))
+    (is (= (:hashes a) (:hashes b)) "no relation names the residency's functions")
+    (is (not= (get-in a [:residency :declared]) (get-in b [:residency :declared])))))
+
+(deftest a-path-resolver-that-is-no-qualified-symbol-is-refused-under-code-too
+  (doseq [r [(fn [_ p] p) 'unqualified]]
+    (is (= :unresolved-fn
+           (:refused (vocab/vocabulary {:base {:files {:key [:s] :attrs {:s :string :p :path}}}
+                                        :path-resolver r
+                                        :code {'nido.libraries.murmur.fns "f1"}})))
+        (pr-str r))))

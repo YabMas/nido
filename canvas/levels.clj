@@ -87,6 +87,7 @@
             [canvas.core.job :as core-job]
             [canvas.core.provision :as core-provision]
             [canvas.core.reconcile :as core-reconcile]
+            [canvas.core.code-key :as core-code-key]
             [canvas.core.release :as core-release]
             [canvas.core.store :as core-store]
             [canvas.core.turn :as core-turn]
@@ -242,6 +243,7 @@
             core-ask-tool/core-ask-tool
             core-buffer/core-buffer
             core-client/core-client
+            core-code-key/core-code-key
             core-domain/core-domain
             core-executor-claude/executor-claude
             core-executor-codex/executor-codex

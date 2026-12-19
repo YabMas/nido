@@ -33,6 +33,7 @@
    it runs."
   (:refer-clojure :exclude [run!])
   (:require [clojure.edn :as edn]
+            [nido.core.code-key :as code-key]
             [nido.core.policy :as policy]
             [clojure.java.io :as io]
             [clojure.set :as set]
@@ -875,13 +876,18 @@
    contains."
   ".nido-base")
 
+(def ^:private code-keys-file
+  "The file install-release! writes into a release holding every namespace's code key."
+  "code-keys.edn")
+
 (defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
    deps name by :local/root) into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
    answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
    commit of origin's main the checkout's working copy contains, as the checkout then knew
-   main@origin, which `release-base` reads back. Answers its directory. A release already
+   main@origin, which `release-base` reads back; and every namespace's code key, computed over the
+   release's own tree, which `release-code-keys` reads back. Answers its directory. A release already
    installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
    at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
    no upgrade runs but a test may, writes no source mark."
@@ -902,8 +908,17 @@
         (when-not (str/blank? base)
           (io/make-parents (io/file tmp base-mark))
           (spit (io/file tmp base-mark) (str (str/trim base) "\n")))
+        (spit (io/file tmp code-keys-file) (pr-str (code-key/of-tree (str tmp))))
         (.renameTo tmp dest)))
     (str dest)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map-of :symbol :string]]]} release-code-keys
+  "Every namespace of release `release-dir` to its code key (`nido.core.code-key`), as the release
+   recorded them at install — what a vocabulary checked out of the release declares as :code — or
+   nil for a release installed before releases recorded them."
+  [release-dir]
+  (let [f (io/file release-dir code-keys-file)]
+    (when (.isFile f) (edn/read-string (slurp f)))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-source
   "The checkout release `release-dir` records it was copied from — the mark platform-core's

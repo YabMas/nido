@@ -53,7 +53,7 @@
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/murmur-engine] :kind "guarantee" :source "judged"})
 
 (Claim definitions-hashed-from-declarations
-  "vocabulary gives every relation a definition hash that is the SHA-256 of its whole canonical declaration, never of code: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; its materialization policy, declared apart, is no part of it; an anonymous function in a declaration is refused; and a change to the code behind a named function moves no hash unless its declared :version moves with it."
+  "vocabulary gives every relation a definition hash that is the SHA-256 of its whole canonical declaration: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; its materialization policy, declared apart, is no part of it; an anonymous function in a declaration is refused. Under a declared :code — a code key per namespace — the hash also holds the code key of the namespace of every function the relation names (its :path-resolver's, for a base relation holding a path), a function whose namespace has none is refused, and a declared :version is hashed beside the code keys, so moving it forces a rebuild and it never keeps changed code from moving the hash; without :code the code behind a named function moves no hash unless its declared :version moves with it."
   {:evidence "round" :owner lib/vocabulary :reads [lib/vocabulary] :kind "guarantee" :source "judged"})
 
 (Claim definitions-hashed-from-declarations-rebuilt-on-change
@@ -116,3 +116,11 @@
 (Claim parse-service-kept-by-digest
   "A parse is kept by [digest kind] under its parser's hash: in memory bounded by charged bytes, the least recently read evicted; on disk too when given a store, where a parse evicted from memory or lost to a restart is read back instead of parsed again, and a parse under another parser's hash is never read; every read is counted under the relation the engine repairs, a read by an undeclared relation counted apart."
   {:evidence "round" :owner lib/murmur-parse :reads [lib/parsed lib/declare-readers! lib/metrics lib/empty!] :kind "guarantee" :source "judged"})
+
+(Claim code-keys-name-functions-not-data
+  "Under :code a relation needs a code key for the namespace of each function it names — a :fn, a fold's :add, :retract, :touches, :extract and :order, a :select's :where — and for nothing else: a qualified symbol a declaration holds as data, such as one in a fold's :init, is hashed with the declaration and needs no code key; a test asserts it."
+  {:evidence "round" :owner lib/vocabulary :reads [lib/vocabulary] :kind "guarantee" :source "judged"})
+
+(Claim residency-keyed-by-its-code
+  "Under :code the code keys of a :residency's :ends and :clock namespaces are part of what a store's cut is compared by, so a cut whose residency directory was computed by other code is not reused and the log is folded again; a test asserts the comparison moves with them while no relation's hash does."
+  {:evidence "round" :owner lib/vocabulary :reads [lib/vocabulary] :kind "guarantee" :source "judged"})

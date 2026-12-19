@@ -84,6 +84,10 @@
     "The newest commit of nido's main a release's tree contains, as the release recorded it at
      install, or nil when it recorded none."
     {:signature [:=> [:catn [:release-dir :string]] [:maybe :string]]})
+  (Operation release-code-keys
+    "Every namespace of a release to its code key, as the release recorded them at install, or nil
+     for a release installed before releases recorded them."
+    {:signature [:=> [:catn [:release-dir :string]] [:maybe [:map-of :symbol :string]]]})
   (Operation with-upgrade-lock
     "Run a thunk holding the current clutch's upgrade lock, answering what it answers, or
      {:refused <why> :held-by <pid>} without running it while another live process holds the lock;

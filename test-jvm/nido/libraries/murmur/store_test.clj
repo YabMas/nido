@@ -301,3 +301,20 @@
       (is (= 2 from))
       (is (= (batch-of lg v) (all-rows r v)))
       (is (= {} (:ok (engine/read-rel r :unit)))))))
+
+(deftest a-cold-start-after-a-namespace-s-code-moves-recomputes-only-what-names-it
+  (let [coded (fn [ckey] (:ok (vocab/vocabulary {:base (:base fns/decl)
+                                                  :code {'nido.libraries.murmur.fns "f1" 'clojure.core ckey}
+                                                  :derived {:closed {:select {:from :unit :where `fns/closed?}}
+                                                            :maps {:select {:from :unit :where `clojure.core/map?}}}})))
+        v1 (coded "c1") v2 (coded "c2")
+        lg (log/in-memory v1) g (store-at (tmp-dir))
+        defkeys #(groups/reduce-entries g (fn [m {:keys [rel defkey]}] (if (#{:closed :maps} rel) (update m rel (fnil conj #{}) defkey) m)) {})]
+    (doseq [t txs] (log/append! lg t))
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab v1 :store g})))
+    (let [before (defkeys)
+          e (:ok (store/cold-start {:log lg :vocab v2 :store g}))]
+      (engine/flush! e)
+      (is (= (all-rows e v2) (all-rows (:ok (store/cold-start {:log lg :vocab v2 :store (store-at (tmp-dir))})) v2)))
+      (is (= (:closed before) (:closed (defkeys))) "what names no moved namespace keeps its key")
+      (is (= #{(get-in v2 [:hashes :maps])} (:maps (defkeys))) "what names one is keyed anew"))))
