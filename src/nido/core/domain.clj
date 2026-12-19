@@ -2417,7 +2417,14 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu job-recorded?]}]
+(defn- memory-request-of
+  "The machine-scope memory Request a Job makes: `memory-request`, naming `cap` — the memory cap of
+   the Enclosure its opener will start it in, in bytes — where its opener named one, which the
+   machine's gate requests for a kind it holds no measurement of [request-is-the-kinds-peak]."
+  [cap]
+  (cond-> memory-request (pos-int? cap) (assoc :cap-bytes cap)))
+
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu memory-cap job-recorded?]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -2458,7 +2465,7 @@
                :requests [] :timeouts service-lifetime}
               {:event :job-admitted :job job :at now})
       :else
-      (let [requests (into [memory-request (cpu-request-of type cpu)]
+      (let [requests (into [(memory-request-of memory-cap) (cpu-request-of type cpu)]
                            (map (fn [r] {:resource r :amount 1})) (get type-exclusives type))]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
         ;; ended when that one ends (`owner-ended-events`).

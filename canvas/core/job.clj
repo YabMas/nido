@@ -57,11 +57,14 @@
 (Kind Request
   "A Job's claim on one countable resource of the catalogue — memory, CPU, a test slot, PG
    connections of a cluster, a pipeline's WIP, a trigger's in-flight count — by name and amount.
-   A memory Request names the gate's :kind it is leased as; a CPU Request is in centicores (100 is
-   one core) and :declared? where its Job's opener declared it rather than its JobType's figure.
-   Tokens are never requested: they are metered only."
+   A memory Request names the gate's :kind it is leased as, and :cap-bytes where its Job's opener
+   named the memory cap of the Enclosure it runs in — what the gate requests for a kind it holds no
+   measurement of; a CPU Request is in centicores (100 is one core) and :declared? where its Job's
+   opener declared it rather than its JobType's figure. Tokens are never requested: they are
+   metered only."
   [:map {:closed true} [:resource :string] [:amount :int]
-   [:kind {:optional true} :keyword] [:declared? {:optional true} :boolean]])
+   [:kind {:optional true} :keyword] [:cap-bytes {:optional true} :int]
+   [:declared? {:optional true} :boolean]])
 
 (Kind TerminalState
   "The states a Job ends in and never leaves."

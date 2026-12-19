@@ -424,7 +424,9 @@
    again. A lease no running Job wants is withdrawn once it is past a minute's grace, while the
    admission it was taken for commits; one naming an Enclosure is left to end with it. A start's
    CPU is the centicores its Job requests — as declared where its opener declared them, else raised
-   to what `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's
+   to what `cpu-of` (fn [type]) measured its JobType at. A kind the gate's cost table lacks
+   requests the memory cap of the Enclosure the Job's opener starts it in, where its memory Request
+   names one, else the gate's own :job cap [request-is-the-kinds-peak]. Its kind is its JobType's
    (`job-type-kinds`), else the one its memory Request names; its admission class the one the
    dispatcher stamped from the Job's committed state, which orders it among the gate's waiters
    [order-is-class-then-arrival-core-stamps-class]. `held-of` (fn [ws]) answers the starts stream
@@ -446,7 +448,7 @@
                     l))
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
-        take!   (fn [k {:keys [kind parent cpu type declared? class arrival]}]
+        take!   (fn [k {:keys [kind parent cpu type declared? class arrival cap-bytes]}]
                   (or (adopt! k)
                       (let [kind (get job-type-kinds type kind)
                             nest (when parent
@@ -464,7 +466,10 @@
                                  ;; its opening, so the gate orders the Jobs as this dispatcher asks
                                  arrival (assoc :arrival arrival)
                                  nest (assoc :nested-in nest)
-                                 cpu  (assoc :cpu cpu)))]
+                                 cpu  (assoc :cpu cpu)
+                                 ;; the cap of the Enclosure its opener starts it in: what a kind
+                                 ;; the cost table lacks requests [request-is-the-kinds-peak]
+                                 (pos-int? cap-bytes) (assoc :cap-bytes cap-bytes)))]
                         (when-not (:starved r)
                           (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
                         r)))

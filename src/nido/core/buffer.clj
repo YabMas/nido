@@ -261,7 +261,10 @@
    committed state stamps it with (`d/admission-class`), :arrival its place in line
    (`d/arrival`) — the arrival the gate orders it by, as `dispatch-order` does [order-is-class-then-arrival] — with :cpu — the centicores it requests —
    and :declared? where its opener declared them, so the machine port takes them as they are rather
-   than raising them to what its JobType measured. Nil for a Job with no machine-scope Request."
+   than raising them to what its JobType measured, and :cap-bytes, the memory cap of the Enclosure
+   its opener starts it in, where its memory Request names one — what the gate requests for a kind
+   it holds no measurement of [request-is-the-kinds-peak]. Nil for a Job with no machine-scope
+   Request."
   [state t]
   (let [rs  (filter machine-scope? (get-in t [:machine :requests]))
         mem (some #(when (= "memory" (:resource %)) %) rs)
@@ -270,7 +273,8 @@
       (cond-> {:kind (:kind mem :agent-run) :type (d/job-type t) :class (d/admission-class state t)}
         (int? (d/arrival t))     (assoc :arrival (d/arrival t))
         (pos-int? (:amount cpu)) (assoc :cpu (:amount cpu))
-        (:declared? cpu)         (assoc :declared? true)))))
+        (:declared? cpu)         (assoc :declared? true)
+        (pos-int? (:cap-bytes mem)) (assoc :cap-bytes (:cap-bytes mem))))))
 
 (defn- lease-key
   "The key the machine port holds Job `t` of stream `ws`'s machine-scope Requests under: one per
@@ -288,7 +292,7 @@
 (declare parent-lease-key)
 
 (defn- machine-held
-  "{lease-key {:kind :type :class :cpu :declared? :parent :enclosure}} — the start every admitted, running
+  "{lease-key {:kind :type :class :cpu :declared? :cap-bytes :parent :enclosure}} — the start every admitted, running
    Job of `states` holds on the machine's gate now (`machine-start`), with the lease key of the
    Job owning it (`parent-lease-key`), where one does, and the Enclosure its Attempt's record names
    once committed, whose members the lease covers. What the machine port keeps leased — taking

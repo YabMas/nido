@@ -60,8 +60,8 @@
    (`own-class`). The core's dispatcher stamps each Job's class from its committed state.
 
    A kind's cost is its entry in the checked-in cost table. A kind the table lacks requests its
-   allocation's memory cap — `unmeasured-request-bytes`, the cap a Job's Enclosure is placed under,
-   or the `:cap-bytes` its caller names — so no start is refused for want of a measurement, and a
+   allocation's memory cap — the `:cap-bytes` its caller names (the dispatcher names each Job's
+   Enclosure's), else the cap the Enclosure port places a :job allocation under — so no start is refused for want of a measurement, and a
    kind is first measured by running the cost bench, admitted like any other start.
 
    Every admission appends one line to the admission log (`admissions`), which outlives the host's
@@ -157,12 +157,14 @@
    command with it, and needs no such wait."
   (* 2 wrapper-end-grace-ms))
 
-(def ^:private unmeasured-request-bytes
+(defn- job-cap-bytes
   "What a start of a kind the cost table lacks requests when its caller names no cap of its own:
-   12 GiB, the memory cap a Job's Enclosure is placed under (`nido.platform.process/run-limits`,
-   the systemd driver's default caps for a :job), so an unmeasured start reserves no more than the
-   kernel would let it use, and never runs ungated."
-  (* 12 1024 1024 1024))
+   the memory cap an allocation of the :job class is placed under on this host, as the Enclosure
+   port gives it (`enclosure/make`, its driver's caps for the class) — the cap a Job's Enclosure
+   and an allocation this gate makes (`*own-allocation!*`) both run under — so an unmeasured start
+   reserves no more than the kernel would let it use, and never runs ungated."
+  []
+  (:memory (:caps (enclosure/make {:kind :verb :id "admission"} :job {}))))
 
 (def ^:private poll-ms
   "How often a waiting start reads the host again."
@@ -1348,7 +1350,8 @@
   admit!
   "Wait until a start of `kind` is admitted, then return its lease. Its cost is the kind's entry in
    the cost table, or, for a kind the table lacks, `:cap-bytes` — the memory cap of the allocation
-   it will run in — else `unmeasured-request-bytes`; no start is refused for want of a measurement.
+   it will run in — else the cap the Enclosure port places a :job allocation under
+   (`job-cap-bytes`); no start is refused for want of a measurement.
 
    `:class` — :person, :unit or :background, else `own-class` — orders this start among the
    waiters [order-is-class-then-arrival]: a start made inside a leased process is nested in that
@@ -1642,7 +1645,7 @@
   [kind {:keys [class on-wait nested-in nest? cpu cap-bytes container key arrival]} wait?]
   (let [cost (or (:peak-bytes (get (*read-cost-table*) kind))
                  (when (pos-int? cap-bytes) cap-bytes)
-                 unmeasured-request-bytes)
+                 (job-cap-bytes))
         ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this thread or
         ;; process happens to hold — a dispatcher admitting independent Jobs.
         nest (nested-claim (or nested-in (when-not (false? nest?) (enclosing))))

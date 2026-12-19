@@ -7,6 +7,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.admission :as admission]
+   [nido.platform.enclosure]
    [nido.platform.launch :as launch]))
 
 (def ^:private GiB (* 1024 1024 1024))
@@ -890,9 +891,12 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest an-unmeasured-kind-requests-its-allocation-s-cap
-  (testing "it is admitted, costed at the Job Enclosure's cap"
+  (testing "it is admitted, costed at the cap the Enclosure port places a :job allocation under"
     (let [l (admission/admit! :nope {})]
       (is (= (* 12 GiB) (:cost-bytes l)))
+      (is (= (:memory (:caps (nido.platform.enclosure/make {:kind :verb :id "t"} :job {})))
+             (:cost-bytes l))
+          "the port's figure, never one of the gate's own")
       (admission/release! l)))
   (testing "or at the cap its caller names"
     (let [l (admission/admit! :nope {:cap-bytes (* 2 GiB)})]

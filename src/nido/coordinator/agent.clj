@@ -626,7 +626,12 @@
                                               ;; the review loop it is part of, which its row is
                                               ;; attributed by
                                               loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))
-                                              (pos-int? (:cpu call)) (assoc :cpu (:cpu call)))))
+                                              (pos-int? (:cpu call)) (assoc :cpu (:cpu call))
+                                              ;; the cap of the :job Enclosure it will start in,
+                                              ;; what the machine's gate requests for a kind it
+                                              ;; holds no measurement of [request-is-the-kinds-peak]
+                                              (pos-int? (get-in call [:caps :memory]))
+                                              (assoc :memory-cap (get-in call [:caps :memory])))))
                   opened   (open! job)]
               (or (not-reached opened)
                   (let [ended (volatile! false)

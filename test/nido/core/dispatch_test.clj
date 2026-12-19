@@ -865,6 +865,30 @@
            (some #(when (= "cpu" (:resource %)) %) (get-in s [:jobs "f" :machine :requests])))
         "else its JobType's static figure")))
 
+(deftest an-opener-names-the-memory-cap-of-the-enclosure-a-job-runs-in
+  ;; [request-is-the-kinds-peak]: what the gate requests for a kind it holds no measurement of
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        gib (* 1024 1024 1024)
+        s   (-> ws
+                (step! {:command :open-job :job "f" :type :fukan-check :owner own :budget-ms 60000
+                        :spec {} :now 100 :memory-cap (* 8 gib)})
+                (client-job "a" :agent own 110))
+        mem #(some (fn [r] (when (= "memory" (:resource r)) r)) (get-in s [:jobs % :machine :requests]))]
+    (is (= (* 8 gib) (:cap-bytes (mem "f"))) "the cap its opener named, on its memory Request")
+    (is (not (contains? (mem "a") :cap-bytes)) "none where its opener named none")
+    (is (= (* 8 gib) (:cap-bytes (#'b/machine-start s (get-in s [:jobs "f"]))))
+        "and the start the machine's gate is asked for names it")
+    (is (not (contains? (#'b/machine-start s (get-in s [:jobs "a"])) :cap-bytes)))))
+
+(deftest the-machine-port-asks-the-gate-for-the-cap-its-job-runs-under
+  (let [calls (atom [])
+        port  (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj (:cap-bytes opts)) {:id (str "L" (count @calls))})]
+      ((:hold! port) "k1" {:kind :fukan :type :fukan-check :cap-bytes 8589934592})
+      ((:hold! port) "k2" {:kind :agent-run :type :agent}))
+    (is (= [8589934592 nil] @calls) "the Enclosure's cap where the Job names one; else the gate's own")))
+
 (deftest a-job-the-gate-refused-cpu-is-not-overtaken-by-a-younger-one
   (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
         own {:kind :workstream :id "p/ws-1"}
