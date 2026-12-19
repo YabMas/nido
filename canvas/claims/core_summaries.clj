@@ -43,11 +43,11 @@
   {:evidence "test" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim unread-project-said-needs-says-it
-  "Needs you renders a not-loaded line for each project the screen's :unavailable names, and 'Nothing needs you right now.' only when no gate and no unavailable project is left."
+  "Needs you shows the focused project, one section per kind: a gate kind's section of a project whose gates could not be read says that project is not loaded, and a section says 'Nothing here.' only when it holds no item and its project's gates were read. Another project's unread gates are said on the project switcher [badge-says-unread], not in this list."
   {:evidence "test" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim badge-says-unread
-  "The rail badge — in a page's chrome, in the needs and workstreams fragments and in the ops panel's patch — shows the count of read-gates' :gates when its :unavailable is empty, and otherwise marks the count as not fully read, never with the empty badge's zero style, so an unread project never shows as nothing needing you."
+  "The top bar's needs badges — one per needs kind, wherever the top bar is drawn or patched (rail-status-fragment) — each show the focused project's count of that kind from the one tally the request counted, and a gate kind's badge of a project whose gates could not be read marks its count as not fully read, never with the empty badge's zero style; the project switcher marks each project's count summed over the kinds the same way, so an unread project, focused or not, never shows as nothing needing you."
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [rail-status-fragment canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-without-the-board
