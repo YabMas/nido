@@ -511,6 +511,8 @@
         (is (str/includes? (:text (first (wakes d))) "propose one"))
         (lane/wakes! p *core*)
         (is (= 1 (count (wakes d))) "posted once")
+        (testing "a slice start on it names the missing recipe before the unheard wake"
+          (is (= :not-startable (refused #(start-slice! d 1)))))
         (testing "a drain with a pending proposal is owed no charter wake"
           (let [d2 (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))]
             (drain/propose-recipe! p d2 {:reason "r" :recipe a-recipe})

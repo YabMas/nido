@@ -154,6 +154,8 @@
           (is (= [m] (map :seq (drain/open-misfits (ws/read-ws p d)))))
           (testing "a move answer cites a move of that instance"
             (is (refused? #(drain/answer-misfit! p d m {:as :moved :move 1})))
+            (is (refused? #(drain/answer-misfit! p d m {:as :proposed})) "a legacy answer is never written")
+            (is (refused? #(drain/answer-misfit! p d m {:as :carved})))
             (let [other (drain/move-instance! p d {:instance "g@b" :from a :to :out})]
               (is (refused? #(drain/answer-misfit! p d m {:as :moved :move other})) "a move of another instance"))
             (let [mv (drain/move-instance! p d {:instance "g@a" :from a :to :closing})]

@@ -22,10 +22,10 @@
                   github/land-pr!   (fn [r n] (swap! calls conj [:auto r n]) {:status :ok :via :auto})
                   github/squash-pr! (fn [r n] (swap! calls conj [:squash r n]) {:status :ok :via :squash})]
       (with-landing nil
-        #(is (= {:status :ok :via :auto :procedure :pr-auto :pr "o/r#4"} (sut/land! :p "ws" {:pr "o/r#4"}))
+        #(is (= {:status :ok :via :auto :procedure :pr-auto :pr "o/r#4"} (sut/land! :p "ws" {:pr "o/r#4" :prs ["o/r#4"]}))
              "undeclared is :pr-auto"))
       (with-landing :pr-squash
-        #(is (= :squash (:via (sut/land! :p "ws" {:pr "o/r#5"})))))
+        #(is (= :squash (:via (sut/land! :p "ws" {:pr "o/r#5" :prs ["o/r#5"]})))))
       (is (= [[:auto "o/r" 4] [:squash "o/r" 5]] @calls) "each runs its own merge and nothing else"))))
 
 (deftest a-landing-that-cannot-run-is-refused-before-anything-runs
@@ -43,6 +43,19 @@
         (with-redefs [ws/recipe-binding (fn [p _] {:qa nil :landing (project/landing p)})]
           (is (false? (sut/names-pr? :p "ws"))))
         (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
+
+(deftest a-named-pr-lands-only-when-it-is-the-workstreams-own
+  ;; [verb-picks-the-landing-pr]: land! itself refuses a named PR its :prs does not hold.
+  (with-redefs [github/land-pr!   (fn [& _] (throw (ex-info "ran" {})))
+                github/squash-pr! (fn [& _] (throw (ex-info "ran" {})))
+                github/pr-branches (fn [& _] (throw (ex-info "read" {})))]
+    (with-landing :pr-auto
+      (fn []
+        (let [r (sut/land! :p "ws" {:pr "o/r#9" :prs []})]
+          (is (= :refused (:error r)))
+          (is (re-find #"not one this workstream records" (:detail r)) (pr-str r)))
+        (is (= :refused (:error (sut/land! :p "ws" {:pr "o/r#9" :prs ["o/r#4" "x/y#9"]})))
+            "another number, or the same number in another repository, is not its own")))))
 
 (defn- fake-run
   "The job-client running a :landing Job of `bb nido:land` that printed `out` and `err` and exited

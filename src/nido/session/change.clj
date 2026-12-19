@@ -64,8 +64,11 @@
   "The deadline of one jj or git command over a session's change: a read, a rebase, a restore."
   600000)
 
-(defn- jj! [dir & args]
-  (let [{:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "jj" args)]
+(defn- jj!
+  "jj `args` in `dir` through platform-jj's one wrapper, its trimmed output; throws on a non-zero
+   exit."
+  [dir & args]
+  (let [{:keys [exit out err]} (apply jj/jj! dir args)]
     (when-not (zero? exit)
       (throw (ex-info (str "jj " (str/join " " args) " failed: " (str/trim (str err)))
                       {:exit exit :err err})))

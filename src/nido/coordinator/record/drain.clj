@@ -842,8 +842,9 @@
    `{:as :escalated :asks s}` — the person's to answer: it first appends, under the same lock, a
    :blocker on the drain asking s about the misfit (`misfit-blocker`), which the answer cites as
    :blocker, so the escalation stays among `open-escalations` until a :blocker-answered names it.
-   Refuses a :design that is no :design entry of the drain and a :move that is no :moved naming
-   the misfit's instance; a refused answer appends nothing. Answers the :misfit-answered seq."
+   Refuses a :design that is no :design entry of the drain, a :move that is no :moved naming the
+   misfit's instance, and the legacy :proposed and :carved answers older ledgers hold; a refused
+   answer appends nothing. Answers the :misfit-answered seq."
   [project ws-id misfit-seq answer]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
@@ -851,6 +852,11 @@
                  (when-not m
                    (refuse! (str "Misfit " misfit-seq " is not open") {:ws-id ws-id :misfit misfit-seq}))
                  (case (:as answer)
+                   ;; Read from older ledgers only: no answer is written in them now.
+                   (:proposed :carved)
+                   (refuse! (str "A misfit is answered by D7 — :design-change, :disputed, :moved or :escalated — not "
+                                 (:as answer))
+                            {:ws-id ws-id :misfit misfit-seq :as (:as answer)})
                    :design-change (must-cite! w (:design answer) :design "Design")
                    :moved (when-not (some #(and (= (:move answer) (:seq %)) (= (:instance m) (:instance %)))
                                           (moves w))

@@ -20,5 +20,5 @@
   {:evidence "test" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
 
 (Claim review-runs-inside-a-wall-clock-loop-wall-clock
-  "A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
+  "A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it, judging, fixing and launching nothing more: it reads the change once more to route what is owed and ends with status :timed-out, which the pipeline escalates to the person — or :stalled, naming them, while claims the base could not classify still fail, which nobody is owed, or :undecidable when that reading fails."
   {:evidence "test" :owner canvas.coordinator.agent/coordinator-agent :reads [launch! canvas.coordinator.agent/coordinator-agent] :kind "guarantee" :source "judged"})

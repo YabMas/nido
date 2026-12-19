@@ -221,9 +221,11 @@
 (deftest render-context-names-the-test-verb
   (doseq [ctx [base-ctx (assoc base-ctx :profile {:services :none} :app-port nil :nrepl-port nil :pg-port nil)]]
     (let [doc (@#'launcher/render-context ctx)]
-      (is (str/includes? doc "Run a full test suite through nido's test verb — `nido test`")
+      (is (str/includes? doc "Run a full test suite through nido's test verb — `")
           "every session is told to run full suites through the slot")
-      (is (str/includes? doc "`nido test -- <command>`")))))
+      (is (str/includes? doc (str "`" (@#'launcher/nido-task "nido:test") " -- <command>`"))
+          "pinned to the session's clutch, as every command the briefing gives [session-home-names-its-clutch]")
+      (is (not (str/includes? doc "`nido test")) "never the bare wrapper, which reads the agent's NIDO_HOME"))))
 
 (deftest render-context-omits-section-when-briefing-absent
   (let [doc (@#'launcher/render-context (assoc base-ctx :project-briefing nil))]

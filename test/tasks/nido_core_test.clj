@@ -325,6 +325,24 @@
       (is (re-find #"manager unreachable" (:refused @printed)))
       (finally (babashka.fs/delete-tree root)))))
 
+(deftest a-services-path-that-throws-is-a-refusal-before-the-stop
+  ;; [upgrade-refuses-before-it-stops-verb]: reading the services' PATH is one of the verb's own
+  ;; steps before upgrade!, so its throw is a refusal the verdict reads, never an escape.
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
+        printed (atom nil) exited (atom nil)]
+    (try
+      (with-redefs [release/paths                  (constantly {:core root :current (str root "/current")})
+                    nido-core/definitions          (constantly {})
+                    nido-core/service-path         (fn [& _] (throw (ex-info "PATH unreadable" {})))
+                    release/upgrade!               (fn [_] (throw (ex-info "must not run" {})))
+                    nido-core/verdict!             (fn [_ r _] (reset! printed r) 1)
+                    nido-core/exit!                (fn [c] (reset! exited c))
+                    nido-core/adopt-live-sessions! (constantly [])]
+        (nido-core/upgrade))
+      (is (= 1 @exited))
+      (is (re-find #"PATH unreadable" (str (:refused @printed))) (pr-str @printed))
+      (finally (babashka.fs/delete-tree root)))))
+
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply babashka.process/shell {:dir (str dir) :out :string :err :string :continue true} args)]
     (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))

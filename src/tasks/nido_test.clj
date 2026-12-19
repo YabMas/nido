@@ -243,6 +243,9 @@
       (System/exit 0))
     (let [times   (atom {})
           mark!   (failures-marker)
+          out     (System/getenv timings-out-env)
+          ;; Written as each namespace ends, so a later namespace that does not load or run keeps
+          ;; none of the times already taken from the parent [timings-recorded].
           results (do
                     (doall
                      (for [ns-sym nses]
@@ -251,11 +254,10 @@
                              r  (recording-failures mark! ns-sym #(run-ns! ns-sym))]
                          (mark! [:end (str ns-sym)])
                          (swap! times assoc ns-sym (max 1 (quot (- (System/nanoTime) t0) 1000000)))
+                         (when out (spit out (pr-str @times)))
                          r))))
           summary (assoc (apply merge-with + results) :type :summary)]
       (t/do-report summary)
-      (when-let [f (System/getenv timings-out-env)]
-        (spit f (pr-str @times)))
       (System/exit (if (zero? (+ (or (:fail summary) 0) (or (:error summary) 0))) 0 1)))))
 
 ;; ── The parent ──────────────────────────────────────────────────────────────

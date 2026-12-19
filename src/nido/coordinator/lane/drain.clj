@@ -825,7 +825,8 @@
     {:session unit}))
 
 (defn- start-slice!
-  "Start a slice from drain `drain-id`'s plan `plan-seq`: refused while the coordinator has not
+  "Start a slice from drain `drain-id`'s plan `plan-seq`: refused first, naming which, when the
+   drain holds no recipe or no census under it (:not-startable); then while the coordinator has not
    heard its newest wake (:wake-pending), when an :on-top plan rests on an unlanded slice with no
    session (:rests-unseated) or its work cannot be read or merged (:base-failed), and as
    record-drain refuses a start (no recipe, no census under it, the plan not open) — then the slice
@@ -835,6 +836,12 @@
    made, dispatched again — opens that slice's unit, keyed by the slice, rather than another
    slice. Answers {:slice :session}."
   [core project drain-id plan-seq & [cap]]
+  ;; A drain that cannot start any slice says what it is missing before anything else is asked of
+  ;; it [no-slice-without-recipe-and-census].
+  (let [dw (ws/read-ws project drain-id)]
+    (when-let [why (cond (nil? (drain/version dw))       "the drain has no recipe"
+                         (nil? (drain/newest-census dw)) "the drain has no census under its current recipe")]
+      (refuse! (str "No slice starts: " why) :not-startable {:ws-id drain-id :plan plan-seq})))
   (when (wake-pending? project drain-id core)
     (refuse! (str drain-id "'s coordinator has not yet heard its newest wake") :wake-pending {:ws-id drain-id}))
   ;; Read before the slice is made, so a plan that cannot be started on what it rests on is
@@ -858,7 +865,7 @@
    leaves the fire owed."
   [e]
   (let [d (ex-data e)]
-    (or (= :drain (:refused d)) (= :base-failed (:reason d)))))
+    (or (= :drain (:refused d)) (#{:not-startable :base-failed} (:reason d)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!

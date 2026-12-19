@@ -909,13 +909,26 @@
   "The file install-release! writes into a release naming the release tag that names its base."
   ".nido-release-tag")
 
+(defn- derived-base
+  "The newest commit of origin's main jj checkout `dir`'s working copy contains, as the checkout last
+   fetched main@origin, or nil when it knows no main@origin. Runs under bb: platform-jj is resolved
+   at the call, as install-release! resolves platform-core."
+  [dir]
+  (let [{:keys [exit out]} ((requiring-resolve 'nido.platform.jj/jj!) dir "log" "--no-graph" "-r"
+                            "heads(::@ & ::present(main@origin))" "-T" "commit_id")]
+    (when (zero? exit)
+      (let [c (str/trim (str out))]
+        (when (re-matches #"[0-9a-f]{40,}" c) c)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]] [:? [:maybe :string]]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
    deps name by :local/root) into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
-   answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
-   commit of origin's main the checkout's working copy contains, as the checkout then knew
-   main@origin, which `release-base` reads back — and, when given, `tag`: the release tag
+   answers in the intake host and the dashboard that run it — and its base: the newest commit of
+   origin's main the checkout's working copy contains, as the checkout then knew main@origin, which
+   `release-base` reads back. From a jj checkout under bb the base is derived here
+   (`derived-base`), whatever the caller gave, so no caller can record another commit or omit it;
+   anywhere else it is `base` as given, if any — and, when given, `tag`: the release tag
    (`release/<yyyy-mm-dd>-<n>`) naming that base, which `release-tag` reads back; and every
    namespace's code key, computed over the release's own tree, which `release-code-keys` reads back.
    Answers its directory. A release whose declared readings `nido.core.readings/check` refuses is
@@ -924,8 +937,11 @@
    installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
    at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
    no upgrade runs but a test may, writes no source mark."
-  [ps from-dir rev & [base tag]]
-  (let [dest (io/file (:releases ps) rev)]
+  [ps from-dir rev & [given tag]]
+  (let [dest (io/file (:releases ps) rev)
+        base (if (and (System/getProperty "babashka.version") (.exists (io/file from-dir ".jj")))
+               (derived-base from-dir)
+               given)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
         (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries"]
@@ -936,6 +952,7 @@
                   out (io/file tmp (str/replace rel #"^/" ""))]
               (io/make-parents out)
               (io/copy f out))))
+        (.mkdirs tmp)
         (when (System/getProperty "babashka.version")
           ((requiring-resolve 'nido.platform.core/mark-source!) (str tmp) (str from-dir)))
         (when-not (str/blank? base)

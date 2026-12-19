@@ -34,6 +34,7 @@
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
+   [nido.platform.jj :as pjj]
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
@@ -283,7 +284,7 @@
   [dir args & {:keys [continue? ignore-wc?] :or {continue? false ignore-wc? true}}]
   (let [argv (cond->> args
                ignore-wc? (cons "--ignore-working-copy"))
-        result (apply launch/sh! {:dir dir :timeout-ms vcs-ms} "jj" argv)]
+        result (apply pjj/jj! dir argv)]
     (when (and (not continue?) (not (zero? (:exit result))))
       (throw (ex-info (str "jj " (str/join " " args) " failed")
                       {:exit (:exit result) :err (:err result)})))

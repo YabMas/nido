@@ -210,7 +210,11 @@
                               (= source (start-failures/release-source (:release %))))
                         (:records run))
         id      (or (-> prior first :defect :id) (defect-id cause release))
-        body    (or (-> prior first :defect :body) (str body))]
+        ;; The message is read from its body alone in the mothership: the failures held here and
+        ;; the release they are held under are said in it [defect-message-reaches-fix-nido-defect].
+        body    (or (-> prior first :defect :body)
+                    (str body "\n\nHeld in the origin clutch under release " release ": "
+                         (str/join ", " owed)))]
     (when-not (every? (set (mapcat :failures prior)) owed)
       (records/append-to-run! unit-of-work-key {:kind     :session-phoned-home
                                        :failures owed

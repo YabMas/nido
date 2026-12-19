@@ -585,10 +585,13 @@
            ps
            (fn []
              (let [prep (try
-                          (let [dir  (nido-dir)
-                                _    (fetch-for-tag! dir)
-                                base (checkout-base dir)]
-                            {:dir dir :rev (release-name dir) :base base :tag (base-tag dir base) :before (definitions)
+                          (let [dir    (nido-dir)
+                                _      (fetch-for-tag! dir)
+                                base   (checkout-base dir)
+                                before (definitions)]
+                            {:dir dir :rev (release-name dir) :base base :tag (base-tag dir base) :before before
+                             ;; Read here, so a PATH that cannot be read refuses before anything stops.
+                             :path (service-path (System/getenv "PATH") before)
                              ;; Before the stop: a live session's process the core, a bb service or a
                              ;; run started is moved out of what the stop and the restarts reach.
                              :tried (adopt-live-sessions! ps)})
@@ -596,10 +599,10 @@
                             {:refused (str "preparing the upgrade failed: " (or (ex-message e) (str (class e))))}))]
                (if (:refused prep)
                  prep
-                 (let [{:keys [dir rev base tag before]} prep]
+                 (let [{:keys [dir rev base tag before path]} prep]
                    (reset! tried (:tried prep))
                    (report-adoptions! (:tried prep))
-                   (binding [*path-env* (service-path (System/getenv "PATH") before)]
+                   (binding [*path-env* path]
                      (release/upgrade! {:from-dir dir :rev rev :base base :tag tag
                                         :preflight! (fn [_] (unreachable dir))
                                         :stop! #(service! supervisor/stop!)

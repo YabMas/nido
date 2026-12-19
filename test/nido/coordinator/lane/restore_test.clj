@@ -2,6 +2,7 @@
   "What a restore brings back, and what it records on its recovery run."
   (:require
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.record.records :as records]
@@ -270,15 +271,19 @@
               (is (thrown? Exception (phone-home-in! w "boom"))))
             (is (empty? @sent)))
           (let [{:keys [id]} (phone-home-in! w "boom")
-                rec (some #(when (= :session-phoned-home (:kind %)) %) (records/of w))]
-            (is (= {:failures [(:id f)] :release "r1" :defect {:id id :body "boom"}}
+                rec  (some #(when (= :session-phoned-home (:kind %)) %) (records/of w))
+                body (-> rec :defect :body)]
+            (is (= {:failures [(:id f)] :release "r1" :defect {:id id :body body}}
                    (select-keys rec [:failures :release :defect]))
                 "the run records the failures, the release and the defect under the id it is sent with")
-            (is (= [{:kind :defect :body "boom" :id id}] @sent))
+            (is (str/starts-with? body "boom"))
+            (is (str/includes? body "r1") "the body names the release")
+            (is (str/includes? body (:id f)) "and the failures held in the origin clutch")
+            (is (= [{:kind :defect :body body :id id}] @sent))
             (reset! sent [])
             (is (= [id] (restore/hand-off-phoned-home!))
                 "the clutch hands it off again under its recorded id")
-            (is (= [{:kind :defect :body "boom" :id id}] @sent))
+            (is (= [{:kind :defect :body body :id id}] @sent))
             (reset! sent [])
             (with-redefs [start-failures/running-release (constantly "r2")]
               (is (= [] (restore/hand-off-phoned-home!)) "a record under another release is not handed again"))))))))
@@ -303,7 +308,8 @@
             (is (= 1 (count recs)) "the retry writes no second record")
             (is (= #{(-> recs first :defect :id)} (set (map :id @sent)))
                 "every hand-off, the retry's and intake's, is under the one id")
-            (is (= #{"boom"} (set (map :body @sent))) "and carries what the record carries")))))))
+            (is (= #{(-> recs first :defect :body)} (set (map :body @sent))) "and carries what the record carries")
+            (is (str/starts-with? (-> recs first :defect :body) "boom\n") "the body the first, failed send composed")))))))
 
 (deftest a-restore-refuses-a-nido-defect-held-under-the-running-release
   (with-tmp

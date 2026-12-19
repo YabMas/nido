@@ -59,7 +59,7 @@
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked
-  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant and its unit has not merged, are each marked in state, by the fold that ends the turn or appends the entry, with the occurrence of the grant held then."
+  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant, are each marked in state — the entry on every unit of the workstream still open, a merged, retracted or finished unit landing nothing — by the fold that ends the turn or appends the entry, with the occurrence of the grant held then."
   {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked-units-read-marks
@@ -75,7 +75,7 @@
   {:evidence "round" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim positions-owed-by-mode
-  "Under either mode the pipeline places a slice whose landing is under way, cleared or not, as no person's move, so it raises no gate, is on neither Needs you nor the gate inbox, and shows only on the drain's page, in its landing column, until it lands or its landing fails. Otherwise, on an autonomous drain, a cleared slice that slice-unlandable admits with fewer than three :landing-granted, and an exhausted drain whose exit holds — every residue item covered by a landed slice, which record-drain's drain-position places at :drain-closing — are nido's moves; every other cleared slice and exhausted drain is the person's — on a supervised drain every one; on an autonomous drain a slice whose three requests are spent or that slice-unlandable refuses — nido may not land it, so it is owed as on a supervised drain — and an exhausted drain whose residue a landed slice does not yet cover, which nido cannot close and drain-position leaves at :drain-exhausted, offered to the person to close as a supervised drain's is."
+  "Under either mode the pipeline places a slice whose landing is under way, cleared or not, as no person's move, so it raises no gate, is on neither Needs you nor the gate inbox, and shows only on the drain's page, in its landing column, until it lands or its landing fails. Otherwise, on an autonomous drain, a cleared slice that slice-unlandable admits with fewer than three :landing-granted, and an exhausted drain whose exit holds (record-drain's exit-holds?: its newest census under the current recipe reads zero and names no instance unbound), which drain-position places at :drain-closing, are nido's moves; every other cleared slice and exhausted drain is the person's — on a supervised drain every one, placed :drain-exhausted and offered to the person to close; on an autonomous drain a slice whose three requests are spent or that slice-unlandable refuses — nido may not land it, so it is owed as on a supervised drain."
   {:evidence "round" :owner lane-pipeline :reads [canvas.coordinator.lane.drive/owed-by lane-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim positions-owed-by-mode-under-way

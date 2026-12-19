@@ -259,3 +259,12 @@
             (is (= :read (:reading r)) (pr-str r))
             (is (= first (:main r)) "origin's release, not the local tag")
             (is (= 1 (:behind r)))))))))
+
+(deftest a-release-from-a-jj-checkout-records-the-base-it-derives
+  ;; [release-knows-its-base]: the base is derived at install, whatever the caller hands in.
+  (let [{:keys [co base home]} (source! 0)
+        ps (release/paths home)]
+    (testing "a caller's other commit is not recorded"
+      (is (= base (release/release-base (release/install-release! ps co "r1" (apply str (repeat 40 "f")))))))
+    (testing "nor is a base the caller omits left out"
+      (is (= base (release/release-base (release/install-release! ps co "r2" nil)))))))

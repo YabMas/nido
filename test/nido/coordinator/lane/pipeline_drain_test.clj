@@ -75,6 +75,31 @@
         (is (= :land (next-stage s)))
         (is (= :human (get-in (pipeline/of p s) [:next :mode])) "landing is the person's while supervised")))))
 
+(deftest a-slice-whose-qa-holds-is-placed-by-its-qa-not-to-land
+  ;; [newest-walk-decides-placement]: a slice's QA holds its landing as any workstream's does.
+  (with-tmp
+    (fn [_]
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
+            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
+        (drain/clear-slice! p d s)
+        (is (= :slice-cleared (at s)))
+        (let [qa* (var-get #'nido.coordinator.record.standing/qa*)]
+          (with-redefs [nido.coordinator.record.standing/qa* (fn [& args] (assoc (apply qa* args) :state :failed))]
+            (is (= :qa-failed (at s)))
+            (is (not= :land (next-stage s))))
+          (with-redefs [nido.coordinator.record.standing/qa* (fn [& args] (assoc (apply qa* args) :state :owed))]
+            (is (#{:qa-owed :qa-unplanned} (at s)))
+            (is (not= :land (next-stage s)))
+            (testing "a passed review, then a build since (a failed walk's fix): the review is owed again"
+              (reviews/review! p s :converged)
+              (is (#{:qa-owed :qa-unplanned} (at s)) "the passed review stands: QA is next")
+              (ws/append-entry! p s {:kind :implementation-completed}
+                                (pr-str {:format :implementation-completed :summary "fix" :artifacts []}))
+              (is (= :slice-implemented (at s)))
+              (is (= :review-slice (next-stage s))))))))))
+
 (deftest a-slice-is-never-reviewed-against-no-yardstick
   (with-tmp
     (fn [_]

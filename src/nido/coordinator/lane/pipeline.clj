@@ -745,6 +745,20 @@
     closed?                        :shipped
     blocker-seq                    :blocked
     findings-open?                 :findings-open
+    ;; A slice its recipe would place to land, whose QA holds the landing — owed or failed — is
+    ;; placed by that QA instead, as any workstream is [newest-walk-decides-placement]. A slice
+    ;; whose landing is already under way stays there: the grant was given and is being spent.
+    ;; As [qa-gates-the-candidate] places any workstream: a review in the trail that no longer
+    ;; passes — a build recorded since, as after a failed walk's fix — is owed again before QA,
+    ;; whatever the drain's clearance says, on the slice's own recipe (:slice-implemented, next
+    ;; :review-slice); one that ended owing the agent is the agent's.
+    (and qa-holds? (#{:slice-reviewed :slice-cleared :slice-autonomous} class-position))
+    (cond
+      (= :failed qa-state)                                    :qa-failed
+      (and review-owes-agent? (contains? trail-ks :review))   :review-owed
+      (and (contains? trail-ks :review) (not review-stands?)) :slice-implemented
+      :else                                                   (if qa-product? :qa-owed :qa-unplanned))
+
     ;; A drain or a slice is read against its own recipe, never the standard arc it does not owe.
     class-position                 class-position
 

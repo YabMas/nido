@@ -62,10 +62,6 @@
   "A test namespace that needs a jj/git repository builds each distinct starting repository once and gives each test a copy of it at a path of the test's own; in the copy every workspace resolves inside the copy and an origin remote names the copy's own origin, so no test reads or writes the template or another test's copy."
   {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})
 
-(Claim settle-waits-on-outcome
-  "In nido.session.front-test, nido.session.chat-test, nido.platform.process-child-test, nido.session.lifecycle-lock-test and nido.coordinator.record.activity-test, a fixed sleep that waits for an outcome the test then checks is replaced by a wait on that outcome — a latch, a promise, or a poll bounded by a deadline — or shortened through a timing the code under test lets its caller set."
-  {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})
-
 (Claim await-answer-on-time
   "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout and at most 100ms after it — given 200ms, by 300ms."
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})

@@ -87,7 +87,7 @@
   {:evidence "round" :owner canvas.coordinator.record.drain/move-instance! :reads [canvas.coordinator.record.drain/move-instance!] :kind "guarantee" :source "judged"})
 
 (Claim a-misfit-is-answered-by-d7
-  "A misfit names an instance of the slice's batch, and the coordinator answers it as the claim changed (citing the drain's newer :design), disputed by an open rebuttal, moved off the batch (citing the :moved naming that instance), or escalated; answer-misfit! refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance."
+  "A misfit names an instance of the slice's batch, and the coordinator answers it as the claim changed (citing a :design entry of the drain), disputed (citing the rebuttal that disputes the instance), moved off the batch (citing the :moved naming that instance), or escalated; answer-misfit! refuses an answer to a misfit that is not open, an answer of the legacy :proposed or :carved shape older ledgers hold, a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance, and checks nothing more — whether the design is newer and the rebuttal open are the coordinator's to judge"
   {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})
 
 (Claim an-escalated-misfit-raises-a-blocker

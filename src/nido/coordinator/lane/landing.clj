@@ -387,6 +387,12 @@
               [nil (refusal (str "a " (name l) " landing needs the workstream's own PR as owner/repo#n, and got "
                                  (pr-str pr) ", so nothing was changed. Name it as owner/repo#n, " again "."))]
 
+              ;; A named PR lands only when it is one of the workstream's own, which :prs names.
+              (and (some? pr) (not-any? #(= ((juxt :repo :n) (parse-ref pr)) ((juxt :repo :n) %)) own))
+              [nil (refusal (str "PR " pr " is not one this workstream records as its own ("
+                                 (if (seq own) (str/join ", " (map :id own)) "it records none")
+                                 "), so nothing was changed. Name one of its own, " again "."))]
+
               (and (nil? pr) (empty? own))
               [nil (refusal (str "This workstream records no pull request, so a " (name l) " landing has "
                                  "nothing to land. Publish its change as a PR (/prepare-draft-pr), " again "."))]

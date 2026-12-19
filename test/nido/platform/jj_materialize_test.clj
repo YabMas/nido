@@ -3,7 +3,8 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [nido.platform.jj :as jj]))
+            [nido.platform.jj :as jj]
+            [nido.test.repos :as repos]))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
@@ -11,22 +12,26 @@
     (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
     (str/trim out)))
 
+(defn- build!
+  "Fill `dir` with a jj repository whose commit holds `src/a.clj`, `src/data.edn`, `canvas/d.clj`
+   and a README, and whose working copy has since edited `src/a.clj` without committing it."
+  [dir]
+  (sh! dir "jj" "git" "init")
+  (fs/create-dirs (fs/path dir "src"))
+  (fs/create-dirs (fs/path dir "canvas"))
+  (spit (str (fs/path dir "src" "a.clj")) "(ns a)\n")
+  (spit (str (fs/path dir "src" "data.edn")) "{:x 1}\n")
+  (spit (str (fs/path dir "canvas" "d.clj")) "(ns d)\n")
+  (spit (str (fs/path dir "README.md")) "hello\n")
+  (sh! dir "jj" "commit" "-m" "base")
+  (spit (str (fs/path dir "src" "a.clj")) "(ns a) ;; edited, never committed\n"))
+
 (defn- repo!
-  "A jj repository whose commit `c` holds `src/a.clj`, `src/data.edn`, `canvas/d.clj` and a README,
-   and whose working copy has since edited `src/a.clj` without committing it."
+  "A test's own copy of that repository, built once a process [repo-template-copied], and its
+   commit `c`."
   []
-  (let [dir (str (fs/create-temp-dir {:prefix "jj-materialize"}))]
-    (sh! dir "jj" "git" "init")
-    (fs/create-dirs (fs/path dir "src"))
-    (fs/create-dirs (fs/path dir "canvas"))
-    (spit (str (fs/path dir "src" "a.clj")) "(ns a)\n")
-    (spit (str (fs/path dir "src" "data.edn")) "{:x 1}\n")
-    (spit (str (fs/path dir "canvas" "d.clj")) "(ns d)\n")
-    (spit (str (fs/path dir "README.md")) "hello\n")
-    (sh! dir "jj" "commit" "-m" "base")
-    (let [c (sh! dir "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")]
-      (spit (str (fs/path dir "src" "a.clj")) "(ns a) ;; edited, never committed\n")
-      {:dir dir :commit c})))
+  (let [dir (repos/copy! ::repo build!)]
+    {:dir dir :commit (sh! dir "jj" "log" "--no-graph" "--ignore-working-copy" "-r" "@-" "-T" "commit_id")}))
 
 (deftest a-tree-is-written-whole-at-its-revision
   (let [{:keys [dir commit]} (repo!)
