@@ -119,7 +119,8 @@
   "/proc/pressure/memory `some avg10`, in percent, above which nothing new is admitted. Idle, this
    host reads 0.00; ten percent of wall time stalled on memory is well past ordinary reclaim and
    short of the thrashing that preceded the 2026-11-27 OOM. macOS reports a level, not a share of
-   time, and `darwin-reading` puts it on this scale: normal reads 0.0, warn or critical 100.0."
+   time, and `darwin-reading` puts it on this scale: normal reads 0.0, warn 5.0 (under the
+   threshold), critical 100.0."
   10.0)
 
 (def ^:private cpu-headroom
@@ -272,13 +273,19 @@
    each nil where its line is missing or not a number. Available is the kernel's own free
    percentage (memorystatus_level, what `memory_pressure` reports) of physical memory; pressure is
    the kernel's level (1 normal, 2 warn, 4 critical) on the gate's PSI scale — 0.0 at normal,
-   100.0 at warn or critical, over any threshold the gate declares; load is the 1-minute load
-   average, the first figure of `{ 1m 5m 15m }`."
+   5.0 at warn, under the threshold, and 100.0 at critical, over it; load is the 1-minute load
+   average, the first figure of `{ 1m 5m 15m }`.
+
+   Warn pauses nothing because it is no stall: macOS holds it for hours with half of memory
+   free, once the compressor holds a large daemon's pages (fseventsd at 30 GB, 2026-12-19), and
+   read as 100 it shut the gate on every start until the level fell, while the free percentage
+   above still covered them. Critical is the level at which the kernel starts reclaiming by
+   killing, and the free share is what holds a start back short of it."
   [text]
   (let [lines (str/split-lines (str text))
         [total pct level] (map #(some-> % str/trim parse-long) (take 3 lines))]
     {:available-bytes (when (and total pct (<= 0 pct 100)) (quot (* total pct) 100))
-     :pressure        (case level 1 0.0 (2 4) 100.0 nil)
+     :pressure        (case level 1 0.0 2 5.0 4 100.0 nil)
      :load            (some->> (nth lines 3 nil) (re-find #"^\s*\{\s*([0-9.]+)\s") second parse-double)}))
 
 (defn- read-darwin

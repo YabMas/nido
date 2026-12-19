@@ -1116,8 +1116,9 @@
            (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n")))))
   (testing "the load is the 1-minute figure of vm.loadavg"
     (is (= 12.13 (:load (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n{ 12.13 15.02 25.84 }\n"))))))
-  (testing "a warn or critical level is over any threshold; normal is none"
-    (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n20\n2\n")))))
+  (testing "critical is over any threshold; warn is under it; normal is none"
+    (is (= 5.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n20\n2\n"))))
+        "warn reads under the threshold: it pauses nothing, the free share still decides")
     (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n5\n4\n"))))))
   (testing "a line it cannot read is that reading untaken, never a guess"
     (is (= {:available-bytes nil :pressure nil :load nil} (admission/darwin-reading "")))
