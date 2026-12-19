@@ -384,8 +384,11 @@
    it ended in, counts what is really held."
   [states now hold! & [ended?]]
   (let [waiting (remove (fn [[ws t]]
-                          ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
-                          (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? (:state (states ws)) now)))
+                          (or
+                           ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
+                           (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? (:state (states ws)) now))
+                           ;; A unit's Job waits, holding no lease, until its unit's unknowns settle.
+                           (and (:unit t) (seq (get-in (states ws) [:state :units (:unit t) :unknowns])))))
                         (dispatch-order states))]
     (concat
      (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]

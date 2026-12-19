@@ -1081,12 +1081,17 @@
 
 (defmethod evolve :job-expired [state {:keys [job clock at]}]
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
-  ;; on reading it — and its unit hears it ended.
+  ;; on reading it — and its unit hears it ended. An asked Job's pending call goes with it: every
+  ;; open operator ask binding it is withdrawn, which resolves that ask's sibling calls with a
+  ;; refusal, as a hold's takeover does [buffer-answers-first].
   (let [t (get-in state [:jobs job])
-        unit (:unit t)]
+        unit (:unit t)
+        withdrawn (filter #(contains? (:binds %) job) (awaiting-person state))
+        state (reduce #(close-ask %1 (:id %2) :withdrawn {:refused clock}) state withdrawn)]
     (cond-> (-> state
                 (update-in [:jobs job] #(-> % (assoc :status :cancelled :ended-by clock
                                                      :detail {:reason clock})
+                                            (dissoc :call)
                                             (move {:event :expired :clock clock :at at})))
                 (under-merge job :cancelled))
       (and unit (:unit-of-work state))       (assoc-in [:units unit :status] :finished)
@@ -2403,6 +2408,10 @@
           (and (conductor-job? (get-in state [:jobs job]))
                (some-> (:conductor-retry-at state) (> now)))
           (refuse :conductor-backing-off :job job :until (:conductor-retry-at state))
+          ;; nothing proceeds on a unit until what an earlier run of it did is settled
+          ;; [effects-recorded-before-attempted-conductor-settles]
+          (seq (get-in state [:units (get-in state [:jobs job :unit]) :unknowns]))
+          (refuse :unit-has-unknowns :unit (get-in state [:jobs job :unit]))
           :else      (accept {:event :job-admitted :job job :at now}))))
 
 (defmethod decide :starve-job [state {:keys [job now]}]

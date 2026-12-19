@@ -1876,3 +1876,27 @@
       (is (= :session-name-only-from-an-up
              (refusal opened {:command :record-provision-outcome :unit "u" :attempt "p" :want :stopped
                               :outcome :done :session-name "feat"}))))))
+
+(deftest an-expired-asked-job-takes-its-ask-with-it
+  ;; [buffer-answers-first] a clock that runs out on an asked Job disposes of its pending call:
+  ;; the operator ask binding it is withdrawn, so no ask outlives its call
+  (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                  {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                  {:command :admit-job :job "t" :now 1000}
+                  {:command :record-outcome :job "t" :outcome :asked :now 1500 :call (merge {:id "c"} ready)}
+                  {:command :raise-operator-ask :ask "a1" :binds ["t"] :concerns "u" :content ready :now 1600}])
+        s2 (d/evolve s {:event :job-expired :job "t" :clock :schedule-to-start :at 9000})]
+    (is (= :cancelled (get-in s2 [:jobs "t" :status])))
+    (is (nil? (get-in s2 [:jobs "t" :call])))
+    (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
+    (is (empty? (d/violations s2)) "a state the store commits")))
+
+(deftest a-unit-with-an-unknown-admits-no-job
+  ;; [effects-recorded-before-attempted-conductor-settles] a Job started before an unknown was
+  ;; recorded on its unit is not admitted until the unknown is settled
+  (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                  {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                  {:command :record-unknown :unit "u" :key "lost"}])]
+    (is (= :unit-has-unknowns (refusal s {:command :admit-job :job "t" :now 1100})))
+    (let [s2 (steps s [{:command :settle-unknown :unit "u" :key "lost" :how :observed}])]
+      (is (nil? (refusal s2 {:command :admit-job :job "t" :now 1200}))))))

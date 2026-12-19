@@ -20,7 +20,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commands-are-keyed
-  "Every command core-writer decides carries a key its sender chose, and core-writer decides a key at most once: a command whose key is already committed is answered with the outcome committed under it and is not decided again, so a sender that resends through core-api after losing its answer gets the original outcome."
+  "Every command core-writer decides carries a key its sender chose, and core-writer decides a key at most once: a command whose key is already committed is not decided again, and is answered with what was committed under it — its refusal as committed, or the events its transaction of the log folds back to, at that transaction's position, an entry or record among them named by its kind and seq rather than carrying its content, which a reader fetches by seq — so a sender that resends through core-api after losing its answer learns what its first sending committed, and nothing is committed twice."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commit-is-the-fold
@@ -41,7 +41,7 @@
 
 
 (Claim buffer-answers-first
-  "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed as taken over by a hold on its unit [attach-is-a-hold]. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
+  "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed with its Job: as taken over by a hold on its unit [attach-is-a-hold], or when a clock of its Job runs out while it waits, which withdraws the operator ask binding it and resolves that ask's sibling calls with a refusal. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call
