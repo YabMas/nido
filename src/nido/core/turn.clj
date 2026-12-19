@@ -254,12 +254,21 @@
              (true? (:ended (enclosure/end! launch/call! id)))))
        (catch Throwable t (report! (str "ending Enclosure " id) t) false)))
 
+(defn- submit-stuck!
+  "Report Attempt `n` of Job `job` of stream `ws` stuck: ended by the runner, yet its process has
+   not gone. Keyed by the Attempt, so it is reported once."
+  [{:keys [submit]} ws job n]
+  (submit {:key (str "stuck/" ws "/" job "/" n) :ws ws
+           :command {:command :record-stuck :job job :attempt n :reason :will-not-exit}}))
+
 (defn- await!
   "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `job`
    of stream `ws` and report its outcome. One that was ended — by a clock, or because its Job was
-   cancelled or it settled — has its Enclosure ended too, again every reaper :retry-ms until that is
-   confirmed: the launcher ends only the members it could read. The outcome waits for the first try
-   alone, so a reading that never answers holds no Job open."
+   cancelled or it settled — has its Enclosure ended too: the launcher ends only the members it
+   could read. When the first try does not confirm that Enclosure holds no process, the Attempt is
+   reported stuck (`:record-stuck`, once) and the end is tried again every reaper :retry-ms until
+   it is confirmed; only then is its outcome recorded, which clears the stuck report
+   [a-run-that-will-not-end-reads-stuck]."
   [{:keys [live] :as runner} executor ws job n dir enc-id started]
   (let [k [ws job n]
         t (Thread. ^Runnable
@@ -267,18 +276,22 @@
                      (try
                        (let [ended (launch/await-outcome! started)
                              _     (Thread/interrupted)
-                             left? (and (not= :exited (:ended ended)) (not (enclosure-ended? enc-id)))
-                             kept  (launch/kept-record (launch-key ws job) n)]
-                         (swap! live dissoc k)
-                         ;; an end asked for during that first try has nothing left to interrupt
-                         (Thread/interrupted)
-                         (submit-outcome! runner ws job n
-                                          (assoc (recorded-outcome executor dir kept ended)
-                                                 :measured (measured executor kept)))
+                             left? (and (not= :exited (:ended ended)) (not (enclosure-ended? enc-id)))]
                          (when left?
+                           (submit-stuck! runner ws job n)
+                           ;; an end asked for meanwhile (a settle reading, a cancel) interrupts a
+                           ;; wait, never the retries
                            (loop []
-                             (Thread/sleep (long (policy/of [:reaper :retry-ms])))
-                             (when-not (enclosure-ended? enc-id) (recur)))))
+                             (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
+                                  (catch InterruptedException _ nil))
+                             (when-not (enclosure-ended? enc-id) (recur))))
+                         (let [kept (launch/kept-record (launch-key ws job) n)]
+                           (swap! live dissoc k)
+                           ;; an end asked for during the tries has nothing left to interrupt
+                           (Thread/interrupted)
+                           (submit-outcome! runner ws job n
+                                            (assoc (recorded-outcome executor dir kept ended)
+                                                   :measured (measured executor kept)))))
                        (catch Throwable e (report! (str "awaiting " k) e))))
                    (str "nido-attempt-" job "-" n))]
     (.setDaemon t true)
