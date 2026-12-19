@@ -962,3 +962,14 @@
         (is (= [] @installed) "no release and no service is installed")
         (is (str/includes? out "bb nido:core:upgrade") out))
       (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-restore-names-what-a-units-restart-ended-too
+  ;; A restore restarts the bb units as a live release does, so the processes adoption could not move
+  ;; out of one, and that restart ended, are named on every verdict that stopped the core.
+  (let [unit  (:unit (clutch/service-name :intake))
+        tried [{:cgroup (str "/user.slice/" unit ".service") :failed [{:pid 4242}]}]
+        out   #(with-redefs [nido.platform.process/process-alive? (constantly false)
+                             release/current-release (constantly "/h/core/releases/r1")]
+                 (with-out-str (#'nido-core/verdict! {} % tried)))]
+    (doseq [r [{:live "r2"} {:restored "r1" :why "x"} {:unrestored "r1" :why "x"}]]
+      (is (str/includes? (out r) (str "ended by the restart of " unit ".service: 4242")) (pr-str r)))))

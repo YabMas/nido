@@ -560,11 +560,16 @@
         (report-ended! tried)
         0)
 
+    ;; A restore restarts the units too, so what it ended of what was not adopted is named as well.
     (contains? r :restored)
-    (do (line! (str "core upgrade REFUSED — " (:why r) " — restored " (:restored r))) 1)
+    (do (line! (str "core upgrade REFUSED — " (:why r) " — restored " (:restored r)))
+        (report-ended! tried)
+        1)
 
     (contains? r :unrestored)
-    (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (or (:unrestored r) "none") " not restored")) 1)
+    (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (or (:unrestored r) "none") " not restored"))
+        (report-ended! tried)
+        1)
 
     :else
     (let [prev (or (try (some-> (release/current-release ps) fs/file-name str) (catch Exception _ nil)) "none")
