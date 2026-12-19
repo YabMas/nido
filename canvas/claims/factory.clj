@@ -130,7 +130,7 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/try-admit! admission/GateCpu admission/Lease] :kind "guarantee" :source "judged"})
 
 (Claim cpu-admission-every-job-requests-cpu
-  "Every Job requests CPU in centicores, held on the machine's gate with its memory."
+  "Every Job requests CPU in centicores, held on the machine's gate with its memory, but a Session's service Jobs, which request nothing at the gate: a session's services are admitted when the session is, not per Job."
   {:evidence "round" :owner job/core-job :reads [job/Request job/cpu-request] :kind "guarantee" :source "judged"})
 
 (Claim cpu-admission-one-refusal-per-pass
@@ -146,7 +146,7 @@
   {:evidence "round" :owner job/core-job :reads [job/core-job job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim trigger-budget-bounds-jobs
-  "Every Job a trigger's fire starts to do its work — every one but the service Jobs of a Session it brings up — carries that trigger's :limits :budget as its :budget Timeout, so it is Aborted once it has been admitted for that long."
+  "Every Job a trigger's fire opens a unit to do its work with carries that trigger's :limits :budget as its :budget Timeout, so it is Aborted once it has been admitted for that long; a child Job a Job opens (:open-job) carries the budget its opener gives it, and a Session's service Jobs carry none."
   {:evidence "round" :owner job/core-job :reads [job/Timeouts job/expired] :kind "guarantee" :source "judged"})
 
 (Claim max-in-flight-at-dispatch
@@ -190,11 +190,11 @@
   {:evidence "round" :owner service/session-service :reads [service/session-service service/start-service!] :kind "guarantee" :source "judged"})
 
 (Claim history-folds
-  "Events committed under the earlier turn and run vocabulary fold into today's state — a unit's events as a UnitOfWork's, a turn's runs as a Job's Attempts — and core-store never rewrites its history."
+  "Events committed under the earlier turn and run vocabulary reach today's state only through the release that migrated them into the log — a unit's events as a UnitOfWork's facts, a turn's runs as a Job's Attempts — and core-store folds that log, refuses to open a store whose history no release migrated, and never rewrites its history."
   {:evidence "round" :owner store/core-store :reads [store/core-store store/open-reader] :kind "guarantee" :source "judged"})
 
 (Claim factory-vocabulary
-  "The core's commands, events, store and API name Job, Attempt, Recipe, Pipeline and UnitOfWork; neither Run nor Turn names a core entity."
+  "The core's commands, events, store and API name Job, Attempt, Recipe and UnitOfWork; neither Run nor Turn names a core entity."
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim spawn-law-on-main
@@ -213,16 +213,13 @@
   "A Job's :status and its JobState machine agree on whether it has ended in every committed state: core-domain's violations name a Job where they disagree, so a machine transition core-job refused is visible to the generated-sequence test and to the store's verify rather than silent."
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
-(Claim flow-snapshot-and-lookback
-  "Before this change lands, a dated snapshot of six figures over the weeks before the landing — cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait — is recorded on this workstream's ledger as a :measurement record, read from the ledger, transcripts and process table rather than from Spend, and a look-back comparing the same figures over the two weeks after the landing is scheduled to run about two weeks after it, its result to be recorded there; the snapshot and the scheduled look-back are conditions of the landing, the look-back's result is not."
-  {:evidence "round" :owner record-ws/record-workstream :reads [record-ws/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim container-measured
   "After this change lands, one judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to about which JobTypes the container driver is offered to, are recorded on this workstream; it is not a condition of the landing."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container] :kind "guarantee" :source "judged"})
 
 (Claim bounded-call-in-caller-enclosure
-  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
+  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended at its deadline: its process tree, its process group and every descendant observed of it. Where the platform's Enclosure is not kernel-enforced (darwin, by watchdog) the descendants are sampled about every 250 ms, so one that leaves the group and is orphaned between two samples can outlive the deadline; ending the call's Enclosure is what reaches it."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim relative-program-checked-where-it-runs
@@ -262,7 +259,7 @@
   {:evidence "round" :owner launch/platform-launch :reads [launch/operator-enclosure launch/start-owned! launch/call!] :kind "guarantee" :source "judged"})
 
 (Claim budget-counts-admitted-time
-  "A Job's :budget runs only while the Job is admitted — from the commit time of each event admitting it to that of the event that Holds or ends it, summed — so time it spends Pending, Starved or Held spends none of it; that wait is bounded only by a schedule-to-start its JobType declares, and is recorded as queue-ms, starved-ms and held-ms on its AccountingRow. A Job is admitted only after the event opening it under its Owner is committed, and an Attempt's start-to-close counts from the Attempt's start, committed through the recorder port before its process begins; a core or launcher that restarts arms each clock again from those committed times, and no clock is counted from a launcher's own reading of the time or from a process's first output."
+  "A Job's :budget runs only while the Job is admitted — from the commit time of each event admitting it to that of the event that Holds or ends it, summed — so time it spends Pending, Starved or Held spends none of it; that wait is bounded only by a schedule-to-start its JobType declares, and is recorded as queue-ms, starved-ms and held-ms on its AccountingRow. A Job is admitted no earlier than the commit that opens it under its Owner — in that same commit for a Session's service Job, after it otherwise — and an Attempt's start-to-close counts from the Attempt's start, committed through the recorder port before its process begins; a core or launcher that restarts arms each clock again from those committed times, and no clock is counted from a launcher's own reading of the time or from a process's first output."
   {:evidence "round" :owner job/core-job :reads [job/core-job job/Timeouts] :kind "guarantee" :source "judged"})
 
 (Claim service-launch-unawaited

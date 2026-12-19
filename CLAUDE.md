@@ -295,8 +295,9 @@ the landing — a rebase that conflicts is undone — and then runs
 `bb nido:core:upgrade` there before it returns: a gated restart that installs the
 landing as a core release, points both links at it, keeps it only once it serves,
 and otherwise restores the release that ran; the intake host and the dashboard are
-restarted once the new release serves, so all three end on one release. A turn the core was running survives the upgrade — the new
-release takes it back at start. The landing prints one `land · core …` line saying
+restarted once the new release serves, so all three end on one release. The restart
+ends every turn the core was running: the new release records each one's outcome at
+start, and its conductor decides what follows. The landing prints one `land · core …` line saying
 what was upgraded, or why the previous release still serves. It upgrades the
 mothership's services alone; any other clutch takes the release when its own
 `bb nido:core:upgrade` is run.
@@ -540,7 +541,8 @@ Debug escape hatch: `bb nido:session:status` / `bb nido:session:list` stay scan-
 
 The core starts every turn and watches its process, so a turn whose agent exits is an outcome the
 core records and hands to the workstream's conductor, which decides what follows. A turn that was
-running when the core stopped is taken back when it starts again.
+running when the core stopped — a restart, an upgrade, a crash — is not taken back: the core that
+starts ends it, records its outcome (failed, its launcher gone) and hands that to the conductor too.
 
 A turn that has given its final answer ends even when its agent does not exit. `claude -p` stays
 alive while a background task it started still runs (a `tail -F` watcher left over after the
@@ -1003,7 +1005,7 @@ status past investigating).
 
 **Safety brakes:** per-trigger circuit breaker (`:limits.max-failures`, default 3) and the kill switch (`bb nido:halt` + `bb nido:coordinator:resume`), which stops intake. On the TUI, `s` opens the ops overlay: `h` halts, `c` clears a breaker, `f` fires a trigger.
 
-**Restart recovery:** the core keeps every turn and attempt in its store, so a core that starts again takes back the turns that were running and makes again any session bring-up a kill interrupted.
+**Restart recovery:** the core keeps every turn and attempt in its store, so a core that starts again ends the turns that were running, recording each one's outcome for its conductor to act on, and makes again any session bring-up a kill interrupted.
 
 Full design: `docs/superpowers/specs/2026-05-13-nido-coordination-layer-design.md`. Skill conventions: `docs/skill-conventions-for-triggers.md`.
 

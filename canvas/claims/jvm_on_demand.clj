@@ -42,7 +42,7 @@
   {:evidence "round" :owner session-engine :reads [session-engine] :kind "guarantee" :source "judged"})
 
 (Claim every-start-timed
-  "Every on-demand JVM start appends one record of project, session, instance, triggering port, the instant the first byte arrived, the instant it ended, the duration between them, and an outcome: ready (the JVM, and for the app port the app, answered), failed (with the cause), or ready after its first client gave up. The records go to a per-project log outside the per-instance state, so a destroy keeps them, and a nido verb reads them back per session."
+  "Every on-demand JVM start appends one record of project, session, instance, triggering port, the instant the first byte arrived, the instant it ended, and an outcome: ready (the JVM, and for the app port the app, answered), failed (with the cause), or ready after its first client gave up. Its duration is not stored: it is read from the two instants whenever it is asked, so the two can never disagree. The records go to a per-project log outside the per-instance state, so a destroy keeps them, and a nido verb reads them back per session, each with its duration."
   {:evidence "round" :owner session-engine :reads [session-engine] :kind "guarantee" :source "judged"})
 
 (Claim lazy-failures-kept

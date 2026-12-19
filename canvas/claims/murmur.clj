@@ -25,7 +25,7 @@
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/batch!] :kind "guarantee" :source "judged"})
 
 (Claim step-cost-bounded-by-change
-  "step! does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(change) per touched group — the :add and :retract of the rows that changed, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch; and a group function runs only over slices declared bounded or derived by a fold."
+  "step! does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(c log c) per touched group for the c rows that changed — the changed operations put in the fold's order, then the :add and :retract of each, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch — save one case: history admitted late, behind what an ordered fold was already handed, recomputes and diffs that fold's whole group, as folding the log restricted to the keys read would; and a group function runs only over slices declared bounded or derived by a fold."
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/murmur-engine] :kind "guarantee" :source "judged"})
 
 (Claim fold-output-by-touched-keys

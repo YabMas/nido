@@ -12,6 +12,7 @@
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.feed :refer [core-feed]]
             [canvas.core.provision :refer [core-provision]]
+            [canvas.core.reconcile :refer [core-reconcile]]
             [canvas.core.release :refer [core-release]]
             [canvas.core.store :refer [core-store]]
             [canvas.core.turn :refer [core-turn]]
@@ -19,15 +20,15 @@
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim start-is-recovery
-  "Starting the core daemon with run! is its only recovery path, and it assumes nothing a crash left in flight done or not done: it opens the store, has core-turn take back the turns the store records running, and then hands the conductor rules and core-provision the committed state of every workstream not closed, read through the store's existing reads, as a commit hands them a change, so whatever they owed at a kill is issued again and nothing already done is done twice, their commands being keyed and admitted against that state and the session verb a provisioning attempt calls being idempotent. It starts no turn over, replays no event history or legacy ledger — a rebuild under a changed fold is the upgrade verb's, before the release starts [upgrade-is-a-gated-restart] — and needs no shutdown step, so a kill at any instant loses no acknowledged command."
+  "Starting the core daemon with run! is its only recovery path, and it assumes nothing a crash left in flight done or not done: it opens the store, folding every stream from the log, ends each turn the last core left running and records its outcome [start-is-recovery-ends-running-turns], and then hands the conductor rules and core-provision the committed state of every workstream not closed, read through the store's existing reads, as a commit hands them a change, so whatever they owed at a kill is issued again and nothing already done is done twice, their commands being keyed and admitted against that state and the session verb a provisioning attempt calls being idempotent. It starts no turn over — what follows an ended turn is its conductor's to decide — and needs no shutdown step, so a kill at any instant loses no acknowledged command."
   {:evidence "round" :owner core-release :reads [canvas.core.release/run! core-release] :kind "guarantee" :source "judged"})
 
-(Claim start-is-recovery-takes-back-turns
-  "At the core's start core-turn takes back each turn the store records running by its recorded handle: reattached while its run still runs, recorded with the outcome its run left, or failed with its actions unknown when the run left none."
-  {:evidence "round" :owner canvas.core.turn/start :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
+(Claim start-is-recovery-ends-running-turns
+  "At the core's start no turn the last core launched is taken back: its Launcher was that core, so the reaper ends the Job's Enclosure and records its Attempt failed with its launcher gone (classified on what its run directory kept, as its executor would have), and that outcome reaches the turn's conductor, which decides what follows; an Attempt a core before the factory design launched is ended the same way the first time its Job is seen."
+  {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-is-a-gated-restart
-  "A release goes live by a restart onto it that binds the command socket only after passing its health gate — the store opens at its schema, the fold of a sample of workstreams equals their stored state, and the executors and the session verb answer — else the previous release is restored and started. A release that changes the fold goes live through the upgrade verb, which, while neither release serves, rebuilds the stored state from the event history under the new fold before the new release starts, so its gate compares its fold with state that fold wrote; when the gate fails, the verb rebuilds the stored state under the previous release's fold before restoring it, so the restored release reads only state its own fold wrote. A release commits nothing before its gate passes. Schema changes are expand-then-contract, so the previous release reads the store the new one wrote. Turns in flight are not stopped by the restart; whichever release binds the socket takes them back as [start-is-recovery] says."
+  "A release goes live by a restart of its clutch's three services onto it (the upgrade verb): the new core binds the command socket only after its gate passes — the store opens with its log folded whole, and each executor and the session verb answer — and the release is kept only once the core serves and the intake host and the dashboard both serve on it; otherwise the previous release is restored and the three started on it, a store format the new release wrote converted back first. Nothing is committed before the gate passes but the clutch's operator stream, recorded once so the gate's probes run in its Enclosure. Every state is folded from the log when the store opens, so a release that changes the fold needs no rebuild. The restart ends the turns that were running: the core that starts records each one's outcome [start-is-recovery-ends-running-turns], and its conductor decides what follows."
   {:evidence "round" :owner core-release :reads [core-release] :kind "guarantee" :source "judged"})
 
 (Claim handover-wakes-are-capped
@@ -35,7 +36,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim session-before-first-turn
-  "A unit's session is part of its state: opening a unit makes it owe one, a rule records a provisioning attempt for it before core-provision makes the attempt, and the attempt's outcome is recorded as ready (with the working directory turns run in) or failed; decide refuses a unit turn while the unit's session is not ready, and a unit turn's working directory is its unit's session, never an argument a conductor supplies."
+  "A unit's session is part of its state: opening a unit makes it owe one, a rule records a provisioning attempt for it before core-provision makes the attempt, and the attempt's outcome is recorded as ready (with the working directory turns run in) or failed; decide refuses a unit turn while the unit's session is not ready, and a unit turn's working directory is its unit's session, never an argument a conductor supplies. A unit opened with a first Job on the command executor is the one exception: that Job runs its spec's argv in its spec's :cwd with no agent, so the unit owes no session (session-want answers nothing for it) and the Job starts without one."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/sessions-owed canvas.core.domain/session-want] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-render-the-feed
@@ -47,7 +48,7 @@
   {:evidence "round" :owner ui-tui :reads [ui-tui canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
 
 (Claim person-acts-by-command
-  "Everything a person does to coordination — answering or withdrawing an ask, holding or releasing a unit, granting, closing, chatting — is a keyed core command sent through core-api, from the dashboard, the TUI and the bb verbs alike, marked as input so it is taken ahead of background commands, and none of them appends a coordination entry or writes a coordination file."
+  "Everything a person does to coordination — answering or withdrawing an ask, holding or releasing a unit, granting, closing, chatting — is a keyed core command sent through core-api, from the dashboard, the TUI and the bb verbs alike, marked as input so it is taken ahead of background commands, and none of them appends a coordination entry or writes a coordination file but one: Land at a landing nido refused, and Try again at one it refused three times in a row, append the person's :landing :renewed to the workstream's ledger — through record-workstream's append, under its lock, so the refusals in a row start again — before the :merge grant or the conductor's notice is sent as a command."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/core-resolve! canvas.coordinator.work/hold! canvas.coordinator.work/release! canvas.coordinator.work/person-says!] :kind "guarantee" :source "judged"})
 
 (Claim arrivals-open-units
@@ -59,11 +60,11 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim one-coordination-writer-work-records
-  "Work records are those from which nothing decides what runs, read by work-record readers — a landing's or merge's :closed with its phase outcome and its :merged, the phase checks, the design append, the pipeline's placement of a workstream on its arc, the landing record's own check that it has not already recorded the landing, the review's analysis and a stopped review's :blocker — and the passes the intake host carries read closure and merged state from the core; a person's answer to an ask a stopped review raised is appended as their :blocker-answered — naming the :blocker it answers, with the person's words as its summary, neither :by :nido nor carrying an :act — by the process that answers it, the dashboard or the bb verb, in the person's own process and outside any turn the core runs, so the commit gate does not judge it, before that process sends the answer command through core-api."
+  "Work records are those from which nothing decides what runs but one reading — core-domain's code-held, which reads a workstream's :activated, :deactivated, design, clearance and retraction records to decide that a unit's Job starts read-only while nido's recipe runs with no design cleared — read by work-record readers — a landing's or merge's :closed with its phase outcome and its :merged, the phase checks, the design append, the pipeline's placement of a workstream on its arc, the landing record's own check that it has not already recorded the landing, the review's analysis and a stopped review's :blocker — and the passes the intake host carries read closure and merged state from the core; a person's answer to an ask a stopped review raised is appended as their :blocker-answered — naming the :blocker it answers, with the person's words as its summary, neither :by :nido nor carrying an :act — by the process that answers it, the dashboard or the bb verb, in the person's own process and outside any turn the core runs, so the commit gate does not judge it, before that process sends the answer command through core-api."
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/LedgerEntry] :kind "guarantee" :source "judged"})
 
 (Claim old-loops-gone
-  "The old coordinator's pickup, drive, conduct, conductor, seat and tick loops, its claude --bg substrate and its restart and reconcile passes are deleted from the tree, and nothing launches an agent for coordination except core-turn's executors."
+  "The old coordinator's pickup, drive, conduct, conductor, seat and tick loops, its claude --bg substrate and its restart and reconcile passes are deleted from the tree."
   {:evidence "round" :owner core-release :reads [core-release] :kind "guarantee" :source "judged"})
 
 (Claim old-claims-leave-with-their-modules

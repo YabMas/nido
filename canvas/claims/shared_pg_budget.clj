@@ -68,9 +68,3 @@
   "The :postgresql service refuses a shared-mode start whose definition does not declare :session-connections as a positive integer before session-shared-pg is asked to admit it or ensure-ready! is called — so before the shared cluster is seeded, started or connected to, and before any later service, the session's JVM included, is started — with an error that names the missing or invalid field :session-connections and the project whose shared :postgresql service lacks it, kept as a failed start like any other; no shared-mode start proceeds without it."
   {:evidence "round" :owner services-postgresql :reads [services-postgresql] :kind "guarantee" :source "judged"})
 
-(Claim brian-budget-admits-eleven
-  "brian's shared :postgresql service declares a budget under which [admitted-before-jvm]'s
-   inequality admits at least 11 runtimes at once: 11 × :session-connections +
-   :reserved-connections is at most :max-connections. Its declared figures are :max-connections
-   1000, :reserved-connections 20 and :session-connections 45, which admit 21."
-  {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})

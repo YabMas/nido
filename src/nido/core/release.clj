@@ -30,9 +30,9 @@
    and the intake host and the dashboard both serve on it, and otherwise the previous release is
    restored and all three started on it. A DASHBOARD MOVE (`move-dashboard!`) installs a release
    and restarts the dashboard alone onto it, through its own link, leaving the core, the intake
-   host and `current` as they are. A release that changes the fold has the stored state rebuilt
-   under the new fold while neither release serves, and rebuilt under the old fold again before
-   the old release is restored.
+   host and `current` as they are. Every state is folded from the log when the store opens, so a
+   release that changes the fold needs nothing rebuilt. The restart ends the turns that were
+   running; the core that starts records their outcomes, as any start does.
 
    This namespace loads under bb, for the upgrade verb; the daemon's parts are required only when
    it runs."

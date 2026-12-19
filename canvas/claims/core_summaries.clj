@@ -11,7 +11,7 @@
             [canvas.ui.surface :refer [derive-screen needs-fragment rail-status-fragment ui-server]]))
 
 (Claim summary-is-a-reading-of-state
-  "A workstream's stored summary is always core-domain's summary of its stored state: commit! writes it in the same transaction that writes the state, a rebuild and the open-time backfill write it from the stored state, the store's verification reports any workstream whose stored summary differs, and a test commits every command the domain admits and finds each summary written equal to the summary of the fold of that workstream's events."
+  "A workstream's summary is always core-domain's summary of its committed state: core-store derives it, when it is read, from the state the log folds to, and keeps it only as a cache keyed by the workstream's stamp, so no summary is written, backfilled or stored apart from the state it is read off, and none can differ from it."
   {:evidence "test" :owner core-store :reads [canvas.core.store/commit! canvas.core.store/summaries canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim asking-is-open-ask-not-closed

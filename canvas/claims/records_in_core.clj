@@ -15,7 +15,7 @@
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim one-store-per-workstream
-  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store; apart from the release's rebuild command, the schema migrations core-store runs each time it is opened, and core-store's move-workstreams!, which nido:clutch:split runs while neither clutch's core runs, nothing writes a row of the core database but core-writer."
+  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store; apart from the schema migrations core-store runs each time it is opened and core-store's move-workstreams!, which nido:clutch:split runs while neither clutch's core runs, nothing writes a row of the core database but core-writer."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim one-store-per-workstream-no-other
@@ -23,7 +23,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/read-ws] :kind "guarantee" :source "judged"})
 
 (Claim append-after-what-was-read
-  "An entry is appended by an :append-entry command naming the newest seq its author read. core-domain numbers the entry one past that seq and refuses the command, changing nothing, when the workstream's ledger has moved since or the workstream has no identity; so no two entries of a ledger share a seq, and an entry is never numbered against a ledger its author did not read."
+  "An entry is appended by an :append-entry command naming the newest seq its author read. core-domain numbers the entry one past that seq and refuses the command, changing nothing, when the workstream's ledger has moved since or the workstream has no identity; so no two entries of a ledger share a seq, and an entry is never numbered against a ledger its author did not read. The core's own records of what it did to a unit's working copy — :record-rebase and :record-rebase-failed — are the exception: they name no seq read, and core-domain numbers each one past the ledger's newest seq in the step that decides it, so they too share no seq."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim checks-before-the-command
@@ -31,7 +31,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/append-entry! canvas.coordinator.record.workstream/check-entry] :kind "guarantee" :source "judged"})
 
 (Claim checks-before-the-command-core
-  "core-domain checks of an :append-entry only what it can see in the one workstream: an identity, the entry's shape and its seq."
+  "core-domain checks of an :append-entry only what it can see in the one workstream: an identity, the shape of the entry and of the recipe binding it carries, its seq, that an append made under a review claim is made by the claim's holder, and that it is not a :generation, which only its own command opens."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim entries-immutable-by-seq
@@ -39,7 +39,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim entries-immutable-by-seq-stored
-  "core-store keeps an entry's content under its workstream and seq in the same transaction as the event that appends it, and answers it by seq."
+  "core-store keeps an entry's content content-addressed in its blob store, put before the transaction that appends the entry, and the transaction records the content's digest under its workstream and seq, so the entry it answers by seq is the content that digest names and never changes."
   {:evidence "round" :owner core-store :reads [core-store canvas.core.store/commit! canvas.core.store/entry-contents] :kind "guarantee" :source "judged"})
 
 (Claim entries-immutable-by-seq-read
@@ -63,5 +63,5 @@
   {:evidence "round" :owner record-entry :reads [record-entry canvas.coordinator.record.entry/text canvas.coordinator.record.entry/prime!] :kind "guarantee" :source "judged"})
 
 (Claim records-read-from-core-sweep
-  "A project's sweep reads every workstream's state of the project in one request; the board's held rows are keyed on the ledger's stamp as the core holds it [row-follows-own-stamp], and which workstreams it holds rows for on the project's one read of the core, project-records [refresh-paths]."
+  "A project's sweep reads the core's stamps of every workstream of the project in one request, then only the workstreams whose stamp moved since its copy — one request each, or one bulk request when more than a hundred moved — and the newest entry contents its readers ask for; the board's held rows are keyed on the ledger's stamp as the core holds it [row-follows-own-stamp], and which workstreams it holds rows for on the project's one read of the core, project-records [refresh-paths]."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/sweep! canvas.coordinator.work/refresh-list!] :kind "guarantee" :source "judged"})

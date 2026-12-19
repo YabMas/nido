@@ -4,7 +4,6 @@
    claim, and the refusal a start that does not fit is thrown and kept as."
   (:require
    [babashka.fs :as fs]
-   [clojure.edn]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.process :as proc]
@@ -442,41 +441,6 @@
     (let [src (slurp f)]
       (doseq [k ["maximumPoolSize" "minimumIdle" "pool-max-size"]]
         (is (not (str/includes? src k)) (str f " mentions " k))))))
-
-;; ---------------------------------------------------------------------------
-;; brian-budget-admits-eleven
-;; ---------------------------------------------------------------------------
-
-;; The claim is about the person's own declaration, which lives in their nido home rather than in
-;; this repo, and the suite runs under a hermetic NIDO_HOME — so the file is read, read-only, from
-;; the real home. A host with no brian project has nothing to check.
-
-(def ^:private brian-session-edn
-  (str (fs/path (System/getProperty "user.home") ".nido" "projects" "brian" "session.edn")))
-
-(defn- brian-shared-pg []
-  (->> (:services (clojure.edn/read-string (slurp brian-session-edn)))
-       (filter #(and (= :postgresql (:type %)) (= :shared (pg/resolve-pg-mode %))))
-       first))
-
-(defn- admits [b n]
-  (with-cluster {:limit (:max-connections b)}
-    (fn [_] (mapv #(shared/admit! "brian" (str "brian--s" %) b) (range n)))))
-
-(deftest brian-budget-admits-eleven
-  (if-not (fs/exists? brian-session-edn)
-    (println "brian-budget-admits-eleven: no" brian-session-edn "on this host — skipped")
-    (let [svc (brian-shared-pg)]
-      (is svc "brian's session.edn declares a shared :postgresql service")
-      (when svc
-        (let [{:keys [max-connections reserved-connections session-connections] :as b}
-              (shared/validated-budget "brian" svc)
-              answers (admits b 22)]
-          (is (= brian-budget b) "declared as the design states")
-          (is (<= (+ (* 11 session-connections) reserved-connections) max-connections))
-          (is (every? :admitted (take 11 answers)) "at least 11 at once")
-          (is (= 21 (count (filter :admitted answers))) "and 21 in all")
-          (is (:refused (last answers)) "the 22nd is refused"))))))
 
 (deftest a-release-that-fails-is-reported-and-never-throws
   (with-cluster {:limit 1000}

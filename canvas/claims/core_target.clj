@@ -24,7 +24,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commit-is-the-fold
-  "core-store commits a batch's ledger events, the workstream state rows they produce and the open-ask index in one transaction, so stored state always equals core-domain's fold of the ledger: rebuilding the rows from the ledgers yields the stored rows, which tests and an explicit verify command check, a release that changes the fold ships a migration that rebuilds the rows before it serves, and no ordinary start rebuilds or compares anything."
+  "core-store commits each command's events as one transaction of the log, and the state it serves is core-domain's fold of that log: opening the store replays the log and folds every stream from it, each commit folds its own transaction into the state held in memory only once the log holds it, and no state rows are stored beside the log, so stored state cannot differ from the fold and a release that changes the fold needs no migration of state."
   {:evidence "round" :owner core-store :reads [core-store canvas.core.store/commit! canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim output-gate
@@ -36,19 +36,16 @@
   {:evidence "round" :owner core-turn :reads [canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim asks-equal-asked-turns
-  "In every committed state the open asks are exactly the asks of turns in state asked, one per asked turn; a unit of work has at most one active turn — running, asked, or resolved and not yet resumed; a unit an open operator ask concerns — the unit it names, or every unit of its workstream when it names none — has no running turn and admits no new one, the commit raising the ask recording each such unit's running turn as cancelled, that turn's process cancelled only after the commit [output-gate] and whatever it reports afterwards discarded; and a workstream's conductor has at most one turn running, an asked or resolved conductor turn not counting against it. core-domain admits no command that commits otherwise."
+  "In every committed state the open asks are exactly the asks of turns in state asked, one per asked turn, beside the operator asks a rule raises — the :conductor-stopped ask a stopped conductor raises, which binds no call and concerns no unit; a unit of work has at most one active turn — running, asked, or resolved and not yet resumed; a unit an open operator ask concerns — the unit it names, or every unit of its workstream when it names none, the :conductor-stopped ask excepted — has no running turn and admits no new one, the commit raising the ask recording each such unit's running turn as cancelled, that turn's process cancelled only after the commit [output-gate] and the outcome it reports afterwards discarded, the turn staying cancelled (a command Job's output is kept with it); and a workstream's conductor has at most one turn running, an asked or resolved conductor turn not counting against it. core-domain admits no command that commits otherwise."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/violations] :kind "guarantee" :source "judged"})
 
-(Claim asks-equal-asked-turns-table-constraints
-  "core-store's declared table constraints refuse, whatever was decided, a commit whose open asks are not exactly the asks of asked turns, one per asked turn, that gives a unit more than one active turn or a running turn while an open operator ask concerns it, or that gives a workstream's conductor more than one running turn."
-  {:evidence "round" :owner core-store :reads [canvas.core.store/commit! core-store] :kind "guarantee" :source "judged"})
 
 (Claim buffer-answers-first
   "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed as taken over by a hold on its unit [attach-is-a-hold]. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call
-  "Every operator ask binds at least one pending call — a unit turn's, or a conductor turn's own [conductor-asks-go-to-the-person] — and is open exactly while every call it binds is pending. Whatever closes one of them closes the ask and all its calls in one commit, each call in exactly one way: as taken over, where a hold on its unit took it [attach-is-a-hold], or with a resolution — the person's answer, or, where the ask is withdrawn on a premise change or because a hold took another of its calls, a refusal and its reason."
+  "Every operator ask binds at least one pending call — a unit turn's, or a conductor turn's own [conductor-asks-go-to-the-person] — and is open exactly while every call it binds is pending, but one: the :conductor-stopped ask a rule raises on a stopped conductor binds no call, and closes when the person answers it. Whatever closes one of the calls an ask binds closes the ask and all its calls in one commit, each call in exactly one way: as taken over, where a hold on its unit took it [attach-is-a-hold], or with a resolution — the person's answer, or, where the ask is withdrawn on a premise change or because a hold took another of its calls, a refusal and its reason."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call-resumed-after-commit
@@ -56,7 +53,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/respond] :kind "guarantee" :source "judged"})
 
 (Claim turn-knows-no-provider
-  "core-turn's executor port is provider-free: an executor adapter alone maps the Turn's operations — run from instructions and context to one outcome of completed, asked, failed or cancelled; cancel a running turn; resume an asked turn with a resolution; take back a turn by its recorded handle — onto a provider's mechanism, and a provider's hooks and output reach nido only through its adapter, parsed at the executor port."
+  "core-turn's executor port is provider-free: an executor adapter alone maps a Turn's run onto a provider's mechanism — the command that runs it from its instructions, context and, for an asked turn resumed, the resolution (:launch); the one outcome of completed, asked, failed or cancelled its output carries (:outcome); and whether that output reads as a final answer (:settled?) — and a provider's hooks and output reach nido only through its adapter, parsed at the executor port. Cancelling a running turn, and ending one a restart left running, are platform-launch's and the reaper's, by the turn's Enclosure, and name no provider."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim observations-expire
@@ -88,11 +85,11 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/stop!] :kind "guarantee" :source "judged"})
 
 (Claim workstream-composes-units
-  "A workstream composes its units of work — each one goal and its argument in exactly one project, with its own ledger, turns and asks — and is the boundary core-domain decides every command against, so an invariant spanning units holds in the same commit that changes any unit: a unit's landing is refused while a unit it is ordered after has no recorded merge, naming that unit; the workstream closes only once every unit has merged or had its goal retracted; an operator ask binds calls from several units; a sibling's change withdraws an ask."
+  "A workstream composes its units of work — each one goal and its argument in exactly one project, with its own turns and asks, its work records on the workstream's one ledger — and is the boundary core-domain decides every command against, so an invariant spanning units holds in the same commit that changes any unit: a unit's landing is refused while a unit it is ordered after has no recorded merge, naming that unit; the workstream closes only once every unit has merged or had its goal retracted; an operator ask binds calls from several units; a sibling's change withdraws an ask."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-every-outcome
-  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor exactly once, and core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
+  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once: a conductor turn that failed or was cancelled gives back the items it heard, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background

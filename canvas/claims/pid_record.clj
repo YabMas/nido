@@ -35,7 +35,7 @@
   {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
 
 (Claim down-reaches-the-record-after-down-committed
-  "stop-session! is run for a Session's down only once that down is committed [service-launch-unawaited]."
+  "stop-session! stops a runtime's services for a Session's down only once that down is committed [service-launch-unawaited], unless the down's answer shows the runtime's Session holds no Job, or none of the runtime's services runs as a service Job: then nothing the core holds waits on the down, and the services are stopped whether or not it committed."
   {:evidence "test" :owner session-engine :reads [stop-session! session-engine] :kind "guarantee" :source "judged"})
 
 (Claim destroy-keeps-a-live-record

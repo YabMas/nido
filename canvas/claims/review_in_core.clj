@@ -22,7 +22,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim append-cost-bounded
-  "A record append writes the record's content once, by (stream, seq), and the stream's stored state and summary carry no record content — a reader fetches it from the records table — so neither grows with the number or the size of the records already on the stream."
+  "A record append writes the record's content once, content-addressed in the blob store, and the stream's folded state keeps only an index from each record's seq to its digest — a reader fetches the content by that digest — so the state and its summary carry no record content and grow with the number of records by one index entry each, not with their size."
   {:evidence "round" :owner core-store :reads [core-store canvas.core.store/commit! canvas.core.store/records] :kind "guarantee" :source "judged"})
 
 (Claim append-cost-bounded-state

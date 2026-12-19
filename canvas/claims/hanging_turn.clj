@@ -17,7 +17,7 @@
   {:evidence "test" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim a-settled-run-is-ended
-  "A run whose executor has read it settled — at rest at a final answer, held by no task it awaits — for the runner's settle window is ended by the runner, whatever is written to its output meanwhile: it and its live descendants are killed, and the outcome recorded is the one its output carries, so the conductor hears the turn's end as for any turn that ends; a run whose executor has no settled reading is never ended this way."
+  "A run whose executor has read it settled — at rest at a final answer, held by no task it awaits — for the runner's settle window is ended by the runner, whatever is written to its output meanwhile: its Attempt's Enclosure is ended — it and every descendant of it that Enclosure holds — and the outcome recorded is the one its output carries, so the conductor hears the turn's end as for any turn that ends; a descendant another Enclosure holds is that Enclosure's to end, and a run whose executor has no settled reading is never ended this way."
   {:evidence "test" :owner core-turn :reads [core-turn canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck

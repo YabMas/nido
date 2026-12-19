@@ -61,7 +61,7 @@
   {:evidence "test" :owner domain/core-domain :reads [domain/evolve domain/exhausted? domain/exhaustion-backoff-ms] :kind "guarantee" :source "judged"})
 
 (Claim nothing-wakes-a-backing-off-conductor
-  "While the time is before a workstream's :conductor-retry-at, no wake is issued for it, not even for a person's input. While any backoff is pending, the rules thread waits on its queue no longer than until the earliest retry time, then decides the wakes again over the states it holds."
+  "While the time is before a workstream's :conductor-retry-at, no wake is issued for it, not even for a person's input. While any backoff is pending, the rules thread waits on its queue no longer than one millisecond past the earliest retry time, so that backoff has ended when it looks, then decides the wakes again over the states it holds."
   {:evidence "test" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/wakes buffer/next-retry-in] :kind "guarantee" :source "judged"})
 
 (Claim an-exhausted-unit-turn-goes-to-its-conductor
