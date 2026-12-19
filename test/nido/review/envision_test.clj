@@ -594,3 +594,75 @@
         "a guarantee due only for its argument")
     (is (= :judge (ev/claim-actor (dissoc (row :no-valid-evidence :argument-not-met) :assumption) false))
         "a guarantee with no valid evidence is still judged for its truth")))
+
+;; ── the fabric's laws: a reading, never a refusal ───────────────────────────
+
+(def ^:private owned
+  {:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :key :owned :vars ["?c"]})
+
+(deftest a-probe-offender-is-taken-out-of-the-laws
+  (let [r (ev/without-probes {:laws [(assoc owned :offenders [["nido-probe:a.b:reads"] ["design:x"]])
+                                     {:structure :fukan.fabric.role/Role :law "played" :vars ["?r"]
+                                      :offenders [["nido-probe:a.b" "guarantee"]]}
+                                     {:structure :fukan.fabric.role/Role :law "bounded" :undecided :evaluate
+                                      :reason "boom"}]})]
+    (is (= [(assoc owned :offenders [["design:x"]])
+            {:structure :fukan.fabric.role/Role :law "bounded" :undecided :evaluate :reason "boom"}]
+           (:laws r))
+        "an offender naming a probe is the probe's; a law left with none is no row; an undecided one stays")))
+
+(deftest the-laws-a-change-breaks-are-told-apart-from-mains
+  (let [base  {:laws [(assoc owned :offenders [["a"]])]}
+        tip   {:laws [(assoc owned :offenders [["a"] ["b"]])
+                      {:structure :fukan.fabric.role/Role :law "played" :offenders [["r"]]}]}
+        whole {:laws (conj (:laws tip)
+                           {:structure :fukan.fabric.role/Role :law "bounded" :undecided :over-budget :reason "slow"}
+                           {:structure :fukan.fabric.claim/Claim :law "owned below" :offenders [["z"]]})}
+        split (ev/laws-of-change base tip whole)]
+    (is (= [(assoc owned :offenders [["b"]])
+            {:structure :fukan.fabric.role/Role :law "played" :offenders [["r"]]}]
+           (:own split))
+        "an offender the base does not hold is the change's, of a law main breaks too or not")
+    (is (= [(assoc owned :offenders [["a"]])] (:main split))
+        "main's: what the base shows it held")
+    (is (= [{:structure :fukan.fabric.claim/Claim :law "owned below" :offenders [["z"]]}] (:unattributed split))
+        "an offender only the whole reading's extra code reaches is told apart from nothing")
+    (is (= ["bounded"] (map :law (:undecided split))))
+    (testing "with no base nothing is the change's"
+      (is (= {:own [] :main (:laws tip) :unattributed [] :undecided [] :attributed? false} (ev/laws-of-change nil tip))))
+    (testing "what a review verb prints"
+      (let [ls (ev/law-lines split)]
+        (is (str/starts-with? (first ls) "fabric laws"))
+        (is (some #(= "  this change breaks fukan.fabric.claim/Claim — every claim has an owner [owned]: 1 offending (b)" %) ls))
+        (is (some #(str/includes? % "main already breaks 1 law(s), 1 offending") ls))
+        (is (some #(str/includes? % "undecided (over-budget)") ls)))
+      (is (= [] (ev/law-lines (ev/laws-of-change {:laws []} {:laws []}))) "every law held: nothing"))))
+
+(deftest a-law-is-the-same-law-by-its-key-whatever-its-text
+  (let [base {:laws [(assoc owned :law "old wording" :offenders [["a"]])]}
+        tip  {:laws [(assoc owned :offenders [["a"]])]}]
+    (is (= [] (:own (ev/laws-of-change base tip))) "reworded, the same key: main's offender, not the change's")))
+
+(deftest a-law-main-s-reading-could-not-decide-is-told-apart-from-nothing
+  (let [base  {:laws [(assoc owned :undecided :over-budget :reason "slow")]}
+        tip   {:laws [(assoc owned :offenders [["a"] ["b"]])]}
+        split (ev/laws-of-change base tip)]
+    (is (= [] (:own split)) "never the change's: the base never said which offenders were main's")
+    (is (= [] (:main split)) "nor main's")
+    (is (= [(assoc owned :offenders [["a"] ["b"]])] (:unattributed split)))
+    (is (some #(str/includes? % "not told apart — main's reading did not show it either way: fukan.fabric.claim/Claim — every claim has an owner [owned]: 2 offending")
+              (ev/law-lines split)))))
+
+(deftest a-base-that-could-not-decide-the-tier-tells-nothing-apart
+  (let [base  {:laws [{:structure nil :law "the fabric tier's laws" :undecided :error :reason "boom"}]}
+        tip   {:laws [(assoc owned :offenders [["a"]])]}
+        split (ev/laws-of-change base tip)]
+    (is (= [] (:own split)))
+    (is (= [] (:main split)))
+    (is (= [(assoc owned :offenders [["a"]])] (:unattributed split)))))
+
+(deftest an-offender-only-the-narrower-tip-shows-is-not-the-change-s
+  (let [tip   {:laws [(assoc owned :offenders [["a"]])]}
+        split (ev/laws-of-change {:laws []} tip {:laws []})]
+    (is (= [] (:own split)) "the whole reading holds the law: the partial one's offender was an artefact")
+    (is (= [] (:unattributed split)))))

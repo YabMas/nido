@@ -12,7 +12,7 @@
    :steps (the drain's phase steps: {:current step}), :version, :recipe, :recipes (every version,
    its reason and its diff against the one before), :proposals (each with how it stands, a pending
    one with its diff against the current recipe), :census (newest: :bound :remaining :due :exempt
-   :generics), :readings (every reading, each :seq :at :remaining :recipe :exempt — its exempt
+   :generics, and :laws — the fabric laws main's reading breaks or could not decide — when any), :readings (every reading, each :seq :at :remaining :recipe :exempt — its exempt
    count, nil where it reported none), :start, :progress (:remaining :start :drained :rise
    :in-flight :untouched :exempt :since-previous :since-start :rose?), :poll (the source's last
    read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe
@@ -463,7 +463,7 @@
                        :recipe      recipe
                        :recipes     recipes
                        :proposals   proposals
-                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :unbound :at]))
+                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :unbound :laws :at]))
                        :readings    (mapv (fn [c] {:seq (:seq c) :at (:at c) :remaining (:remaining c)
                                                    :recipe (:recipe c)
                                                    :exempt (when (contains? c :exempt) (count (:exempt c)))})

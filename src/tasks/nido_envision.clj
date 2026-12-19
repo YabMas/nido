@@ -199,6 +199,9 @@
       (when-let [xs (seq (:main-unresolved (:reading r)))]
         (println (str "main's own design names what nothing answers to — main's, not owed by this change: "
                       (str/join ", " xs))))
+      ;; the fabric's laws are a reading: shown, never owed, and no exit code moves on them
+      (when-let [rd (when (= :read (:status (:reading r))) (:reading r))]
+        (doseq [l (ev/law-lines (or (:laws-of-change rd) (ev/laws-of-change nil rd)))] (println l)))
       (case (:status r)
         :cleared
         (let [res (clear! project ws-id (:seq design) r)]
@@ -331,7 +334,10 @@
     (doseq [id (:fixer r)] (println (str "  " id))))
   (when (seq (:person r))
     (println "owed by the person — accept (bb nido:design:accept :claim <id>) or reject each assumption:")
-    (doseq [id (:person r)] (println (str "  " id)))))
+    (doseq [id (:person r)] (println (str "  " id))))
+  ;; the fabric's laws are a reading: shown, never owed, and no exit code moves on them
+  (when-let [laws (:laws r)]
+    (doseq [l (ev/law-lines laws)] (println l))))
 
 (def ^:dynamic *end-retry-sleep-ms*
   "How long a review waits between attempts to end its stream. Bound shorter by tests only."

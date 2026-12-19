@@ -174,3 +174,16 @@
           (is (< (- (System/currentTimeMillis) t0) 10000)
               "a release the core takes and never answers holds the review no longer than the bound")
           (is (= ["loop:p/r" :failed] @ended) "the stream was ended before the claim was let go"))))))
+
+(deftest a-review-prints-the-fabric-laws-the-change-breaks-and-mains-in-one-line
+  (let [law {:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :offenders [["c"]]}
+        out (with-out-str (#'envision/print-review!
+                           {:status :clean :rounds 1 :at-stake [] :live []
+                            :laws {:own [law] :main [(assoc law :law "owned below" :offenders [["x"] ["y"]])]
+                                   :undecided [] :attributed? true}}))]
+    (is (str/includes? out "fabric laws (a reading — nothing here routes or refuses):"))
+    (is (str/includes? out "this change breaks fukan.fabric.claim/Claim — every claim has an owner: 1 offending (c)"))
+    (is (str/includes? out "main already breaks 1 law(s), 2 offending — owned below")))
+  (is (not (str/includes? (with-out-str (#'envision/print-review! {:status :clean :rounds 1 :at-stake [] :live []}))
+                          "fabric laws"))
+      "no laws, no section"))

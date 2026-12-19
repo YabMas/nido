@@ -69,9 +69,26 @@
         (testing "a reading with no instance unbound reads the same as the census that recorded it"
           (let [none (fn [_ _] (assoc (census 3) :unbound []))]
             (is (contains? (sd/take-census! p d none) :unchanged))))
+        (testing "a reading whose every fabric law held reads the same as a census that recorded none"
+          (let [held (fn [_ _] (merge (census 3) (#'drain/census-laws [])))]
+            (is (contains? (sd/take-census! p d held) :unchanged))
+            (is (contains? (sd/take-census! p d (fn [_ _] (assoc (census 3) :laws nil))) :unchanged))))
+        (testing "a fabric law broken, or fixed, is a reading that moved"
+          (let [broken (fn [n] (fn [_ _] (merge (census 3)
+                                                (#'drain/census-laws [{:structure :fukan.fabric.claim/Claim
+                                                                     :law "every claim has an owner" :key :owned
+                                                                     :offenders (vec (repeat n ["c"]))}]))))]
+            (is (contains? (sd/take-census! p d (broken 1)) :census))
+            (is (= {:broken 1 :undecided 0
+                    :rows [{:structure "fukan.fabric.claim/Claim" :law "every claim has an owner" :key "owned" :offenders 1}]}
+                   (:laws (drain/newest-census (ws/read-ws p d)))))
+            (is (contains? (sd/take-census! p d (broken 1)) :unchanged) "the same law broken the same way")
+            (is (contains? (sd/take-census! p d (broken 2)) :census) "another offender")
+            (is (contains? (sd/take-census! p d (counting 3)) :census) "fixed")
+            (is (nil? (:laws (drain/newest-census (ws/read-ws p d)))) "a census with every law held records none")))
         (testing "a failed reading appends nothing"
           (is (= :reading-failed (:failed (sd/take-census! p d (fn [_ _] {:failed :reading-failed})))))
-          (is (= 2 (count (drain/censuses (ws/read-ws p d))))))))))
+          (is (= 5 (count (drain/censuses (ws/read-ws p d))))))))))
 
 (deftest the-first-reading-after-a-landing-is-kept-though-it-reads-the-same
   (with-tmp

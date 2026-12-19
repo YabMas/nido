@@ -42,6 +42,14 @@ the project's fabric ledger, traced at what they read, so `bb nido:land:check` r
 judges nothing. Every judge launch runs under a wall clock (`:budget`, 30m by default), and a
 review verb run from a workstream runs as a Job under `:wall-clock` (2h by default).
 
+The fabric's **laws** — every law of a structure fukan's fabric tier declares, over the model a
+reading holds (design, code, ledger, facts) — come back with every reading as `:laws`. They are a
+reading, never a refusal: both review verbs print a "fabric laws" section (each law the change
+breaks that main's base reading did not, main's in one line, and any it could not decide),
+`bb nido:land:check` prints a `land:check note · …` for each law the change breaks, and a drain's
+census keeps them (`:laws`) — for a design nido holds, the only law check there is. None moves an
+exit code or routes anything to a judge or a fixer.
+
 ### Shell wrapper (TUI launcher + verb dispatch + cd-handoff)
 
 ```zsh

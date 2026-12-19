@@ -188,6 +188,20 @@
                      {:sort :fukan.fabric.realizes/Realizes :id (str g ":" c)
                       :slots {:lower c :upper g}}))}))
 
+(defn- without-goal-offenders
+  "`reading` with every fabric-law offender naming the change's own goal (`change-facts`) taken
+   out: the review's scaffolding, which nothing in the project wrote, and a law left with none is
+   no row."
+  [reading worktree]
+  (let [g      (goal-id worktree)
+        ours?  (fn [row] (some #(and (string? %) (str/starts-with? % g)) row))]
+    (cond-> reading
+      (:laws reading) (update :laws (fn [rows]
+                                      (vec (for [r rows
+                                                 :let [os (some->> (:offenders r) (remove ours?) vec)]
+                                                 :when (or (:undecided r) (seq os))]
+                                             (cond-> r (not (:undecided r)) (assoc :offenders os)))))))))
+
 (defn- write-facts!
   "Write `planes` for a reading labelled `label`, and answer them as `--facts` names them."
   [project label planes]
@@ -253,7 +267,10 @@
    and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, with the
    claims whose truth stands on a judgement not traced at the judge's rule marked
    (`ev/with-unruled`) and the claims due for an argument not met read so (`ev/with-arguments`),
-   and every judgement is traced at its digests, over every footprint whole.
+   and every judgement is traced at its digests, over every footprint whole. `:laws` is the fabric
+   laws the change breaks that the base did not, read over the change's files as the agenda is;
+   main's are only those the base shows, and what only the whole tip's extra code reaches is told
+   apart from nothing (`ev/laws-of-change`): shown, never routed.
 
    `ctx`: `:project :worktree`, optional `:ws-id`, `:design` (the workstream's governing design
    record), `:raised`, `:change` when the caller has read it already, and `:bases`, an atom of
@@ -308,8 +325,12 @@
                                               (rf/read-project-records project))))]
             ;; a tip the fabric could not read routes nothing — every claim at stake would drop out
             ;; and the change read as clear — so it is this reading's error, never a reading
-            (cond-> (assoc out :agenda ag :tip tip)
-              (not= :read (:status tip)) (assoc :error (or (:error tip) "the tip could not be read"))))
+            (if (not= :read (:status tip))
+              (assoc out :agenda ag :tip tip :error (or (:error tip) "the tip could not be read"))
+              ;; the change's laws are told apart over the code the base read, as the agenda is —
+              ;; a reading, never routed
+              (assoc out :agenda ag :tip tip
+                     :laws (ev/laws-of-change base plain (without-goal-offenders tip worktree)))))
           (finally (fs/delete-if-exists none)))))))
 
 ;; ── routing ──────────────────────────────────────────────────────────────────
@@ -984,10 +1005,11 @@
 
    with `:rounds`, `:agenda`, `:change`, `:dropped` (the lens's out-of-scope defects), `:judged`
    (how many verdicts were recorded), `:pre-existing` (claims failing at the base too, `{id
-   reason}`, never owed — written beside the run as `pre-existing.edn`) and `:fukan`. The outcome
-   — its status, the gaps it owes and whether the lens answered — is kept with the two commits of
-   the change as the last reading took them, and the landing asks which outcome stands for the
-   change it holds (`outcome-of`).
+   reason}`, never owed — written beside the run as `pre-existing.edn`), `:laws` (the last reading's
+   fabric laws, the change's apart from main's — `read-change!`; shown, never routed) and `:fukan`.
+   The outcome — its status, the gaps it owes and whether the lens answered — is kept with the two
+   commits of the change as the last reading took them, and the landing asks which outcome stands
+   for the change it holds (`outcome-of`).
 
    `ctx`: `:project :worktree`, optional `:ws-id` and `:design`, `:run` (the run's name, its file in
    the project's fabric ledger), the agents' `:dir`, `:budget`, `:reviewer`, `:fixer-model`,
@@ -1041,10 +1063,10 @@
       (loop [round 1 run {:raised [] :gaps [] :disputed {} :pre {} :regress #{} :dropped 0 :judged 0
                           :lens nil :lens-change nil}]
         (tell {:round round :phase :reading})
-        (let [{:keys [tip change agenda error]} (read-change! (-> ctx (dissoc :change) (assoc :raised (:raised run))))
+        (let [{:keys [tip change agenda error laws]} (read-change! (-> ctx (dissoc :change) (assoc :raised (:raised run))))
               done (fn [r status & [rn]]
                      (let [rn (or rn run)]
-                       (keep! (assoc r :status status :rounds round :change change :fukan (:fukan tip)
+                       (keep! (assoc r :status status :rounds round :change change :fukan (:fukan tip) :laws laws
                                      :project project :run (:run ctx)
                                      :dropped (:dropped rn) :judged (:judged rn) :raised (:raised rn)
                                      :pre-existing (:pre rn) :lens (:lens rn) :lens-change (:lens-change rn))

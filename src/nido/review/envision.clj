@@ -480,7 +480,9 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   without-probes
   "`reading` with what `probe-facts` put in it taken out — its rows, the elements it says code
-   realizes, its flags and generics — keeping the digests it carried."
+   realizes, its flags and generics, and the offenders of the fabric laws it reads broken
+   (`:laws`): an offender naming a probe is the probe's, and a law left with none is no row —
+   keeping the digests it carried."
   [reading]
   (let [probe? #(and (string? %) (str/starts-with? % probe-prefix))
         named? (fn [x] (if (map? x) (some probe? (vals x)) (probe? x)))]
@@ -489,7 +491,103 @@
       (:realized reading) (update :realized (fn [m] (into (sorted-map)
                                                           (for [[k es] m :let [es (vec (remove probe? es))] :when (seq es)]
                                                             [k es]))))
-      (:flags reading)    (update :flags #(update-vals % (fn [v] (if (sequential? v) (vec (remove named? v)) v)))))))
+      (:flags reading)    (update :flags #(update-vals % (fn [v] (if (sequential? v) (vec (remove named? v)) v))))
+      (:laws reading)     (update :laws (fn [rows]
+                                          (vec (for [r rows
+                                                     :let [os (some->> (:offenders r) (remove #(some probe? %)) vec)]
+                                                     :when (or (:undecided r) (seq os))]
+                                                 (cond-> r (not (:undecided r)) (assoc :offenders os)))))))))
+
+;; ── the fabric's laws: a reading, never a refusal ───────────────────────────
+
+(defn- law-id
+  "A law by its structure and key — the law's text when it carries none."
+  [r]
+  [(str (:structure r)) (if (some? (:key r)) (str (:key r)) (str (:law r)))])
+
+(defn- offenders-without
+  "`rows`' broken laws with the offenders `minus`'s row of the same law names taken out — a law left
+   with none is no row. Undecided rows are dropped."
+  [rows minus]
+  (let [gone (into {} (for [r minus :when (not (:undecided r))] [(law-id r) (set (:offenders r))]))]
+    (vec (for [r rows :when (not (:undecided r))
+               :let [os (vec (remove (get gone (law-id r) #{}) (:offenders r)))]
+               :when (seq os)]
+           (assoc r :offenders os)))))
+
+(defn- offenders-within
+  "`rows`' broken laws keeping only the offenders `within`'s row of the same law names — a law left
+   with none is no row."
+  [rows within]
+  (let [held (into {} (for [r within :when (not (:undecided r))] [(law-id r) (set (:offenders r))]))]
+    (vec (for [r rows :when (not (:undecided r))
+               :let [os (vec (filter (get held (law-id r) #{}) (:offenders r)))]
+               :when (seq os)]
+           (assoc r :offenders os)))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] :map [:? :map]] :map]}
+  laws-of-change
+  "The fabric laws the `tip` reading breaks, told apart by main's `base` reading over the same
+   code. `:own`: each law with the tip's offenders the base does not hold and `whole` holds too —
+   what the change brought. `:main`: each law the `whole` reading (`tip` unless given: a reading over more code)
+   breaks with the offenders the base holds too — main's already, and only what the base shows
+   was. `:unattributed`: every other offender `whole` holds — one only code the base did not read
+   reaches, or of a law the base could not decide (every law, when the base could not decide the
+   tier at all) — told apart from nothing, so neither the change's nor main's. `:undecided`: the
+   laws `whole` could not decide. A nil `base` tells nothing apart: every broken law is `:main`'s
+   and `:attributed?` is false. A reading, never a refusal: nothing routes on it."
+  ([base tip] (laws-of-change base tip tip))
+  ([base tip whole]
+   (if (nil? base)
+     {:own [] :main (vec (remove :undecided (:laws whole))) :unattributed []
+      :undecided (vec (filter :undecided (:laws whole))) :attributed? false}
+     (let [undecided (filter :undecided (:laws base))
+           ;; the base's whole tier failing is one undecided row naming no structure
+           all-open? (some #(nil? (:structure %)) undecided)
+           open      (set (map law-id undecided))
+           open?     #(or all-open? (open (law-id %)))
+           decided   (fn [rows] (remove open? rows))
+           ;; the change's are those the whole reading holds too: one only the narrower tip
+           ;; reading shows is an artefact of the code it left out
+           own       (offenders-within (offenders-without (decided (:laws tip)) (:laws base)) (:laws whole))
+           main      (offenders-within (decided (:laws whole)) (:laws base))]
+       {:own          own
+        :main         main
+        :unattributed (offenders-without (offenders-without (:laws whole) own) main)
+        :undecided    (vec (filter :undecided (:laws whole)))
+        :attributed?  true}))))
+
+(defn- named
+  "A law's structure as written: a keyword without its colon."
+  [x]
+  (if (keyword? x) (subs (str x) 1) (str x)))
+
+(defn- key-of [{:keys [key]}] (when (some? key) (if (keyword? key) (name key) (str key))))
+
+(defn- law-line [{:keys [structure law offenders] :as r}]
+  (str (named structure) " — " law (when-let [k (key-of r)] (str " [" k "]")) ": " (count offenders) " offending"
+       (when (seq offenders)
+         (str " (" (str/join ", " (map #(str/join " ⊗ " %) (take 3 offenders)))
+              (when (< 3 (count offenders)) ", …") ")"))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :string]]}
+  law-lines
+  "What a review verb prints of `laws-of-change`'s answer: a heading, one line per law the change
+   breaks, one summary line for main's, and the laws that could not be decided — or nothing, when
+   no law is broken or undecided."
+  [{:keys [own main unattributed undecided attributed?]}]
+  (if (and (empty? own) (empty? main) (empty? unattributed) (empty? undecided))
+    []
+    (vec (concat ["fabric laws (a reading — nothing here routes or refuses):"]
+                 (for [r own] (str "  this change breaks " (law-line r)))
+                 (when (seq main)
+                   [(str "  " (if attributed? "main already breaks " "broken at this tree: ")
+                         (count main) " law(s), " (reduce + (map (comp count :offenders) main)) " offending — "
+                         (str/join ", " (map #(or (key-of %) (:law %)) main)))])
+                 (for [r unattributed]
+                   (str "  not told apart — main's reading did not show it either way: " (law-line r)))
+                 (for [{:keys [structure law undecided reason]} undecided]
+                   (str "  undecided (" (name undecided) ") " (named structure) " — " law (when reason (str ": " reason))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:vector :string]]}
   probed-nss
@@ -628,7 +726,9 @@
    unaccounted functions in scope that are main's rather than the change's
    (`unaccounted-of-change`), `:own-unresolved`, the names the change's design brings for code
    not written yet (`unresolved-of-change`), and `:main-unresolved`, the names main's design
-   already left unanswered (`unresolved-of-main`). With `base` false, or a base that could not be read
+   already left unanswered (`unresolved-of-main`), and `:laws-of-change`, the fabric laws the change
+   breaks that main did not, apart from main's (`laws-of-change`) — shown, never routed. With
+   `base` false, or a base that could not be read
    (said in `:base-error`), it carries none of them, and `route` reads every claim, unaccounted
    function in scope and unresolved name as owed as before."
   ([project ws-id worktree intent design]
@@ -659,7 +759,8 @@
                       :own (own-claims base reading)
                       :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))
                       :own-unresolved (unresolved-of-change base reading)
-                      :main-unresolved (unresolved-of-main base reading)))))))
+                      :main-unresolved (unresolved-of-main base reading)
+                      :laws-of-change (laws-of-change base reading)))))))
 
 (defn- census-holders
   "The claim's `holders` as `reading` names them: in a design nido holds, `design:<name>` for a bare

@@ -515,3 +515,13 @@
         "traced at the argument, what it argues for and its premises")
     (is (str/includes? (ev/judge-prompt tip {:judge-truth [] :judge-form [] :judge-just ["discharge"]})
                        "argues for: `rely`"))))
+
+(deftest the-review-s-own-goal-is-no-offender-of-a-fabric-law
+  (let [g   (impl/goal-id "/wt")
+        law {:structure :fukan.fabric.realizes/Realizes :law "L2" :key :realizes-off-the-ladder}
+        r   (#'impl/without-goal-offenders
+             {:laws [(assoc law :offenders [[(str g ":canvas.x/c")] ["design:y"]])
+                     (assoc law :key :other :offenders [[(str g ":canvas.x/d")]])]}
+             "/wt")]
+    (is (= [(assoc law :offenders [["design:y"]])] (:laws r))
+        "the change's goal links are the review's scaffolding; a law left with none is no row")))

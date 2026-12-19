@@ -576,6 +576,22 @@
                                                                          {:instance "other@x" :generic "other" :held-at 100}]})
                                         ["rule"])))))))
 
+(deftest a-census-records-the-fabric-laws-the-reading-breaks
+  (let [reading {:generics [] :nodes []
+                 :laws     [{:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :key :owned
+                             :vars ["?c"] :offenders [["a"] ["b"]]}
+                            {:structure :fukan.fabric.role/Role :law "a role is played" :undecided :evaluate
+                             :reason "boom"}]}]
+    (is (= {:broken 1 :undecided 1
+            :rows [{:structure "fukan.fabric.claim/Claim" :law "every claim has an owner" :key "owned" :offenders 2}
+                   {:structure "fukan.fabric.role/Role" :law "a role is played" :undecided :evaluate}]}
+           (:laws (drain/census-of reading ["rule"])))
+        "each law's name, and its offenders counted — or how it could not be decided")
+    (is (not (contains? (drain/census-of (assoc reading :laws []) ["rule"]) :laws))
+        "every law held: no :laws at all")
+    (is (not (contains? (drain/census-of (dissoc reading :laws) ["rule"]) :laws))
+        "a reading from a fukan with no laws: none")))
+
 (deftest an-instance-of-a-changed-claim-is-retired-not-unbound
   ;; CR: :unbound is a fix taking a player out of an UNCHANGED role; an instance that stopped being
   ;; produced because the person approved a claim change went with the old claim

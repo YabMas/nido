@@ -546,7 +546,10 @@
      :census {:seq 9 :remaining 3 :bound 5 :at "2026-12-08T10:00:00Z"
               :due ["pure@invoice" "pure@ledger" "pure@report"]
               :exempt [{:instance "pure@schema" :why "disputed by an open rebuttal: r-12"}]
-              :generics {"pure" "The handler opens no connection of its own."}}
+              :generics {"pure" "The handler opens no connection of its own."}
+              :laws {:broken 1 :undecided 1
+                     :rows [{:structure "fukan.fabric.claim/Claim" :law "a claim's owner is an element" :key "owner-element" :offenders 2}
+                            {:structure "fukan.fabric.role/Role" :law "a role's player satisfies it" :undecided :over-budget}]}}
      :progress {:exempt 1 :untouched 1 :rose? false :remaining 3 :drained 5 :start 8 :since-start -5
                 :rise 0 :since-previous -1 :in-flight 2}
      :instances [{:instance "pure@invoice" :generic "pure" :element "invoice" :status :in-slice

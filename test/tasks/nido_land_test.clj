@@ -351,6 +351,17 @@
     (is (zero? code) out)
     (is (str/includes? out "land:check ok · the fabric holds every claim this change put at stake (1 — 0 failing on main already)"))))
 
+(deftest a-fabric-law-the-change-breaks-is-a-note-never-a-refusal
+  (let [law {:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :offenders [["c"] ["d"]]}
+        [code out] (land-fabric {:tip (fabric-reading {:node "c" :kind :claim :status :live})
+                                 :agenda {:claims ["c"] :unaccounted []}
+                                 :laws {:own [law] :main [(assoc law :law "main's own")] :undecided []
+                                        :attributed? true}})]
+    (is (zero? code) out)
+    (is (str/includes? out "land:check note · this change breaks a fabric law main does not: fukan.fabric.claim/Claim — every claim has an owner (2 offending: c, d)"))
+    (is (not (str/includes? out "main's own")) "main's laws are not the landing's to note")
+    (is (not (str/includes? out "REFUSED")))))
+
 (deftest a-claim-at-stake-and-unjudged-on-this-tree-is-refused
   (let [[code out] (land-fabric {:tip (fabric-reading {:node "c" :kind :claim :status :due :root-cause true
                                                        :why [{:because :no-valid-evidence}]})

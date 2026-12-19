@@ -362,6 +362,20 @@
                         :else                (str "failed (" (some-> (:failed outcome) name) ")"
                                                   (when-let [x (:detail outcome)] (str ": " x)))))))
 
+(defn- laws-block
+  "The fabric laws the newest census read main's model breaking, or could not decide — for a design
+   nido holds, the only law check there is. A reading, never a figure the drain's exit reads."
+  [{:keys [laws]}]
+  (when-let [{:keys [broken undecided rows]} laws]
+    (list
+     [:p.meta (str "Main's model breaks " broken " fabric law" (when (not= 1 broken) "s")
+                   (when (pos? (or undecided 0)) (str ", and " undecided " could not be decided"))
+                   " — a reading the census keeps, not a figure the drain's exit reads.")]
+     [:ul.drain-list
+      (for [{:keys [structure law key offenders] how :undecided} rows]
+        [:li (str structure " — " law (when key (str " [" key "]")) ": "
+                  (if how (str "undecided (" (name how) ")") (str offenders " offending")))])])))
+
 (defn- progress-section [{:keys [progress start census poll take] :as d} tab]
   [:section.drain-section
    [:h2 "Progress"]
@@ -380,7 +394,8 @@
         [:p.meta.meta-failed (str "The count rose " (:since-previous progress)
                                   " since the reading before, under the same recipe.")])
       [:p.meta (str "Measured from reading #" (:seq start) ", " (:remaining start) " remaining, taken "
-                    (ago (:at start)) ". Reads " (:remaining census) " since " (ago (:at census)) ".")]))
+                    (ago (:at start)) ". Reads " (:remaining census) " since " (ago (:at census)) ".")]
+      (laws-block census)))
    [:p.meta (or (poll-words poll) "the source has not polled this drain yet")]
    [:div.drain-acts
     (c/button {"data-on:click" (drain-act d tab "census")

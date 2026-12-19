@@ -60,7 +60,8 @@
   take-census!
   "Read drain `ws-id` on main through `read` — `(read project w)`, answering record-drain's
    `census-of` or {:failed cause} — and append the reading, citing the current recipe, unless it
-   reads the same as the newest under that recipe (its :bound, :remaining, :due and :exempt) and
+   reads the same as the newest under that recipe (its :bound, :remaining, :due, :exempt, :unbound
+   and the fabric laws it reads broken or undecided, `:laws`) and
    no slice of the drain has landed since that one was taken (`landed-since?`). Answers {:census
    seq} for an appended reading, {:unchanged seq} for a repeated one, {:failed cause} for a failed
    one, {:failed :no-recipe} for a drain with none, and {:skipped :no-claim} — read nothing, fire
@@ -74,9 +75,12 @@
       :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
-            ;; a census records :unbound only when some instance is, and a reading always carries it
-            read-as (fn [c] (update (select-keys c [:bound :remaining :due :exempt :unbound])
-                                    :unbound (fnil vec [])))]
+            ;; a census records :unbound only when some instance is, and a reading always carries
+            ;; it; :laws, only when some fabric law is broken or undecided — a law broken or fixed
+            ;; is a reading that moved, and none is none either way
+            read-as (fn [c] (-> (select-keys c [:bound :remaining :due :exempt :unbound :laws])
+                                (update :unbound (fnil vec []))
+                                (update :laws #(when (seq (:rows %)) %))))]
         (cond
           (= :no-claim (:failed reading)) {:skipped :no-claim}
           (:failed reading) reading

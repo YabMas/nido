@@ -4968,7 +4968,8 @@
   "One reading of the drain, taken by nido on main under the recipe it cites: the instances of the
    drain's generics the fabric's reading binds (`:bound`), those still due (`:due`, their ids;
    `:remaining` their count), those exempt — due, but disputed by an open rebuttal (D7), each
-   with why — and each generic's statement (`:generics`). A reading from before claims was a
+   with why — each generic's statement (`:generics`), and the fabric laws main's model breaks
+   (`:laws`, when any). A reading from before claims was a
    counter's: `:groups` and site exemptions, which are read and never written."
   [:map {:closed true}
    [:format    [:= :census]]
@@ -4979,6 +4980,17 @@
    [:generics  {:optional true} [:map-of [:string {:min 1}] :string]]
    ;; instances that left their role while holding (fukan's :unbound) — present only when some did
    [:unbound   {:optional true} [:vector [:string {:min 1}]]]
+   ;; the fabric laws main's model breaks or could not decide — present only when some did; a
+   ;; reading the census keeps, never a figure the drain's exit reads (record-drain's census-laws)
+   [:laws      {:optional true} [:map {:closed true}
+                                 [:broken nat-int?]
+                                 [:undecided nat-int?]
+                                 [:rows [:vector [:map
+                                                  [:structure :string]
+                                                  [:law :string]
+                                                  [:key {:optional true} :string]
+                                                  [:offenders {:optional true} nat-int?]
+                                                  [:undecided {:optional true} :keyword]]]]]]
    [:groups    {:optional true} [:vector any?]]
    [:exempt    {:optional true} [:vector [:or
                                           [:map {:closed true}

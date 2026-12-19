@@ -122,7 +122,9 @@
    traces what it read. `:undecidable` when fukan did not answer, never an empty reading. The
    Design stage adds the design's `:home`, and the review stages `:unruled`: the claims whose truth
    stands on a judgement given with a finding open and not traced at the judge's rule, each with
-   the findings that were open then."
+   the findings that were open then. `:laws` are the fabric's laws the model breaks, or could not
+   decide — a reading, never a refusal — and a reading beside main's carries `:laws-of-change`,
+   the change's apart from main's."
   [:map [:status [:enum :read :undecidable]]
         [:cause {:optional true} [:enum :timeout :unanswered]]
         [:error {:optional true} :string]
@@ -135,6 +137,8 @@
         [:realized {:optional true} [:map-of :string [:vector :string]]]
         [:home {:optional true} [:enum :canvas :facts]]
         [:unruled {:optional true} [:map-of :string [:vector :string]]]
+        [:laws {:optional true} [:vector :map]]
+        [:laws-of-change {:optional true} :map]
         [:fukan {:optional true} :any]])
 
 (Kind DeclaredElements

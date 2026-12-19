@@ -469,6 +469,20 @@
   [row]
   (seq (mapcat :by (filter #(= :rebutted (:because %)) (:why row)))))
 
+(defn- census-laws
+  "What a census keeps of a reading's fabric laws (`:laws`): `{:laws {:broken n :undecided m :rows
+   [{:structure :law :key? :offenders count} | {:structure :law :key? :undecided how}]}}`, names
+   as strings so a reading and its record compare equal — or nil when every law held."
+  [rows]
+  (when (seq rows)
+    {:laws {:broken    (count (remove :undecided rows))
+            :undecided (count (filter :undecided rows))
+            :rows      (vec (for [r rows]
+                              (cond-> {:structure (let [x (:structure r)] (if (keyword? x) (subs (str x) 1) (str x))) :law (str (:law r))}
+                                (some? (:key r)) (assoc :key (let [k (:key r)] (if (keyword? k) (name k) (str k))))
+                                (:undecided r)   (assoc :undecided (keyword (name (:undecided r))))
+                                (not (:undecided r)) (assoc :offenders (count (:offenders r))))))}}))
+
 (defn ^{:malli/schema [:function [:=> [:cat :map [:sequential :string]] :map]
                        [:=> [:cat :map [:sequential :string] [:maybe :int]] :map]]}
   census-of
@@ -484,9 +498,12 @@
    before it, or held at no known instant, was retired with the claim the person changed (D15:
    every change to a generic's or a role's text, or a description, is a claim approval), not
    unbound by a fix. `:generics` carries each
-   generic's statement, for the briefs that list instances."
+   generic's statement, for the briefs that list instances. `:laws`, only when the reading breaks
+   or could not decide some fabric law (`census-laws`), is main's whole model's — for a design nido
+   holds, the only law check there is — and a reading, never a figure the drain's exit reads."
   ([reading holders] (census-of reading holders nil))
   ([reading holders approved-at]
+  (merge
   (let [hs   (set holders)
         gens (filter #(hs (str (:holder %))) (:generics reading))
         gid  (set (map (comp str :generic) gens))
@@ -506,7 +523,8 @@
                                             (or (nil? approved-at)
                                                 (> (long (:held-at u)) (long approved-at))))]
                              (str (:instance u)))))
-     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))})))
+     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))})
+    (census-laws (:laws reading)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   newly-unbound
@@ -604,7 +622,7 @@
   record-census!
   "nido's census reading (`census-of`) under the recipe it cites, which must be the current one.
    Answers its seq."
-  [project ws-id {:keys [recipe remaining bound due exempt generics unbound]}]
+  [project ws-id {:keys [recipe remaining bound due exempt generics unbound laws]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
@@ -613,7 +631,8 @@
                (append! (cond-> {:format :census :recipe recipe :remaining remaining
                          :bound (or bound (+ remaining (count exempt))) :due (vec due)
                          :exempt (vec exempt) :generics (into {} generics) :by :nido}
-                         (seq unbound) (assoc :unbound (vec unbound)))))))
+                         (seq unbound) (assoc :unbound (vec unbound))
+                         (seq (:rows laws)) (assoc :laws laws))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan-slice!

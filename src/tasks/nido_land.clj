@@ -351,6 +351,18 @@
                             "  once it clears."))
               1))))))
 
+(defn- law-notes
+  "Print, as notes, the fabric laws the change breaks that main did not (`envision/laws-of-change`'s
+   `:own`): a reading, never a refusal — no check's exit code moves on it."
+  [laws]
+  (doseq [{:keys [structure law offenders]} (:own laws)]
+    (println (str "land:check note · this change breaks a fabric law main does not: " (if (keyword? structure) (subs (str structure) 1) (str structure)) " — " law
+                  " (" (count offenders) " offending"
+                  (when (seq offenders)
+                    (str ": " (str/join ", " (map #(str/join " ⊗ " %) (take 3 offenders)))
+                         (when (< 3 (count offenders)) ", …")))
+                  ")"))))
+
 (defn- implementation-check
   "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
    review saw the change as it is:
@@ -363,6 +375,9 @@
    - the review that stands for the change (`impl/outcome-of`: main may have moved under it since,
      the change may not have) ran its lens and left no claim the design is missing.
 
+   A fabric law the change breaks that main did not is printed as a note (`law-notes`), never a
+   refusal.
+
    The same reading the implementation review routes from (`impl/read-change!`); it judges nothing,
    so a change whose review judged it lands on that judgement, and one whose code moved since is
    sent back to be reviewed again."
@@ -371,11 +386,12 @@
         outcome (impl/outcome-of project worktree chg)
         ;; the claims the review's lens found broken are at stake as the change's own agenda is
         raised  (vec (:raised outcome))
-        {:keys [tip agenda change error]} (impl/read-change! {:project project :ws-id ws-id :raised raised
-                                                              :worktree worktree :design design :change chg})]
+        {:keys [tip agenda change error laws]} (impl/read-change! {:project project :ws-id ws-id :raised raised
+                                                                   :worktree worktree :design design :change chg})]
     (if error
       (unreadable-fabric error)
-      (let [r0      (impl/route tip agenda {:raised raised})
+      (let [_       (law-notes laws)
+            r0      (impl/route tip agenda {:raised raised})
             bv      (impl/base-verdicts! {:project project :ws-id ws-id :worktree worktree :design design
                                           :change change :redefined (:redefined agenda)}
                                          (mapv :id (:fixer r0)) nil)
