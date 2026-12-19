@@ -64,3 +64,7 @@
 (Claim an-unjudged-premise-waited-on-is-judged
   "review-cmd's review follows every unmet premise from the claims at stake, at any depth, within one reading, and asks the judge of each one it reaches that is due only for want of a verdict, so a claim at stake never waits on a premise nothing asks to be judged."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-disputed-claim-goes-back-to-the-judge
+  "review-cmd's review asks the judge again, once a run, of a claim the fixer disputed, showing the judge the fixer's why beside what was raised against it, before the claim is the agent's: the judge's verdict on the code as it is now decides, and the claim is routed to the agent as disputed only if the judge refutes it again."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})

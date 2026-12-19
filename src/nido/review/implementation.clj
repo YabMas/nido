@@ -764,6 +764,22 @@
 
 ;; ── the review ───────────────────────────────────────────────────────────────
 
+(defn- put-back
+  "`routed` with every claim of `rejudge` the fixer's or the agent's as disputed made the judge's
+   instead: a claim the fixer disputed, or says holds with nothing written for it, is nobody else's
+   until a fresh verdict on it is written. A finding the code no longer bears out is cleared by the
+   judge, never left to the agent to answer by amending what is true."
+  [routed rejudge]
+  (let [back?     (set rejudge)
+        disputed? #(and (= :disputed (:why %)) (back? (:id %)))
+        ids       (concat (filter back? (map :id (:fixer routed)))
+                          (map :id (filter disputed? (:agent routed))))]
+    (cond-> routed
+      (seq ids) (-> (update :fixer #(vec (remove (comp back? :id) %)))
+                    (update :agent #(vec (remove disputed? %)))
+                    (update :judge into ids)
+                    (assoc :clear? false)))))
+
 (defn- outcome-path [project run] (str (fs/path (rf/project-fabric-dir project) "review" run "outcome.edn")))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
@@ -935,7 +951,8 @@
             (done {:error error :agenda nil} :undecidable)
 
             (> (System/currentTimeMillis) deadline)
-            (let [routed (route tip agenda (assoc run :pre (keys (:pre run)) :must-hold (:must-hold ctx) :records (records)))
+            (let [routed (put-back (route tip agenda (assoc run :pre (keys (:pre run)) :must-hold (:must-hold ctx) :records (records)))
+                                   (:rejudge run))
                   unknown (unclassified (:unknown run) routed nil)]
               (if unknown
                 (done (assoc routed :agenda agenda :clear? false
@@ -969,12 +986,8 @@
                     routedr (cond-> routedr
                               (seq unanswered) (-> (update :fixer (fn [xs] (vec (remove (comp (set unanswered) :id) xs))))
                                                    (assoc :clear? false)))
-                    rejudge (set (:rejudge run))
-                    routed1 (cond-> routedr
-                              (seq rejudge) (-> (update :fixer (fn [xs] (vec (remove (comp rejudge :id) xs))))
-                                                (update :judge into (filter rejudge (map :id (:fixer routedr))))))
                     lens-k  (change-key (:worktree ctx) change)
-                    routed  routed1
+                    routed  (put-back routedr (:rejudge run))
                     found   (+ (count (:judge routed)) (count (:judge-just routed)) (count (:fixer routed))
                                (count (:agent routed)))
                     ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
@@ -997,7 +1010,8 @@
                         ;; the at-stake arguments are judged beside the claims, and their verdicts
                         ;; recorded as the Design stage records an argument's: traced at the
                         ;; argument, what it argues for and its premises
-                        verdicts (concat (judge-all judge ctx tip (:judge routed))
+                        verdicts (concat (judge-all judge (assoc ctx :disputes (select-keys (:disputed run) (:judge routed)))
+                                                    tip (:judge routed))
                                          (judge-all judge ctx tip (:judge-just routed) :judge-just))
                         written  (rf/write-project-records!
                                   project (:run ctx) (impl-ids token (ev/records tip {:judge-truth (:judge routed)
@@ -1017,13 +1031,21 @@
                                    (vec (remove (set (:rejudged run))
                                                 (filter (set (map :id (:fixer routed)))
                                                         (map #(first (str/split (str %) #"\s")) (:fixed fixed))))))
+                        ;; disputed now: asked of the judge again next round, with the fixer's why —
+                        ;; also where the claim went back before as holding, when there was no why to
+                        ;; show. Once a run: a disputed claim is never the fixer's again
+                        disputes (vec (remove (set (keys (:disputed run))) (keys (:disputed fixed))))
+                        ;; a disputed claim put back to the judge stays put back until a verdict on it
+                        ;; is written: a judge that answered others but not it has not refuted it again
+                        answered (set (map :subject written))
+                        unheard  (vec (remove answered (filter (set (keys (:disputed run))) (:judge routed))))
                         run'     (-> run
                                      (update :raised #(vec (distinct (concat % (:raised lf)))))
                                      (update :gaps into (:gaps lf))
                                      (update :dropped + (:dropped lf 0))
                                      (update :judged + (count written))
                                      (update :disputed merge (:disputed fixed))
-                                     (assoc :rejudge unmoved)
+                                     (assoc :rejudge (vec (distinct (concat unmoved disputes unheard))))
                                      (update :rejudged (fnil into #{}) unmoved)
                                      (cond-> lensed (assoc :lens (if (some? answer) :answered :silent)
                                                            :lens-key lens-k)))

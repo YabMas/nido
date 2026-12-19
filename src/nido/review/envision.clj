@@ -932,9 +932,11 @@
   judge-prompt
   "What the judge is asked about the items `routed` names, at `reading` — and, for a claim a
    finding stands open against, what the finding says (`open`, `{claim-id [text …]}`), under the
-   judge's `raised-rule`."
+   judge's `raised-rule` — and, for one the fixer disputed, why it did (`disputes`, `{claim-id why}`),
+   so the judge weighs both against the code as it is now."
   ([reading routed] (judge-prompt reading routed {}))
-  ([reading routed open]
+  ([reading routed open] (judge-prompt reading routed open {}))
+  ([reading routed open disputes]
   (let [n    (by-node reading)
         doc  #(or (:doc (n %)) "")
         line (fn [id] (str "- `" id "`: " (str/trim (doc id))))]
@@ -956,7 +958,11 @@
                              (str (line id)
                                   (when (seq fp) (str "\n    reads: " (reads-line fp)))
                                   (apply str (for [t (get open id)]
-                                               (str "\n    raised against it: " (str/trim (str t))))))))
+                                               (str "\n    raised against it: " (str/trim (str t)))))
+                                  (when-let [d (get disputes id)]
+                                    (str "\n    the fixer disputes what was raised, reading the code as it is now: "
+                                         (str/trim (str d))
+                                         "\n    Judge it against the code as it is now: neither the finding nor the dispute settles it.")))))
             "\n\n"))
      (when (seq (:judge-just routed))
        (str "## ARGUMENTS — is what each argument argues for met, if what it rests on is true?\n"
@@ -1039,7 +1045,7 @@
   "Ask the judge about `routed` at `reading`, read-only in `(:worktree ctx)`, and return its
    verdicts — empty when it gave none. Its prompt, schema, answer and log are kept under
    `(:dir ctx)`."
-  [{:keys [project ws-id worktree dir budget reviewer]} reading routed]
+  [{:keys [project ws-id worktree dir budget reviewer disputes]} reading routed]
   (fs/create-dirs dir)
   (let [stamp  (str (System/currentTimeMillis) "-" (subs (str (random-uuid)) 0 6))
         schema (str (fs/path dir (str "judge-" stamp "-schema.json")))
@@ -1047,7 +1053,8 @@
         log    (str (fs/path dir (str "judge-" stamp ".log")))
         prompt (judge-prompt reading routed
                              (open-findings reading routed (concat (when ws-id (rf/read-records project ws-id))
-                                                                   (rf/read-project-records project))))]
+                                                                   (rf/read-project-records project)))
+                             (or disputes {}))]
     (spit schema (json/generate-string verdict-schema))
     (spit (str (fs/path dir (str "judge-" stamp "-prompt.txt"))) prompt)
     (let [r (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path schema

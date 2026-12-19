@@ -155,6 +155,140 @@
             (is (= 2 @calls) "then the judge again, whose verdict decides"))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 
+(deftest a-claim-the-fixer-disputes-goes-back-to-the-judge-shown-why
+  ;; the fixer disputes the finding, reading the code as it is now: the judge is asked again, once,
+  ;; shown why, and its verdict decides — the dispute is the agent's only if the judge still refutes
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-dispute-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-dispute-wt"}))
+        calls (atom 0)
+        fixes (atom 0)
+        shown (atom [])]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store))
+        (binding [design/*runner* run]
+          (let [r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                                 :judge (fn [ctx _ routed]
+                                          (let [here? (= wt (:worktree ctx))
+                                                n     (when here? (swap! calls inc))
+                                                _     (when here? (swap! shown conj (:disputes ctx)))]
+                                            (vec (for [id (:judge-truth routed)]
+                                                   {:id id :aspect "truth" :reason "read it"
+                                                    :verdict (if (and here? (= 1 n)) "fails" "holds")}))))
+                                 :lens  (fn [_ _ _] [])
+                                 :fix   (fn [_ _ items]
+                                          (swap! fixes inc)
+                                          {:fixed []
+                                           :disputed (into {} (map (fn [i] [(:id i) "the finding names code that is gone"])) items)
+                                           :files []})})]
+            (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+            (is (= 1 @fixes) "the fixer is asked once")
+            (is (= 2 @calls) "then the judge again, whose verdict decides")
+            (is (= [{} {"design:board-lists" "the finding names code that is gone"}]
+                   @shown)
+                "shown the fixer's why the second time"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(defn- review-scripted
+  "Review a body edit of the board under `store*`, the judge's, the lens's and the fixer's answers
+   scripted: `(judge n ids disputes)` the change's nth judging, as `{claim-id verdict}` — a claim it
+   leaves out goes unanswered — and `(fix n ids)` the fixer's nth answer. `opts` joins the context."
+  [store* judge fix opts]
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-scripted-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-scripted-wt"}))
+        calls (atom 0)
+        fixes (atom 0)]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store*))
+        (binding [design/*runner* run]
+          (impl/review! (merge {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 5
+                                :judge (fn [ctx _ routed]
+                                         (let [ids (:judge-truth routed)]
+                                           (vec (for [[id v] (if (= wt (:worktree ctx))
+                                                               (judge (swap! calls inc) (set ids) (:disputes ctx))
+                                                               (zipmap ids (repeat "holds")))]
+                                                  {:id id :aspect "truth" :verdict v :reason "read it"}))))
+                                :lens  (fn [_ _ _] [])
+                                :fix   (fn [_ _ items] (fix (swap! fixes inc) (mapv :id items)))}
+                               opts))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(defn- disputing [ids] {:fixed [] :disputed (zipmap ids (repeat "it is gone")) :files []})
+
+(deftest a-disputed-claim-the-judge-leaves-out-stays-the-judges
+  ;; asked again of two disputed claims, the judge answers one: the other is asked of it once more,
+  ;; and is never the agent's on the refutation the fixer disputed
+  (let [a "design:board-lists" b "design:board-labels"
+        asked (atom [])
+        r (review-scripted (assoc-in store [:claims "board-labels"]
+                                     {:doc "The board labels each run by its id." :owner "board" :reads ["board"]})
+                           (fn [n ids disputes]
+                             (swap! asked conj [ids (set (keys disputes))])
+                             (case (int n) 1 {a "fails" b "fails"} 2 {a "fails"} {}))
+                           (fn [_ ids] (disputing ids))
+                           {})]
+    (is (= [[#{a b} #{}] [#{a b} #{a b}] [#{b} #{b}]] @asked))
+    (is (= :stalled (:status r)) (pr-str (dissoc r :change :agenda)))
+    (is (= [b] (:judge r)) "the one never answered is still the judge's")
+    (is (= [[a :disputed]] (map (juxt :id :why) (:agent r))) "the one refuted again is the agent's")))
+
+(deftest a-dispute-the-wall-clock-cuts-off-is-not-the-agents
+  ;; the reading is canned — the claim refuted throughout — so the clock runs out in the fixer's
+  ;; hands and nowhere else, however slow the machine
+  (let [id    "design:board-lists"
+        home  (str (fs/create-temp-dir {:prefix "nido-impl-clock-home"}))
+        fixes (atom 0)]
+    (try
+      (with-redefs [state/nido-root   (constantly home)
+                    impl/read-change! (constantly {:tip    {:nodes [{:kind :claim :node id :status :due
+                                                                     :why [{:because :failed}]}]}
+                                                   :change {:base "main" :files []}
+                                                   :agenda {:claims [id]}})]
+        (let [r (impl/review! {:project "p" :worktree home :dir (str (fs/path home "run"))
+                               :wall-clock-ms 3000
+                               :base  (fn [_ ids _] {:pre {} :regress (set ids) :unknown #{}})
+                               :judge (fn [_ _ _] [])
+                               :lens  (fn [_ _ _] [])
+                               :fix   (fn [_ _ items]
+                                        (swap! fixes inc)
+                                        (while (pos? (launch/budget-left-ms 1)) (Thread/sleep 50))
+                                        (Thread/sleep 50)
+                                        (disputing (map :id items)))})]
+          (is (= :timed-out (:status r)) (pr-str r))
+          (is (= 1 @fixes))
+          (is (= [id] (:judge r)) "it is still the judge's to rule on again")
+          (is (empty? (:agent r)) "the judge never refuted it again, so the agent owes nothing")))
+      (finally (fs/delete-tree home)))))
+
+(deftest a-claim-disputed-after-it-was-judged-again-as-holding-still-goes-back-shown-why
+  (let [id    "design:board-lists"
+        shown (atom [])
+        r (review-scripted store
+                           (fn [n ids disputes]
+                             (swap! shown conj disputes)
+                             (zipmap ids (repeat (if (< n 3) "fails" "holds"))))
+                           (fn [n ids] (if (= 1 n) {:fixed ids :disputed {} :files []} (disputing ids)))
+                           {})]
+    (is (= :converged (:status r)) (pr-str (dissoc r :change :agenda)))
+    (is (= [{} {} {id "it is gone"}] @shown))))
+
 (deftest the-fixer-keeps-its-repair-as-a-commit-of-its-own-in-the-changes-files
   (let [wt (str (fs/create-temp-dir {:prefix "nido-fix-wt"}))
         dir (str (fs/create-temp-dir {:prefix "nido-fix-run"}))]
