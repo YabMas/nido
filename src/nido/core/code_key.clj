@@ -7,7 +7,7 @@
    A namespace's edges are the namespaces of the tree it requires, every one a literal symbol names
    to a `require` or a resolve, and every one a symbol anywhere in its code names, quoted or not, read
    off its tokens alone so no reading of the forms around it can lose one —
-   `(requiring-resolve 'nido.core.store/resume-leases!)` reaches nido.core.store as surely as a
+   `(requiring-resolve 'nido.core.store/leases)` reaches nido.core.store as surely as a
    require does, however the call is named, rebound or aliased (an alias names a namespace the ns
    form requires, an edge already), and a quoted prefix list, `(nido [b])`, names each namespace in it. The rule over-counts, never misses a literal: quoted data that
    is never resolved is an edge too, and so may be a form the reader would discard or a vector read

@@ -27,11 +27,15 @@
       {:exit 0 :out (str "booting…\n" (pr-str (if (= "up" want) {:cwd (str "/wt/" (last argv))} {:stopped true})))})))
 
 (defn- control
-  "Control as the core wires it, over store `s`: the attempts being made and what failed of them."
-  [s]
+  "Control as the core wires it, over store `s` and its writer `w`: the attempts being made and what
+   failed of them, kept by a command the writer decides."
+  [s w]
   {:in-flight (atom #{})
    :attempt   (fn [ws unit] (store/attempt s ws unit))
-   :attempt!  (fn [ws unit a] (store/attempt! s ws unit a))})
+   :attempt!  (fn [ws unit a]
+                (deref (writer/submit! w {:key (str "provision-attempts/" ws "/" unit "/" (random-uuid)) :ws ws
+                                          :command {:command :keep-provision-attempts :unit unit :record a}})
+                       60000 nil))})
 
 (deftest a-unit-s-session-is-up-before-its-first-turn
   (let [dir (tmp) s (store/open (str dir "/core.db")) calls (atom [])
@@ -39,7 +43,7 @@
         w (writer/start s {:publish (fn [cs] (buffer/changed! (:b @parts) cs) (provision/changed! (:p @parts) cs))})
         submit #(writer/submit! w %)
         b (buffer/start {:submit submit :spec-fn (fn [& _] {:executor :fake :instructions "c"})})
-        p (provision/start {:submit submit :control (control s) :nido-dir "/nido" :run-verb (fake-verb calls)})]
+        p (provision/start {:submit submit :control (control s w) :nido-dir "/nido" :run-verb (fake-verb calls)})]
     (reset! parts {:b b :p p})
     (try
       @(submit {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "brian" :goal "g"}})
@@ -79,7 +83,7 @@
       (writer/stop! w) (store/close s))
     (let [s (store/open db)
           w (writer/start s {:publish (fn [_])})
-          p (provision/start {:submit #(writer/submit! w %) :control (control s) :nido-dir "/n"
+          p (provision/start {:submit #(writer/submit! w %) :control (control s w) :nido-dir "/n"
                               :run-verb (fake-verb calls)})]
       (try
         (provision/changed! p (store/changed-since s 0))
@@ -89,7 +93,7 @@
 
 (deftest a-failed-bring-up-reaches-the-conductor
   (let [dir (tmp) s (store/open (str dir "/core.db")) w (writer/start s {:publish (fn [_])})
-        p (provision/start {:submit #(writer/submit! w %) :control (control s) :nido-dir "/n"
+        p (provision/start {:submit #(writer/submit! w %) :control (control s w) :nido-dir "/n"
                             :run-verb (fn [_ _] {:exit 1 :out "{:error \"no such project\"}"})})]
     (try
       @(writer/submit! w {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "p" :goal "g"}})
@@ -286,16 +290,21 @@
         (commit! ws (str "create/" ws) {:command :create-workstream :identity {:project :p :created-at "t"}})
         (commit! ws (str "take/" ws) {:command :take-review-claim :loop ws :kind :diff-review :target nil
                                       :now at :lease-ms lease-ms}))
-      (let [before (store/leases s)]
-        (#'release/resume-claims! f s)
-        (is (= before (store/leases s)) "a stop that left no record — a crash — resumes nothing")
-        (spit f (pr-str {:at (- now 10000)}))
-        (#'release/resume-claims! f s)
-        (is (> (:until (store/lease s "p/live")) (+ now 600000))
-            "a lease unexpired at the stop is given the time it had left then")
-        (is (= (get before "p/expired") (store/lease s "p/expired")) "one that had ended is not")
-        (is (not (.exists f)) "the record is read once")
-        (let [resumed (store/leases s)]
-          (#'release/resume-claims! f s)
-          (is (= resumed (store/leases s)))))
+      ;; resumed by renewals the writer decides, as every write to the store is
+      (let [w (writer/start s {})
+            submit #(writer/submit! w %)
+            before (store/leases s)]
+        (try
+          (#'release/resume-claims! f s submit)
+          (is (= before (store/leases s)) "a stop that left no record — a crash — resumes nothing")
+          (spit f (pr-str {:at (- now 10000)}))
+          (#'release/resume-claims! f s submit)
+          (is (> (:until (store/lease s "p/live")) (+ now 600000))
+              "a lease unexpired at the stop is given the time it had left then")
+          (is (= (get before "p/expired") (store/lease s "p/expired")) "one that had ended is not")
+          (is (not (.exists f)) "the record is read once")
+          (let [resumed (store/leases s)]
+            (#'release/resume-claims! f s submit)
+            (is (= resumed (store/leases s))))
+          (finally (writer/stop! w))))
       (finally (store/close s)))))

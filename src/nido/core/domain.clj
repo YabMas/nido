@@ -1708,6 +1708,17 @@
     (refuse :claim-not-held :holder (review-claim state))
     :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})))
 
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:sequential :map]]} claims-resuming
+  "The keyed commands giving every lease of `leases` ({ws {:loop :until}}) that was unexpired at
+   epoch ms `stopped-at`, when the core last stopped, the time it had left then: its holder's
+   renewal for that long, decided at the writer's clock. The core heard no renewal while it was
+   stopped. Keyed by the lease and the stop, so one posted twice is decided once."
+  [leases stopped-at]
+  (for [[ws {:keys [until] loop-id :loop}] (sort-by key leases)
+        :when (and (string? loop-id) (int? until) (> until stopped-at))]
+    {:key (str "resume-claim/" ws "/" loop-id "/" until "/" stopped-at) :ws ws
+     :command {:command :renew-review-claim :loop loop-id :lease-ms (- until stopped-at)}}))
+
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int :int] [:sequential :map]]} claims-lapsing
   "The keyed commands lapsing every lease of `leases` ({ws {:loop :until}}) that passed more than
    `grace` ms before epoch ms `now`. Keyed by the lease, so one posted twice is decided once."
@@ -2000,6 +2011,22 @@
                                                :expects (observer-of on))
       (not (map? observed))            (refuse :fire-needs-an-observation :watch watch)
       :else (accept {:event :watch-fired :watch watch :how :fired :observed observed}))))
+
+;; What provision keeps of a unit's failed attempts — the backoff it waits out — is control's, like a
+;; lease: the event changes nothing the log holds (`nido.core.facts`), and the store writes the
+;; record to control in the transaction that answers it, so it is written by the writer alone.
+(defmethod decide :keep-provision-attempts [state {:keys [unit record]}]
+  (cond
+    (nil? (get-in state [:units unit])) (refuse :no-such-unit :unit unit)
+    (not (or (nil? record)
+             (and (map? record) (#{:up :stopped :destroyed} (:want record))
+                  (pos-int? (:n record)) (int? (:next-at record)))))
+    (refuse :attempts-need-a-want-count-and-time :record record)
+    :else (accept {:event :provision-attempts-kept :unit unit :record record})))
+
+(defmethod evolve :provision-attempts-kept [state _]
+  ;; control's: nothing the core decides from its state reads it
+  state)
 
 (defmethod decide :record-running-sources [state {:keys [sources stream]}]
   (cond
@@ -3188,7 +3215,7 @@
 (def unit-of-work-commands
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
-  #{:record-provision-outcome :record-session-lost :record-session-runtime
+  #{:record-provision-outcome :keep-provision-attempts :record-session-lost :record-session-runtime
     :start-job :record-outcome :append-record :admit-job :starve-job :unadmit-job :expire-job
     :record-attempt :record-stuck :open-job})
 

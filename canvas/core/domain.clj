@@ -250,6 +250,10 @@
     "The review claim that holds on a workstream's state: one taken and neither released nor
      lapsed, else nothing. Its lease is control's, which lapses a dead holder's claim by a fact."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation claims-resuming
+    "The keyed commands renewing every review claim whose lease was unexpired when the core last
+     stopped for the time it had left then, keyed by the lease and the stop."
+    {:signature [:=> [:catn [:leases [:map-of :string :map]] [:stopped-at :int]] [:sequential :map]]})
   (Operation claims-lapsing
     "The keyed commands lapsing every review claim whose lease passed more than a grace ago,
      keyed by the lease so one posted twice is decided once."

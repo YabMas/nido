@@ -216,6 +216,7 @@
       :review-claim-released [[:review-claim {:op :released}]]
       :review-claim-lapsed   [[:review-claim {:op :lapsed :claim {:loop (:loop e) :lease-until (:lease-until e)}}]]
       :review-claim-renewed  nil
+      :provision-attempts-kept nil
       :watch-set       [[:watch {:watch (str "w" (:watch-seq s')) :op :set :spec (:watch e)
                                  :replaces (:replaces e)}]]
       :watch-withdrawn [[:watch {:watch (:watch e) :op :withdrawn}]]

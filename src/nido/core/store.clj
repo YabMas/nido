@@ -477,6 +477,8 @@
   (jdbc/execute! c ["INSERT OR REPLACE INTO answers(key, ws, outcome, pos) VALUES (?,?,?,?)" key ws (pr-str outcome) pos]))
 
 
+(declare attempts!)
+
 (defn- commit-one!
   ;; A command is given the position of its transaction of the log; a lease that transaction
   ;; takes or ends is written to control once it is in the log, and
@@ -509,6 +511,8 @@
           (do (in-control! control (fn [c]
                                      (when lease (lease! c ws lease))
                                      (when sources? (sources! c (:running-sources state)))
+                                     (doseq [e events :when (= :provision-attempts-kept (:event e))]
+                                       (attempts! c ws (:unit e) (:record e)))
                                      (answered! c key ws outcome nil)))
               (publish! (cond-> cur sources? (assoc-in [:states ws] state)))
               nil)
@@ -561,15 +565,15 @@
                                {:builder-fn rs/as-unqualified-lower-maps})
             (as-> r {:want (keyword (:want r)) :n (:n r) :next-at (:next_at r) :reason (:reason r)}))))
 
-(defn ^{:malli/schema [:=> [:cat :map :string :string [:maybe :map]] :nil]} attempt!
-  "Keep `a` ({:want :n :next-at :reason}) as unit `unit`'s failed attempts, or forget them for nil."
-  [store ws unit a]
-  (locking (:lock store)
-    (if a
-      (jdbc/execute! (:control store) ["INSERT OR REPLACE INTO attempts(ws, unit, want, n, next_at, reason) VALUES (?,?,?,?,?,?)"
-                                       ws unit (name (:want a)) (:n a) (:next-at a) (:reason a)])
-      (jdbc/execute! (:control store) ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
-  nil)
+(defn- attempts!
+  "Keep `a` ({:want :n :next-at :reason}) as stream `ws`'s unit `unit`'s failed attempts on control
+   connection `c`, or forget them for nil. Written only by `commit-one!`, for the
+   `:provision-attempts-kept` events a `:keep-provision-attempts` command the writer decided yields."
+  [c ws unit a]
+  (if a
+    (jdbc/execute! c ["INSERT OR REPLACE INTO attempts(ws, unit, want, n, next_at, reason) VALUES (?,?,?,?,?,?)"
+                      ws unit (name (:want a)) (:n a) (:next-at a) (:reason a)])
+    (jdbc/execute! c ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
 
 ;; ── review-claim leases, control's ─────────────────────────────────────────
 
@@ -582,19 +586,6 @@
   "Every held review claim's lease as control keeps it, by stream."
   [store]
   (:leases @(:db store)))
-
-(defn ^{:malli/schema [:=> [:cat :map :int :int] :int]} resume-leases!
-  "Give every lease that was unexpired at `stopped-at`, when the core last stopped, the time it
-   had left then, from epoch ms `now`: the core heard no renewal while it was stopped. Answers how
-   many it resumed."
-  [store stopped-at now]
-  (locking (:lock store)
-    (let [resumed (into {} (for [[ws l] (leases store) :when (> (:until l) stopped-at)]
-                             [ws (assoc l :until (+ now (- (:until l) stopped-at)))]))]
-      (when (seq resumed)
-        (in-control! (:control store) (fn [c] (doseq [[ws l] resumed] (lease! c ws l))))
-        (swap! (:db store) update :leases merge resumed))
-      (count resumed))))
 
 ;; ── reads ────────────────────────────────────────────────────────────────────
 

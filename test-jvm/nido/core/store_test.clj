@@ -186,22 +186,29 @@
            (finally (store/close r))))))
 
 (deftest control-keeps-a-units-failed-provision-attempts-until-they-are-forgotten
+  ;; Kept by a command the writer decides, which writes control alone: the log holds nothing of it.
   (let [home (temp-home)
-        a {:want :destroyed :n 2 :next-at 5000 :reason "jj lock"}]
+        a {:want :destroyed :n 2 :next-at 5000 :reason "jj lock"}
+        keep! (fn [s ws unit a k] (commit! s ws k {:command :keep-provision-attempts :unit unit :record a}))]
     (let [s (store/open (db-of home))]
       (try
+        (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+        (commit! s "p/x" "k2" {:command :open-unit :unit "u" :project "p" :goal "g"})
         (is (nil? (store/attempt s "p/w" "u")) "none failed")
-        (store/attempt! s "p/w" "u" a)
+        (let [[_ pos refused] (keep! s "p/w" "u" a "a1")]
+          (is (nil? refused) (pr-str refused))
+          (is (nil? pos) "no transaction of the log"))
         (is (= a (store/attempt s "p/w" "u")))
         (is (nil? (store/attempt s "p/w" "v")) "kept per unit")
         (is (nil? (store/attempt s "p/x" "u")) "and per stream")
+        (is (some? (nth (keep! s "p/w" "nope" a "a0") 2)) "refused for a unit the stream does not hold")
         (finally (store/close s))))
     (let [s (store/open (db-of home))]
       (try
         (is (= a (store/attempt s "p/w" "u")) "outliving a reopening")
-        (store/attempt! s "p/w" "u" (assoc a :n 3 :reason nil))
+        (keep! s "p/w" "u" (assoc a :n 3 :reason nil) "a2")
         (is (= (assoc a :n 3 :reason nil) (store/attempt s "p/w" "u")) "replaced whole")
-        (store/attempt! s "p/w" "u" nil)
+        (keep! s "p/w" "u" nil "a3")
         (is (nil? (store/attempt s "p/w" "u")) "and forgotten")
         (finally (store/close s))))))
 
@@ -451,17 +458,23 @@
         (finally (store/close s))))))
 
 (deftest resuming-extends-only-the-leases-unexpired-at-the-stop
-  (let [home (temp-home)]
+  ;; Resumed by its holder's renewal, a command the writer decides (`d/claims-resuming`).
+  (let [home (temp-home)
+        resume! (fn [s stopped-at now]
+                  (count (for [{:keys [key ws command]} (d/claims-resuming (store/leases s) stopped-at)
+                               :let [[_ _ refused] (commit! s ws key command :now now)]
+                               :when (nil? refused)]
+                           ws)))]
     (let [s (store/open (db-of home))]
       (try
         (claimed! s "p/live" "r1" 1000 100)
         (claimed! s "p/ended" "r2" 1000 30)
-        (is (= 1 (store/resume-leases! s 1050 5000)))
+        (is (= 1 (resume! s 1050 5000)))
         (is (= {"p/live" {:loop "r1" :until 5050} "p/ended" {:loop "r2" :until 1030}} (store/leases s))
             "the lease unexpired at the stop gets the time it had left; the other is left to lapse")
         (is (= 1100 (get-in (store/state s "p/live") [:review-claim :lease-until])) "the log is not written")
         (finally (store/close s))))
     (let [s (store/open (db-of home))]
       (try (is (= {:loop "r1" :until 5050} (store/lease s "p/live")) "control keeps the resumed lease")
-           (is (= 0 (store/resume-leases! s 6000 7000)) "a stop after every lease ended resumes none")
+           (is (= 0 (resume! s 6000 7000)) "a stop after every lease ended resumes none")
            (finally (store/close s))))))

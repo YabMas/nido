@@ -9,7 +9,7 @@
 
    A core that does not answer is a restart to wait out, not a lost claim: while it is stopped
    nobody can be granted the claim, and its start resumes every lease that held at its stop
-   (`nido.core.store/resume-leases!`) and lapses none in the grace after it starts or its host
+   (`nido.core.domain/claims-resuming`) and lapses none in the grace after it starts or its host
    wakes. So the claim lapses only on the core's answer —
    a renewal it refuses (`:claim-not-held` when another run took it) — never on the holder's own
    clock: a renewal that goes unanswered or is answered with an error is asked again, and so is

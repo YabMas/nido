@@ -16,7 +16,7 @@
             [canvas.core.reconcile :refer [core-reconcile]]))
 
 (Claim one-writer
-  "Every durable change to the coordination state the core holds — workstreams, units of work, turns, asks and each conductor's inbox — goes through core-writer, whose one thread applies commands and is the only writer of core-store. Work records — design and baseline records, review rounds, phases, forks, standing — are not held by the core yet; until they move into it (FU-795) they are written outside it, and only then does every durable change to nido's state go through core-writer."
+  "Every durable change to the state the core holds — workstreams, units of work, turns, asks, each conductor's inbox, the work records on each workstream's ledger, and what control keeps beside the log (review-claim leases, provision attempts, the running sources) — goes through core-writer, whose one thread at a time applies commands and is the only writer of core-store [one-store-per-workstream]."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commands-are-keyed

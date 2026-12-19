@@ -144,7 +144,7 @@
 
 (deftest a-claim-is-kept-while-the-core-does-not-answer
   ;; Nothing lapses a claim while the core is stopped, and its start resumes the leases that held
-  ;; at its stop (`nido.core.store/resume-leases!`), so a holder renews it once the core serves.
+  ;; at its stop (`nido.core.domain/claims-resuming`), so a holder renews it once the core serves.
   (let [stopped (promise)
         down?   (atom true)
         real    client/command!]

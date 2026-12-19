@@ -174,8 +174,10 @@
 ;; ── a start ──────────────────────────────────────────────────────────────────
 
 (defn- operator-recorded!
-  "Record its clutch's :operator Owner in store `s`, under nido home `home`, once — committed
-   directly, before the writer starts, since the gate's probes already run in its Enclosure — then
+  "Record its clutch's :operator Owner in store `s`, under nido home `home`, once — by a writer
+   started over `s` for that one command and stopped once it is answered, before the core's own
+   writer starts, since the gate's probes already run in its Enclosure: so even this commit is
+   core-writer's [one-coordination-writer] — then
    write the record `operator-of` reads, and answer the recorder port this core binds
    platform-launch to: an Owner is durable when `s` holds its stream, its clutch's operator or a
    Session; any other owns no process that is no Job's Attempt [owned-before-it-exists]. A Job's
@@ -185,12 +187,11 @@
         k     ((req 'nido.core.client/operator-key))
         state #((req 'nido.core.store/state) s %)]
     (when-not (:operator-stream (state k))
-      (let [[st' evs refused] ((req 'nido.core.domain/step) (state k)
-                               {:command :open-operator :operator {:id k}
-                                :now (System/currentTimeMillis) :stream k})]
-        (when-not refused
-          ((req 'nido.core.store/commit!) s [{:key (str "open/" k "/" (random-uuid)) :ws k
-                                              :events (vec evs) :outcome {:events (vec evs)} :state st'}]))))
+      (let [w ((req 'nido.core.writer/start) s {})]
+        (try (deref ((req 'nido.core.writer/submit!) w {:key (str "open-operator/" k) :ws k
+                                                        :command {:command :open-operator :operator {:id k}}})
+                    60000 nil)
+             (finally ((req 'nido.core.writer/stop!) w)))))
     ;; Written only once the store holds it, and replaced whole, so a reader sees it or nothing.
     (when-let [op (get-in (state k) [:operator-stream])]
       (let [f   (io/file (:operator-file (paths home)))
@@ -354,14 +355,18 @@
 
 (defn- resume-claims!
   "Resume every review claim's lease that held when the daemon last stopped, as `stopped-file`
-   records it, then remove the record: the core heard no renewal while it was stopped. Removed
-   first, so a daemon killed meanwhile never resumes a lease twice; one that resumed none, like a
-   stop that left no record — a crash, or a kill — still lapses no lease in the grace after its
-   start, which its holder renews within."
-  [stopped-file store]
+   records it, then remove the record: the core heard no renewal while it was stopped. Each is its
+   holder's renewal for the time it had left, a command `submit` hands the writer, so control's
+   leases are written by the writer alone [one-coordination-writer]. Removed first, so a daemon
+   killed meanwhile never resumes a lease twice; one that resumed none, like a stop that left no
+   record — a crash, or a kill — still lapses no lease in the grace after its start, which its
+   holder renews within."
+  [stopped-file store submit]
   (when-let [at (try (:at (edn/read-string (slurp stopped-file))) (catch Exception _ nil))]
     (io/delete-file stopped-file true)
-    (let [n ((requiring-resolve 'nido.core.store/resume-leases!) store at (System/currentTimeMillis))]
+    (let [cmds ((requiring-resolve 'nido.core.domain/claims-resuming)
+                ((requiring-resolve 'nido.core.store/leases) store) at)
+          n (count (filter #(contains? (deref % 60000 nil) :events) (mapv submit cmds)))]
       (when (pos? n) (log "resuming" n "review claims that held at the last stop")))))
 
 (defn- parent-depth
@@ -809,10 +814,14 @@
                                              ((req 'nido.core.buffer/drain-brief-reader) {:bb-bin bb-bin :nido-dir nido-dir}))
                               :ws-dir (fn [ws] (let [d (io/file (:workstreams ps) ws)] (.mkdirs d) (str d)))})})
           ;; the provision attempts being made, shared by the provisioner and the reaper, and what
-          ;; failed of them, kept in control
+          ;; failed of them, kept in control — written by the writer, from a command, as every
+          ;; change to the core's database is [one-coordination-writer]
           control {:in-flight (atom #{})
                    :attempt  (fn [ws unit] ((req 'nido.core.store/attempt) s ws unit))
-                   :attempt! (fn [ws unit a] ((req 'nido.core.store/attempt!) s ws unit a))}
+                   :attempt! (fn [ws unit a]
+                               (deref (submit {:key (str "provision-attempts/" ws "/" unit "/" (random-uuid)) :ws ws
+                                               :command {:command :keep-provision-attempts :unit unit :record a}})
+                                      60000 nil))}
           prov ((req 'nido.core.provision/start) {:submit submit :control control :nido-dir nido-dir :bb-bin bb-bin})
           ;; The reaper's removal port: an ended Owner's sessions are destroyed by the session verb.
           remove! ((req 'nido.core.provision/remover) {:nido-dir nido-dir :bb-bin bb-bin})
@@ -855,7 +864,7 @@
         ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
         ;; started starts, and one a core before the factory design left running is ended.
         ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))
-        (resume-claims! (io/file (:stopped-file ps)) s)
+        (resume-claims! (io/file (:stopped-file ps)) s submit)
         ;; a claim whose lease passed lapses by a fact control posts — never in the grace after
         ;; this start, or after a look that came long after the one before (the host slept), so
         ;; a holder that could not renew meanwhile renews first

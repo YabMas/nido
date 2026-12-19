@@ -53,19 +53,12 @@
   (Operation attempt
     "What control keeps of a unit's failed provision attempts since its want last held, or nil."
     {:signature [:=> [:catn [:store :map] [:ws :string] [:unit :string]] [:maybe :map]]})
-  (Operation attempt!
-    "Keep a unit's failed provision attempts in control, or forget them for nil."
-    {:signature [:=> [:catn [:store :map] [:ws :string] [:unit :string] [:a [:maybe :map]]] :nil]})
   (Operation lease
     "The lease of a workstream's held review claim as control keeps it, or nil."
     {:signature [:=> [:catn [:store :map] [:ws :string]] [:maybe :map]]})
   (Operation leases
     "Every held review claim's lease as control keeps it, by workstream."
     {:signature [:=> [:catn [:store :map]] [:map-of :string :map]]})
-  (Operation resume-leases!
-    "Give every lease unexpired when the core last stopped the time it had left then: the core
-     heard no renewal while it was stopped."
-    {:signature [:=> [:catn [:store :map] [:stopped-at :int] [:now :int]] :int]})
   (Operation job-recorded?
     "Whether a stream has an AccountingRow of a Job by an id: one it opened, which ended — held
      still, or settled and retired since."

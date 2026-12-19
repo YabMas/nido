@@ -87,6 +87,9 @@
    :main-and-rebase
    {:why "note a project's main moving and record a unit's rebase onto it, which concern the code under the unit, not the workstream's coordination"
     :commands #{:note-main-moved :record-rebase :record-rebase-failed}}
+   :control-records
+   {:why "keep control's record of a unit's failed provision attempts, the backoff a failed stop or destroy waits out, which changes no state this vocabulary declares"
+    :commands #{:keep-provision-attempts}}
    :hand-over
    {:why "record a hand-over summary and an arrival, text the conductor reads, with no state the vocabulary declares"
     :commands #{:hand-over :record-arrival}}})
