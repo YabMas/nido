@@ -37,7 +37,7 @@
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim one-supervisor-door
-  "With the service installed through daemon-supervisor — under launchd on macOS, systemd --user on Linux — the daemon, and the dashboard that runs inside it, is started again after a crash and after a reboot."
+  "With the services installed through daemon-supervisor — under launchd on macOS, systemd --user on Linux — each of a clutch's three supervised services, the core, the intake host and the dashboard, is started again after a crash and after a reboot."
   {:evidence "round" :owner daemon-supervisor :reads [daemon-supervisor canvas.coordinator.daemon.lifecycle/install!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-behind-the-desk

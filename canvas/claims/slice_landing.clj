@@ -42,7 +42,7 @@
   {:evidence "test" :owner read-gates :reads [read-gates] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-card-lands-through-its-drain-no-merge-grant
-  "core-resolve!'s Land grants :merge only at :release-candidate and :published, never at a slice position."
+  "core-resolve!'s Land grants :merge only at :release-candidate and :published, and at :landing-refused after appending a :landing :renewed that renews the refused landing — never at a slice position, whose slice lands by its drain."
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats

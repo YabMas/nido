@@ -55,7 +55,7 @@
   {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/plan! canvas.coordinator.lane.drain/withdraw!] :kind "guarantee" :source "judged"})
 
 (Claim recipe-chosen-by-class
-  "The pipeline reads a workstream's position against the recipe of its class. A drain follows the drain recipe (charter, recipe, census, running, closing), a slice follows the slice recipe (slice plan, implementation, review against its recipe version, ready, landing), and every other workstream follows the standard recipe, whose positions and next actions are unchanged. A drain's and a slice's positions are read through record-drain's interface, which the record-status stratum the pipeline rests on provides."
+  "The pipeline reads a workstream's position against the recipe of its class. A drain follows the drain recipe (charter, recipe, census, running, closing), a slice follows the slice recipe (slice plan, implementation, review of its batch, ready, landing), and every other workstream follows the standard recipe, whose positions and next actions are unchanged — save that an Establish workstream whose decidable proposal awaits the person, with no blocker put and no findings open, is placed :establish-proposed, its next action the person's :decide-establish, whatever else its records say. A drain's and a slice's positions are read through record-drain's interface, which the record-status stratum the pipeline rests on provides."
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim drain-closes-on-observed-exit

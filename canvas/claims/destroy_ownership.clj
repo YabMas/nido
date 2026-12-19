@@ -16,7 +16,7 @@
   {:evidence "test" :owner session-lifecycle :reads [session-lifecycle destroy!] :kind "guarantee" :source "judged"})
 
 (Claim owned-destroy-unchanged
-  "A destroy! of a session whose worktree is its own worktree-path — a jj workspace, git worktree or symlink inside the project's worktrees dir, under a slash-namespaced name as under any other — removes it exactly as before."
+  "A destroy! of a session whose worktree is its own worktree-path — a jj workspace, git worktree or symlink inside the project's worktrees dir, under a slash-namespaced name as under any other — removes it exactly as before, unless another session is on a runtime that runs out of that worktree, when it refuses with :runtime-backed after stopping the session and removes nothing."
   {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
 
 (Claim tui-removes-nothing-itself

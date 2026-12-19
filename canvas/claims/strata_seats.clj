@@ -22,11 +22,11 @@
   {:evidence "round" :owner generation/record-generation :reads [generation/record-generation] :kind "guarantee" :source "judged"})
 
 (Claim generation-opened-by-person
-  "open-generation! is the one writer of a :generation entry: it refuses one while the workstream is closed between phases or unless it cites a :recut of the generation it closes, asks the guard its caller supplies of the workstream it reads under its append lock, and observes no execution state, and the generic appends refuse the kind, as they refuse a phase gate."
+  "open-generation! is the one writer of a :generation entry: it refuses one while the workstream is closed between phases or unless it cites a :recut of the generation it closes, and while a review run of the workstream is live, asked of activity (held?) under its append lock — the one execution state it observes — and the generic appends refuse the kind, as they refuse a phase gate."
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/open-generation! workstream/append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim generation-opened-by-person-verb
-  "generation-open* opens a generation carrying the person's words and the generation-defining element ids they approve, and it refuses while a review run of the workstream is live, naming the run, through the guard it hands open-generation!."
+  "generation-open* opens a generation carrying the person's words and the generation-defining element ids they approve, and it refuses while a review run of the workstream is live, naming the run — a refusal open-generation! makes under the workstream's append lock, so generation-open* hands it nothing but the person's payload."
   {:evidence "round" :owner nido-workstream/generation-open* :reads [nido-workstream/generation-open*] :kind "guarantee" :source "judged"})
 
 (Claim generation-opened-by-person-verb-the-one-verb
@@ -67,15 +67,15 @@
   {:evidence "round" :owner coordinator-record-seats/record-seats :reads [coordinator-record-seats/tensions coordinator-record-seats/SeatId] :kind "guarantee" :source "judged"})
 
 (Claim recut-proposed-by-anyone
-  "A :recut may be proposed by any seat occupant, the conductor, any other session or a person; it is appended only through append-stamped!, the occupancy lane's record! stamping who proposed it, and names the generation-defining ids it proposes, and it changes nothing on its own — the generation's ids, its seats and their occupants stand until a person opens a generation from it."
-  {:evidence "round" :owner workstream/record-workstream :reads [workstream/append-stamped! workstream/record-workstream] :kind "guarantee" :source "judged"})
+  "A :recut may be proposed by any seat occupant, the conductor, any other session or a person; it is appended only as a stamped kind — through append-stamped!, or appending!'s append! under the append lock, which appends a stamped kind as append-stamped! does — its writer stamped by its caller with who proposed it, and names the generation-defining ids it proposes, and it changes nothing on its own — the generation's ids, its seats and their occupants stand until a person opens a generation from it."
+  {:evidence "round" :owner workstream/record-workstream :reads [workstream/append-stamped! workstream/appending! workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim merge-within-generation
   "merge! refuses a merge whose fork base lies before the parent's current generation, naming the generation the base belongs to; a merge within one generation combines by id as it does today."
   {:evidence "round" :owner merge/merge! :reads [merge/merge!] :kind "guarantee" :source "judged"})
 
 (Claim runtime-per-workstream
-  "A runtime — one JVM and REPL, one app instance, and one database where the project gives sessions a database of their own — belongs to a workstream: the first of its sessions to come up starts it, and it stops only when none of the workstream's sessions is up. A session that no workstream holds when it comes up has a runtime of its own, keyed by its whole project-and-session name, and when a workstream comes to hold it, up or not, it is moved onto that workstream's runtime at once, its services restarted under the workstream's key while its Claude session and working copy continue; the project's own checkout is the one exception, always a runtime of its own keyed by the project's name, which no workstream's session joins."
+  "A runtime — one JVM and REPL, one app instance, and one database where the project gives sessions a database of their own — belongs to a workstream: the first of its sessions to come up starts it, and it stops when none of the workstream's sessions is up, and once no member left asks for a service — a conductor alone keeps no JVM running — it is restarted under what the remaining members ask for. A session that no workstream holds when it comes up has a runtime of its own, keyed by its whole project-and-session name, and once a workstream comes to hold it, it is moved onto that workstream's runtime at its next start — leaving the runtime it ran on, admitted by its destination before it leaves — while its Claude session and working copy continue; the project's own checkout is the one exception, always a runtime of its own keyed by the project's name, which no workstream's session joins."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/runtime-of lifecycle/up! lifecycle/down!] :kind "guarantee" :source "judged"})
 
 (Claim runtime-per-workstream-union-restart
@@ -87,16 +87,12 @@
   {:evidence "round" :owner provisioning/session-engine :reads [provisioning/runtime-key-of provisioning/runtime-instance-id] :kind "guarantee" :source "judged"})
 
 (Claim session-own-working-copy
-  "Every session of a workstream keeps a working copy of its own, and a runtime backs onto one of two things, by the kind of the project's sessions. In a project whose sessions are jj workspaces, a runtime runs out of a checkout of its own — a jj workspace of the project whose working copy merges the working copy of every member — and no member's worktree backs it: its JVM's classpath, the app's resources and templates and its generated config are that checkout's, so every file a member changes, code or not, reaches the runtime when the checkout is brought up to date, which every member's sync and every member joining or leaving does; a merge that conflicts is refused, naming the members and paths, and the runtime keeps serving the checkout it had. In a project whose sessions are git worktrees or symlinks, a runtime runs out of its starter's worktree, as the seam on those runtimes names; only such a worktree backs a runtime, and only that runtime's other members are told to load their changes. The app instance serves whatever the JVM holds."
+  "Every session of a workstream keeps a working copy of its own, and a runtime backs onto one of two things, by the kind of the project's sessions. In a project whose sessions are jj workspaces, a runtime runs out of a checkout of its own — a jj workspace of the project whose working copy merges the working copy of every member whose profile asks for a service (a member asking for none, as a conductor does, reads no code from the runtime and is never merged) — and no member's worktree backs it: its JVM's classpath, the app's resources and templates and its generated config are that checkout's, so every file such a member changes, code or not, reaches the runtime when the checkout is brought up to date — save the config files the runtime's services rendered, which a refresh keeps, since a member's copy carries none of the runtime's ports or database — which every member's sync and every member joining or leaving does; a merge that conflicts is refused, naming the members and paths, and the runtime keeps serving the checkout it had. In a project whose sessions are git worktrees or symlinks, a runtime runs out of its starter's worktree, as the seam on those runtimes names; only such a worktree backs a runtime, and only that runtime's other members are told to load their changes. The app instance serves whatever the JVM holds."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim sessions-told-workstream-runtime
   "Every session of a workstream is told its workstream's runtime — the nREPL, the app and the database — by its briefing and MCP config, with its own working copy as its working directory."
   {:evidence "round" :owner briefing/session-launcher :reads [briefing/session-launcher] :kind "guarantee" :source "judged"})
-
-(Claim running-sessions-join-at-landing
-  "Landing this moves every session that is up off a runtime keyed by its worktree leaf: one a workstream holds onto its workstream's runtime, joining the one another session of the workstream already brought up there, and one no workstream holds onto a runtime of its own keyed by its whole project-and-session name. Its services are restarted under the new key while its Claude session and working copy continue. After landing, no session runs on a runtime keyed by a worktree leaf. A slash-named session started before this change moves like any other; its session links stay filed under its leaf key, which is a seam, not a runtime."
-  {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim test-db-own-on-shared-runtime
   "A session on a runtime that runs out of a worktree other than its own is handed, in the config files the runtime's services render into its worktree, a test database of its own keyed by the session — never the runtime's or another session's — and what its worktree held before is restored when it leaves the runtime; the runtime's own test database is the one rendered where the runtime runs out of."

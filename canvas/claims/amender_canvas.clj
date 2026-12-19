@@ -10,7 +10,7 @@
             [canvas.design.check :refer [design-check]]))
 
 (Claim load-error-names-its-cause
-  "When a listing fails because a canvas namespace does not load, the error design-check hands its caller names the namespace and form that does not load (for a duplicate, that the module authors two instances of one name), not only the first namespace whose load failed."
+  "When a listing fails because a canvas namespace does not load, the error design-check hands its caller names the namespace and form that does not load (for a duplicate, that the module authors two instances of one name), not only the first namespace whose load failed — whenever loading the changed canvas namespaces, then the one fukan named, each on its own traces a load error; where none can be traced (the trace times out, or every namespace loads on its own) it hands back fukan's own error unchanged."
   {:evidence "test" :owner design-check :reads [design-check] :kind "guarantee" :source "judged"})
 
 (Claim held-turns-write-only-the-declaration

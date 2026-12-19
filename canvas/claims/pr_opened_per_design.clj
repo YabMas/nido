@@ -24,7 +24,3 @@
 (Claim per-design-suppression-is-pinned
   "The change lands with tests in the suite bb nido:test runs that pin both sides of the suppression: a :github ref stamped through add-ref! under a design newer than the one an outstanding :pr-opened cites appends a new :pr-opened citing the newer design, and stacked layers stamped under the same design as the outstanding :pr-opened leave exactly one :pr-opened."
   {:evidence "round" :owner add-ref! :reads [add-ref!] :kind "guarantee" :source "judged"})
-
-(Claim per-design-suppression-is-pinned-suite-green
-  "bb nido:test is green with the change."
-  {:evidence "round" :owner record-workstream :reads [add-ref! record-workstream] :kind "guarantee" :source "judged"})

@@ -36,7 +36,7 @@
   {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main-rebase-undoes-itself
-  "rebase-onto-main! undoes its own rebase when it fails or conflicts."
+  "When its rebase fails, conflicts or leaves the checkout without what it must hold, rebase-onto-main! answers :failed after reverting its own rebase operation, saying it was undone — or, where that operation could not be found or its revert failed, answers :not-undone true beside :failed, saying why it was not."
   {:evidence "round" :owner jj/rebase-onto-main! :reads [jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
 
 (Claim update-puts-its-checkout-back

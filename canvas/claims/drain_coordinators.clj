@@ -20,7 +20,7 @@
   {:evidence "round" :owner wakes! :reads [wakes!] :kind "guarantee" :source "judged"})
 
 (Claim charter-turn-proposes-recipe
-  "The coordinator brief of a drain with no approved recipe version says none is approved and asks the turn to propose one, and propose!, run from the drain's conductor turn, appends a :recipe-proposed entry to the drain's ledger."
+  "The coordinator brief of a drain with no approved recipe version says none is approved: once the drain's claim is approved it asks the turn to propose one, as the method for that claim, and before then it says none can be proposed until the claim is approved. propose!, run from the drain's conductor turn on a drain whose claim is approved, appends a :recipe-proposed entry to the drain's ledger."
   {:evidence "round" :owner lane-drain :reads [coordinator-brief propose!] :kind "guarantee" :source "judged"})
 
 (Claim drain-wakes-are-census-and-landings
@@ -48,7 +48,7 @@
   {:evidence "round" :owner core-buffer :reads [brief conductor-spec-fn canvas.core.buffer/drain-brief-reader] :kind "guarantee" :source "judged"})
 
 (Claim brief-states-runnable-levers
-  "The coordinator brief prints each lever as `bb --config ~/Code/nido/bb.edn nido:drain:…`, which resolves from the core's workstream directory; it says that what is the person's to decide is asked of the person, leaving how an ask is made to the Rules its turn is told beside it, and says nothing about which tools the turn may act through; it states a failed landing among its wakes."
+  "The coordinator brief prints each lever as `bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:…` — the config of the release the clutch installed — which resolves from the core's workstream directory; it says that what is the person's to decide is asked of the person, leaving how an ask is made to the Rules its turn is told beside it, and says nothing about which tools the turn may act through; it states a failed landing among its wakes."
   {:evidence "round" :owner coordinator-brief :reads [coordinator-brief] :kind "guarantee" :source "judged"})
 
 (Claim escalations-read-through-record-drain

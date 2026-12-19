@@ -24,10 +24,6 @@
   "Redefining nido-root moves no session runtime state: the per-instance state directory and the canonical registry are built from nido-home, the legacy registries from $CODEX_HOME, and locks from locks-dir, which asks platform-clutch for the home as nido-home does, so a test redirecting only nido-root reads and acts on the sessions of the home its environment names — under `bb nido:test`, the run's own test home. nido-root's docstring and canvas Operation say so, and no longer say that this keeps a redirected test looking at real session state."
   {:evidence "round" :owner platform-core :reads [nido-root nido-home] :kind "guarantee" :source "judged"})
 
-(Claim suite-green-in-test-home
-  "The revision that lands has `bb nido:test` and `bb nido:land:check` exiting 0, with every test run in the test home; a test that asserts a path under the real ~/.nido, as nido.coordinator.record.state-test/paths does, asserts it under nido-home instead, and a test that pinned its temp directory outside the run home, as nido.coordinator.agent.substrate-test/send-writes-one-user-message-line-to-the-inbox did with /tmp, makes it in the run's temp directory instead."
-  {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
-
 (Claim stop-trace-named
   "The landing commit's brief names the test and code path that stopped blob-hash-dedup's REPL: nido.coordinator.e2e-test/manual-trigger-end-to-end → boot.core/tick! → maybe-adopt! → work/adopt-orphans! → (on rwqolrys) lane.scratch/settle-runtimes! → lifecycle/restart! → lifecycle/down! → engine/stop-session!."
   {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})

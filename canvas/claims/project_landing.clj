@@ -22,7 +22,7 @@
   {:evidence "test" :owner platform-project :reads [landing platform-project] :kind "guarantee" :source "judged"})
 
 (Claim one-place-chooses-the-procedure
-  "land! chooses the landing procedure by the project's landing alone — :pr-auto puts the PR on auto-merge or its merge queue, :pr-squash squash-merges it after marking a draft ready, :push-main runs bb nido:land in the workstream's worktree — and names-pr? tells a caller only whether that landing names a PR."
+  "land! chooses the landing procedure by the project's landing alone — :pr-auto puts the PR on auto-merge or its merge queue, or squash-merges it now where its repository has neither but allows a squash merge, :pr-squash squash-merges it after marking a draft ready, :push-main runs bb nido:land in the workstream's worktree — and names-pr? tells a caller only whether that landing names a PR."
   {:evidence "test" :owner canvas.coordinator.lane.landing/lane-landing :reads [land! names-pr?] :kind "guarantee" :source "judged"})
 
 (Claim one-place-chooses-the-procedure-pr-land
@@ -30,7 +30,7 @@
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim land-gate-grants-never-ships
-  "The gate's own Land control — the one a :landing card offers, apart from any ask — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate or :published, and never at :slice-cleared, whose slice lands by its drain. It does one thing: it sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]. It appends no ledger entry, lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. An open ask's Land is that ask's option, not this control [land-answers-the-escalation]."
+  "The gate's own Land control — the one a :landing card offers, apart from any ask — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate or :published, or at a refused landing no Land of the person's is held for, and never at :slice-cleared, whose slice lands by its drain. It sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]; at a refused landing it first appends one ledger entry, a :landing :renewed that renews it, as Try again does, and it appends no other. It lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. An open ask's Land is that ask's option, not this control [land-answers-the-escalation]."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim land-answers-the-escalation

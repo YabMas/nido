@@ -26,7 +26,7 @@
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim landing-is-a-card-not-a-question-card
-  "A row needed in the :landing category is carded on Needs you with Land — the grant core-resolve! gives over a :release-candidate or :published position — and with no question and no core ask, so nothing is raised in the core until the person lands; a row needed in an earlier category gets that category's card."
+  "A row needed in the :landing category is carded on Needs you with Land — the grant core-resolve! gives over a :release-candidate or :published position, and over a refused landing no Land of the person's is held for, which it first renews by appending a :landing :renewed — and with no question and no core ask, so nothing is raised in the core until the person lands; a slice at :slice-reviewed or :slice-cleared is carded with Land slice instead, which lands it through its drain — the drain's landing request, not core-resolve!'s Land, giving the slice its :merge grant; a row needed in an earlier category gets that category's card."
   {:evidence "test" :owner coordinator-work :reads [gates core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim system-error-is-a-failure-the-person-clears

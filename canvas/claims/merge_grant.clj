@@ -19,7 +19,7 @@
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim pr-land-lands-only-own
-  "pr-land* lands, through lane-landing's land!, only for the workstream of the session it runs in, and where names-pr? answers true only a PR record-workstream's own-pr answers for that workstream; a session on no workstream, or where a PR is required one that workstream has no :github ref for — another number, another repository — is refused, and nothing reaches land!."
+  "pr-land* lands, through lane-landing's land!, only for the workstream of the session it runs in, and where names-pr? answers true only a PR record-workstream's own-pr answers for that workstream; a session on no workstream, or where a PR is required one that workstream has no :github ref for — another number, another repository — is refused, and nothing reaches land!; where a PR is required and the command names none while the workstream records no :github ref, land! is reached with no PR and refuses it, changing nothing, as having nothing to land."
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim raw-merge-never-granted

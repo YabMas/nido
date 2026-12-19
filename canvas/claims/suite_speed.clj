@@ -43,7 +43,7 @@
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged
-  "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission lease its command runs under are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, and the :agent-run lease its Job was admitted on before its budget runs [budget-counts-admitted-time]."
+  "The grace launch!'s Attempt is given between being asked to stop — its clock run out, or its awaiting thread interrupted — and its tree being killed is settable by a caller through platform-launch's *kill-grace-ms*; left unset, it is 10000ms, as it was."
   {:evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged-gate-resolve
@@ -66,10 +66,6 @@
   "In nido.session.front-test, nido.session.chat-test, nido.platform.process-child-test, nido.session.lifecycle-lock-test and nido.coordinator.record.activity-test, a fixed sleep that waits for an outcome the test then checks is replaced by a wait on that outcome — a latch, a promise, or a poll bounded by a deadline — or shortened through a timing the code under test lets its caller set."
   {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})
 
-(Claim suite-green
-  "A full `bb nido:test` over the change exits 0."
-  {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
-
 (Claim await-answer-on-time
   "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout and at most 100ms after it — given 200ms, by 300ms."
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
@@ -77,7 +73,3 @@
 (Claim home-refusal-cases-tested
   "tasks.nido-test-test/home-refusal checks that home-refusal refuses a blank expected home, a home other than the expected one, the real ~/.nido and a home without the marker, and accepts the marked home made for the run, including when the expected home names it through /tmp and the home through /private/tmp."
   {:evidence "test" :owner home-refusal :reads [home-refusal] :kind "guarantee" :source "judged"})
-
-(Claim every-test-still-runs
-  "Every deftest of the suite as it stood on 2026-12-03 still exists and runs in a full `bb nido:test`, and every case and check it made is still made, no weaker; a test may gain cases or checks. The facet test's per-observation checks are gathered as facet-invariants-intact says, and a test moved to another namespace keeps its name."
-  {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})

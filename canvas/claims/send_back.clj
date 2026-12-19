@@ -38,7 +38,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/brief buffer/call-tool] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks-verb-hands-asks
-  "send-back* hands the core the asks the conductor named in one :send-back command; when the core refuses it, send-back* exits non-zero naming the refusal, and a send-back refused at its position check sends no command."
+  "send-back* hands the core the asks the conductor named in one :send-back command; when the core refuses it, send-back* answers that refusal as its value, naming it, and a send-back refused at its position check sends no command."
   {:evidence "round" :owner nido-workstream/send-back* :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-decides-and-records
