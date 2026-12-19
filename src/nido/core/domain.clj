@@ -917,9 +917,12 @@
 (defn- ended-event
   "The core-job event a job's recorded `outcome` is: its Attempt ending exited 0 with a completed
    report, exited non-zero, or the job cancelled."
-  [t outcome at & [{:keys [launched output exit]}]]
+  [t outcome at & [{:keys [launched output exit detail]}]]
   (cond-> (ended-event* t outcome at launched output)
-    exit (assoc :exit exit)))
+    exit (assoc :exit exit)
+    ;; the detail its outcome carried stays on the Attempt it ended
+    ;; [an-exhausted-unit-turn-goes-to-its-conductor]
+    (map? detail) (assoc :detail detail)))
 
 (defn- ended-event*
   [t outcome at launched output]
@@ -1123,7 +1126,7 @@
         disposed? (= :completed outcome)]
     (cond-> (-> state
                 (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
-                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit]))))
+                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail]))))
                                             detail (assoc :detail detail)
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))

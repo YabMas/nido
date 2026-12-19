@@ -49,12 +49,14 @@
   (boolean (some-> (peek admissions) (contains? :to) not)))
 
 (defn- end-attempt
-  "`job`'s Attempt numbered `n` marked ended at `at` as `ended`, with its exit where one was seen."
-  [job n at ended exit]
+  "`job`'s Attempt numbered `n` marked ended at `at` as `ended`, with its exit where one was seen
+   and the detail its outcome carried, where it carried one."
+  [job n at ended exit detail]
   (update job :attempts
           (fn [as] (mapv (fn [a] (if (= n (:n a))
                                    (cond-> (assoc a :ended-at at :ended ended)
-                                     exit (assoc :exit exit))
+                                     exit (assoc :exit exit)
+                                     (map? detail) (assoc :detail detail))
                                    a))
                          as))))
 
@@ -122,7 +124,7 @@
                                  exit (or (:exit e)
                                           (when (= :exited (:ended outcome))
                                             {:code (:exit outcome)}))
-                                 job  (end-attempt job n at to exit)]
+                                 job  (end-attempt job n at to exit (:detail e))]
                              (case to
                                :succeeded (-> job (to-terminal :succeeded at) (assoc :output (:output report)))
                                :held (-> job (assoc :state :held) (update :admissions close-admission at)

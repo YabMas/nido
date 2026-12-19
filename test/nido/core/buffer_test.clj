@@ -90,6 +90,21 @@
           [s now]
           (recur s (inc i) (:conductor-retry-at s)))))))
 
+(deftest an-exhausted-unit-turn-goes-to-its-conductor
+  ;; [an-exhausted-unit-turn-goes-to-its-conductor]
+  (let [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                        {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                        {:command :admit-job :job "t" :now 1000}
+                        {:command :record-outcome :job "t" :outcome :failed :now 2000
+                         :detail {:reason :resource-exhausted :at 2000}}])
+        t (get-in s [:jobs "t"])]
+    (is (= :failed (:status t)) "handled like any failed Job of the unit")
+    (is (some #(and (= :job-ended (:kind %)) (= "t" (:job %)) (= :failed (:outcome %))) (vals (:inbox s)))
+        "the conductor hears it ended failed")
+    (is (= {:reason :resource-exhausted :at 2000} (:detail (peek (get-in t [:machine :attempts]))))
+        "the detail stays on its Attempt")
+    (is (nil? (:conductor-retry-at s)) "no backoff applies")))
+
 (deftest a-conductor-the-host-refuses-backs-off-and-is-not-stopped
   (let [[s at] (exhausted-conductor-turns 3 1000000)
         k      (get-in s [:jobs "k"])]

@@ -128,7 +128,8 @@
    ended one carries both, and,
    where its process's end was observed, :exit — the code it exited with, or :unrecorded where it
    went with none written (a SIGKILL or an out-of-memory kill), as platform-launch's exit-of reads
-   a service Attempt's."
+   a service Attempt's — and :detail, what its outcome said of why it ended (a :resource-exhausted
+   end's among them)."
   [:or
    [:map {:closed true}
     [:n :int] [:enclosure :string] [:bound Binding] [:started-at :int]
@@ -139,7 +140,8 @@
     [:ended-at :int]
     [:ended [:enum :succeeded :failed :aborted :cancelled :held :pending]]
     [:exit {:optional true} [:or [:map {:closed true} [:code :int]]
-                                 [:map {:closed true} [:unrecorded [:= true]]]]]]])
+                                 [:map {:closed true} [:unrecorded [:= true]]]]]
+    [:detail {:optional true} :map]]])
 
 (Kind Admission
   "One interval a Job held its admission: from the commit time of the event admitting it to the
