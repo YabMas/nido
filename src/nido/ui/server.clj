@@ -596,10 +596,13 @@
 
 (defn- page-fragment
   "SSE patching workstream `ws-id`'s own page by id — #ws-pane, #ws-pane-tail and #ws-ask — from
-   the pane read at `pos`. Nothing of the dock frame around them, which is the browser's."
-  [project ws-id pos]
-  (let [[ws dev facts] (pane-ws project ws-id pos)]
-    (apply str (map sse-fragment (views/workstream-page-fragment ws dev facts)))))
+   the pane read at `pos`, or with `toast`, a #ws-pane of its own, in the pane's place. Nothing of
+   the dock frame around them, which is the browser's."
+  ([project ws-id pos] (page-fragment project ws-id pos nil))
+  ([project ws-id pos toast]
+   (let [[ws dev facts]  (pane-ws project ws-id pos)
+         [pane & others] (views/workstream-page-fragment ws dev facts)]
+     (apply str (map sse-fragment (cons (or toast pane) others))))))
 
 (defn- ws-pane-fragment-response
   "SSE that patches #ws-pane with a freshly-rendered workstream pane (ws detail +
@@ -854,13 +857,23 @@
     (views/gate-action-skip-fragment
      (resolve-failure-msg {:decision :already-in-flight}) project ws-id pane-id page?)))
 
+(defn- gate-toast-response
+  "SSE answering a gate action with `toast`, the #ws-pane it swaps in: alone for the board's pane;
+   for the workstream's own page (`page?`), with that page's other regions as they stand now the
+   action was taken, so its Ask reads as resolving rather than still open to answer."
+  [project ws-id toast page?]
+  (if page?
+    (work/with-request-read #(sse-response (page-fragment project ws-id nil toast)))
+    (sse-response (sse-fragment toast))))
+
 (defn- handle-post [{:keys [uri body] :as req}]
   (let [segs (parse-path uri)]
     (cond
       ;; POST /workstreams/:project/:ws-id/gate/:action — resolve a gate action from
       ;; the overview/detail pane (the stage-appropriate action bar below the reader).
       ;; :reply carries the reply textarea's input.
-      ;; The confirmation patches #ws-pane, the list's 5s poll drops the resolved row.
+      ;; The confirmation patches #ws-pane — on the workstream's own page, its other regions with
+      ;; it — and the list's 5s poll drops the resolved row.
       (and (= 5 (count segs)) (= "workstreams" (first segs)) (= "gate" (nth segs 3)))
       (let [project   (nth segs 1)
             ws-id     (nth segs 2)
@@ -870,13 +883,14 @@
             raw       (some-> body slurp)
             decoded   (block/decode-action blk k raw ws-id)
             page?     (= "workstream" (frame/page-of (try (json/parse-string (str raw) true) (catch Exception _ nil))))]
-        (sse-response
-         (sse-fragment
-          (if-let [fields (:ok decoded)]
-            (gate-action-response-fragment
-             (gate-resolve! project ws-id action-id (click-payload req action-id fields))
-             action-id project ws-id "ws-pane" page?)
-            (views/gate-action-skip-fragment (decode-failure-msg decoded) project ws-id "ws-pane" page?)))))
+        (gate-toast-response
+         project ws-id
+         (if-let [fields (:ok decoded)]
+           (gate-action-response-fragment
+            (gate-resolve! project ws-id action-id (click-payload req action-id fields))
+            action-id project ws-id "ws-pane" page?)
+           (views/gate-action-skip-fragment (decode-failure-msg decoded) project ws-id "ws-pane" page?))
+         page?))
 
       ;; POST /workstreams/:project/:ws-id/sessions/:session/dev/:action
       (and (= 7 (count segs)) (= "workstreams" (first segs))
