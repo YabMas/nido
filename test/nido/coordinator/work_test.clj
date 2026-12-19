@@ -822,6 +822,22 @@
     (is (:events (client/command! k (str ws-id "/stop") {:command :raise-conductor-stop :ask "conductor stopped 7"
                                                         :content stop-content})))))
 
+(deftest a-stopped-conductor-says-why-from-each-failed-attempt
+  ;; Each Attempt of a failed conductor turn that failed since one last did not is reported, with
+  ;; its own recorded reason and stderr; a turn whose machine holds no Attempt, from the turn.
+  (let [state {:jobs {"conductor-1" {:id "conductor-1" :status :completed}
+                      "conductor-2" {:id "conductor-2" :status :failed :detail {:reason :deadline}
+                                     :machine {:attempts [{:n 1 :ended :succeeded}
+                                                          {:n 2 :ended :failed :detail {:reason :never-started}}
+                                                          {:n 3 :ended :failed
+                                                           :detail {:reason :ended-without-outcome :stderr "boom"}}]}}
+                      "conductor-3" {:id "conductor-3" :status :cancelled :ended-by :takeover}}}]
+    (is (= [{:turn "conductor-2" :attempt 2 :outcome :failed :why "it never started"}
+            {:turn "conductor-2" :attempt 3 :outcome :failed
+             :why "its agent exited without reporting an outcome" :stderr "boom"}
+            {:turn "conductor-3" :outcome :cancelled :why "cancelled: takeover"}]
+           (work/conductor-failures state)))))
+
 (deftest a-stopped-conductor-is-a-system-error-on-needs-you
   (with-tmp
     (fn [_]

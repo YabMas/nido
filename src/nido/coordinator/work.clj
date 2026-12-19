@@ -1928,12 +1928,28 @@
   [t]
   (or (some-> (re-find #"(\d+)$" (str (:id t))) second parse-long) 0))
 
+(defn- why-of
+  "Recorded reason `detail` of a turn that ended `status` (`ended-by` naming who cancelled it), in
+   a person's words."
+  [status detail ended-by]
+  (let [reason (:reason detail)]
+    (or (failure-words reason)
+        (some-> reason name (str/replace "-" " "))
+        (some-> ended-by name (str/replace "-" " ") (->> (str "cancelled: ")))
+        (name status))))
+
+(def ^:private failed-ends
+  "How an Attempt that did not succeed ended, as its Job's machine records it."
+  #{:failed :aborted :cancelled})
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]}
   conductor-failures
-  "The conductor turns of core state `state` that failed or were cancelled since one last
-   completed, asked or ran, oldest first — what stopped its conductor — each as
-   {:turn :outcome :why :stderr?}: :why says the recorded reason in words, :stderr the last its
-   run wrote there when the core kept it."
+  "The Attempts of the conductor turns of core state `state` that failed or were cancelled since
+   one last completed, asked or ran, oldest first — what stopped its conductor — each as
+   {:turn :attempt :outcome :why :stderr?}: every Attempt of such a turn that failed since one of
+   its Attempts last did not, as its Job's machine recorded it, :why saying its recorded reason in
+   words and :stderr the last its run wrote there when the core kept it. A turn whose machine
+   records no Attempt is reported once, from what the turn itself recorded."
   [state]
   (->> (vals (:jobs state))
        (filter #(and (nil? (:unit %)) (nil? (:owner %))))
@@ -1941,15 +1957,18 @@
        reverse
        (take-while #(#{:failed :cancelled} (:status %)))
        reverse
-       (mapv (fn [{:keys [id status detail ended-by]}]
-               (let [reason (:reason detail)]
-                 (cond-> {:turn    id
-                          :outcome status
-                          :why     (or (failure-words reason)
-                                       (some-> reason name (str/replace "-" " "))
-                                       (some-> ended-by name (str/replace "-" " ") (->> (str "cancelled: ")))
-                                       (name status))}
-                   (:stderr detail) (assoc :stderr (:stderr detail))))))))
+       (into [] (mapcat
+                 (fn [{:keys [id status detail ended-by] :as t}]
+                   (let [as (->> (get-in t [:machine :attempts]) reverse
+                                 (take-while #(failed-ends (:ended %))) reverse)]
+                     (if (seq as)
+                       (for [{:keys [n ended] :as a} as
+                             :let [d (or (:detail a) (when (= n (:n (last as))) detail))]]
+                         (cond-> {:turn id :attempt n :outcome (if (= :cancelled ended) :cancelled :failed)
+                                  :why (why-of ended d ended-by)}
+                           (:stderr d) (assoc :stderr (:stderr d))))
+                       [(cond-> {:turn id :outcome status :why (why-of status detail ended-by)}
+                          (:stderr detail) (assoc :stderr (:stderr detail)))])))))))
 
 (defn- error-of-asks
   "The error card of spine row `row`, whose core state is `state`, when `failures` — its open
@@ -1959,7 +1978,7 @@
   [project row state failures]
   (when-let [a (first (sort-by :id failures))]
     (let [fs (conductor-failures state)
-          n  (count fs)]
+          n  (count (distinct (map :turn fs)))]
       {:ws-id    (:ws-id row)
        :project  (name project)
        :origin   (:origin row)
