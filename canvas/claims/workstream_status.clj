@@ -25,12 +25,9 @@
   {:evidence "round" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim answers-are-recorded
-  "An open workstream holding any blocker that no answer entry names is placed at :blocked, ahead of open findings and every arc position, and only closure outranks it; the question it waits on is the newest such blocker. Each blocker is cleared by an answer entry naming its seq and by nothing else: not a later entry of any kind, and not an answer naming another blocker — so answering a newer halt leaves an older unanswered one still holding the workstream at :blocked."
+  "An open workstream holding, in its current generation's span, any blocker that no answer entry names is placed at :blocked, ahead of open findings and every arc position, and only closure outranks it; the question it waits on is the newest such blocker. Each blocker is cleared by an answer entry naming its seq and by nothing else: not a later entry of any kind, and not an answer naming another blocker — so answering a newer halt leaves an older unanswered one still holding the workstream at :blocked. A blocker an earlier generation left unanswered places nothing once a new generation opens, since no answer may cite across the boundary."
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
 
-(Claim index-is-rebuildable
-  "The index splits at this change. Rows for entries written before it are frozen as part of the ledger, because their :at and :amended-by exist nowhere else; every entry written after it carries those facts in its own file. The index is a cache rebuilt from the directory plus the frozen rows: a record that lost it reads the rebuilt one, and deleting it changes no answer."
-  {:evidence "round" :owner record-workstream :reads [record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim notion-edits-are-entries
   "A status change a person makes in Notion reaches a workstream only as a ledger entry: a :notion-status that notion-sync appends as it consumes a Notion adapter's page event — a :notion-view page-status or a :notion-pages page change — or, for a status cached before such entries were recorded, once by the status backfill; or the close or stage choice notion-sync makes for a report it recorded."
@@ -54,11 +51,11 @@
 
 (Claim no-stored-status
   "No workstream record holds a value status derives — no stored :stage, findings tracker or :closed, and no ticket :status: close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are ledger entries, and that a one-off was born disposable is the :scratch entry its birth appends."
-  {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/Workstream canvas.coordinator.record.workstream/LedgerEntry] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/Workstream canvas.coordinator.record.workstream/LedgerEntry record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status-session
   "A session record holds no autonomy phase."
-  {:evidence "round" :owner canvas.coordinator.record.session/Session :reads [canvas.coordinator.record.session/Session] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-session :reads [canvas.coordinator.record.session/Session record-session] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry
   "The position vocabulary reads an :issue entry as an intake record, as it reads :triage and :scratch: :issue is a member of the kinds of tells an empty ledger from an illegible one by, belongs to the intent stage, and carries no position of its own, so a workstream whose only entry is its :issue places at :intake, and intake-kind answers :issue from that kind."
@@ -78,7 +75,7 @@
 
 (Claim issue-is-an-intake-entry-registered
   ":issue is a registered ledger entry kind."
-  {:evidence "round" :owner canvas.coordinator.report/EntryKind :reads [canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/EntryKind coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim control-reads-runs
   "The coordinator's control decisions — the trigger budget, resume's precondition, the review sweep, the driver's park — read run records and status, never a session phase."

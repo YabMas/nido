@@ -235,7 +235,7 @@
 
 (Claim jobs-by-type
   "Every kind of work whose concurrent starts make the host's memory spikes — agent judges, fukan checks, test suites, session services that start a program of their own, landings and the core's own agent work — runs as Jobs of a named JobType and is never made as a bounded call, a short command such as a jj, git, gh, psql or sysctl call. What runs unqueued is work done once at a time by its nature: a bounded call, which a Job waiting on its own call would deadlock behind other Jobs; the core, intake and dashboard processes [operator-enclosure]; an update's release rebuild and decode, one per landing behind the merge lane; the read-only core a clutch's adopt or import starts; the store-opening process a clutch's setup starts before its core exists; a dashboard preview; and the wrapper process the dashboard starts for a landing, an update or a Session's bring-up, whose own work is queued."
-  {:evidence "round" :owner job/core-job :reads [job/JobType job/Job] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner job/core-job :reads [job/JobType job/Job job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim session-row
   "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it — its chat's tokens — while each of its services that starts a program is accounted on its own Job's row."

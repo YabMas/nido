@@ -99,7 +99,7 @@
   {:evidence "test" :owner workstream-pane :reads [workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-only-pane-with-ask
-  "No pane other than workstream-pane renders an Ask."
+  "An Ask is rendered only by pane-ask, which workstream-pane and the Ask dock panel beside a pane (ask-region) both call; no other pane renders one."
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-gate-from-gates

@@ -25,7 +25,7 @@
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim one-text-per-reader
-  "A ProposedTicket written from now on holds exactly one of :product and :doubt, a :product proposal also holds an :app-domain from report/AppDomain, and report refuses to accept a :product section containing a backtick, a path with a source-file extension or a name:number coordinate; report renders the product text and the technical text separately; the gate card shows both, the page filed for a :product proposal shows only the product text. A proposal written before this change carries neither, still reads, and is filed as pre-change-proposal-filed-as-written says."
+  "A ProposedTicket written from now on holds exactly one of :product and :doubt, a :product proposal also holds an :app-domain from report/AppDomain, and report refuses to accept a :product section containing a backtick, a path with a source-file extension or a name:number coordinate; report renders the product text and the technical text separately; the gate card shows both, the page filed for a :product proposal shows the product text in its body and the technical text only inside its engineering-notes toggle, which filing appends to. A proposal written before this change carries neither, still reads, and is filed as pre-change-proposal-filed-as-written says."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim notion-triage-stands-down

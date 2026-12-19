@@ -31,11 +31,11 @@
   {:evidence "round" :owner acp-transcript :reads [canvas.integration.acp/fold acp-transcript] :kind "guarantee" :source "judged"})
 
 (Claim transcript-is-derived
-  "The only durable state of a chat is its ACP session id. Its transcript is rebuilt by load-and-replay whenever its process is gone, so a daemon restart costs a conversation nothing but its replay time."
+  "A chat without a :history-file keeps only its ACP session id on disk, and its transcript is rebuilt by load-and-replay whenever its process is gone. A chat with one also keeps its transcript there — after each accepted message, at each turn's end and with each note, answer and start — and a process that does not hold the transcript seeds it from that file rather than replaying it. Either way a daemon restart costs a conversation nothing but its replay or reading time."
   {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
-(Claim chat-never-lands
-  "A chat's agent edits only the worktree of the session it was started on. It runs with permissions skipped, and the commands that push, fast-forward main or record a landing are denied it. Nothing the panel sends lands."
+(Claim chat-denied-the-named-push-and-land-forms
+  "A chat's agent runs with permissions skipped, and session-chat starts it denied the command forms its deny list names — `jj git push`, `git push`, `command git push`, `jj bookmark set main`, `jj bookmark move main`, `bb nido:land` bare or with arguments, and `bb nido:land:record` or `nido land:record` — which Claude Code applies before it consults the mode. The claim covers those forms and no other: a push or a landing written another way is not denied by it."
   {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
 (Claim panel-renders-a-value
@@ -67,7 +67,7 @@
   {:evidence "round" :owner session-preview :reads [canvas.session.chat/refresh! canvas.session.chat/url] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel
-  "The dashboard's only open response is a chat panel's stream; every other response is a finished body."
+  "The dashboard's open responses are a chat panel's stream and a page's one live stream (/_live, nido.ui.live), which pushes the fragments the page names and a heartbeat; every other response is a finished body."
   {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request ui-server] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel-patches

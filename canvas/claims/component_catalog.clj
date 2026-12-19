@@ -17,8 +17,8 @@
   {:evidence "test" :owner ui-blocks :reads [ui-blocks] :kind "guarantee" :source "judged"})
 
 (Claim blocks-are-addressable
-  "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, and holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
-  {:evidence "round" :owner ui-views :reads [ui-views shell canvas.ui.surface/operations-home-cards canvas.ui.surface/fire-signal] :kind "guarantee" :source "judged"})
+  "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, plus shell, which the catalog's chat page is drawn in, and workstream-pane, which the server patches a pane with, and holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
+  {:evidence "round" :owner ui-views :reads [ui-views shell canvas.ui.surface/operations-home-cards canvas.ui.surface/fire-signal canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim one-token-block
   "Every colour and every font size the dashboard renders is declared once, as a custom property in the single :root block nido.ui.stylesheet holds, and every declaration that uses one, class rule or inline style attribute, reads it as var(--…); every class rule the dashboard's pages and blocks name is written in that module, and every chrome that renders dashboard markup emits its stylesheet."
@@ -52,7 +52,7 @@
   "GET /_catalog is served by the one dashboard handler, handle-request, on every dashboard."
   {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
 
-(Claim catalog-is-unlinked-served-by-the-handler-only-through-development-tile
-  "The product reaches /_catalog only through the Development page's tile."
+(Claim catalog-is-unlinked-served-by-the-handler-only-through-development-tile-and-presentation
+  "The product reaches /_catalog only through the Development page's tile and the presentation page, which embeds nido's catalog as /_catalog?embed=1."
   {:evidence "round" :owner ui-server :reads [handle-request ui-server] :kind "guarantee" :source "judged"})
 

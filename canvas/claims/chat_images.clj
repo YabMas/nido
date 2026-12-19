@@ -20,7 +20,7 @@
   {:evidence "round" :owner ui-chat-host :reads [canvas.ui.chat-host/staged? canvas.ui.chat-host/take-staged! canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim image-reaches-agent-as-image
-  "send! prompts with the blocks acp-transcript's prompt-blocks builds: the one text block for the message's words and references, then one ACP image block — base64 data and media type — per image, in order, in that one session/prompt; for a message without images that is the one text block alone."
+  "send! prompts with the blocks acp-transcript's prompt-blocks builds: one text block for the message's words and references when they are not empty, then one ACP image block — base64 data and media type — per image, in order, in that one session/prompt. A message of images alone carries only its image blocks, and a message without images the one text block alone."
   {:evidence "round" :owner send! :reads [send!] :kind "guarantee" :source "judged"})
 
 (Claim images-only-to-an-agent-that-sees

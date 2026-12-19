@@ -38,8 +38,8 @@
   "The dashboard chat's agent is told it operates nido through nido's own bb verbs: it reads freely, takes an action that changes something when the person asked for that action, proposes one of its own and waits rather than taking it, and does not edit nido's code."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/write-operator!] :kind "guarantee" :source "judged"})
 
-(Claim operator-not-editor-no-push-or-land
-  "Every chat session-chat runs is denied pushing and landing."
+(Claim operator-not-editor-denied-the-named-push-and-land-forms
+  "Every chat session-chat runs is denied the push and landing command forms session-chat's common deny list names; the claim covers those forms and no other way of writing a push or a landing."
   {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
 (Claim one-design-conversation

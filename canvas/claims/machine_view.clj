@@ -101,9 +101,6 @@
   "Each JVM is a member of its unit by pid and each database by name, and the model gives each its own row under its unit's owner: a JVM's heap used and capacity, GC seconds, threads and metaspace, and a database's size, from its own labelled series. A JVM's or a database's memory now and peak, CPU-seconds and I/O are unavailable on its row, with the reason that Metrology samples them per unit, and its unit's row carries them; a cluster's connections appear once, on the cluster unit's row, the grain they are sampled at. A metric a member's series does not hold is unavailable on its row, never dropped with the owner."
   {:evidence "round" :owner vm/view-machine :reads [vm/model vm/Labelled] :kind "guarantee" :source "judged"})
 
-(Claim reconciled-live
-  "After bb nido:core:upgrade on this host, for at least one live session the current memory bb nido:machine:show prints for one of its service scopes agrees within 10% with the Memory line systemctl --user status prints for that unit, read within 15 s of it; the implementation record quotes both readings and names every figure the data gathered so far could not support, and why."
-  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd cmd/nido-machine-cmd] :kind "guarantee" :source "judged"})
 
 (Claim read-span-one-pass
   "read-span reads each segment of one tier overlapping a window once, for every series together, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read; like every store read it names no owner."

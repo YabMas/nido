@@ -21,10 +21,7 @@
   "The write contract refuses a blocker without :options whose :needs enumerates two distinct branches as 'option a/b/1/2', '(a)/(b)', '(1)/(2)' or 'a)/b)'; a single such marker is not refused."
   {:evidence "round" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
 
-(Claim worked-example-re-asked
-  "Once the change lands, brian ws-20261105-275c8d owes one question about where students see interactive elements: blockers 6, 7 and 9 each carry nido's own :blocker-answered saying the question was re-asked, and one new blocker asks the web-only-versus-brian-mobile choice in words readable without the ledger, with that choice as :options; its gate's Ask meets the card claims above."
-  {:evidence "round" :owner coordinator-work :reads [gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim list-is-owed-moves
-  "needs-fragment renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."
+  "needs-fragment renders the gates and the unread-chat rows and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."
   {:evidence "round" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})

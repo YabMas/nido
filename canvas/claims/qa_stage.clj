@@ -41,7 +41,7 @@
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed
-  "The spine is intent, baseline, design, implementation, qa. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable has :qa in a sixth state, :off — never :skipped or :ahead; every other workstream has :qa by the arc's existing rule from its position's stage, as every spine stage is."
+  "The spine is intent, design, implementation, qa; a baseline record, which an older ledger's survey wrote, is grouped under :design. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable has :qa in a sixth state, :off — never :skipped or :ahead; every other workstream has :qa by the arc's existing rule from its position's stage, as every spine stage is."
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline arc canvas.coordinator.lane.drive/stage-of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed-mark

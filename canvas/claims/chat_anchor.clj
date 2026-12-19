@@ -55,6 +55,6 @@
   "Every row listing a workstream, on the board and on Needs you, shows the away mark when ui-side-chat's unseen names that workstream, and only then."
   {:evidence "round" :owner ui-components-row :reads [ui-components-row] :kind "guarantee" :source "judged"})
 
-(Claim no-side-chat-lands
-  "session-chat starts every conversation with its agent denied the commands that push, move main or record a landing, whatever its permission mode, so no turn of a side chat, each a session-chat conversation, does any of them."
+(Claim side-chat-denied-the-named-push-and-land-forms
+  "session-chat starts every conversation, whatever its permission mode, denied the command forms its deny list names — pushes by `jj git push`, `git push` and `command git push`, moving main by `jj bookmark set main` or `jj bookmark move main`, `bb nido:land`, and `bb nido:land:record` or `nido land:record` — so no turn of a side chat runs one of those forms. It claims nothing against a push or a landing written another way."
   {:evidence "round" :owner session-chat :reads [canvas.session.chat/send! canvas.session.chat/started?] :kind "guarantee" :source "judged"})

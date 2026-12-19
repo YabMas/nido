@@ -30,6 +30,6 @@
   "Between two writes of a project's archive by the same process (a write no runtime path makes), core-client asks each core for that project's archived holders at most once, and answers every other history read against that core from what it holds of that core's archive; a write drops what the process holds for that project, so the next read asks again."
   {:evidence "round" :owner core-client :reads [core-client canvas.core.client/records] :kind "guarantee" :source "judged"})
 
-(Claim history-read-once-per-request
-  "Within the request read a surface opens around one render, every history derivation of a project — session recovery, and the reads within it — answers from one read of that project's runs. A runs read is never answered from a value an earlier request read: nothing live is held between requests."
+(Claim history-read-once-per-move
+  "Every history derivation of a project — session recovery, and the reads within it — answers from records' runs, which reads that project's runs from the core again only once a run of the project has moved (replica/derived): every request between two such moves answers from one read, which may be one an earlier request made, and none answers from a read the core has moved past."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work session-recovery] :kind "guarantee" :source "judged"})

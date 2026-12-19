@@ -11,7 +11,7 @@
             [canvas.ui.surface :refer [ui-components-ask ui-server]]))
 
 (Claim conductor-hears-the-answer
-  "When the person answers an operator ask, the conductor's :ask-answered inbox item carries the answer value, and decide never reads the value's content."
+  "When the person answers an operator ask, the conductor's :ask-answered inbox item carries the answer value, and decide never reads the value's content. The one exception is the conductor's stop ask (:conductor-stopped): answering it lifts the stop and puts no item in the inbox."
   {:evidence "test" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-the-answer-in-brief
