@@ -67,7 +67,11 @@
                            ;; names the rows give the items; control keeps a lease for the claim
                            ;; it holds, and for no other
                            (and (= (comparable st) (comparable (store/state s "w")))
-                                (= (some-> (:review-claim st) :loop) (:loop (store/lease s "w")))))))
+                                (= (some-> (:review-claim st) :loop) (:loop (store/lease s "w")))
+                                ;; a Job's :status and its machine agree in every committed state
+                                ;; [status-agrees-with-machine]
+                                (not-any? #(= :status-disagrees-with-machine (:violation %))
+                                          (d/violations (store/state s "w")))))))
               ok (every? identity (doall each))
               r (store/open-reader (db-of home))]
           (try (and ok (= (store/state s "w") (store/state r "w")))

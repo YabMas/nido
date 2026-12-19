@@ -299,6 +299,14 @@
                 (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
       (gen/fmap (fn [[u c]] {:command :record-rebase-failed :unit u :onto c :at "t" :reason "checks failed"})
                 (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
+      ;; the Job machine's own moves, so a transition it refuses shows as :status and machine
+      ;; disagreeing [status-agrees-with-machine]
+      (gen/fmap (fn [[c t]] {:command c :job t})
+                (gen/tuple (gen/elements [:admit-job :starve-job :unadmit-job]) mturn))
+      (gen/fmap (fn [[t k]] {:command :expire-job :job t :clock k})
+                (gen/tuple mturn (gen/elements [:budget :start-to-close :schedule-to-start])))
+      (gen/fmap (fn [[t n]] {:command :record-attempt :job t :attempt n :enclosure (str "enc-" t)})
+                (gen/tuple mturn (gen/elements [1 2])))
       ;; control's lease is stamped by `resolve-command`, as the writer stamps it
       (gen/fmap (fn [[r u n]] {:command :lapse-review-claim :loop r :until u :now n})
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/one-of [(gen/return :held) (gen/choose 0 250)])

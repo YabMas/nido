@@ -210,7 +210,7 @@
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim status-agrees-with-machine
-  "A Job's :status and its JobState machine agree on whether it has ended in every committed state: core-domain's violations name a Job where they disagree, so a machine transition core-job refused is visible to the generated-sequence test and to the store's verify rather than silent."
+  "A Job's :status and its JobState machine agree on whether it has ended in every committed state: core-domain's violations name a Job where they disagree, so a machine transition core-job refused is visible, not silent, to the store's generated-sequence test, which commits generated commands — the Job machine's own moves among them — through the log and finds no such violation in any committed state."
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 
