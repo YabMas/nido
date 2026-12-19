@@ -578,6 +578,12 @@
       :text (str "Census #" (:seq c) " under recipe version " (:recipe c) ": " (:remaining c) " remaining.")})
    (for [{:keys [ws-id]} (drain/slices w) :when (source-drain/landed? project ws-id)]
      {:key (str "wake:landed:" ws-id) :text (str "Slice " ws-id " landed.")})
+   (for [{:keys [ws-id]} (drain/slices w)
+         :when (and (not (source-drain/landed? project ws-id))
+                    (some-> (ws/read-ws project ws-id) ws/closure))]
+     {:key (str "wake:dropped:" ws-id)
+      :text (str "Slice " ws-id " was closed without landing: the instances it held are due again. "
+                 "Plan them again.")})
    (for [{:keys [slice turn status]} (failed-landings core project w)]
      {:key (str "wake:landing-failed:" slice ":" turn)
       :text (str "Slice " slice "'s landing failed: its turn " turn " ended " (name status)
@@ -610,15 +616,36 @@
   [project]
   (into [] (filter drain/drain?) (ws/project-records project)))
 
+(defn- closed-in-core-only
+  "Each of drain `w`'s slices the core holds closed while its ledger does not: closed by a Done or a
+   Drop, which close in the core alone. The drain reads a slice's closure from its ledger (a slice
+   in flight, a plan's rests), so until it is written there the slice holds the drain's cap."
+  [core project w]
+  (for [{:keys [ws-id]} (drain/slices w)
+        :let [sw (ws/read-ws project ws-id)]
+        :when (and sw (nil? (ws/closure sw)) (:closed? ((:state core) project ws-id)))]
+    ws-id))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   wakes!
   "Post to each open drain's coordinator the wake for each event it has not been woken for, keyed by
-   the event, so each is posted once; and close in the core each drain whose ledger is closed while
-   the core still holds it open. Answers what each post and close answered."
+   the event, so each is posted once; close in the core each drain whose ledger is closed while
+   the core still holds it open; and, first, close in its ledger each slice of an open drain that
+   the core alone holds closed (`closed-in-core-only`), as dropped unless it landed, so its
+   coordinator is woken for it on the same pass. Answers what each close and post answered."
   [project core]
   (let [ds (drains project)]
     (vec
      (concat
+      (doall
+       (for [w ds
+             :when (nil? (ws/closure w))
+             slice (closed-in-core-only core project w)]
+         (try (ws/close! project slice :dropped nil :nido)
+              (catch Exception e
+                (binding [*out* *err*]
+                  (println (str "nido drain: recording " slice "'s close failed — " (ex-message e))))
+                nil))))
       (for [w ds
             :when (and (nil? (ws/closure w)) (has-coordinator? core project (:id w)))
             :let [done (posted ((:state core) project (:id w)))]

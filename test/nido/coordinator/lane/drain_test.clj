@@ -170,6 +170,27 @@
           (is (str/includes? brief "src/a.clj") "the plan it started from")
           (is (drain/slice? (ws/read-ws p slice))))))))
 
+(deftest a-slice-closed-in-the-core-alone-frees-its-place-and-wakes-the-coordinator
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)]
+        (is (nil? (ws/closure (ws/read-ws p slice))))
+        (testing "a Drop closes the slice in the core alone; the next pass writes it to the ledger"
+          (swap! (:states *core*) assoc-in [slice :closed?] true)
+          (lane/wakes! p *core*)
+          (is (= {:outcome :dropped :by :nido}
+                 (select-keys (ws/closure (ws/read-ws p slice)) [:outcome :by])))
+          (is (not (ws/stands-landed? p slice)) "dropped, not landed"))
+        (testing "and its coordinator is woken to plan its instances again, once"
+          (is (some #(= (str "wake:dropped:" slice) (:id %)) (wakes d)))
+          (lane/wakes! p *core*)
+          (is (= 1 (count (filter #(= :closed (:kind %)) (:entries (ws/read-ws p slice))))))
+          (is (= 1 (count (filter #(= (str "wake:dropped:" slice) (:id %)) (wakes d))))))))))
+
 (deftest only-a-slice-records-a-misfit
   (with-tmp
     (fn []
