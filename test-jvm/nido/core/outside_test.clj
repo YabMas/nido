@@ -306,17 +306,25 @@
 
 (deftest a-job-whose-launcher-is-gone-is-failed-and-its-enclosure-ended
   (with-core [{:keys [s w cmd!]} {}]
-    (let [pid-f (io/file (temp-dir) "pid")]
+    (let [pid-f (io/file (temp-dir) "pid")
+          submitted (atom [])]
       (open! cmd!)
       (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str "echo $$ > " pid-f "; sleep 60"))})
       (is (await-until #(and (pid-in pid-f) (d/attempt-recorded? (turn-of s "ws" "t"))) 10000))
       (let [pid (pid-in pid-f)]
         ;; Read as a core whose Launcher is gone: its Job is failed, then its Enclosure ended.
         (rec/reap! {:states (fn [] {"ws" (store/state s "ws")})
-                    :submit #(writer/submit! w %)
+                    :submit (fn [e]
+                              (swap! submitted conj (:command e))
+                              (writer/submit! w e))
                     :alive? (constantly false)})
-        (is (= {:status :failed :detail {:reason :launcher-gone}}
-               (select-keys (turn-of s "ws" "t") [:status :detail])))
+        ;; This core still watches the Attempt, as none does when its Launcher is gone, and may
+        ;; record the end first in words of its own: what the reaper submits is its own.
+        (is (some (fn [c] (= [:record-outcome "t" :failed {:reason :launcher-gone}]
+                             ((juxt :command :job :outcome :detail) c)))
+                  @submitted)
+            "the reaper fails the Job, saying its Launcher is gone")
+        (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
         (is (await-until #(not (alive? pid)) 10000)
             "its Enclosure, whose owner has ended, is ended by the same pass")))))
 

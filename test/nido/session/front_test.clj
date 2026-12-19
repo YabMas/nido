@@ -529,7 +529,8 @@
       (finally (cleanup fx)))))
 
 (defn- tcp-echo!
-  "An echo server on loopback TCP `port`, standing in for an app. Returns a fn that stops it."
+  "An echo server on loopback TCP `port`, standing in for an app. Returns a fn that stops it,
+   returning once the port refuses."
   [port]
   (let [ss (ServerSocket. (int port) 50 (java.net.InetAddress/getLoopbackAddress))]
     (future
@@ -543,7 +544,11 @@
                          (finally (.close c))))
             (recur)))
         (catch Exception _ nil)))
-    #(.close ss)))
+    (fn []
+      (.close ss)
+      ;; A process forked meanwhile holds the listening socket until it execs, so the port can go on
+      ;; accepting for a moment after the close: stopped is when it refuses.
+      (wait-until #(not (nido.platform.process/tcp-open? port))))))
 
 (deftest each-app-port-waits-for-its-own-app-alone
   (let [{:keys [cfg log redefs front] :as fx} (fixture {})
@@ -809,6 +814,8 @@
           (fn []
             (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
             (await-phase front :running)
+            ;; The front reads as running before the start lets go of the lock, then of its lease.
+            (wait-until #(some #{:release} @log))
             (let [l (remove #(and (vector? %) (#{:registry :record} (first %))) @log)]
               (is (= [[:admit :session-start] :locked :start :unlocked :release] l)
                   "the lease is taken outside the lock, once, and the JVM starts under it"))
