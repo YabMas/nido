@@ -696,10 +696,14 @@
    lease cannot await its Enclosure, is answered refused (`:not-admitted`) with nothing committed:
    no Attempt is recorded that could start unadmitted, nor ended to fail its Job for good — the
    domain retries only a conductor's Job an Attempt ended so — and its starter, told so, starts it
-   again later, whatever kind of Job it is. Nothing is then left to fail once the record commits."
-  [submit expect! & [admit!]]
-  (fn [{:keys [ws command] :as envelope}]
-    (if-let [refused (when (and admit! (= :record-attempt (:command command)) (string? (:enclosure command)))
+   again later, whatever kind of Job it is. Nothing is then left to fail once the record commits.
+   A record whose key `decided?` (fn [key]) says the core has already answered is handed to the
+   writer with no handoff, so it is answered as it was first, whatever the gate would say now
+   [commands-are-keyed]."
+  [submit expect! & [admit! decided?]]
+  (fn [{:keys [key ws command] :as envelope}]
+    (if-let [refused (when (and admit! (= :record-attempt (:command command)) (string? (:enclosure command))
+                                (not (and decided? (decided? key))))
                        (try (admit! ws (:job command))
                             (expect! ws (:job command) (:enclosure command) (starter-of (:bound command)))
                             nil
@@ -798,7 +802,8 @@
                        (when (transcript-held? claude codex conv)
                          ((req 'nido.metrology.sample/conversation-tokens) claude codex conv since)))))
                   (:expect! machine)
-                  (:admit! machine))
+                  (:admit! machine)
+                  #(some? ((req 'nido.core.store/command-outcome) s %)))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
           executors (or executors ((req 'nido.executor.registry/executors)

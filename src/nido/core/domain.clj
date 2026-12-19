@@ -1126,12 +1126,20 @@
                          (not= commit (get-in state [:mains project :commit])))))]
     (update state :inbox merge (into {} (remove (comp moot? val)) hears))))
 
+(declare terminal-machine?)
+
 (defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown? at] :as e}]
   (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
         disposed? (= :completed outcome)]
     (cond-> (-> state
                 (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
-                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail]))))
+                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail])))
+                                                    ;; one still waiting to be admitted has no
+                                                    ;; Attempt to end, so its machine refuses that
+                                                    ;; end: it is cancelled, and ends with the job
+                                                    ;; [status-agrees-with-machine]
+                                                    (as-> t' (cond-> t' (not (terminal-machine? t'))
+                                                                     (move {:event :cancelled :at at}))))
                                             detail (assoc :detail detail)
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
@@ -2245,8 +2253,6 @@
                          (and held (not rebase) writable)
                          (assoc :writable (vec writable)))}
                 now))))))
-
-(declare terminal-machine?)
 
 (defn- metered
   "`decision` with the meter of the Attempt its command reports the end of: what `measured` names

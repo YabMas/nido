@@ -423,12 +423,17 @@
 (defn- retire-legacy!
   "End Attempt `n` of Job `t` of stream `ws`, which a core before the factory design started from
    run directory `rdir` and which no Launcher awaits: its process group — the wrapper took a
-   session of its own, so its pid names it — ended through a bounded call, and the Job failed."
+   session of its own, so its pid names it — ended through a bounded call, and the Job failed, its
+   launcher gone, classified on the stderr and the refused forks that run directory kept, as the
+   reaper classifies any other [start-is-recovery-ends-running-turns]."
   [runner ws t rdir]
-  (when-let [pid (some-> (io/file rdir "pid") (#(when (.exists ^File %) (slurp %))) str/trim parse-long)]
-    (launch/call! ["kill" "-KILL" "--" (str "-" pid)] {:timeout-ms 5000}))
-  (submit-outcome! runner ws (:id t) (:attempt t)
-                   {:outcome :failed :detail {:reason :launcher-gone :legacy true}}))
+  (let [kept   (fn [n] (let [f (io/file rdir n)] (when (.exists f) (slurp f))))
+        number (fn [n] (some-> (kept n) str/trim parse-long))]
+    (when-let [pid (number "pid")]
+      (launch/call! ["kill" "-KILL" "--" (str "-" pid)] {:timeout-ms 5000}))
+    (submit-outcome! runner ws (:id t) (:attempt t)
+                     (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
+                                          (kept "err") (number "pid-refusals") (System/currentTimeMillis)))))
 
 (defn- converge!
   "Start or end what stream `ws`'s committed `state` says, that this executor has not."

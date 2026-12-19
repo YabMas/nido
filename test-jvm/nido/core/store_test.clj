@@ -140,6 +140,19 @@
         (is (= {{:kind :unit-ready :unit "u1"} 1} (:inbox (comparable st))))
         (is (= (comparable st) (comparable (store/state s "w"))))))))
 
+(deftest a-job-ended-before-it-is-admitted-ends-its-machine-too
+  ;; the case the property shrank to on 2026-12-19: an outcome reported for a Job still waiting to
+  ;; be admitted ended it while its machine stayed :pending [status-agrees-with-machine]
+  (doseq [outcome [:completed :failed :cancelled]]
+    (with-store [s home]
+      (commit! s "w" "k0" {:command :start-job :job "t" :unit nil :spec {:executor :fake :instructions "do"} :hears []})
+      (let [[st _ refused] (commit! s "w" "k1" {:command :record-outcome :job "t" :outcome outcome})]
+        (is (nil? refused))
+        (is (= outcome (get-in st [:jobs "t" :status])))
+        (is (= :cancelled (get-in st [:jobs "t" :machine :state])) "no Attempt of it ever ran")
+        (is (empty? (d/violations (store/state s "w"))))
+        (is (= (comparable st) (comparable (store/state s "w"))))))))
+
 ;; ── what one commit writes ───────────────────────────────────────────────────
 
 (deftest a-command-is-one-transaction-naming-its-key

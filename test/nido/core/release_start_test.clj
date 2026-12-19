@@ -1,6 +1,7 @@
 (ns nido.core.release-start-test
   (:require [clojure.test :refer [deftest is]]
-            [nido.core.release :as release]))
+            [nido.core.release :as release]
+            [nido.core.turn :as turn]))
 
 (deftest a-start-hands-the-executor-a-job-running-on-a-closed-workstream
   ;; A landing job's own land:record closes its workstream while the job still runs; a start
@@ -106,3 +107,47 @@
         "a transcript held that spent nothing since the start is the count, not the executor's read")
     (submit {:ws "ws" :key "k2" :command {:command :open-job :job "x"}})
     (is (= {:command :open-job :job "x"} (:command @sent)) "a command that reports no end is passed on as it is")))
+
+(deftest an-attempt-s-record-sent-again-is-answered-as-it-was-committed
+  ;; [commands-are-keyed]: what the gate says at the second sending changes nothing.
+  (let [recorded (atom {})
+        handed   (atom 0)
+        admits?  (atom true)
+        submit   (#'release/attempt-awaited
+                  (fn [{:keys [key]}]
+                    (doto (promise)
+                      (deliver (get (swap! recorded update key #(or % {:events [{:event :attempt-recorded :at 1}] :position 7}))
+                                    key))))
+                  (fn [& _] (swap! handed inc))
+                  (fn [& _] (when-not @admits? (throw (ex-info "the gate did not admit it" {}))))
+                  #(contains? @recorded %))
+        send!    (fn [k] @(submit {:key k :ws "p/w" :command {:command :record-attempt :job "j" :attempt 1
+                                                              :enclosure "e1"}}))
+        first-o  (send! "attempt/p/w/j/1")]
+    (is (= 7 (:position first-o)))
+    (reset! admits? false)
+    (is (= first-o (send! "attempt/p/w/j/1")) "answered with what its first sending committed")
+    (is (= 1 @handed) "and its lease is not handed off again")
+    (is (= :not-admitted (get-in (send! "attempt/p/w/j2/1") [:refused :reason]))
+        "a key never decided still waits on the gate")
+    (is (= ["attempt/p/w/j/1"] (keys @recorded)))))
+
+(deftest an-attempt-from-before-the-factory-design-is-classified-on-what-its-run-directory-kept
+  ;; [start-is-recovery-ends-running-turns]
+  (let [retired (fn [files]
+                  (let [dir  (.toFile (java.nio.file.Files/createTempDirectory
+                                       "nido-legacy-run-" (make-array java.nio.file.attribute.FileAttribute 0)))
+                        sent (atom nil)]
+                    (doseq [[n content] files] (spit (java.io.File. dir n) content))
+                    (#'turn/retire-legacy! {:submit #(reset! sent %)} "p/w" {:id "j" :attempt 1} dir)
+                    (:command @sent)))
+        gone    {:reason :launcher-gone :legacy true}]
+    (is (= {:command :record-outcome :job "j" :attempt 1 :outcome :failed :detail gone}
+           (retired {"err" "" "pid-refusals" "0"}))
+        "nothing kept shows a refusal: its launcher is gone")
+    (is (= {:reason :resource-exhausted :was gone}
+           (select-keys (:detail (retired {"err" "fork: Resource temporarily unavailable"})) [:reason :was]))
+        "its stderr shows the host refused it")
+    (is (= {:reason :resource-exhausted :was gone :pid-refusals 3}
+           (select-keys (:detail (retired {"pid-refusals" "3"})) [:reason :was :pid-refusals]))
+        "so do the forks refused it")))
