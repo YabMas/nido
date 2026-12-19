@@ -30,7 +30,7 @@
   {:evidence "round" :owner session-service :reads [session-service] :kind "guarantee" :source "judged"})
 
 (Claim one-start-per-runtime
-  "However many clients trigger it at once, an on-demand runtime's JVM is started once. Starting and stopping it run under the runtime's lifecycle lock, so no up, down, sync or join of that runtime interleaves with them."
+  "However many clients trigger it at once, an on-demand runtime's JVM is started once. Starting and stopping it run under the runtime's lifecycle lock, so no up, down, sync or join of that runtime interleaves with them — save one stop: a front that exits and cannot take the lock within its wait stops its JVM without it, since no JVM may outlive the front that started it."
   {:evidence "round" :owner session-engine :reads [session-engine] :kind "guarantee" :source "judged"})
 
 (Claim idle-stop-preserves-session
