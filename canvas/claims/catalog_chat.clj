@@ -71,6 +71,6 @@
   {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request ui-server] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel-patches
-  "A chat panel's stream subscription patches only the transcript items, the status row and the busy signal that changed, and is unsubscribed when the browser goes away."
+  "A chat panel's stream subscription patches only the transcript items, the status row and the busy signal that changed, and is unsubscribed when the browser goes away. A conversation started over — a transcript holding fewer items than the one the stream last sent — is the one exception: it re-renders the whole log, the status row and the busy signal."
   {:evidence "round" :owner session-chat :reads [canvas.session.chat/subscribe! session-chat] :kind "guarantee" :source "judged"})
 

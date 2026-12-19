@@ -27,7 +27,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/keep-screenshot! canvas.coordinator.record.workstream/screenshot] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-draws-walks
-  "ui-views draws a :qa-plan entry as its sections and numbered steps and a :qa-walk entry as its caveats and one row per step — outcome mark, step number and action, note, and its screenshots as thumbnails each opening the full image — from house components only."
+  "ui-views draws a :qa-plan entry as its sections and numbered steps and a :qa-walk entry as its caveats and one row per step — outcome mark, step number and action, note, and its screenshots as thumbnails each opening the full image. Both cards are report markup ui-views writes itself, as every record card is: they write no control element (button, input, textarea, select, meter) and no inline style, which nido.ui.controls-test holds to the house set."
   {:evidence "round" :owner ui-views :reads [ui-views canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-draws-walks-hydrated

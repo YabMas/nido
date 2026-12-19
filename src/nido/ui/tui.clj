@@ -513,7 +513,10 @@
           ;; that would make the build here.
           (and (work/holding?) (not (work/held? (:project state)))))
     (refresh-list state (current-rows state))
-    (let [stamp' (work/board-stamp (:project state))
+    ;; The list refresh first, so the stamp is the held rows' version after it: a tick that
+    ;; read the stamp before refreshing would never see what only a refresh reaches.
+    (let [_      (work/refresh-list! (:project state))
+          stamp' (work/board-stamp (:project state))
           {:keys [stamp built-at]} (::board-tick state)]
       (if (and (= stamp' stamp) built-at (< (- now built-at) board-backstop-ms))
         state

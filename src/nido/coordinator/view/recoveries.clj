@@ -13,6 +13,7 @@
    waiting that the source is about to fire."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.report :as report]
    [nido.coordinator.source.start-failures :as sf]))
 
 (def window-days
@@ -116,7 +117,7 @@
      (cause-state cause ctx)
      {:cause     cause
       :ws-id     (:ws-id ws)
-      :needs     (some-> (last (entries ws :blocker)) (as-> b (or (:needs b) (:summary b))))
+      :needs     (some-> (last (entries ws :blocker)) report/blocker-question-text)
       :failures  (vec ids)
       :sessions  (vec (distinct (map #(str (:project %) "/" (:session %)) (reverse sample))))
       :message   (some-> (last sample) innermost-message)

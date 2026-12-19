@@ -102,8 +102,8 @@
   "An Ask is rendered only by pane-ask, which workstream-pane and the Ask dock panel beside a pane (ask-region) both call; no other pane renders one."
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
-(Claim panes-use-the-card-gate-from-gates
-  "The workstream map carries :gate exactly when gates lists a gate for the workstream, and it is that gate."
+(Claim panes-use-the-card-gate-fresh
+  "The workstream map carries :gate exactly when the workstream owes a card, and it is the card gates lists for it once its held row catches up: computed afresh from the row the pane read (fresh-gate, by the rule the held rows use), so the pane's card never lags what gates holds."
   {:evidence "test" :owner coordinator-work :reads [workstream gates] :kind "guarantee" :source "judged"})
 
 (Claim skill-splits-defects

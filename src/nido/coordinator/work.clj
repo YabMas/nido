@@ -4233,7 +4233,14 @@
         ;; A click names the ask its card showed: only that one is acted on, and one no longer
         ;; open is a stale click. A caller naming none (the CLI) acts on the oldest.
         pick  (fn [asks] (if named (some #(when (= named (:id %)) %) asks) (first asks)))
-        ask   (pick (remove domain/machine-ask? open))
+        ;; With none named, the oldest open ask is the choice, recorded under a bound write key
+        ;; before anything acts on it (`chosen-targets`), so a dispatch made again acts on the ask
+        ;; its interrupted one chose rather than on whichever is oldest now.
+        ask   (if named
+                (pick (remove domain/machine-ask? open))
+                (let [[id] (cws/chosen-targets ws-id :answer-operator-ask
+                                               #(some-> (first (remove domain/machine-ask? open)) :id str vector))]
+                  (when id (some #(when (= id (str (:id %))) %) (vals (:operator-asks w))))))
         act!  #(wcore/act! project ws-id %)
         text  (some-> (click-text payload) str str/trim not-empty)]
     (cond

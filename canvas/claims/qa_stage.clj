@@ -29,7 +29,7 @@
   {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-is-readable
-  "QA plans and walks are appended through `bb nido:workstream:entry:add`, and `bb nido:workstream:show` prints, for any workstream and whichever entry is newest, its QA reading, whether its change is product-facing — :product or :none from the plan that reading stands on, or `unclassified` where no plan cites the governing design — and that plan's sections and steps."
+  "QA plans and walks are appended through `bb nido:workstream:entry:add`, and `bb nido:workstream:show` prints, for any workstream and whichever entry is newest, its QA reading, whether its change is product-facing — :product or :none from the plan that reading stands on, or `unclassified` where no plan cites its QA yardstick (qa-yardstick: the governing design, or for a drain slice the batch plan it was started from) — and that plan's sections and steps."
   {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream show* entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-declared-per-project

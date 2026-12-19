@@ -29,8 +29,8 @@
   "In submit mode the card offers each question its options as toggles and, for a question without options, a words field, each held under the card's signal by question index, and its submit posts every index in order, a blank for a question left unanswered."
   {:evidence "test" :owner surface/ui-components-ask :reads [surface/ui-components-ask] :kind "guarantee" :source "judged"})
 
-(Claim resume-names-each-answer
-  "A session parked on a multi-question blocker is resumed, after the answer is recorded, with every question in order and its answer — the picked branch in full, the person's words, or that it was left open."
+(Claim answer-names-each-question
+  "The person's answer to a multi-question blocker is recorded as one :blocker-answered naming the blocker's seq, whose words give every question in order with its answer — the chosen option, the person's comment on it, or that it was left open. nido resumes no session with it (answer-blocker! answers :answered-unresumed): whatever the blocker halted reads the answer from that record."
   {:evidence "test" :owner work/coordinator-work :reads [work/resolve-gate! work/coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim authors-told-one-question

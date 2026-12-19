@@ -14,7 +14,7 @@
   {:evidence "round" :owner ui-server :reads [handle-request derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim render-never-builds
-  "A dashboard render never builds or seeds a project's held rows: for a project whose rows are not held yet (coordinator-work's held? false) derive-screen answers without waiting, reads no row of it, and draws that project's rows as still loading, never as a project with no workstreams, leaving the first build to the sweep's thread."
+  "A dashboard render never builds or seeds a project's held rows: for a project whose rows are not held yet (coordinator-work's held? false) derive-screen answers without waiting, reads no held row of it, and draws that project's rows as still loading, never as a project with no workstreams, leaving the first build to the sweep's thread. A selected pane is not a held row: its detail is read on each call from the workstream's records [held-rows-staleness-read-per-call], held or not."
   {:evidence "round" :owner ui-server :reads [derive-screen ui-server] :kind "guarantee" :source "judged"})
 
 (Claim acting-post-refreshes

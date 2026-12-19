@@ -340,8 +340,7 @@
            (let [n (count (filter #(and (= (name project) (name (:project %)))
                                         (= (name trigger) (name (:trigger %))))
                                   held))]
-             (when (pos? n)
-               [:span.meta (str " · holds " n " fire" (when (not= 1 n) "s"))]))
+             [:span.meta (str " · holds " n " fire" (when (not= 1 n) "s"))])
            (when (:tripped? info) (lever "clear" "clear"))
            (when (:disabled-by-user? info) (lever "resume" "resume"))])
         [:span.meta "none tripped"])]
@@ -672,7 +671,7 @@
 
    One expression, no statements: Datastar splits an expression on semicolons."
   [{:keys [project ws-id] :as pos}]
-  (let [own   (str "/workstreams/" project "/" ws-id)
+  (let [own   (ws-page-href project ws-id)
         own?  (str "location.pathname === '" own "'")
         home? "location.pathname === '/'"
         scope "new URLSearchParams(location.search).get('scope')"
@@ -765,14 +764,16 @@
 
 (defn- needs-section
   "One kind's section of the home list: headed by its mark, its words and the focused project's
-   count of it, then its items. A gate kind of a project whose gates could not be read names the
-   project as not loaded rather than reading as empty."
+   count of it, then its items. Every section of a project whose gates could not be read names the
+   project as not loaded — a list asked for one kind alone included, so no list of it reads as
+   nothing for the person — and a gate kind's count is marked not fully read rather than reading
+   as empty."
   [{:keys [tally scope] :as screen} kind]
   (let [items  (tally-items tally scope kind)
-        unread (when (gate-kind? kind) (unread-reason tally scope))]
+        unread (unread-reason tally scope)]
     [:section.needs-kind {:id (str "needs-" (name kind))}
      [:h3.inbox-head (state/kind-mark kind) " " (state/needs-kind-heading kind) " "
-      (count-badge (str "needs-" (name kind) "-count") (count items) unread)]
+      (count-badge (str "needs-" (name kind) "-count") (count items) (when (gate-kind? kind) unread))]
      (cond
        (or (seq items) unread)
        (list
@@ -2604,7 +2605,7 @@
                   :deciding     (when (pos? (:undecided counts)) :you)
                   (:planning :applying) :busy
                   nil)
-      :lines    [(when q (str (name (:project q)) " · " (count (:tickets q)) " tickets in Review"))
+      :lines    [(when (:project q) (str (name (:project q)) " · " (count (:tickets q)) " tickets in Review"))
                  (when (= :deciding stage)
                    (str (:approved counts) " approved · " (:skipped counts) " skipped"))
                  more]})))

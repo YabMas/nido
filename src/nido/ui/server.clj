@@ -1163,6 +1163,9 @@
     {:path "/_catalog" :title "Component catalog"}]
    :left-out
    [{:route "/favicon.png, /favicon.ico, /nido-logo.png" :why "images a page loads, not pages"}
+    {:route "/qa/screenshot/:digest" :why "a QA walk's screenshot, an image a pane loads, not a page"}
+    {:route "/_dock/:asset" :why "the dock frame's scripts and styles, which a page loads, not pages"}
+    {:route "/_live" :why "the one stream a page opens once it has loaded, pushing the fragments it names"}
     {:route "/system, /drains, /gate/:project/:ws-id" :why "redirects to a listed page"}
     {:route "/_fragment/…" :why "SSE fragments a page's own polls request after it has loaded"}
     {:route "/structure/explorer/:project/…"

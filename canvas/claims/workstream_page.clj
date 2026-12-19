@@ -11,8 +11,8 @@
   "GET /workstreams/<p>/<ws-id> answers workstream-page, which draws that workstream's content by calling workstream-pane with the screen selection's :ws, :dev-states and :machine — the same call workstreams-page makes — and draws no board (#workstreams) and no other workstream content of its own."
   {:evidence "test" :owner ui-views :reads [workstream-page workstream-pane workstreams-page] :kind "guarantee" :source "judged"})
 
-(Claim page-is-live
-  "On the workstream's page the pane refreshes and acts as on the board, through the routes the board's pane uses [pane-is-self-refreshing]: its poll and each of its actions answer on the page with the fragment they answer on the board, which replaces #ws-pane, and no route or fragment exists for the page alone."
+(Claim page-is-live-through-its-own-poll
+  "On the workstream's page the pane acts as on the board, through the routes the board's pane uses [pane-is-self-refreshing]: each of its actions answers on the page with the fragment it answers on the board, which replaces #ws-pane. Its poll is the one route the page has of its own, /_fragment/workstream-page/<project>/<ws-id>, which answers with the page's regions — the pane that replaces #ws-pane and the regions the page draws apart from it — at the reader's position, read in one request read."
   {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request canvas.ui.surface/ui-server] :kind "guarantee" :source "judged"})
 
 (Claim pane-links-to-page

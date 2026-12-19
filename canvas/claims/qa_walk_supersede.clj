@@ -25,7 +25,7 @@
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline canvas.coordinator.lane.drive/implementation-review-passed?] :kind "guarantee" :source "judged"})
 
 (Claim qa-has-one-reading-build-kinds
-  "Which record kinds are a build is a per-kind fact of the record-kind registry."
+  "Which record kinds are a build is stated once, as report's build-kinds beside the record-kind registry, and every reader that needs it reads it through standing rather than restating it."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
 
 (Claim newest-walk-decides

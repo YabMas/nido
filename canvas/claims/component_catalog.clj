@@ -21,7 +21,7 @@
   {:evidence "round" :owner ui-views :reads [ui-views shell canvas.ui.surface/operations-home-cards canvas.ui.surface/fire-signal canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim one-token-block
-  "Every colour and every font size the dashboard renders is declared once, as a custom property in the single :root block nido.ui.stylesheet holds, and every declaration that uses one, class rule or inline style attribute, reads it as var(--…); every class rule the dashboard's pages and blocks name is written in that module, and every chrome that renders dashboard markup emits its stylesheet."
+  "Every colour and every font size the dashboard renders is declared once, as a token in resources/nido/tokens.edn, which the UI library emits as the single :root block of custom properties; every class rule that uses one reads it as var(--…), and every chrome that renders dashboard markup emits the stylesheet ui-registry assembles."
   {:evidence "test" :owner ui-stylesheet :reads [ui-stylesheet canvas.ui.surface/stylesheet] :kind "guarantee" :source "judged"})
 
 (Claim one-state-vocabulary
