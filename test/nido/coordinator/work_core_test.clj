@@ -356,6 +356,11 @@
                 obs (#'work/observation :brian ws-id cw false :in-progress nil)]
             (is (= :watch (:waits-on obs)))
             (is (= "the review lets go" (:watching obs))))
+          (testing "but a slice's own wait outranks it: the landing under way is what it waits on"
+            (let [obs (#'work/observation :brian ws-id (wcore/held-ws :brian ws-id) false :in-progress
+                                          {:position {:at :slice-landing}})]
+              (is (= :landing-under-way (:waits-on obs)))
+              (is (nil? (:watching obs)))))
           (fake-core/seed! c :brian ws-id [{:command :withdraw-watch :watch "w1"}])
           (is (:stalled (:status (row))) "withdrawn, it reads by the stall reading again"))
         (fake-core/seed! c :brian ws-id

@@ -649,8 +649,12 @@
   [project ws-id cw closed? band facts]
   (let [core    (wcore/activity cw)
         ;; An open watch is the deliberate wait it rests on, named by the why of the one that
-        ;; lapses soonest: it wakes the conductor when it fires or lapses, so it is no stall.
-        watched (when-not closed? (first (sort-by (juxt :lapses-at :id) (vals (get-in cw [:state :watches])))))]
+        ;; lapses soonest: it wakes the conductor when it fires or lapses, so it is no stall. A
+        ;; slice's own wait — its landing under way, or the drain pass that moves it — outranks it:
+        ;; that is the move the row is waiting on.
+        own     (when-not closed? (waits-on project ws-id band (get-in facts [:position :at])))
+        watched (when-not (or closed? (#{:landing-under-way :drain-pass} own))
+                  (first (sort-by (juxt :lapses-at :id) (vals (get-in cw [:state :watches])))))]
     {:closed?    (boolean closed?)
      :band       band
      :owed-by    (:owed-by facts)
@@ -669,8 +673,7 @@
      :core     core
      :movable? (boolean (some #(and (= :open (:status %)) (not (:held? %)))
                               (vals (get-in cw [:state :units]))))
-     :waits-on (when-not closed?
-                 (if watched :watch (waits-on project ws-id band (get-in facts [:position :at]))))
+     :waits-on (if watched :watch own)
      :watching (:why watched)
      :claim    (when (and (not closed?) (= :working (:kind core))) (act/observe project ws-id))}))
 

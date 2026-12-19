@@ -17,7 +17,7 @@
   {:evidence "test" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim recorded-events-fold-as-before
-  ":entry-appended's fold changes only the ledger index, whatever the entry's kind. The inbox item a blocker answer carries comes from a separate event that only new decisions yield, so folding events recorded before this change gives the state it gave before, inbox ids included."
+  ":entry-appended's fold changes only the ledger index, whatever the entry's kind, but for one: a :landing entry recording a landing step refused or ejected while the :merge grant is held also marks every open unit :landing-refused-under that grant's occurrence and adds the step to its :landing-refusals, in the same fold — the other half of a failed landing. The inbox item a blocker answer carries comes from a separate event that only new decisions yield, so folding events recorded before this change gives the state it gave before, inbox ids included."
   {:evidence "test" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error
@@ -25,7 +25,7 @@
   {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Observation] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error-four-waits
-  "coordinator-work sets an observation's :waits-on for five waits only, each a move something other than the idle core makes: :watch for a workstream the core holds with an open watch [watched-is-not-stalled], whose lapse or fire moves it; :landing-under-way for a slice at :slice-landing, whose merge or landing failure moves it; :drain-pass for a slice at :slice-autonomous — a cleared slice nido may land, slice-unlandable admitting it — or a drain at :drain-closing — an exhausted autonomous drain whose exit holds and that owes no graduation, the only drain record-drain's drain-position places there — which nido's drain pass (lane-drain's advance!) moves; :person-act for a row on an intake band (:incoming, :triage or :ready), where the board offers the person the Promote or Apply that moves it; and :open-slice for a drain while a slice of it is open, that slice read by the same rule."
+  "coordinator-work sets an observation's :waits-on for five waits only, each a move something other than the idle core makes: :watch for a workstream the core holds with an open watch [watched-is-not-stalled], whose lapse or fire moves it, named by the why of the one that lapses soonest; :landing-under-way for a slice at :slice-landing, whose merge or landing failure moves it; :drain-pass for a slice at :slice-autonomous — a cleared slice nido may land, slice-unlandable admitting it — or a drain at :drain-closing — an exhausted autonomous drain whose exit holds and that owes no graduation, the only drain record-drain's drain-position places there — which nido's drain pass (lane-drain's advance!) moves; :person-act for a row on an intake band (:incoming, :triage or :ready), where the board offers the person the Promote or Apply that moves it; and :open-slice for a drain while a slice of it is open, that slice read by the same rule. A slice's own :landing-under-way or :drain-pass outranks an open watch, which outranks the rest."
   {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim stalls-carded-without-rows
