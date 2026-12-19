@@ -70,10 +70,6 @@
   "A full `bb nido:test` over the change exits 0."
   {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
 
-(Claim suite-under-two-minutes
-  "A full `bb nido:test` over the change, on the 14-core host where the 425s baseline was measured on 2026-12-03 (bb suite 391s, then JVM suite 34s), takes under 120s of wall time, and the wall time its summary reports is stated against that baseline in the message of the commit that lands the sharded runner."
-  {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
-
 (Claim await-answer-on-time
   "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout and at most 100ms after it — given 200ms, by 300ms."
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})

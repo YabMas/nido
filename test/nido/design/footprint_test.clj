@@ -64,6 +64,11 @@
              (fp/footprint t ["src/app/ui/style.clj" "test/app/ui/page_test.clj"]))))
     (testing "a helper namespace is not Surface-only, even one only a scoped test reaches"
       (is (false? (:surface-only? (fp/footprint t ["test/app/ui_helper.clj"])))))
+    (testing "a helper file declaring a scoped test's namespace is not Surface-only"
+      (let [t (tree! (assoc base "test/app/ui/page_extra.clj" "(ns app.ui.page-test)\n(def extra 1)"))
+            r (fp/footprint t ["test/app/ui/page_extra.clj"])]
+        (is (false? (:surface-only? r)))
+        (is (str/includes? (:why r) "page_extra.clj"))))
     (testing "a fixture is not Surface-only, even one only a scoped test names"
       (is (false? (:surface-only? (fp/footprint t ["test/fixtures/ui/one.json"])))))
     (testing "a test that reaches no Surface namespace is not Surface-only"

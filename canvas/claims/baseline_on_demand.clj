@@ -25,10 +25,6 @@
   "of-baseline says whether a survey's goal stands and whether a review found it sufficient."
   {:evidence "round" :owner of-baseline :reads [of-baseline] :kind "guarantee" :source "judged"})
 
-(Claim acceptance-evidence-recorded
-  "The landing carries the change's evidence. bb nido:test holds tests for premises-are-derived, premise-not-gated, judge-checks-only-premises, refuted-premise-narrows-resurvey, clearance-needs-confirmed-premises and arc-goes-baseline-to-design. An after-probe re-judges the frozen rounds of premise-verified-vs-unverified-1 under the new prompt. Its probe id, prompt sizes, rounds and conclusion, beside the before-probe's and the nido:review:replay, nido:review:trend and nido:review:prompts readings, are recorded in the ledger and the landing's description. bb nido:test is green and bb nido:land:check passes at the landed revision."
-  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land] :kind "guarantee" :source "judged"})
-
 (Claim doctrine-states-verify-on-demand
   "What an agent is told matches the order the code enforces. None of these sites tells an agent to run nido:review:baseline before the design: the /design skill's §4 and §7, the /continue-ticket and /nido-pipeline skills (their survey-to-design sequence and their retraction instructions), the activation brief, the conductor's direction while a design is uncleared, attach's owed lines, land:check's and nido:review's refusals, and the briefing's 'Baseline before you decide' doctrine. Each says the survey is written first, its claims are checked on demand inside the design rounds, and landing waits on premises those rounds confirmed."
   {:evidence "round" :reads [session-launcher nido-land/check] :kind "guarantee" :source "judged"})

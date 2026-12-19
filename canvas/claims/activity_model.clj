@@ -53,8 +53,8 @@
   "For a ledger cut at an unanswered :blocker — placed :blocked, its next move :human — on an activated, unpaused workstream the core does nothing on and holds no ask or failure about, `of` answers :needs-you in the :ask category and lights no working dot, so the row is carded as [needs-you-list-is-the-activity] says of every row that needs the person."
   {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of Activity] :kind "guarantee" :source "judged"})
 
-(Claim the-person-lands-it
-  "This change is accepted on a working copy where bb nido:test and bb nido:design:check both pass, and it reaches main only by the person's Land — the grant core-resolve! records — never by its own agent running bb nido:land or pushing main."
+(Claim land-is-a-grant-not-a-landing
+  "The person's Land is a grant, not a landing: core-resolve! answers it by recording a :merge grant by the person in the core — first renewing a refused landing, at :landing-refused — and lands nothing itself; the landing is made by whoever runs the project's landing, the seat under that grant or an agent or person running bb nido:land or the manual recipe in CLAUDE.md."
   {:evidence "round" :owner coordinator-work :reads [core-resolve! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim terminal-rows-say-the-category

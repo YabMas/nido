@@ -255,7 +255,7 @@
 
       (= :test (roots root))
       (cond
-        (and (:ns m) (scoped (:ns m))) {:ok true}
+        (and (:ns m) (:test? m) (scoped (:ns m))) {:ok true}
         (and (:ns m) (:test? m))       {:why (str path " is a test that reaches no Surface namespace")}
         :else {:why (str path " is a test-tree file that is no test reaching Surface, and only such a test is Surface-only")})
 

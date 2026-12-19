@@ -922,3 +922,25 @@
     (let [[c out] (line {:refused "installing release r2 failed: disk"})]
       (is (= 1 @c))
       (is (re-find #"nothing moved" out)))))
+
+(deftest install-on-a-clutch-already-installed-refuses-and-installs-nothing
+  ;; [landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves]: an installed
+  ;; clutch takes a new release only through its own nido:core:upgrade.
+  (let [root      (str (babashka.fs/create-temp-dir {:prefix "install-again-"}))
+        exited    (atom nil)
+        installed (atom [])]
+    (try
+      (let [out (with-redefs [release/paths            (constantly {:home root :core (str root "/core")
+                                                                    :current (str root "/core/current")
+                                                                    :socket (str root "/core/core.sock")})
+                              release/set-up!          (fn [& _] nil)
+                              release/install-release! (fn [& _] (swap! installed conj :release) root)
+                              nido-core/service!       (fn [verb] (if (= verb supervisor/status)
+                                                                    {:manager :launchd :installed? true :running? true}
+                                                                    (do (swap! installed conj :service) {:ok? true})))
+                              nido-core/exit!          (fn [c] (reset! exited c))]
+                  (with-out-str (nido-core/install)))]
+        (is (= 1 @exited))
+        (is (= [] @installed) "no release and no service is installed")
+        (is (str/includes? out "bb nido:core:upgrade") out))
+      (finally (babashka.fs/delete-tree root)))))

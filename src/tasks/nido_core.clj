@@ -399,6 +399,8 @@
                                bad))
            " under the services' PATH " path))))
 
+(declare exit!)
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
   "Install this checkout as a release, point `current` and the dashboard's link `dashboard` at it, and install and start the core's
    supervised service; once it serves, the intake host's and the dashboard's, run from that
@@ -407,34 +409,41 @@
    bounded call it makes after runs in its operator Enclosure with that Owner durable. Every service
    is installed with `service-path`'s PATH, and nothing is installed when the gate's probes do not
    answer under it (`unreachable`). Exits 1 when the setup fails, that check refuses, the core does
-   not serve or either of the others is not installed or does not serve."
+   not serve or either of the others is not installed or does not serve.
+
+   It refuses, installing nothing, on a clutch whose core is already installed under the
+   supervisor: such a clutch takes a new release only through its own nido:core:upgrade, the
+   gated restart that keeps the release that ran when the new one does not serve."
   [& _]
   (let [ps (release/paths)]
     (try (release/set-up! (:home ps) (nido-dir) (clutch/child-env))
          (catch clojure.lang.ExceptionInfo e (println "core NOT installed —" (ex-message e)) (System/exit 1)))
-    (binding [*path-env* (service-path (System/getenv "PATH") (definitions))]
-      (when-let [why (unreachable (nido-dir))]
-        (println "core NOT installed —" why)
-        (System/exit 1))
-      (let [dir  (nido-dir)
-            _    (fetch-for-tag! dir)
-            rev  (release-name dir)
-            base (checkout-base dir)
-            rdir (release/install-release! ps dir rev base (base-tag dir base))]
-        (fs/create-dirs (:core ps))
-        (fs/delete-if-exists (:current ps))
-        (fs/create-sym-link (:current ps) rdir)
-        (let [dl (or (:dashboard ps) (str (:core ps) "/dashboard"))]
-          (fs/delete-if-exists dl)
-          (fs/create-sym-link dl rdir))
-        (let [r (service! #(supervisor/install! (service-spec dir)))]
-          (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
-          (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
-            (do (println "core NOT serving on" (:socket ps)) (System/exit 1))
-            (do (println "core serving on" (:socket ps))
-                (when-let [why (start-others!)]
-                  (println "install FAILED —" why)
-                  (System/exit 1)))))))))
+    (if (:installed? (service! supervisor/status))
+      (do (println "core NOT installed — this clutch's core is already installed; run bb nido:core:upgrade to take this checkout")
+          (exit! 1))
+      (binding [*path-env* (service-path (System/getenv "PATH") (definitions))]
+        (when-let [why (unreachable (nido-dir))]
+          (println "core NOT installed —" why)
+          (System/exit 1))
+        (let [dir  (nido-dir)
+              _    (fetch-for-tag! dir)
+              rev  (release-name dir)
+              base (checkout-base dir)
+              rdir (release/install-release! ps dir rev base (base-tag dir base))]
+          (fs/create-dirs (:core ps))
+          (fs/delete-if-exists (:current ps))
+          (fs/create-sym-link (:current ps) rdir)
+          (let [dl (or (:dashboard ps) (str (:core ps) "/dashboard"))]
+            (fs/delete-if-exists dl)
+            (fs/create-sym-link dl rdir))
+          (let [r (service! #(supervisor/install! (service-spec dir)))]
+            (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
+            (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
+              (do (println "core NOT serving on" (:socket ps)) (System/exit 1))
+              (do (println "core serving on" (:socket ps))
+                  (when-let [why (start-others!)]
+                    (println "install FAILED —" why)
+                    (System/exit 1))))))))))
 
 (defn- rebuild! [release-dir]
   (let [r (launch/sh! {:timeout-ms verb-ms :dir release-dir} "clojure" "-M" "-m" "nido.core.release" "rebuild")]
