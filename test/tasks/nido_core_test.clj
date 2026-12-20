@@ -741,7 +741,7 @@
       (babashka.fs/delete (str units "/nido-t-dashboard.service"))
       (let [{:keys [out exit]} (upgrade-in! h {#'nido-core/serving? (constantly false)} ":only" "dashboard")]
         (is (= 1 exit))
-        (is (re-find #"dashboard move REFUSED — " out) out)
+        (is (re-find #"dashboard move FAILED — .* serves on neither release — previous r1 not restored" out) out)
         (is (nil? (unit-text units :dashboard)) "the unit the move wrote is gone"))
       (finally (babashka.fs/delete-tree root)))))
 

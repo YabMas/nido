@@ -620,12 +620,15 @@
   "move-dashboard!'s :restore!: give the dashboard back `before`, the definition it ran under
    before the move rewrote it, never one rendered anew; a dashboard that had none is removed
    [restore-puts-back-every-definition]. Answers nil once it serves on the
-   release its link points at, or at once when it had no definition, else why not. Throws when the manager refused it."
+   release its link points at, else why not — one that had no definition serves on neither release,
+   and is said to. Throws when the manager refused it."
   [before]
   (let [since      (System/currentTimeMillis)
         definition (:dashboard before)]
     (refused-throws! (supervisor/with-service :dashboard #(supervisor/put-definition! definition)))
-    (when definition (moved-dashboard-not-serving since))))
+    (if definition
+      (moved-dashboard-not-serving since)
+      "the dashboard had no service before the move, so it was removed and serves on neither release")))
 
 (defn- dashboard-verdict!
   "Print the dashboard move's one verdict line for answer `r` and answer the verb's exit code."
