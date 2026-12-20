@@ -11,5 +11,5 @@
   {:evidence "round" :owner operations-home-cards :reads [operations-home-cards] :kind "guarantee" :source "judged"})
 
 (Claim home-cards-read-what-pages-read-same-readings-as-pages
-  "Each card operations-home-cards renders is computed from the same work readings that its concern's own page renders."
+  "Each card operations-home-cards renders is computed from the same work readings that its concern's own page renders, save the Host card: a live glance from read-host, taken at most every 4 seconds, where the Machine page behind it renders the metrology store's history — two readings, separate on purpose."
   {:evidence "round" :owner canvas.ui.surface/ui-views :reads [operations-home-cards canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
