@@ -15,6 +15,7 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.phase :as phase]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.standing :as standing]
    [nido.design.check :as design]
@@ -446,9 +447,10 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   cmd
   "bb entry point: exits non-zero on a refusal, so a recipe that runs it before
-   the push stops there without anyone having to read the output."
+   the push stops there without anyone having to read the output. A core restarting under it is
+   waited out: another landing's upgrade is no refusal of this one."
   [& args]
-  (let [code (apply check args)]
+  (let [code (records/awaiting-core-restart #(apply check args))]
     (when-not (zero? code) (System/exit code))))
 
 (defn- origin-slug
@@ -1185,7 +1187,8 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   land-cmd
-  "bb entry point for `land`: run as the :landing Job it is (`as-landing-job`)."
+  "bb entry point for `land`: run as the :landing Job it is (`as-landing-job`), waiting out a core
+   restart another landing's upgrade makes under it."
   [& args]
-  (let [code (or (as-landing-job args) (apply land args))]
+  (let [code (records/awaiting-core-restart #(or (as-landing-job args) (apply land args)))]
     (when-not (zero? code) (System/exit code))))

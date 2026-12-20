@@ -80,29 +80,32 @@
    every judge, lens and fixer it opens is a Job owned by the review's [judges-are-child-jobs]. Its
    :budget is the run's wall clock (`:wall-clock`, else `run-wall-clock`) and `job-margin-ms`.
    Inside a Job, or where no workstream owns the directory, `run` runs here. Otherwise this process
-   exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why."
+   exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why.
+   Either way a core restarting under it, as every landing's upgrade restarts it, is waited out."
   [task args run]
-  (let [[_ opts] (task-args/split-args args)
-        cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
-        [p ws-id] (when-not (System/getenv "NIDO_CORE_JOB")
-                    (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd cwd) cwd)))]
-    (if-not (and p ws-id)
-      (run)
-      (let [wall   (launch/budget-ms! (or (some-> (:wall-clock opts) str) run-wall-clock))
-            config (or (System/getProperty "babashka.config")
-                       (str (fs/path (pcore/nido-source-dir) "bb.edn")))
-            answer (agent/launch! {:argv (into ["bb" "--config" config task] (map str args))
-                                   :job-type :review
-                                   :owner {:kind :workstream :id (client/ws-key p ws-id)}
-                                   :budget (str (quot (+ wall job-margin-ms 999) 1000) "s")
-                                   :cwd cwd})]
-        (System/exit
-         (case (:answer answer)
-           :succeeded 0
-           :ended (let [{:keys [ended exit]} (:outcome answer)] (if (= :exited ended) exit 1))
-           (do (binding [*out* *err*]
-                 (println "nido: the review's Job did not run —" (pr-str answer)))
-               2)))))))
+  (records/awaiting-core-restart
+   (fn []
+     (let [[_ opts] (task-args/split-args args)
+           cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
+           [p ws-id] (when-not (System/getenv "NIDO_CORE_JOB")
+                       (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd cwd) cwd)))]
+       (if-not (and p ws-id)
+         (run)
+         (let [wall   (launch/budget-ms! (or (some-> (:wall-clock opts) str) run-wall-clock))
+               config (or (System/getProperty "babashka.config")
+                          (str (fs/path (pcore/nido-source-dir) "bb.edn")))
+               answer (agent/launch! {:argv (into ["bb" "--config" config task] (map str args))
+                                      :job-type :review
+                                      :owner {:kind :workstream :id (client/ws-key p ws-id)}
+                                      :budget (str (quot (+ wall job-margin-ms 999) 1000) "s")
+                                      :cwd cwd})]
+           (System/exit
+            (case (:answer answer)
+              :succeeded 0
+              :ended (let [{:keys [ended exit]} (:outcome answer)] (if (= :exited ended) exit 1))
+              (do (binding [*out* *err*]
+                    (println "nido: the review's Job did not run —" (pr-str answer)))
+                  2)))))))))
 
 ;; ── affirm ───────────────────────────────────────────────────────────────────
 

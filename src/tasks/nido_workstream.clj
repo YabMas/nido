@@ -947,10 +947,10 @@
   pr-land-cmd
   "bb nido:workstream:pr:land [:pr <owner/repo#n | n>] — exits non-zero, printing why, when the
    landing is refused: a PR that is not the workstream's own, a project landing it cannot read, or
-   the procedure's own refusal."
+   the procedure's own refusal. A core restarting under it is waited out."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:pr})
-        r        (try (pr-land* opts)
+        r        (try (records/awaiting-core-restart #(pr-land* opts))
                       (catch clojure.lang.ExceptionInfo e {:error :refused :detail (ex-message e)}))]
     (if (= :ok (:status r))
       (println (str "pr:land · " (or (:pr r) "main") " "
