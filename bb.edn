@@ -50,10 +50,12 @@
           (alter-var-root (resolve 'nido.session.service-job/*port*)
                           (constantly (delay ((requiring-resolve 'nido.boot.jobs/port)))))
           ;; And the launcher's own ports, for an owned process that is no Job's Attempt: the
-          ;; recorder confirming its Owner durable, and its clutch's operator Enclosure. The verb
-          ;; itself — the dashboard and the intake host among them — runs in one operator
-          ;; Enclosure of its own, made at its first bounded call, which runs there
-          ;; [operator-enclosure]; a verb started inside an Enclosure stays in that one.
+          ;; recorder confirming its Owner durable, and its clutch's operator Enclosure. A light
+          ;; verb — the dashboard and the intake host among them — stays where its service manager
+          ;; runs it, and its bounded calls run in one operator Enclosure of its own, made at its
+          ;; first; an admitted verb is moved into a :job Enclosure the operator Owner owns as it
+          ;; enters admission, and its calls run there [operator-enclosure]; a verb started inside
+          ;; an Enclosure stays in that one.
           (require 'nido.platform.launch)
           (let [ports (delay ((requiring-resolve 'nido.boot.jobs/launcher-ports)))]
             (alter-var-root (resolve 'nido.platform.launch/*recorder*)

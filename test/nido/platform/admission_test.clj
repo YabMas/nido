@@ -1492,6 +1492,26 @@
                              (#'admission/*own-allocation!* {:kind :verb :id "nido:x"}))
            "a process the port could not place under its caps is no allocation"))))
 
+(deftest an-admitted-verb-runs-in-a-job-enclosure-its-operator-owns
+  ;; [operator-enclosure]: a verb admitted as it starts is placed as a Job's work is — moved into a
+  ;; :job Enclosure owned by its clutch's operator Owner, its bounded calls run there.
+  (let [made (atom nil)
+        op   {:kind :operator :id "op"}]
+    (with-redefs-fn {#'launch/*enclosure*           nil
+                     #'launch/inherited-enclosure   (constantly nil)
+                     #'launch/owner-durable         (constantly nil)
+                     #'admission/operator-owner     (constantly op)
+                     #'admission/*own-tag*          (constantly nil)
+                     (resolve 'nido.platform.enclosure/make)
+                     (fn [owner class _] (reset! made [owner class])
+                       {:id "nido-jobs-operator:op_0123456789abcdef.slice" :driver :systemd :class class :owner owner
+                        :caps {:memory GiB} :capabilities {:enforcement :kernel}})
+                     (resolve 'nido.platform.enclosure/adopt!) (fn [_ _ pids] {:adopted (vec pids) :failed []})}
+      #(do (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})
+           (is (= [op :job] @made) "a :job Enclosure, owned by the operator")
+           (is (= "nido-jobs-operator:op_0123456789abcdef.slice" (get-in (#'launch/placement) [:enclosure :id]))
+               "its bounded calls run in it")))))
+
 (deftest an-entered-verb-started-in-an-enclosure-tags-its-helpers-with-its-marker
   ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups, a verb that already carries
   ;; an Enclosure's tag (a background boot) places its bounded calls in its new allocation's
