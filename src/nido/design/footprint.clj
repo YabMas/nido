@@ -14,7 +14,8 @@
    fixture, a helper namespace — is never Surface-only: who reads it cannot be told from the ns
    forms, and a read attributed from the forms' text cannot be shown complete. A canvas/ file is
    attributed by the Modules its forms declare: Surface-only when every one pairs, by name, with a
-   Surface source namespace and it declares nothing else but the Kinds they hold."
+   Surface source namespace and it declares nothing else but the Kinds they hold — no claim either,
+   at top level or inside an element's form."
   (:require [babashka.fs :as fs]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -190,10 +191,22 @@
   (filter #(and (seq? %) (= 'Module (first %)))
           (tree-seq coll? seq form)))
 
+(def ^:private statement-heads
+  "The forms that declare a claim: nido's Claim and the fabric's statement types."
+  '#{Claim Guarantee Rely Assumption Requirement Generic})
+
+(defn- statement-forms
+  "Every claim form in `form` at any depth — one written inside an element's form is that
+   element's clause (fukan's clauses on elements), and a claim is judged, whoever its owner."
+  [form]
+  (filter #(and (seq? %) (statement-heads (first %)))
+          (tree-seq coll? seq form)))
+
 (defn- canvas-attribution
   "How a changed canvas/ file stands, read from its forms at `tree`: {:ok true} when it
    declares at least one Module, holds after its ns form only Module forms and Kind forms some
-   Module form in it holds as :child, and every Module form, at any depth, pairs with exactly one
+   Module form in it holds as :child, no claim at any depth, and every Module form, at any depth,
+   pairs with exactly one
    src namespace and that namespace is a Surface one; else {:why \"…\"} naming the path. Its
    path below canvas/ plays no part."
   [{:keys [by-ns src-surface?]} tree path]
@@ -225,10 +238,12 @@
             outside (first (for [m modules
                                  :let [n (first (filter #(pairs-with? (second m) %) srcs))]
                                  :when (not (src-surface? n))]
-                             [(second m) n]))]
+                             [(second m) n]))
+            clause  (first (mapcat statement-forms decls))]
         (cond
           (seq others) (let [other (first others)]
                          (no (str "holds a top-level " (if (seq? other) (str "(" (first other) " …) form") "form other than a Module or a Kind"))))
+          clause   (no (str "declares the claim " (second clause) " in an element's form"))
           (empty? modules) (no "declares no Module")
           (seq looses) (no (str "declares the Kind " (second (first looses)) " no Module in it holds"))
           unpaired (no (str "declares the Module " (first unpaired) ", which pairs with "

@@ -197,6 +197,10 @@
             "(ns canvas.ui.nameless)\n(Kind)\n(Module ui-page \"p\")"]
            ["a Claim form" "canvas/claims/page.clj"
             "(ns canvas.claims.page)\n(Claim page-renders \"it renders\" {:evidence \"round\" :reads [ui-page] :kind \"guarantee\" :source \"judged\"})"]
+           ["a claim written in a Surface module's form" "canvas/ui/clause.clj"
+            "(ns canvas.ui.clause)\n(Module ui-page \"p\" {}\n  (Claim page-renders \"it renders\" {:evidence \"round\" :kind \"guarantee\" :source \"judged\"}))"]
+           ["a Guarantee written in a Surface operation's form" "canvas/ui/clause2.clj"
+            "(ns canvas.ui.clause2)\n(Module ui-page \"p\" {}\n  (Operation render \"r\" {}\n    (Guarantee renders \"it renders\" {:source \"judged\"})))"]
            ["no Module" "canvas/ui/empty.clj" "(ns canvas.ui.empty)"]
            ["a Kind no Module holds" "canvas/ui/loose.clj"
             "(ns canvas.ui.loose)\n(Kind Stray \"s\")\n(Module ui-page \"p\")"]
