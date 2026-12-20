@@ -702,7 +702,9 @@
       (spit (str (fs/path wt "base.txt")) "edited\n")
       (let [before (git wt "rev-parse" "HEAD")
             m      (git-move-main! wt "a.txt" "a, by main\n")]
-        (is (re-find #"conflicts in a.txt" (:failed (change/rebase-onto! :nido "s" m))))
+        (let [r (change/rebase-onto! :nido "s" m)]
+          (is (re-find #"conflicts in a.txt" (:failed r)))
+          (is (= ["a.txt"] (:put-back r)) "the conflicted paths, the arc being back"))
         (is (= before (git wt "rev-parse" "HEAD")))
         (is (= "edited\n" (slurp (str (fs/path wt "base.txt")))) "the edit is in the working copy")
         (is (= "" (git wt "stash" "list")))))))

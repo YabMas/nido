@@ -66,7 +66,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim main-move-note-refused-only-when
-  "decide refuses :note-main-moved only on a closed workstream, on a run, journal or loop, when its project is no string or its commit no non-blank string, and when its :observed-at is not later than that of the project's noted main."
+  "decide refuses :note-main-moved only on a closed workstream, on a run, journal or loop, when its project is no string or its commit no non-blank string, when its :observed-at is missing or no integer, and when its :observed-at is not later than that of the project's noted main."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim main-move-note-takes-named-bases
@@ -166,7 +166,7 @@
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim unresolved-rebase-keeps-its-way-back
-  "rebase-onto! changes nothing, and answers that it could not, when the working copy lacks the commit and an earlier rebase not abandoned still holds conflicts in the arc."
+  "rebase-onto! changes nothing, and answers that it could not, when the working copy lacks the commit and an earlier rebase not abandoned still holds conflicts in the arc's own commits; conflicts left only in commits another workspace's working copy stands on are that workspace's, and do not stop it."
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim undo-returns-carried-workspaces

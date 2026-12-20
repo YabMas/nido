@@ -266,7 +266,8 @@
   "A failure named in what a verb answers: `e`'s message."
   [^Throwable e]
   (cond-> {:failed (or (ex-message e) (str (class e)))}
-    (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))))
+    (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))
+    (:put-back (ex-data e))  (assoc :put-back (:put-back (ex-data e)))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string
                               [:? [:map [:fetch? {:optional true} :boolean]]]]
@@ -486,7 +487,8 @@
             (cut-off! (ex-info (str "git rebase onto " commit " conflicts in " (str/join ", " left)
                                     ", and git would hold the working copy's uncommitted edits aside until it ends:"
                                     " commit them, then rebase again")
-                               {:commit commit :conflicts left}))
+                               ;; reached `failed` only once the undo succeeded: the arc is back
+                               {:commit commit :conflicts left :put-back (vec left)}))
             (seq left)          left
             (git-rebasing? dir)
             (cut-off! (ex-info (str "git rebase onto " commit " stopped with no conflict") {:commit commit :exit exit}))
@@ -536,7 +538,8 @@
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
-                        [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]}
+                        [:or [:map [:conflicts [:vector :string]]]
+                             [:map [:failed :string] [:put-back {:optional true} [:vector :string]]]]]}
   rebase-onto!
   "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
    repository does not know it — answering {:conflicts paths}, the paths left conflicted in the
@@ -553,7 +556,9 @@
    conflicts in the arc's own commits, when a git rebase stopped part-way is resolved and not
    continued, and when the rebase is refused rather than stopped on a conflict. A git rebase that
    stops with no conflict, or on one while git holds the working copy's tracked edits aside, is
-   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names."
+   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names;
+   one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
+   back on the commits it had."
   [project session commit]
   (try {:conflicts (vec (rebase-onto* project session commit))}
        (catch Exception e (failed e))))

@@ -71,6 +71,14 @@
   "The rebase step starts no agent."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
+(Claim rebase-step-looks-in-the-unit-s-own-home
+  "The rebase step has bring-onto! look for somebody in the session home of the unit's own project, which may not be its workstream's."
+  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
+
+(Claim obsolete-waiting-rebase-bars-nothing
+  "Once a newer main is noted for a unit's project, the core's rebase Job of that unit onto an older main that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended, and bars neither the rebase onto the newer main nor any Job of the unit."
+  {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-rebases-due] :kind "guarantee" :source "judged"})
+
 (Claim rebase-step-reports-what-bring-onto-answered
   "The rebase step reports to the core the outcome bring-onto! answered, unchanged."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
@@ -134,7 +142,7 @@
   {:evidence "round" :owner chat/abandon-rebase! :reads [chat/abandon-rebase!] :kind "guarantee" :source "judged"})
 
 (Claim failed-rebase-loses-no-work
-  "When rebase-onto! answers :failed, the working copy holds every uncommitted edit it held before the call."
+  "When rebase-onto! answers :failed, the working copy holds every uncommitted edit it held before the call — or, where the rebase was cut off part-way and undoing it failed too, the commit its answer names holds them."
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim rebase-pushes-nothing
@@ -184,11 +192,11 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim conflicting-rebase-is-always-put-back
-  "bring-onto! has abandon-rebase! restore the arc whenever the rebase it makes leaves a conflict."
+  "bring-onto! has the arc restored whenever the rebase it makes leaves a conflict — by abandon-rebase!, or by rebase-onto! undoing a git rebase stopped while it held the working copy's edits aside — and answers :failed when the restoring could not be made."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-is-put-back
-  "bring-onto! answers :conflicted only once abandon-rebase! has restored the arc to the commits it had."
+  "bring-onto! answers :conflicted only once the arc is restored to the commits it had."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim stranded-rebase-is-put-back-first

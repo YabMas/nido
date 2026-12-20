@@ -121,8 +121,12 @@
         rebase! (fn []
                   (fs/create-dirs (fs/parent marker))
                   (spit (str marker) (pr-str {:onto commit}))
-                  (let [{:keys [conflicts] why :failed} (change/rebase-onto! project session commit)]
+                  (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit)]
                     (cond
+                      ;; a git rebase that stopped on a conflict while it held the working copy's
+                      ;; edits aside is undone by rebase-onto! itself: a conflict, put back
+                      (seq put-back)  (do (fs/delete-if-exists marker)
+                                          {:outcome :conflicted :onto commit :paths (vec put-back)})
                       why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
                                             (fs/delete-if-exists marker))
                                           (failed why))

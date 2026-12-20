@@ -107,6 +107,17 @@
                    (is (= ["a\n" "untracked\n"] (map #(file wt %) ["a.txt" "new.txt"])))
                    (is (nil? (:onto (change/rebase-standing :nido (:session unit)))))))))))
 
+(deftest a-git-conflict-holding-tracked-edits-aside-is-a-conflict-put-back
+  ;; [conflict-answers-conflicted]: rebase-onto! undoes it itself, so it is no failure
+  (in-repo :git
+           (fn [{:keys [root wt unit]}]
+             (spit (str (fs/path wt "base.txt")) "edited\n")
+             (let [before (tip :git wt)
+                   main   (move-main! root "a.txt" "a, by main\n")]
+               (is (= {:outcome :conflicted :onto main :paths ["a.txt"]} (bring! unit main)))
+               (is (= before (tip :git wt)) "the arc is back")
+               (is (= ["edited\n" "a\n"] (map #(file wt %) ["base.txt" "a.txt"])))))))
+
 (deftest nothing-moves-while-somebody-may-be-there
   (doseq [kind [:jj :git] [seen own] [[:occupied #{}] [:unknown #{}] [:vacant nil]]]
     (testing [kind seen own]

@@ -164,6 +164,13 @@
      changes nothing else."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
                  [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]})
+  (Operation carried-back
+    "The other workspaces an abandon-rebase! of the session would put back on the commit they had —
+     {:carried [{:name :path}]}, :path nil where the workspace's root cannot be read — those its
+     last rebase not abandoned carried along that still stand where it put them; empty in a git
+     worktree and when no rebase is recorded. Or {:failed reason}, never a throw. Changes nothing."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
+                 [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
      worktree — answering {:conflicts paths}, the paths left conflicted in its own commits, empty
@@ -172,9 +179,12 @@
      left, a rebase onto a commit the working copy does not hold answers {:failed reason},
      changing nothing and keeping the record of that earlier rebase. Never onto origin's main by
      another name: the commit it is handed is the one it rebases onto, and it is kept as the one
-     the session's last attempt tried however the attempt ends, a failed fetch included."
+     the session's last attempt tried however the attempt ends, a failed fetch included. A git
+     rebase that stops on a conflict while git holds the working copy's edits aside is undone and
+     answers {:failed reason :put-back paths}, the conflicted paths, once the arc is back."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
-                 [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]})
+                 [:or [:map [:conflicts [:vector :string]]]
+                      [:map [:failed :string] [:put-back {:optional true} [:vector :string]]]]]})
   (Operation abandon-rebase!
     "Return the session's arc to the commits it had before its last rebase-onto!, and put each
      other workspace whose working copy that rebase carried along, and that still stands where the

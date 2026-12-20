@@ -57,7 +57,8 @@
         cwd (get-in u [:session :cwd])]
     (if-not cwd
       {:outcome :failed :onto onto :words (str "unit " unit " has no working copy recorded")}
-      (lrebase/bring-onto! (keyword project)
+      ;; the unit's own project, where its session home is, which may not be its workstream's
+      (lrebase/bring-onto! (keyword (or (:project u) project))
                            {:session  {:name (provision/unit-session-name (assoc u :id unit)) :path cwd}
                             :base     (:base u)
                             :own-pids (own-pids (core-client/ws-key project ws-id) job)}

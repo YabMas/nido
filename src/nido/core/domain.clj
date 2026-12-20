@@ -1567,7 +1567,19 @@
       (update :grants dissoc :merge)
       (hear-later {:kind :unit-merged :unit unit})))
 
-(defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]
+(defn- obsolete-waiting-rebases
+  "The core's rebase Jobs of `project`'s units that wait to be admitted, their admission returned
+   before an Attempt of theirs was recorded, onto a commit other than `commit`: a newer main makes
+   each one no rebase anybody owes, and it may never be admitted again."
+  [state project commit]
+  (for [t (vals (:jobs state))
+        :when (and (core-rebase? t) (= :running (:status t))
+                   (= project (get-in state [:units (:unit t) :project]))
+                   (#{:pending :starved} (get-in t [:machine :state]))
+                   (not= commit (get-in t [:spec :rebase-onto])))]
+    (:id t)))
+
+(defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding at]}]
   ;; Nobody is told [main-move-wakes-no-conductor]: the core makes the rebase, and what it handed
   ;; over onto the main before this one is no longer anybody's.
   (without-moot-hand-overs
@@ -1576,7 +1588,14 @@
    (reduce (fn [s u] (if (get-in s [:units u])
                        (update-in s [:units u] brought-onto commit nil)
                        s))
-           (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
+           ;; a core rebase waiting onto the older main is cancelled, its Attempt never begun, so
+           ;; it bars neither the rebase onto this one nor the unit's turn
+           ;; [obsolete-waiting-rebase-bars-nothing]
+           (reduce (fn [s id]
+                     (update-in s [:jobs id] #(-> % (assoc :status :cancelled :ended-by :newer-main :exited (:attempt %))
+                                                  (move (cond-> {:event :cancelled} at (assoc :at at))))))
+                   (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
+                   (obsolete-waiting-rebases state project commit))
            holding)))
 
 (defmethod evolve :rebase-recorded [state {:keys [unit onto]}]

@@ -319,8 +319,17 @@
     (is (nil? (refusal s {:command :admit-job :job job :now 102})) "still due: admitted again")
     (is (= :no-rebase-due (refusal (steps s {:command :hold-unit :unit "u"}) {:command :admit-job :job job :now 102}))
         "no longer due once held")
-    (is (= :not-the-noted-main (refusal (steps s (note "c2" 20)) {:command :admit-job :job job :now 102}))
+    (is (some? (refusal (steps s (note "c2" 20)) {:command :admit-job :job job :now 102}))
         "nor once a newer main is noted")))
+
+(deftest a-rebase-given-back-onto-an-older-main-bars-nothing
+  ;; [obsolete-waiting-rebase-bars-nothing]
+  (let [[s job] (started (moved) 100)
+        s       (steps s {:command :unadmit-job :job job :now 101} (note "c2" 102))]
+    (is (= :cancelled (get-in s [:jobs job :status])) "the rebase onto the older main is ended")
+    (is (= [{:unit "u" :project "p" :onto "c2" :by :core}] (d/core-rebases-due s 200)) "the rebase onto the newer one is due")
+    (let [[s _] (started s 200 2)]
+      (is (= 2 (count (filter d/core-rebase? (vals (:jobs s)))))))))
 
 (deftest the-core-s-rebase-is-never-opened-on-a-unit-of-work-s-command-path
   ;; [core-rebase-is-onto-the-newest-main] [core-rebase-runs-as-it-is-opened]
