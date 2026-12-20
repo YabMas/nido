@@ -1528,12 +1528,14 @@
                                    ;; condition a later commit of the same backlog ends still fires.
                                    (doseq [envelope (try (fires-due @states now)
                                                          (catch Throwable e (log! "watches" e) nil))]
+                                     (submit envelope))
+                                   ;; The core's own rebases, over the states as of every commit
+                                   ;; handed over [rebase-rules-run-on-every-commit], and before
+                                   ;; the dispatcher, which passes over a unit's Job its rebase
+                                   ;; comes before.
+                                   (doseq [envelope (try (doall (rebases {:rebase-argv rebase-argv :now now} @states))
+                                                         (catch Throwable e (log! "rebases" e) nil))]
                                      (submit envelope)))
-                                 ;; The core's own rebases, before the dispatcher, which passes
-                                 ;; over a unit's Job its rebase comes before.
-                                 (doseq [envelope (try (doall (rebases {:rebase-argv rebase-argv :now now} @states))
-                                                       (catch Throwable e (log! "rebases" e) nil))]
-                                   (submit envelope))
                                  ;; The dispatcher: admit, starve and expire over every stream.
                                  ;; The machine's leases follow the Jobs as committed first:
                                  ;; what a Hold or an end released frees memory for this pass.

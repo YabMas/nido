@@ -383,7 +383,11 @@
       (cond
         (jj-dir? dir)             (conflicts dir (own (arc-over commit)))
         (seq (git-conflicts dir)) (git-conflicts dir)
-        (git-rebasing? dir)       ["(git rebase not finished: run `git rebase --continue`)"]
+        ;; no path is conflicted, so none is answered: the rebase stopped part-way is no rebase
+        ;; onto `commit` yet, and what it has yet to replay is not on the branch
+        (git-rebasing? dir)       (throw (ex-info (str "a git rebase is stopped part-way in " session
+                                                       ", its conflicts resolved: run `git rebase --continue`, or abandon it")
+                                                  {:session session :commit commit}))
         :else                     [])
     (let [jj?    (jj-dir? dir)
           _      (when (and (not jj?) (git-rebasing? dir))
@@ -475,8 +479,17 @@
             timed-out
             (cut-off! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
             (zero? exit)        left
+            ;; stopped on a conflict, git holds the tracked edits aside until the rebase ends — in
+            ;; neither the working copy nor a path it names — so the rebase is undone, which gives
+            ;; them back [uncommitted-work-survives-the-rebase]
+            (and (seq left) stash)
+            (cut-off! (ex-info (str "git rebase onto " commit " conflicts in " (str/join ", " left)
+                                    ", and git would hold the working copy's uncommitted edits aside until it ends:"
+                                    " commit them, then rebase again")
+                               {:commit commit :conflicts left}))
             (seq left)          left
-            (git-rebasing? dir) ["(git rebase stopped with no conflict: see `git status`)"]
+            (git-rebasing? dir)
+            (cut-off! (ex-info (str "git rebase onto " commit " stopped with no conflict") {:commit commit :exit exit}))
             :else (cut-off! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
 
@@ -501,6 +514,27 @@
                                           (catch Exception _ nil))}))))})
        (catch Exception e (failed e))))
 
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
+                        [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]}
+  carried-back
+  "The other workspaces an `abandon-rebase!` of `session` would put back on the commit they had —
+   {:carried [{:name :path}]}, :path nil where the workspace's root cannot be read — those its last
+   rebase not abandoned carried along that still stand where it put them; empty in a git worktree
+   and when no rebase is recorded. Or {:failed reason}, never a throw. Changes nothing."
+  [project session]
+  (try (let [dir (worktree project session)]
+         {:carried (if-not (jj-dir? dir)
+                     []
+                     (let [_   (fresh! dir)
+                           {:keys [before workspaces]} (rebase-record (rebase-record-path project dir))
+                           now (when (and before (seq workspaces)) (other-workspaces dir))]
+                       (vec (for [[w _ is] (when before workspaces)
+                                  :when (= is (get now w))]
+                              {:name w
+                               :path (try (jj! dir "workspace" "root" "--name" w)
+                                          (catch Exception _ nil))}))))})
+       (catch Exception e (failed e))))
+
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
                         [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]}
   rebase-onto!
@@ -513,12 +547,13 @@
    kept, so `abandon-rebase!` can bring them back, and `commit` is kept as the one the last attempt
    tried, whatever the attempt then does (`rebase-standing`). A working copy that already holds `commit` is
    rebased no further: it answers the conflicts still left in the arc's own commits — the layers
-   above the working copy included — a git rebase stopped part-way, resolved and not continued, as
-   one entry saying so, since what it has yet to replay is not on the branch. It fails, having
+   above the working copy included. It fails, having
    changed nothing and leaving the record of an earlier rebase as it was, when the commit cannot be
    found, when a git rebase is still under way, when an earlier rebase not abandoned still holds
-   conflicts in the arc's own commits, and when the rebase is refused rather than stopped on a
-   conflict."
+   conflicts in the arc's own commits, when a git rebase stopped part-way is resolved and not
+   continued, and when the rebase is refused rather than stopped on a conflict. A git rebase that
+   stops with no conflict, or on one while git holds the working copy's tracked edits aside, is
+   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names."
   [project session commit]
   (try {:conflicts (vec (rebase-onto* project session commit))}
        (catch Exception e (failed e))))

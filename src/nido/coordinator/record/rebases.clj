@@ -27,8 +27,9 @@
   [events unit]
   (boolean (some (fn [{:keys [event row content]}]
                    (when (and (= :entry-appended event) (= :rebased (keyword (:kind row))))
+                     ;; the row says it: the log keeps a :rebased entry's row, not its content
                      (let [e (try (edn/read-string {:default (fn [_ v] v)} (str content)) (catch Exception _ nil))]
-                       (and (= unit (:unit e)) (= :core (:by e))))))
+                       (and (= unit (or (:unit row) (:unit e))) (= :core (or (:by row) (:by e)))))))
                  events)))
 
 (defn- facts

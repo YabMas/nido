@@ -28,7 +28,7 @@
    (tx 500 [] (st "c500" {"u" "c300"}))])                               ; handed over, then overtaken
 
 (deftest each-owed-rebase-is-counted-once-with-how-it-ended
-  (is (= {:all 5 :rebased 2 :failed 0 :overtaken 2 :dropped 0 :open 1 :answered 3 :agent 2 :agent-share (double 2/3)}
+  (is (= {:all 5 :rebased 2 :failed 0 :overtaken 2 :dropped 0 :open 1 :answered 3 :agent 1 :agent-share (double 1/5)}
          (:owed (figures 0 1000 moves))))
   (is (= {:rebases 2 :median-ms 10 :p90-ms 50} (:delay (figures 0 1000 moves)))))
 

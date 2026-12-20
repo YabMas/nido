@@ -657,9 +657,11 @@
         (git wt "add" "base.txt")
         (spit (str (fs/path wt "base.txt")) "base, staged, then edited\n")
         (let [before (git wt "rev-parse" "HEAD")
-              m      (git-move-main! wt path (str label "\n"))]
-          (change/rebase-onto! :nido "s" m)
-          (is (= {:restored m} (change/abandon-rebase! :nido "s")) (str label ": answers the commit tried"))
+              m      (git-move-main! wt path (str label "\n"))
+              r      (change/rebase-onto! :nido "s" m)]
+          (if (= "m.txt" path)
+            (is (= {:restored m} (change/abandon-rebase! :nido "s")) (str label ": answers the commit tried"))
+            (is (:failed r) (str label ": is undone by the rebase itself, holding the edits aside")))
           (is (= before (git wt "rev-parse" "HEAD")) label)
           (is (= "base, staged, then edited\n" (slurp (str (fs/path wt "base.txt"))))
               (str label ": the working tree's edit is back"))
@@ -669,7 +671,7 @@
 (deftest a-git-rebase-under-way-keeps-its-record-whatever-is-asked-next
   (with-git-wt [wt]
     (with-home [_]
-      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (spit (str (fs/path wt "u.txt")) "edited\n")
       (let [before (git wt "rev-parse" "HEAD")
             m2     (git-move-main! wt "a.txt" "a, by main\n")]
         (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m2)))
@@ -680,7 +682,30 @@
               "a new rebase is refused while one is under way")
           (is (= {:restored m2} (change/abandon-rebase! :nido "s")) "the undo is still the first rebase's")
           (is (= before (git wt "rev-parse" "HEAD")) "back on the arc before it")
-          (is (= "edited\n" (slurp (str (fs/path wt "base.txt")))) "with its edits"))))))
+          (is (= "edited\n" (slurp (str (fs/path wt "u.txt")))) "with its edits"))))))
+
+(deftest a-git-rebase-resolved-and-not-continued-answers-no-path
+  ;; [rebase-answers-its-own-conflicts]: nothing but a conflicted path is answered as one
+  (with-git-wt [wt]
+    (with-home [_]
+      (let [m (git-move-main! wt "a.txt" "a, by main\n")]
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)))
+        (spit (str (fs/path wt "a.txt")) "resolved\n")
+        (git wt "add" "a.txt")
+        (is (:failed (change/rebase-onto! :nido "s" m)) "stopped part-way, it is no rebase onto the commit yet")
+        (is (= {:restored m} (change/abandon-rebase! :nido "s")))))))
+
+(deftest a-conflicted-git-rebase-holding-tracked-edits-aside-is-undone
+  ;; [uncommitted-work-survives-the-rebase]: git's autostash is neither the working copy nor a path
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (let [before (git wt "rev-parse" "HEAD")
+            m      (git-move-main! wt "a.txt" "a, by main\n")]
+        (is (re-find #"conflicts in a.txt" (:failed (change/rebase-onto! :nido "s" m))))
+        (is (= before (git wt "rev-parse" "HEAD")))
+        (is (= "edited\n" (slurp (str (fs/path wt "base.txt")))) "the edit is in the working copy")
+        (is (= "" (git wt "stash" "list")))))))
 
 (deftest a-git-rebase-git-refuses-is-no-rebase
   (with-git-wt [wt]
@@ -896,14 +921,16 @@
         (spit (str (fs/path wt "base.txt")) "edited\n")
         (spit (str (fs/path wt "new.txt")) "untracked\n")
         (let [m (git-move-main! wt path "by main\n")
-              {:keys [conflicts]} (change/rebase-onto! :nido "s" m)
+              {:keys [failed]} (change/rebase-onto! :nido "s" m)
               rec  (#'change/rebase-record (#'change/rebase-record-path :nido wt))
               held (:uncommitted rec)]
           (is (= "untracked\n" (file wt "new.txt")) label)
-          (is (= "edited" (git wt "show" (str held ":base.txt"))) (str label ": the record names a commit holding the edit"))
-          (is (= "untracked" (git wt "show" (str held ":new.txt"))) (str label ": and the untracked file"))
-          (when (empty? conflicts) (is (= "edited\n" (file wt "base.txt"))))
-          (is (= {:restored m} (change/abandon-rebase! :nido "s")))
+          (if failed
+            (is (= "a.txt" path) (str label ": only the conflicted one fails, undone"))
+            (do (is (= "edited" (git wt "show" (str held ":base.txt"))) (str label ": the record names a commit holding the edit"))
+                (is (= "untracked" (git wt "show" (str held ":new.txt"))) (str label ": and the untracked file"))
+                (is (= "edited\n" (file wt "base.txt")))
+                (is (= {:restored m} (change/abandon-rebase! :nido "s")))))
           (is (= ["edited\n" "untracked\n"] [(file wt "base.txt") (file wt "new.txt")]) (str label ": undone")))))))
 
 (deftest a-git-rebase-cut-off-part-way-is-undone-before-it-is-answered
@@ -932,11 +959,12 @@
       (spit (str (fs/path wt "new.txt")) "untracked\n")
       (let [m   (git-move-main! wt "a.txt" "a, by main\n")
             sh! launch/sh!]
-        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)))
+        ;; the conflicted rebase holding the edits aside is undone at once, and that undo fails
         (with-redefs [launch/sh! (fn [opts & argv]
                                    (if (= ["git" "stash" "apply"] (take 3 (flatten argv)))
                                      {:exit 1 :out "" :err "no space left"}
                                      (apply sh! opts argv)))]
+          (is (re-find #"uncommitted edits are in commit" (:failed (change/rebase-onto! :nido "s" m))))
           (is (:failed (change/abandon-rebase! :nido "s"))))
         (let [held (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
           (is (= ["edited" "untracked"] [(git wt "show" (str held ":base.txt")) (git wt "show" (str held ":new.txt"))])))))))

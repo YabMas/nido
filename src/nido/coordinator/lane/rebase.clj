@@ -79,19 +79,30 @@
                           (seq (:conflicts (change/rebase-onto! project session onto))))))
         onto))))
 
+(defn- workspaces-bar
+  "Why the other workspaces `read` names ({:carried} or {:failed}) may not be moved, as an outcome
+   onto `commit`, or nil when they may."
+  [{:keys [carried failed]} commit own-pids]
+  (if failed
+    {:outcome :failed :onto commit :words failed}
+    (some (fn [{:keys [name path]}]
+            (when-let [why (if path
+                             (bar path nil own-pids)
+                             (str "the directory of workspace " name ", which the rebase would move, could not be read"))]
+              {:outcome :occupied :onto commit :words why}))
+          carried)))
+
 (defn- carried-bar
   "Why a rebase of `session` onto `commit` may not move the other workspaces it would carry along, as
    an outcome, or nil when it may."
   [project session commit own-pids]
-  (let [{:keys [carried failed]} (change/carried project session commit)]
-    (if failed
-      {:outcome :failed :onto commit :words failed}
-      (some (fn [{:keys [name path]}]
-              (when-let [why (if path
-                               (bar path nil own-pids)
-                               (str "the directory of workspace " name ", which the rebase would move, could not be read"))]
-                {:outcome :occupied :onto commit :words why}))
-            carried))))
+  (workspaces-bar (change/carried project session commit) commit own-pids))
+
+(defn- carried-back-bar
+  "Why putting back the rebase `session` stands in may not move the other workspaces it carried
+   along, as an outcome onto `commit`, or nil when it may [carried-workspace-occupied-is-not-moved]."
+  [project session commit own-pids]
+  (workspaces-bar (change/carried-back project session) commit own-pids))
 
 (defn- bring
   "`bring-onto!`'s work, in a session nobody is in."
@@ -117,16 +128,14 @@
                                           (failed why))
                       (seq conflicts) (or (back conflicts)
                                           {:outcome :conflicted :onto commit :paths (vec conflicts)})
-                      :else           (let [{:keys [holds?] why :failed} (change/holds? project session commit)]
-                                        (fs/delete-if-exists marker)
-                                        (if holds?
-                                          (done)
-                                          (failed "the rebase ended and the working copy does not hold " commit
-                                                  (when why (str ": " why))))))))
+                      ;; a rebase that answered no conflict holds the commit: it rebased onto it
+                      :else           (do (fs/delete-if-exists marker)
+                                          (done)))))
         carried #(carried-bar project session commit own-pids)]
     (or (carried)
         (when-let [onto (stranded project session marker)]
-          (or (back [(str "an earlier try onto " onto)])
+          (or (carried-back-bar project session commit own-pids)
+              (back [(str "an earlier try onto " onto)])
               (carried)))
         (let [{:keys [holds?] why :failed} (change/holds? project session commit)]
           (cond

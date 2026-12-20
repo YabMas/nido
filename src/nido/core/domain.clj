@@ -1196,15 +1196,17 @@
    :moved until its next agent Job is told (`told-of-the-move`) — `from` where no base was known."
   [unit onto from]
   (let [known (or (:base unit) from)]
+    ;; a move is kept only from a commit nido knows the base was: its next agent Job is told both
+    ;; [moved-base-is-told-to-the-next-turn]; a base first learned moves nothing anybody knew
     (cond-> (-> unit (assoc :base onto) (dissoc :rebase))
-      (and (not= onto (:base unit)) (not (:moved unit)))
-      (assoc :moved (cond-> {} known (assoc :from known))))))
+      (and known (not= onto known) (not (:moved unit)))
+      (assoc :moved {:from known}))))
 
 (defn- moved-note
   "What an agent Job is told of its working copy having moved since the unit's last one."
   [{:keys [from]} onto]
   (str "Since this unit's last turn its working copy was rebased onto a newer main: its base was "
-       (or from "a commit nido has no record of") " and is now " onto ". Files may differ from what "
+       from " and is now " onto ". Files may differ from what "
        "you last read, and nido ran no check or test after the rebase."))
 
 (defn- told-of-the-move
@@ -2514,13 +2516,8 @@
       (not-every? (:inbox state) hears) (refuse :not-in-inbox :items (vec (remove (:inbox state) hears)))
       :else (apply accept (opened state {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))} now)))
     (seq hears)                            (refuse :only-the-conductor-hears)
-    ;; A UnitOfWork's command Job runs its argv where its spec says, needing no session: no
-    ;; session's cwd replaces its own, and no recipe holds code on a stream with no ledger.
-    (and (:unit-of-work state) (command-spec? spec))
-    (if-let [why (unit-blocker state unit)]
-      (refuse why :unit unit)
-      (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now)))
-    ;; The core's rebase: judged by what is due in this state alone, never by whoever submitted it.
+    ;; The core's rebase: judged by what is due in this state alone, never by whoever submitted it,
+    ;; and on every stream: no other branch opens one [core-rebase-is-onto-the-newest-main].
     (core-rebase-spec? spec)
     (let [due (when now (first (filter #(= unit (:unit %)) (core-rebases-due state now))))]
       (cond
@@ -2531,6 +2528,12 @@
                                            :spec (assoc (select-keys spec [:executor :job-type :argv :rebase-onto])
                                                         :cwd (get-in state [:units unit :session :cwd]))}
                                     now))))
+    ;; A UnitOfWork's command Job runs its argv where its spec says, needing no session: no
+    ;; session's cwd replaces its own, and no recipe holds code on a stream with no ledger.
+    (and (:unit-of-work state) (command-spec? spec))
+    (if-let [why (unit-blocker state unit)]
+      (refuse why :unit unit)
+      (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now)))
     (and (first-job? state unit job) (owes-rebase? state unit))
     (refuse :unit-owes-a-rebase :unit unit)
     :else
@@ -2607,9 +2610,11 @@
       (= :rebased outcome)
       (update :events conj
               {:event :rebase-recorded :unit (:unit t) :onto onto}
-              (ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
-                            (cond-> {:format :rebased :unit (:unit t) :onto onto :by :core :checked? false}
-                              from (assoc :from from)))))))
+              ;; who made it is on the row too, which the log keeps where it keeps no content
+              (-> (ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
+                                (cond-> {:format :rebased :unit (:unit t) :onto onto :by :core :checked? false}
+                                  from (assoc :from from)))
+                  (update :row assoc :unit (:unit t) :by :core))))))
 
 (defmethod decide :record-outcome [state command]
   (-> (record-outcome state command)
@@ -2756,6 +2761,15 @@
           (refuse :unit-has-unknowns :unit (get-in state [:jobs job :unit]))
           (admission-bar state (get-in state [:jobs job]) now)
           (refuse (admission-bar state (get-in state [:jobs job]) now) :job job)
+          ;; the core's rebase is admitted again only while it is still due, onto the main it was
+          ;; opened onto, in the state this commits on — itself aside, since it is what would run
+          ;; [core-rebase-admitted-only-when-due]
+          (core-rebase? (get-in state [:jobs job]))
+          (let [t   (get-in state [:jobs job])
+                due (first (filter #(= (:unit t) (:unit %)) (core-rebases-due (update state :jobs dissoc job) now)))]
+            (cond (nil? due)                                   (refuse :no-rebase-due :job job :unit (:unit t))
+                  (not= (:onto due) (get-in t [:spec :rebase-onto])) (refuse :not-the-noted-main :job job :noted (:onto due))
+                  :else (accept {:event :job-admitted :job job :at now})))
           :else      (accept {:event :job-admitted :job job :at now}))))
 
 (defmethod decide :starve-job [state {:keys [job now]}]

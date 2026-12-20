@@ -22,6 +22,8 @@
     (is (= [{:unit "u" :onto "c2" :how :rebased :by :core :observed-at 3}]
            (:recorded (facts [made (entry {:by :core :checked? false})] state))))
     (is (= [:agent] (map :by (:recorded (facts [made (entry {})] state)))))
+    (is (= [:core] (map :by (:recorded (facts [made {:event :entry-appended :row {:kind :rebased :unit "u" :by :core}}] state))))
+        "the log keeps a :rebased entry's row and not its content: the row says who made it")
     (is (= [[:failed :agent]] (map (juxt :how :by) (:recorded (facts [{:event :rebase-failure-recorded :unit "u" :onto "c2"}] state)))))))
 
 (deftest what-is-owed-and-each-unit-s-main-are-read-off-the-state

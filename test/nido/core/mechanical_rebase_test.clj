@@ -311,3 +311,30 @@
                                                                   (+ 200 (System/currentTimeMillis)))}])
         (is (= ["buffer/rebase/nido/ws/u rebase 1" "buffer/rebase/nido/ws/u rebase 2"] (wait-for 2))))
       (finally (b/stop! buffer)))))
+
+(deftest a-rebase-given-back-is-admitted-again-only-while-due
+  ;; [core-rebase-admitted-only-when-due]
+  (let [[s job] (started (moved) 100)
+        s       (step! s {:command :unadmit-job :job job :now 101})]
+    (is (nil? (refusal s {:command :admit-job :job job :now 102})) "still due: admitted again")
+    (is (= :no-rebase-due (refusal (steps s {:command :hold-unit :unit "u"}) {:command :admit-job :job job :now 102}))
+        "no longer due once held")
+    (is (= :not-the-noted-main (refusal (steps s (note "c2" 20)) {:command :admit-job :job job :now 102}))
+        "nor once a newer main is noted")))
+
+(deftest the-core-s-rebase-is-never-opened-on-a-unit-of-work-s-command-path
+  ;; [core-rebase-is-onto-the-newest-main] [core-rebase-runs-as-it-is-opened]
+  (let [c (assoc (:command (first (rebases (moved) 100))) :now 100)]
+    (is (= :no-rebase-due (refusal (assoc (ws) :unit-of-work {:id "r"}) c)) "judged by what is due, on every stream")
+    (is (= :rebase-needs-a-clock (refusal (assoc (moved) :unit-of-work {:id "r"}) (dissoc c :now))))))
+
+(deftest a-first-base-is-no-move
+  ;; [moved-base-is-told-to-the-next-turn]: a turn is told a move only from a base nido knew
+  (let [s (sessions/settle d/empty-state
+                           [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-20T00:00:00Z"}}
+                            {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])
+        s (steps s (note "c1" 10 "u"))]
+    (is (= "c1" (get-in s [:units "u" :base])))
+    (is (nil? (get-in s [:units "u" :moved])))
+    (is (not (str/includes? (get-in (-> s (turn-started "t" 20) (turn-admitted "t" 21)) [:jobs "t" :spec :instructions])
+                            "rebased")))))

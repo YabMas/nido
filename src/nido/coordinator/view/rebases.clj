@@ -14,11 +14,11 @@
 
 (defn- ended
   "`acc` with rebase `r` of stream `ws` recorded at `at`."
-  [{:keys [from] :as acc} ws at {:keys [unit onto how by observed-at]}]
+  [{:keys [from] :as acc} ws at {:keys [unit onto how observed-at]}]
   (let [k [ws unit onto]]
     (cond-> acc
       (get-in acc [:owed k])
-      (update-in [:owed k] #(cond-> (assoc % :end how) (= :agent by) (assoc :agent? true)))
+      (update-in [:owed k] assoc :end how)
       (and (= :rebased how) (>= at from) observed-at)
       (update :delays conj (- at observed-at)))))
 
@@ -78,13 +78,14 @@
   (let [owed (filter #(<= from (:at %)) (vals owed))
         n    (fn [k] (count (filter #(= k (:end %)) owed)))
         ans  (filter #(or (:agent? %) (#{:rebased :failed} (:end %))) owed)
-        ag   (count (filter :agent? ans))
+        ;; handed to an agent: owed by one at some point — every other rebase was the core's
+        ag   (count (filter :agent? owed))
         ds   (vec (sort delays))]
     {:from from :to to :since since :turns turns
      :delay {:rebases (count ds) :median-ms (quantile ds 0.5) :p90-ms (quantile ds 0.9)}
      :owed  {:all (count owed) :rebased (n :rebased) :failed (n :failed) :overtaken (n :overtaken)
              :dropped (n :dropped) :open (n nil) :answered (count ans) :agent ag
-             :agent-share (when (seq ans) (double (/ ag (count ans))))}}))
+             :agent-share (when (seq owed) (double (/ ag (count owed))))}}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :int :int] :map]} figures
   "`project`'s rebase figures over [from, to), epoch ms:
@@ -94,8 +95,8 @@
              their main to their entry
      :owed   {:all :rebased :failed :overtaken :dropped :open :answered :agent :agent-share} — the
              rebases that came to be owed, how they stood at the window's end, :answered those
-             rebased, failed or handed over, and :agent the ones of them an agent was needed for:
-             handed over, or recorded by an agent
+             rebased, failed or handed over, :agent the ones of them handed to an agent, and
+             :agent-share that share of all of them
      :since  when the first commit read was made: what lies before it is in no figure
    Read on the JVM, as the records are."
   [project from to]

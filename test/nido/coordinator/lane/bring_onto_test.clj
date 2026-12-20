@@ -157,6 +157,27 @@
                      (is (= :rebased (:outcome (bring! unit m2))) "onto a main it does not conflict with")
                      (is (= "a\n" (file wt "a.txt"))))))))))
 
+(deftest putting-back-a-cut-off-rebase-moves-no-occupied-workspace
+  ;; [carried-workspace-occupied-is-not-moved]: the undo would put the workspace the cut-off try
+  ;; carried along back, so it is asked after first
+  (let [there (atom nil)]
+    (in-repo :jj (fn [{:keys [worktree]}] (if (= worktree @there) :occupied :vacant))
+             (fn [{:keys [root wt unit]}]
+               (let [other (str (fs/path root "other"))
+                     _     (sh! wt "jj" "workspace" "add" "--name" "other" "-r" "@-" other)
+                     ;; read from the session's workspace: the other's files go stale as it is moved
+                     tips  #(for [w ["@" "other@"]]
+                              (sh! wt "jj" "--ignore-working-copy" "log" "--no-graph" "-r" w "-T" "commit_id"))
+                     m1    (move-main! root "a.txt" "a, by main\n")]
+                 (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "cut off"})]
+                   (is (= :failed (:outcome (bring! unit m1)))))
+                 (reset! there other)
+                 (let [was (tips)]
+                   (is (= :occupied (:outcome (bring! unit m1))) "retried onto the same main")
+                   (is (= was (tips)) "nothing was put back"))
+                 (reset! there nil)
+                 (is (= :conflicted (:outcome (bring! unit m1))) "once vacant, put back and tried again"))))))
+
 (deftest a-rebase-an-agent-left-is-never-put-back
   (doseq [kind [:jj :git]]
     (testing kind
