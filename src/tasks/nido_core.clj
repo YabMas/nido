@@ -251,15 +251,52 @@
     :intake    (intake-heartbeat-since? since-ms)
     :dashboard (proc/tcp-open? (dashboard-port))))
 
+(defn- tool
+  "The path of OS command `cmd`: on the PATH, or in the system directories a service's PATH may
+   leave out."
+  [cmd]
+  (or (some-> (fs/which cmd) str)
+      (some #(let [f (str % "/" cmd)] (when (fs/executable? f) f)) ["/usr/sbin" "/usr/bin" "/sbin" "/bin"])
+      (throw (ex-info (str cmd " is not installed, so who listens on a port cannot be read") {:command cmd}))))
+
+(def ^:private listener-read-ms 10000)
+
+(defn- listener-dirs
+  "The real working directory of every process listening on TCP `port` that the OS lets this user
+   read: from lsof on macOS, from ss and /proc on Linux."
+  [port]
+  (let [out (fn [& args] (str (:out (apply launch/sh! {:timeout-ms listener-read-ms} args))))]
+    (if (fs/exists? "/proc/self/cwd")
+      (->> (out (tool "ss") "-H" "-ltnp" (str "sport = :" port))
+           (re-seq #"pid=(\d+)")
+           (keep (fn [[_ pid]] (try (str (fs/read-link (str "/proc/" pid "/cwd"))) (catch Exception _ nil))))
+           vec)
+      (let [lsof (tool "lsof")]
+        (->> (str/split-lines (out lsof "-nP" "-a" (str "-iTCP:" port) "-sTCP:LISTEN" "-t"))
+             (filter #(re-matches #"\d+" %))
+             (mapcat #(str/split-lines (out lsof "-a" "-p" % "-d" "cwd" "-Fn")))
+             (keep #(second (re-matches #"n(/.*)" %)))
+             vec)))))
+
+(defn- dashboard-on-its-release?
+  "Whether what listens on the dashboard's port runs the release the dashboard's link points at. A
+   service runs in its release's directory, so the listener's real working directory names the
+   release, whichever release it is; an open port alone may be another process's, or a dashboard
+   still on the release it is being moved off."
+  []
+  (let [rel (release/dashboard-release (release/paths))]
+    (boolean (and rel (some #{(str (fs/canonicalize rel))} (listener-dirs (dashboard-port)))))))
+
 (defn- not-serving
   "Wait, up to `ready-timeout-ms`, for services `ks` — by default the intake host and the
-   dashboard — restarted at `since-ms`, to show the first sign of serving; nil once all do, or which
-   did not."
+   dashboard — restarted at `since-ms`, to show the first sign of serving, as `up?` (of a service
+   and `since-ms`) reads it; nil once all do, or which did not."
   ([since-ms] (not-serving others since-ms))
-  ([ks since-ms]
+  ([ks since-ms] (not-serving ks since-ms serving?))
+  ([ks since-ms up?]
   (let [end (+ (System/currentTimeMillis) ready-timeout-ms)]
     (loop []
-      (let [down (remove #(try (serving? % since-ms) (catch Exception _ false)) ks)]
+      (let [down (remove #(try (up? % since-ms) (catch Exception _ false)) ks)]
         (cond
           (empty? down) nil
           (< (System/currentTimeMillis) end) (do (Thread/sleep 1000) (recur))
@@ -566,6 +603,12 @@
                                         :restore-others! #(restore-others! before)})))))))]
     (verdict! ps r @tried)))
 
+(defn- moved-dashboard-not-serving
+  "Wait for the dashboard, restarted at `since-ms`, to answer on its port from the release its link
+   points at; nil once it does, or why not."
+  [since-ms]
+  (not-serving [:dashboard] since-ms #(and (serving? %1 %2) (dashboard-on-its-release?))))
+
 (defn- restart-dashboard!
   "move-dashboard!'s :restart!: install the dashboard's definition anew from `bb-service-spec`,
    which restarts it on the release the dashboard's own link points at, and nothing else. Throws
@@ -576,13 +619,13 @@
 (defn- restore-dashboard!
   "move-dashboard!'s :restore!: give the dashboard back `before`, the definition it ran under
    before the move rewrote it, never one rendered anew; a dashboard that had none is removed
-   [restore-puts-back-every-definition]. Answers nil once it serves, or at once when it had no
-   definition, else why not. Throws when the manager refused it."
+   [restore-puts-back-every-definition]. Answers nil once it serves on the
+   release its link points at, or at once when it had no definition, else why not. Throws when the manager refused it."
   [before]
   (let [since      (System/currentTimeMillis)
         definition (:dashboard before)]
     (refused-throws! (supervisor/with-service :dashboard #(supervisor/put-definition! definition)))
-    (when definition (not-serving [:dashboard] since))))
+    (when definition (moved-dashboard-not-serving since))))
 
 (defn- dashboard-verdict!
   "Print the dashboard move's one verdict line for answer `r` and answer the verb's exit code."
@@ -606,7 +649,7 @@
 (defn- upgrade-dashboard*
   "upgrade :only dashboard's steps, under the clutch's upgrade lock: install this checkout as a
    release and move the dashboard alone onto it (`release/move-dashboard!`), restarting only the
-   dashboard and waiting, up to `ready-timeout-ms`, for it to serve on its port. A refused move
+   dashboard and waiting, up to `ready-timeout-ms`, for it to serve on its port from that release. A refused move
    gives the dashboard back the definition read before it (`restore-dashboard!`). Answers the exit
    code."
   []
@@ -628,7 +671,7 @@
                       (release/move-dashboard! {:home (:home ps) :from-dir dir :rev rev :base base :tag tag
                                                 :restart! restart-dashboard!
                                                 :restore! #(restore-dashboard! before)
-                                                :serves? (fn [_] (nil? (not-serving [:dashboard] (System/currentTimeMillis))))
+                                                :serves? (fn [_] (nil? (moved-dashboard-not-serving (System/currentTimeMillis))))
                                                 :timeout-ms ready-timeout-ms})))))))]
     (dashboard-verdict! ps r)))
 

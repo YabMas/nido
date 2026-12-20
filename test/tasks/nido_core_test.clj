@@ -698,6 +698,7 @@
             (upgrade-in! h {#'nido-core/serving?     (fn [k _]
                                                        (swap! written #(or % (unit-text units k)))
                                                        (= (get orig k) (unit-text units k)))
+                            #'nido-core/dashboard-on-its-release? (constantly true)
                             #'nido-core/service-path (constantly "/narrow/bin")}
                          ":only" "dashboard")]
         (is (= 1 exit))
@@ -707,6 +708,32 @@
         (doseq [k [:core :intake :dashboard]]
           (is (= (get orig k) (unit-text units k)) (str (name k) "'s unit is the one it ran under"))))
       (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-port-another-process-answers-never-keeps-a-dashboard-move
+  ;; The port is open throughout; only what listens there tells which release, if any, serves.
+  (doseq [[listener verdict exits link]
+          [["r2"    #"dashboard moved: release r2 is live" nil "/r2"]
+           ["r1"    #"dashboard move REFUSED — .* — restored r1" 1 "/r1"]
+           [nil     #"dashboard move FAILED — .* — previous r1 not restored" 1 "/r1"]]]
+    (let [{:keys [root ps] :as h} (unit-home!)]
+      (try
+        (let [{:keys [out exit]}
+              (upgrade-in! h {#'nido.platform.process/tcp-open? (constantly true)
+                              #'nido-core/dashboard-port        (constantly 1)
+                              #'nido-core/listener-dirs
+                              (fn [_] [(if listener
+                                         (str (babashka.fs/canonicalize (str (:core ps) "/releases/" listener)))
+                                         "/somewhere/else")])}
+                           ":only" "dashboard")]
+          (is (re-find verdict out) out)
+          (is (= exits exit))
+          (is (str/ends-with? (str (release/dashboard-release ps)) link)))
+        (finally (babashka.fs/delete-tree root))))))
+
+(deftest a-listener-is-known-by-the-directory-it-runs-in
+  (with-open [s (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (is (= [(str (babashka.fs/canonicalize "."))]
+           (distinct (#'nido-core/listener-dirs (.getLocalPort s)))))))
 
 (deftest a-dashboard-that-had-no-unit-has-none-after-a-refused-move
   (let [{:keys [units root] :as h} (unit-home!)]
