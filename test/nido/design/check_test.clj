@@ -785,10 +785,14 @@
                              :refs {:reads ["canvas.m/m"] :owner ["canvas.m/m"]}}
                             {:name "before" :sort :canvas.vocab.claim/Claim :doc "B."
                              :refs {:about ["canvas.m/m"]}}
+                            {:name "relied" :sort :fukan.fabric.claim/Rely :doc "R."
+                             :refs {:reads ["canvas.n/n"] :owner ["canvas.m/m"]}}
                             {:name "m" :sort :fukan.common.vocab.code.module/Module :refs {}}]}]
     (is (= {"now" {:statement "A claim." :about #{"canvas.m/m"}}
-            "before" {:statement "B." :about #{"canvas.m/m"}}}
-           (design/declared-claims listing)))))
+            "before" {:statement "B." :about #{"canvas.m/m"}}
+            "relied" {:statement "R." :about #{"canvas.n/n"}}}
+           (design/declared-claims listing))
+        "a fabric statement type is a claim too")))
 
 (deftest a-remembered-reading-is-keyed-by-the-files-its-flags-name
   ;; A liveness reading reads a ledger and facts outside the worktree, at the same paths from one

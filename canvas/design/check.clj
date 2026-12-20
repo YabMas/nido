@@ -305,7 +305,8 @@
      a docstring wraps says nothing about what the claim is."
     {:signature [:=> [:catn [:s :any]] :string]})
   (Operation declared-claims
-    "The Claims a listing declares, by id, each as its statement and the subjects it is about — the
+    "The claims a listing declares — nido's Claims and the fabric's statement types — by id, each as
+     its statement and the subjects it is about — the
      one reading the landing holds a design's claims to, and the design round compares against
      before a judge reads the record. Empty for a listing that is not `:listed`."
     {:signature [:=> [:catn [:listing DeclaredElements]] [:map-of :string :map]]
