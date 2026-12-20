@@ -68,6 +68,14 @@
     (is (str/includes? (str (:refused r)) "home unreadable") (pr-str r))
     (is (false? @stopped) "nothing was stopped")))
 
+(deftest a-dashboard-link-that-cannot-be-read-is-a-refusal-before-the-stop
+  (let [{:keys [ps] :as h} (home! true) stopped (atom false)
+        r (with-redefs [release/dashboard-release (fn [_] (throw (java.io.IOException. "link unreadable")))]
+            (upgrade! h (atom false) {:stop! #(reset! stopped true)}))]
+    (is (str/includes? (str (:refused r)) "link unreadable") (pr-str r))
+    (is (false? @stopped) "nothing was stopped")
+    (is (str/ends-with? (str (release/current-release ps)) "/r1") "current still names the release that ran")))
+
 (deftest a-release-holds-the-libraries-its-deps-name-from-the-checkout
   ;; bb.edn and deps.edn name nido's own libraries by :local/root under libraries/: a release
   ;; without them cannot build its classpath, and neither the intake host nor the dashboard starts.

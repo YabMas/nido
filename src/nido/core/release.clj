@@ -1234,9 +1234,9 @@
    the stop throws."
   [{:keys [home rev stop! start! rebuild! start-others! timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]
   (let [opts (assoc opts :timeout-ms timeout-ms)
-        [ps old refused] (try (let [ps (paths (or home (nido-home)))] [ps (current-release ps) nil])
-                              (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
-        old-dashboard (when ps (dashboard-release ps))
+        [ps old old-dashboard refused]
+        (try (let [ps (paths (or home (nido-home)))] [ps (current-release ps) (dashboard-release ps) nil])
+             (catch Exception e [nil nil nil (str "the clutch's release could not be read: " (message e))]))
         plan (if refused {:refused refused} (prepare ps old opts))]
     (if (:refused plan)
       plan
