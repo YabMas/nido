@@ -300,7 +300,7 @@
           (note-main! st c3)
           (is (= :refused (outcome (rebase {:abandon true :reason "main's checks fail"} env))))
           (is (empty? @sent) "c3 was never tried")
-          (is (= [{:unit "u1" :project "nido" :onto c3}] (d/rebases-owed @st)) "and is still owed")))))
+          (is (= [{:unit "u1" :project "nido" :onto c3 :by :core}] (d/rebases-owed @st)) "and is still owed")))))
   (testing "...and once c3 is tried and abandoned, its failure is recorded onto c3"
     (with-real-turn [wt st sent]
       (let [c2 (move-main! wt "a.txt")]

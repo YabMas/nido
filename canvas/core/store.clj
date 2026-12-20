@@ -39,6 +39,11 @@
   (Operation open-reader
     "Open the store for reading only: the log replayed as it stands when opened, nothing written."
     {:signature [:=> [:catn [:path :string]] :map]})
+  (Operation history
+    "Reduce a function over every transaction of the streams whose key starts with a prefix, in
+     commit order: each one's stream, when it committed, its events and the stream's state after
+     it. Reads the log as it stands; nothing is written."
+    {:signature [:=> [:catn [:path :string] [:prefix :string] [:f fn?] [:init :any]] :any]})
   (Operation close
     "Close a store."
     {:signature [:=> [:catn [:store :map]] :nil]})

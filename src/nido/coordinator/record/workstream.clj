@@ -192,6 +192,11 @@
     (if (:discarded? st) [] (unit-sessions st))
     []))
 
+(defn- core-rebase?
+  "Whether Job `t` is the core's own rebase of a unit, which its JobType says, and no turn."
+  [t]
+  (= :core-rebase (get-in t [:spec :job-type])))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :WorkstreamUnit]]}
   units
   "The units the core holds for workstream `ws-id`, in unit order, whatever became of each: the
@@ -214,7 +219,7 @@
         (->> (vals (:units st))
              (sort-by :id)
              (mapv (fn [{:keys [id trigger status landing? landing-refused-under]}]
-                     (let [mine     (filter #(= id (:unit %)) turns)
+                     (let [mine     (filter #(and (= id (:unit %)) (not (core-rebase? %))) turns)
                            granted? (boolean (and held (not= :merged status)))]
                        (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)
                                 :merged? (= :merged status)
@@ -2665,10 +2670,10 @@
    (mapv (fn [[id st]] (record-of id st)) (read-project project opts))))
 
 (defn- turns-of
-  "The turns committed core `state` holds, in id order: each its id, its unit (nil for the
+  "The turns committed core `state` holds — the core's own rebases are none — in id order: each its id, its unit (nil for the
    conductor's) and its status — :running, :asked, or the outcome it ended with."
   [state]
-  (->> (vals (:jobs state))
+  (->> (remove core-rebase? (vals (:jobs state)))
        (sort-by :id)
        (mapv (fn [{:keys [id unit status]}] {:id id :unit unit :status status}))))
 

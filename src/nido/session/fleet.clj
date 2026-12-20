@@ -39,10 +39,11 @@
 (defn- sh-out
   "Run cmd, returning trimmed stdout, or nil on any failure. Every probe here
    is best-effort: a fleet report that throws because `sysctl` moved is worse
-   than one that prints nothing."
+   than one that prints nothing. Run from `/`, so a probe asked for from inside
+   a session is not itself a process sitting in it."
   [& cmd]
   (try
-    (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} cmd)]
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms :dir "/"} cmd)]
       (when (zero? exit) (str/trim out)))
     (catch Exception _ nil)))
 
@@ -182,6 +183,16 @@
           :else                    (recur (rest lines) pid acc))
         acc))))
 
+(defn- within?
+  "Whether directory `dir` is `root` or below it. A sibling whose name `root`'s begins is not."
+  [root dir]
+  (or (= dir root) (str/starts-with? dir (str root "/"))))
+
+(defn- real-path
+  "`p` with its links resolved, as lsof names a process's directory."
+  [p]
+  (str (fs/canonicalize p)))
+
 (defn- foreign-count
   "Processes sitting in this session's worktree or home that are NOT its own
    services.
@@ -195,8 +206,7 @@
   (count (for [[pid dir] cwds
                :when (and pid
                           (not (contains? own-pids pid))
-                          (or (str/starts-with? dir worktree)
-                              (and home (str/starts-with? dir home))))]
+                          (or (within? worktree dir) (and home (within? home dir))))]
            pid)))
 
 (defn- established-on?
@@ -388,8 +398,8 @@
         socks (socket-index)]
     (cond
       (or (nil? cwds) (nil? socks)) :unknown
-      (or (pos? (foreign-count cwds (into #{} (map str) own-pids) (str worktree)
-                               (some-> home str)))
+      (or (pos? (foreign-count cwds (into #{} (map str) own-pids) (real-path worktree)
+                               (some-> home real-path)))
           (established-on? socks nrepl-port))
       :occupied
       :else :vacant)))

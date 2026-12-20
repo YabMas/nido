@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.job :as job]
+            [canvas.core.rebase :as rebase]
             [fukan.common.typing.malli]))
 
 (Kind Watch
@@ -214,8 +215,17 @@
      save the Job started as the rebase on a UnitOfWork that owes one [code-held-admits-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation rebases-owed
-    "The open units that owe a rebase, as [rebase-owed-is-state] says."
-    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+    "The open units that owe a rebase [rebase-owed-is-state], each with the main it owes it onto and
+     who owes it: the core, or an agent."
+    {:signature [:=> [:catn [:state :map]] [:sequential :map]]
+     :delegates [rebase/owed-by]})
+  (Operation core-rebases-due
+    "The rebases the core may start now: those it owes itself whose unit nothing holds still."
+    {:signature [:=> [:catn [:state :map] [:now :int]] [:sequential :map]]
+     :delegates [rebases-owed rebase/due?]})
+  (Operation core-rebase?
+    "Whether a Job is the core's own rebase of a unit, and so no turn of the unit's."
+    {:signature [:=> [:catn [:job :map]] :boolean]})
   (Operation first-jobs-owed
     "The first Jobs owed: each open UnitOfWork opened with a first Job that no Job of it but its
      rebase has started yet, whose Session is ready — or which owes none, its first Job running on

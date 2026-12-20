@@ -440,6 +440,42 @@
   [path]
   (open* path true))
 
+(defn ^{:malli/schema [:=> [:cat :string :string fn? :any] :any]} history
+  "Reduce `f` from `init` over every transaction the store named `path` holds of the streams whose
+   key starts with `prefix`, in commit order: each {:ws :at :events :state} — the stream, when it
+   committed (epoch ms), the events its facts fold to and the stream's state once they are. The log
+   is read as it stands when the read begins and nothing is written; history is folded by the rules
+   of the code that reads it, so its events are what was committed and its states are what those
+   rules make of them. `f` may answer `reduced`."
+  [path prefix f init]
+  (let [dir   (dir-of path)
+        home  (home-of path)
+        _     (when-not (.exists (io/file dir "murmur.db"))
+                (throw (ex-info (str "no core store at " path ": the core has never run here")
+                                {:refused :no-store :store (str path)})))
+        v     (vocabulary)
+        blobs (blob/directory (str dir "/blobs") {:root home})
+        log   (mlog/open (str dir "/murmur.db") v {:blobs blobs :read-only true})
+        store {:home home :vocab v :blobs blobs :rehome (clutch/rehomer)}]
+    (try
+      (binding [fold/*fetch* (fetcher store)]
+        (:out (reduce (fn [{:keys [accs out] :as m} {:keys [changes]}]
+                        (let [meta (some #(when (= :tx-meta (:rel %)) (:row %)) changes)
+                              rows (remove #(= :tx-meta (:rel %)) changes)
+                              ws   (or (:ws meta) (get-in (first rows) [:row :ws]))]
+                          (if-not (and ws (str/starts-with? ws prefix))
+                            m
+                            (let [acc (reduce (fn [a {:keys [rel row]}] (fold/apply-row a (readable store rel row)))
+                                              (get accs ws) rows)
+                                  {:keys [acc events]} (fold/finish acc ws (:at meta))
+                                  out (f out {:ws ws :at (:at meta) :events events :state (:state acc)})]
+                              (if (reduced? out)
+                                (reduced {:out @out})
+                                {:accs (assoc accs ws acc) :out out})))))
+                      {:accs {} :out init}
+                      (mlog/read-from log 0))))
+      (finally (mlog/close! log)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} close
   "Close a store opened by `open` or `open-reader`."
   [store]

@@ -1,15 +1,22 @@
 (ns nido.coordinator.lane.rebase
-  "The Lane's consumer of a project's main moving — the :main source's main-moved events.
+  "The Lane's part in a project's main moving: telling the core of it, and bringing one unit's
+   working copy onto it when the core's rebase Job asks (`bring-onto!`).
 
-   Tells every open workstream with an open unit in the project that the project's main moved, so
-   its conductor directs the unit onto it [every-open-workstream-noted]. Which units already hold
-   the new main is asked of each unit's working copy (`session-change/holds?`), never assumed. It
-   reaches the core only through the functions boot hands it:
+   `on-main-moved!` tells every open workstream with an open unit in the project that the project's
+   main moved, so the core brings the unit onto it [every-open-workstream-noted]. Which units
+   already hold the new main is asked of each unit's working copy (`session-change/holds?`), never
+   assumed. It reaches the core only through the functions boot hands it:
      :workstreams (fn [project]) -> [{:ws core-key :units [{:unit id :session s}]}], every open
                   core workstream with an open unit in the project, and those units
      :note!       (fn [ws event-id command]) -> the core's answer to `command` on `ws`, keyed by
                   the event and the workstream, so a run again commits nothing twice"
-  (:require [nido.session.change :as change]))
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [nido.platform.core :as core]
+            [nido.session.change :as change]
+            [nido.session.fleet :as fleet]
+            [nido.session.state :as state]))
 
 (defn- holds-commit?
   "Whether `unit`'s working copy already holds `commit`; a working copy that cannot be read holds
@@ -30,3 +37,130 @@
                   :commit      commit
                   :observed-at observed-at
                   :holding     (vec (for [u units :when (holds-commit? project u commit)] (:unit u)))})))
+
+;; ── bringing one unit onto a commit ─────────────────────────────────────────
+
+(defn- real [p] (some-> p fs/canonicalize str))
+
+(defn- bar
+  "Why the working copy at `path` may not be moved — somebody is in it, or that could not be told —
+   or nil when nobody is. `home` is its session's home where the caller knows it, else the one whose
+   worktree link leads to `path`; its nREPL port and the pids of its services are the registry's."
+  [path home own-pids]
+  (let [path    (real path)
+        entries (filter #(= path (real (:project-dir %))) (vals (state/read-registry)))
+        home    (or home (some (fn [[wt h]] (when (= path (real wt)) h)) (fleet/session-homes)))
+        own     (into (set own-pids) (mapcat (juxt :repl-pid :boot-pid)) entries)
+        seen    (fleet/occupancy {:worktree path :home home :own-pids (disj own nil)
+                                  :nrepl-port (some :nrepl-port entries)})]
+    (case seen
+      :vacant   nil
+      :occupied (str "somebody is in " path)
+      (str "whether somebody is in " path " could not be told"))))
+
+(defn- marker-path
+  "Where the commit a try of the core's is rebasing the working copy at `path` onto is kept while the
+   try runs. One still there was left by a try that was cut off."
+  [project path]
+  (fs/path (core/nido-root) "rebases" (name project) "core"
+           (str (java.util.UUID/nameUUIDFromBytes (.getBytes ^String (real path) "UTF-8")) ".edn")))
+
+(defn- stranded
+  "The commit an earlier try of the core's left a rebase onto unfinished — with conflicts in the arc,
+   or under way in git — or nil. Only while that rebase is the session's last and not abandoned:
+   the rebase an agent made is never one."
+  [project session marker]
+  (when-let [onto (when (fs/exists? marker) (:onto (edn/read-string (slurp (str marker)))))]
+    (let [standing (change/rebase-standing project session)]
+      (when (and (= onto (:onto standing))
+                 (or (:under-way standing)
+                     ;; a rebase onto a commit the copy holds only reads the conflicts left
+                     (and (:holds? (change/holds? project session onto {:fetch? false}))
+                          (seq (:conflicts (change/rebase-onto! project session onto))))))
+        onto))))
+
+(defn- carried-bar
+  "Why a rebase of `session` onto `commit` may not move the other workspaces it would carry along, as
+   an outcome, or nil when it may."
+  [project session commit own-pids]
+  (let [{:keys [carried failed]} (change/carried project session commit)]
+    (if failed
+      {:outcome :failed :onto commit :words failed}
+      (some (fn [{:keys [name path]}]
+              (when-let [why (if path
+                               (bar path nil own-pids)
+                               (str "the directory of workspace " name ", which the rebase would move, could not be read"))]
+                {:outcome :occupied :onto commit :words why}))
+            carried))))
+
+(defn- bring
+  "`bring-onto!`'s work, in a session nobody is in."
+  [project {:keys [session base own-pids]} commit]
+  (let [failed  (fn [& words] {:outcome :failed :onto commit :words (apply str words)})
+        done    #(cond-> {:outcome :rebased :onto commit} base (assoc :from base))
+        marker  (marker-path project (:path session))
+        back    (fn [paths]
+                  ;; the marker goes only with the rebase it marks: one that could not be put back
+                  ;; is put back by the next try
+                  (let [{:keys [restored] why :failed} (change/abandon-rebase! project session)]
+                    (if restored
+                      (do (fs/delete-if-exists marker) nil)
+                      (failed "the rebase left conflicts in " (str/join ", " paths)
+                              " and could not be put back: " why))))
+        rebase! (fn []
+                  (fs/create-dirs (fs/parent marker))
+                  (spit (str marker) (pr-str {:onto commit}))
+                  (let [{:keys [conflicts] why :failed} (change/rebase-onto! project session commit)]
+                    (cond
+                      why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
+                                            (fs/delete-if-exists marker))
+                                          (failed why))
+                      (seq conflicts) (or (back conflicts)
+                                          {:outcome :conflicted :onto commit :paths (vec conflicts)})
+                      :else           (let [{:keys [holds?] why :failed} (change/holds? project session commit)]
+                                        (fs/delete-if-exists marker)
+                                        (if holds?
+                                          (done)
+                                          (failed "the rebase ended and the working copy does not hold " commit
+                                                  (when why (str ": " why))))))))
+        carried #(carried-bar project session commit own-pids)]
+    (or (carried)
+        (when-let [onto (stranded project session marker)]
+          (or (back [(str "an earlier try onto " onto)])
+              (carried)))
+        (let [{:keys [holds?] why :failed} (change/holds? project session commit)]
+          (cond
+            why    (failed why)
+            ;; on it already: nothing is rebased, so conflicts there are somebody else's to resolve,
+            ;; never this try's to put back
+            holds? (let [{:keys [conflicts] why :failed} (change/rebase-onto! project session commit)]
+                     (cond why             (failed why)
+                           (seq conflicts) (failed "the working copy is on " commit
+                                                   " already, with conflicts left in " (str/join ", " conflicts))
+                           :else           (done)))
+            :else  (rebase!))))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :map :string] :RebaseOutcome]}
+  bring-onto!
+  "Bring `unit`'s working copy onto `commit` and say how it ended, never throwing. `unit` is
+   {:session {:name :path} :base :own-pids}: its session and working copy, the commit it was last
+   brought onto, and the pids of what nido itself runs that are nobody — nil when those could not
+   be read, and then nobody's absence can be told.
+
+   Nothing is moved unless the session, and every other workspace the rebase would carry along, is
+   vacant [occupied-session-is-not-moved] [carried-workspace-occupied-is-not-moved]. A rebase an
+   earlier try was cut off in is put back first [stranded-rebase-is-put-back-first], and one that
+   conflicts is put back before it is answered [conflict-is-put-back]."
+  [project {:keys [session own-pids] :as unit} commit]
+  (try
+    (let [{:keys [name path]} session
+          why (cond
+                (nil? own-pids)          "what nido itself runs could not be read, so whether somebody is in the session could not be told"
+                (not (fs/directory? path)) nil
+                :else (bar path (state/session-home-dir (clojure.core/name project) name) own-pids))]
+      (cond
+        why                        {:outcome :occupied :onto commit :words why}
+        (not (fs/directory? path)) {:outcome :failed :onto commit :words (str "the working copy " path " is not there")}
+        :else                      (bring project unit commit)))
+    (catch Throwable e
+      {:outcome :failed :onto commit :words (or (ex-message e) (str (class e)))})))

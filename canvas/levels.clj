@@ -47,6 +47,7 @@
             [canvas.coordinator.record.fork :as coordinator-record-fork]
             [canvas.coordinator.record.generation :as coordinator-record-generation]
             [canvas.coordinator.record.phase :as coordinator-record-phase]
+            [canvas.coordinator.record.rebases :as coordinator-record-rebases]
             [canvas.coordinator.record.records :as coordinator-record-records]
             [canvas.coordinator.record.seats :as coordinator-record-seats]
             [canvas.coordinator.record.session :as coordinator-record-session]
@@ -78,6 +79,7 @@
             [canvas.coordinator.view.establish :as coordinator-view-establish]
             [canvas.coordinator.view.host :as coordinator-view-host]
             [canvas.coordinator.view.machine :as coordinator-view-machine]
+            [canvas.coordinator.view.rebases :as coordinator-view-rebases]
             [canvas.coordinator.view.recoveries :as coordinator-view-recoveries]
             [canvas.coordinator.view.spend :as coordinator-view-spend]
             [canvas.coordinator.view.workstreams :as coordinator-view-workstreams]
@@ -94,6 +96,7 @@
             [canvas.core.images :as core-images]
             [canvas.core.job :as core-job]
             [canvas.core.provision :as core-provision]
+            [canvas.core.rebase :as core-rebase]
             [canvas.core.reconcile :as core-reconcile]
             [canvas.core.code-key :as core-code-key]
             [canvas.core.readings :as core-readings]
@@ -165,6 +168,7 @@
             [canvas.tasks.nido-land :as tasks-nido-land]
             [canvas.tasks.nido-machine-cmd :as tasks-nido-machine-cmd]
             [canvas.tasks.nido-metrology-cmd :as tasks-nido-metrology-cmd]
+            [canvas.tasks.nido-rebase :as tasks-nido-rebase]
             [canvas.tasks.nido-release :as tasks-nido-release]
             [canvas.tasks.nido-session :as tasks-nido-session]
             [canvas.tasks.nido-session-hook :as tasks-nido-session-hook]
@@ -224,6 +228,7 @@
             coordinator-record-fork/record-fork
             coordinator-record-generation/record-generation
             coordinator-record-phase/record-phase
+            coordinator-record-rebases/record-rebases
             coordinator-record-records/record-records
             coordinator-record-seats/record-seats
             coordinator-record-session/record-session
@@ -255,6 +260,7 @@
             coordinator-view-establish/view-establish
             coordinator-view-host/view-host
             coordinator-view-machine/view-machine
+            coordinator-view-rebases/view-rebases
             coordinator-view-recoveries/view-recoveries
             coordinator-view-spend/view-spend
             coordinator-view-workstreams/view-workstreams
@@ -273,6 +279,7 @@
             core-images/core-images
             core-job/core-job
             core-provision/core-provision
+            core-rebase/core-rebase
             core-reconcile/core-reconcile
             core-release/core-release
             core-store/core-store
@@ -341,6 +348,7 @@
             tasks-nido-land/nido-land
             tasks-nido-machine-cmd/nido-machine-cmd
             tasks-nido-metrology-cmd/nido-metrology-cmd
+            tasks-nido-rebase/nido-rebase
             tasks-nido-release/nido-release
             tasks-nido-session/nido-session
             tasks-nido-session-hook/nido-session-hook

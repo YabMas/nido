@@ -884,3 +884,109 @@
           (jj wt "git" "remote" "set-url" "origin" (str (fs/path (fs/parent wt) "gone.git")))
           (is (re-find #"fetch" (str (:failed (change/rebase-onto! :nido "s" unknown)))) "a fetch that fails")
           (is (= {:onto nil :tried unknown} (change/rebase-standing :nido "s")) "is an attempt tried too"))))))
+
+;; ── nothing uncommitted is lost, whatever becomes of the rebase ──────────────
+
+(defn- file [wt f] (let [p (fs/path wt f)] (when (fs/exists? p) (slurp (str p)))))
+
+(deftest uncommitted-edits-survive-a-git-rebase-and-its-undo
+  (doseq [[label path] [["a clean rebase" "m.txt"] ["a conflicted one" "a.txt"]]]
+    (with-git-wt [wt]
+      (with-home [_]
+        (spit (str (fs/path wt "base.txt")) "edited\n")
+        (spit (str (fs/path wt "new.txt")) "untracked\n")
+        (let [m (git-move-main! wt path "by main\n")
+              {:keys [conflicts]} (change/rebase-onto! :nido "s" m)
+              rec  (#'change/rebase-record (#'change/rebase-record-path :nido wt))
+              held (:uncommitted rec)]
+          (is (= "untracked\n" (file wt "new.txt")) label)
+          (is (= "edited" (git wt "show" (str held ":base.txt"))) (str label ": the record names a commit holding the edit"))
+          (is (= "untracked" (git wt "show" (str held ":new.txt"))) (str label ": and the untracked file"))
+          (when (empty? conflicts) (is (= "edited\n" (file wt "base.txt"))))
+          (is (= {:restored m} (change/abandon-rebase! :nido "s")))
+          (is (= ["edited\n" "untracked\n"] [(file wt "base.txt") (file wt "new.txt")]) (str label ": undone")))))))
+
+(deftest a-git-rebase-cut-off-part-way-is-undone-before-it-is-answered
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (let [before (git wt "rev-parse" "HEAD")
+            m      (git-move-main! wt "a.txt" "a, by main\n")
+            sh!    launch/sh!
+            ;; the rebase runs and stops on its conflict, and its deadline ends it there
+            cut    (fn [opts & argv]
+                     (let [r (apply sh! opts argv)]
+                       (if (= ["git" "rebase" "--autostash"] (take 3 (flatten argv)))
+                         {:exit 124 :out "" :err "did not end" :timed-out true} r)))]
+        (with-redefs [launch/sh! cut]
+          (is (re-find #"deadline" (:failed (change/rebase-onto! :nido "s" m)))))
+        (is (= before (git wt "rev-parse" "HEAD")))
+        (is (= "edited\n" (file wt "base.txt")) "the working copy holds what it held before the call")
+        (is (not (:under-way (change/rebase-standing :nido "s"))))
+        (is (nil? (:onto (change/rebase-standing :nido "s"))) "and no rebase is recorded as standing")))))
+
+(deftest an-undo-that-fails-names-the-commit-holding-the-edits
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (spit (str (fs/path wt "new.txt")) "untracked\n")
+      (let [m   (git-move-main! wt "a.txt" "a, by main\n")
+            sh! launch/sh!]
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m)))
+        (with-redefs [launch/sh! (fn [opts & argv]
+                                   (if (= ["git" "stash" "apply"] (take 3 (flatten argv)))
+                                     {:exit 1 :out "" :err "no space left"}
+                                     (apply sh! opts argv)))]
+          (is (:failed (change/abandon-rebase! :nido "s"))))
+        (let [held (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
+          (is (= ["edited" "untracked"] [(git wt "show" (str held ":base.txt")) (git wt "show" (str held ":new.txt"))])))))))
+
+(deftest uncommitted-edits-survive-a-jj-rebase-cut-off-part-way
+  (with-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "new.txt")) "never committed\n")
+      (let [before (rev wt "@")
+            m      (move-main! wt "a.txt" "a, by main\n")
+            sh!    launch/sh!]
+        (with-redefs [launch/sh! (fn [opts & argv]
+                                   (let [r (apply sh! opts argv)]
+                                     (if (= ["jj" "rebase"] (take 2 (flatten argv)))
+                                       {:exit 124 :out "" :err "did not end" :timed-out true} r)))]
+          (is (:failed (change/rebase-onto! :nido "s" m))))
+        (is (= before (rev wt "@")) "a rebase that had taken effect is undone")
+        (is (= ["a\n" "never committed\n"] [(file wt "a.txt") (file wt "new.txt")]))))))
+
+(deftest no-rebase-or-undo-pushes
+  (let [pushed (atom []) sh! launch/sh!
+        spy (fn [opts & argv] (when (some #{"push"} (flatten argv)) (swap! pushed conj argv)) (apply sh! opts argv))]
+    (with-wt [wt]
+      (with-home [_]
+        (let [m (move-main! wt "a.txt" "a, by main\n")]
+          (with-redefs [launch/sh! spy]
+            (change/rebase-onto! :nido "s" m)
+            (change/abandon-rebase! :nido "s")))))
+    (with-git-wt [wt]
+      (with-home [_]
+        (let [m (git-move-main! wt "m.txt" "m\n")]
+          (with-redefs [launch/sh! spy] (change/rebase-onto! :nido "s" m)))))
+    (is (= [] @pushed))))
+
+(deftest the-workspaces-a-rebase-would-carry-along-are-named-and-nothing-moves
+  (with-wt [wt]
+    (with-home [_]
+      (let [on-arc (str (fs/path (fs/parent wt) "on-arc"))
+            beside (str (fs/path (fs/parent wt) "beside"))]
+        (jj wt "workspace" "add" "--name" "on-arc" "-r" "@" on-arc)
+        (jj wt "workspace" "add" "--name" "beside" "-r" "main@origin" beside)
+        (let [m      (move-main! wt "m.txt" "m\n")
+              before (rev wt "@")
+              {:keys [carried]} (change/carried :nido "s" m)]
+          (is (= ["on-arc"] (map :name carried)) "only the one standing on the arc")
+          (is (= [(str (fs/canonicalize on-arc))] (map (comp str fs/canonicalize :path) carried)))
+          (is (= before (rev wt "@")))
+          (change/rebase-onto! :nido "s" m)
+          (is (= {:carried []} (change/carried :nido "s" m)) "held already: nothing would be rewritten"))))
+    (is (:failed (change/carried :nido "s" "0123456789012345678901234567890123456789"))))
+  (with-git-wt [wt]
+    (with-home [_]
+      (is (= {:carried []} (change/carried :nido "s" (git-move-main! wt "m.txt" "m\n")))))))

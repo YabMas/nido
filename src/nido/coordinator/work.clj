@@ -4123,7 +4123,7 @@
                   (wcore/state project ws-id))
         u-id    (if (= :run kind) run-id unit)
         u       (get-in st [:units u-id])
-        turns   (filter #(= u-id (:unit %)) (vals (:jobs st)))
+        turns   (filter #(and (= u-id (:unit %)) (not (domain/core-rebase? %))) (vals (:jobs st)))
         t       (if-let [started (seq (filter :started turns))]
                   (apply max-key :started started)
                   (get-in st [:jobs turn]))

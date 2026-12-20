@@ -4538,11 +4538,17 @@
 
 (def Rebased
   "A unit brought onto its project's newest noted main: the core appends it, in the commit that
-   sets the unit's base, when the unit's rebase verb records the rebase. Never written by hand."
+   sets the unit's base — when the unit's rebase verb records the rebase, or, `:by :core`, when the
+   core's own rebase of it ended cleanly. The core runs no check, so that entry says `:checked?
+   false` [core-rebase-recorded-as-unchecked]; `:from` is the commit the arc stood on before. Never
+   written by hand."
   [:map {:closed true}
    [:format [:= :rebased]]
    [:unit   string?]
-   [:onto   string?]])
+   [:onto   string?]
+   [:by       {:optional true} [:= :core]]
+   [:checked? {:optional true} [:= false]]
+   [:from     {:optional true} string?]])
 
 (def RebaseFailed
   "A unit's rebase onto its project's newest noted main that could not finish and was abandoned,
@@ -7350,7 +7356,10 @@
     :paused                   (str "# Paused by a person" (when-let [n (:note report)] (str "\n" n)))
     :resumed                  "# Resumed by a person"
     :notion-status            (notion-status->markdown report)
-    :rebased                  (str "# Rebased onto main\nunit `" (:unit report) "` onto `" (:onto report) "`")
+    :rebased                  (str "# Rebased onto main\nunit `" (:unit report) "` onto `" (:onto report) "`"
+                                   (when (= :core (:by report))
+                                     (str (when (:from report) (str ", from `" (:from report) "`"))
+                                          "\nMade by the core. Nothing was checked after it.")))
     :rebase-failed            (str "# Rebase onto main failed\nunit `" (:unit report) "` onto `" (:onto report)
                                    "` — abandoned\n\n" (:reason report))
     :layer-completed          (layer-completed->markdown report)
@@ -7420,7 +7429,8 @@
     :paused                   "Paused"
     :resumed                  "Resumed"
     :notion-status            (str "Notion status: " (or (:status report) "none"))
-    :rebased                  (str "Rebased " (:unit report) " onto " (subs (str (:onto report)) 0 (min 12 (count (str (:onto report))))))
+    :rebased                  (str "Rebased " (:unit report) " onto " (subs (str (:onto report)) 0 (min 12 (count (str (:onto report)))))
+                                   (when (= :core (:by report)) " by the core, nothing checked"))
     :rebase-failed            (str "Rebase of " (:unit report) " failed: " (first-line (:reason report)))
     :layer-completed          (str "Layer " (:layer report) "/" (:of report)
                                    (some->> (:seat report) (str " of "))  " done")

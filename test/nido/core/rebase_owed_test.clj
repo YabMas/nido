@@ -29,35 +29,27 @@
 (defn- note [project commit at & holding]
   {:command :note-main-moved :project project :commit commit :observed-at at :holding (vec holding)})
 
-(defn- main-moved-items [state]
-  (filter #(= :main-moved (:kind %)) (vals (:inbox state))))
-
 (deftest a-noted-main-makes-the-units-of-its-project-owe-a-rebase
   (let [s (steps (ws) [(note "p" "c1" 10)])]
-    (is (= [{:unit "u1" :project "p" :onto "c1"}] (d/rebases-owed s)) "only the unit in that project")
-    (is (= [{:kind :main-moved :project "p" :commit "c1"}]
-           (map #(dissoc % :id) (main-moved-items s))) "and the conductor is told, naming the commit")
-    (testing "a unit already holding the commit owes nothing, and nobody is told"
-      (let [s (steps (ws) [(note "p" "c1" 10 "u1")])]
-        (is (empty? (d/rebases-owed s)))
-        (is (empty? (main-moved-items s)))))))
+    (is (= [{:unit "u1" :project "p" :onto "c1" :by :core}] (d/rebases-owed s)) "only the unit in that project")
+    (is (= (:inbox (ws)) (:inbox s)) "and nobody is told [main-move-wakes-no-conductor]")
+    (testing "a unit already holding the commit owes nothing"
+      (is (empty? (d/rebases-owed (steps (ws) [(note "p" "c1" 10 "u1")])))))))
 
 (deftest admission-is-ordered-by-observation-time-alone
   (let [s (steps (ws) [(note "p" "c2" 20)])]
     (is (= :not-newer-than-noted (refusal s (note "p" "c1" 10))) "an older observation arriving late")
     (is (= :not-newer-than-noted (refusal s (note "p" "c3" 20))) "or one no later")
-    (testing "a newer observation of the same commit is accepted, and tells nobody again"
+    (testing "a newer observation of the same commit is accepted"
       (let [s2 (steps s [(note "p" "c2" 30)])]
-        (is (= 1 (count (main-moved-items s2))))
         (is (= 30 (get-in s2 [:mains "p" :observed-at])))))
     (testing "a newer observation returning to an older commit is accepted"
       (let [s2 (steps s [(note "p" "c1" 40)])]
         (is (= "c1" (get-in s2 [:mains "p" :commit])))))))
 
-(deftest a-second-move-supersedes-the-first-unheard-item
-  (let [s (steps (ws) [(note "p" "c1" 10) (note "p" "c2" 20)])]
-    (is (= [{:kind :main-moved :project "p" :commit "c2"}] (map #(dissoc % :id) (main-moved-items s))))
-    (is (= [{:unit "u1" :project "p" :onto "c2"}] (d/rebases-owed s)))))
+(deftest a-second-move-supersedes-the-first
+  (is (= [{:unit "u1" :project "p" :onto "c2" :by :core}]
+         (d/rebases-owed (steps (ws) [(note "p" "c1" 10) (note "p" "c2" 20)])))))
 
 (deftest a-recorded-rebase-sets-the-base-and-lands-on-the-ledger-in-one-commit
   (let [s (steps (ws) [(note "p" "c1" 10)])
@@ -81,7 +73,7 @@
     (is (= :failure-needs-a-reason
            (refusal s {:command :record-rebase-failed :unit "u1" :onto "c1" :at "t" :reason " "})))
     (let [s3 (steps s2 [(note "p" "c2" 20)])]
-      (is (= [{:unit "u1" :project "p" :onto "c2"}] (d/rebases-owed s3)) "owed again once main moves on"))))
+      (is (= [{:unit "u1" :project "p" :onto "c2" :by :core}] (d/rebases-owed s3)) "owed again once main moves on"))))
 
 (deftest no-rebase-outcome-is-recorded-while-no-main-is-noted
   (doseq [c [{:command :record-rebase :unit "u1" :at "t"}
@@ -117,7 +109,7 @@
 (deftest a-held-workstream-still-rebases
   (let [s (held (steps (ws) [(note "p" "c1" 10)]))]
     (is (= :design-not-cleared (d/code-held s)))
-    (is (= [{:unit "u1" :project "p" :onto "c1"}] (d/rebases-owed s)) "the rebase is owed while held")
+    (is (= [{:unit "u1" :project "p" :onto "c1" :by :core}] (d/rebases-owed s)) "the rebase is owed while held")
     (testing "the job marked as the rebase of an owing unit is not read-only"
       (let [sp (started s {:rebase? true})]
         (is (not (:read-only? sp)))

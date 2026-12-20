@@ -68,7 +68,8 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [nido.core.job :as job]
-            [nido.core.policy :as policy]))
+            [nido.core.policy :as policy]
+            [nido.core.rebase :as rebase]))
 
 ;; ── the state ────────────────────────────────────────────────────────────────
 
@@ -132,12 +133,15 @@
    ;; :notices     #{}  ; every notice id posted to the workstream, kept for its life, so a notice
                         ; is posted once (`:post-notice`). Absent until the first notice, so a
                         ; state that never had one reads as it did before notices were a kind.
-;; :mains       {}   ; project -> {:commit :observed-at}: the newest main of the project noted on
+   ;; :mains       {}   ; project -> {:commit :observed-at}: the newest main of the project noted on
                         ; the workstream (`:note-main-moved`), newest by :observed-at (epoch ms).
                         ; Absent until the first note, so a state that never had one reads as it did.
                         ; A unit carries :base, the commit it was last brought onto — or the main
-                        ; its project had noted when it opened — and :rebase-failed, the commit its
-                        ; last failed rebase was tried against; both absent until known.
+                        ; its project had noted when it opened; :rebase, what the core's tries of
+                        ; its rebase left (`nido.core.rebase`); :rebase-failed, the commit an
+                        ; agent's last failed rebase was tried against; and :moved {:from}, the base
+                        ; its last agent Job knew, until the next one is told it moved. Each is
+                        ; absent until there is one.
    :chat          []    ; [{:id :from #{:person :conductor} :text :job :images}] in the order posted;
                         ; :images, on a person's message that carried any, are their digests: the
                         ; bytes and media type are kept by digest outside the events (`nido.core.images`)
@@ -201,6 +205,20 @@
   [spec]
   (= command-executor (:executor spec)))
 
+(def ^{:malli/schema :keyword} core-rebase
+  "The JobType of the Job the core rebases a unit with: a command Job of the unit, opened only where
+   `core-rebases-due` names it. It is no turn of the unit's — nobody asked for it, no conductor
+   hears it end, and a hold or an ask leaves it running."
+  :core-rebase)
+
+(defn- core-rebase-spec? [spec] (and (command-spec? spec) (= core-rebase (:job-type spec))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} core-rebase?
+  "Whether `job` is the core's rebase of a unit (`core-rebase`), and so no turn of the unit's. A
+   settled one is still read as one: its spec keeps its executor and JobType."
+  [job]
+  (boolean (and (some? (:unit job)) (core-rebase-spec? (:spec job)))))
+
 (defn- command-unit?
   "Whether UnitOfWork `state`'s unit `unit` was opened with a first Job on the command executor."
   [state unit]
@@ -230,6 +248,8 @@
   "The session status each want is reached at."
   {:up :ready :stopped :stopped :destroyed :destroyed})
 
+(declare session-jobs)
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} sessions-owed
   "Every unit of `state` whose session is not what it should be, with the want: [{:unit :want}],
    with :project, :cwd once the session has one, and :profile when the unit names the session
@@ -247,7 +267,7 @@
                    (not= want gave-up)
                    (not= (reached want) status)
                    ;; a session is never taken down under a job still active in it
-                   (or (= :up want) (empty? (active-jobs state (:id u))))
+                   (or (= :up want) (empty? (session-jobs state (:id u))))
                    (not (and (= :up want) (= :failed status)))
                    ;; nothing to stop or destroy where nothing was ever brought up
                    (not (and (not= :up want) (= :none status)))
@@ -255,11 +275,18 @@
     (cond-> {:unit (:id u) :want want :project (:project u) :cwd (get-in u [:session :cwd])}
       (:profile u) (assoc :profile (:profile u)))))
 
-(defn- active-jobs
-  "The active jobs of `unit-id`, or of the conductor when `unit-id` is nil."
+(defn- session-jobs
+  "The active jobs that work in `unit-id`'s session, the core's rebase among them — or the
+   conductor's when `unit-id` is nil."
   [state unit-id]
   (filter #(and (= unit-id (:unit %)) (not (client-job? %)) (active-statuses (:status %)))
           (vals (:jobs state))))
+
+(defn- active-jobs
+  "The active jobs of `unit-id`, or of the conductor when `unit-id` is nil. The core's rebase of a
+   unit is none of them."
+  [state unit-id]
+  (remove core-rebase? (session-jobs state unit-id)))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :keyword]]} code-held
   "Why a unit's job may not change code on this workstream, or nil when it may: nido's recipe
@@ -277,18 +304,30 @@
         (when-not (and (pos? d) (> c d) (> c (newest #{:retraction})))
           :design-not-cleared)))))
 
+(def ^:private landing-underway
+  "The steps of the landing queue a change is being moved through by the landing itself, which
+   rebases it: from waiting in it until it landed or was handed back."
+  #{:waiting :preparing :ready :landing :pushing})
+
+(defn- landing-queued?
+  "Whether unit `unit-id`'s change is in the landing queue (`:queued-landing`) at a step of
+   `landing-underway`."
+  [state unit-id]
+  (let [{:keys [unit step]} (:queued-landing state)]
+    (boolean (and (= unit-id unit) (landing-underway step)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} rebases-owed
   "The open units that owe a rebase onto their project's newest noted main, as [{:unit :project
-   :onto}] by unit id: those whose project has a noted main their base differs from — a unit with
-   no base included — and whose last failed rebase was not tried against it. One attempt per main
-   commit: a failure recorded against the noted main discharges it until main moves again."
+   :onto :by}] by unit id: those whose project has a noted main their base differs from — a unit
+   with no base included — whose last failed rebase was not tried against it, and whose change the
+   landing queue is not moving. :by is who owes it (`rebase/owed-by`): :core, or :agent once the
+   core handed it over [rebase-owed-is-state]."
   [state]
   (vec (for [u (sort-by :id (vals (:units state)))
-             :let [onto (get-in state [:mains (:project u) :commit])]
-             :when (and onto (= :open (:status u))
-                        (not= onto (:base u))
-                        (not= onto (:rebase-failed u)))]
-         {:unit (:id u) :project (:project u) :onto onto})))
+             :let [main (get-in state [:mains (:project u)])
+                   by   (rebase/owed-by u main)]
+             :when (and by (= :open (:status u)) (not (landing-queued? state (:id u))))]
+         {:unit (:id u) :project (:project u) :onto (:commit main) :by by})))
 
 (defn- owes-rebase? [state unit-id]
   (some #(= unit-id (:unit %)) (rebases-owed state)))
@@ -296,8 +335,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-jobs-owed
   "The first jobs owed: [{:unit :job :spec}] for each open unit opened with a first job — a
    trigger's instructions — whose session is ready, or which owes none (a UnitOfWork whose first
-   job runs on the command executor), that no job of it but one started as its rebase has started
-   yet, and that owes no rebase: the first job waits for the rebase, so it never runs on the main
+   job runs on the command executor), that no job of it but one started as its rebase — the core's or an
+   agent's — has started yet, and that owes no rebase: the first job waits for the rebase, so it never runs on the main
    the unit is being moved off [first-job-waits-for-the-rebase]."
   [state]
   (for [u (sort-by :id (vals (:units state)))
@@ -336,17 +375,18 @@
 
 (defn- conductor-group
   "Whose a Job is, as `conductor-view` keeps them: its unit's id; :clients for a client Job (one
-   that names an :owner — a review judge, a service), which holds no unit either; nil for the
-   conductor's own."
+   that names an :owner — a review judge, a service), which holds no unit either; :rebases for the
+   core's rebase of a unit, which would push the unit's own out of view; nil for the conductor's
+   own."
   [j]
-  (if (:owner j) :clients (:unit j)))
+  (cond (:owner j) :clients (core-rebase? j) :rebases :else (:unit j)))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} conductor-view
   "Stream state `st` as its conductor reads it (`served`), its Jobs cut to what the conductor acts
    on: every Job that has not ended, every Job its inbox names — or a running conductor Job hears —
-   and the newest `conductor-recent-jobs` ended Jobs of each unit, of the client Jobs and of the
-   conductor. What the cut leaves out it counts under :earlier-jobs, by unit id, :clients, or nil
-   for the conductor's own; each is read whole by id."
+   and the newest `conductor-recent-jobs` ended Jobs of each unit, of the client Jobs, of the
+   core's rebases and of the conductor. What the cut leaves out it counts under :earlier-jobs, by
+   unit id, :clients, :rebases, or nil for the conductor's own; each is read whole by id."
   [st]
   (let [st     (served st)
         jobs   (vals (:jobs st))
@@ -459,7 +499,8 @@
    unit opened is stuck still, and reads so beside the ask. :stuck and :failed? are set
    independently — a reader of :asking must accept either, both or neither."
   [state]
-  (let [ts    (sort-by :id (vals (:jobs state)))
+  (let [;; the core's rebase is neither the agent working nor the conductor deciding
+        ts    (sort-by :id (remove core-rebase? (vals (:jobs state))))
         job  (fn [pred] (first (filter pred ts)))
         of    (fn [k t] (cond-> {:kind k :job (:id t)} (:unit t) (assoc :unit (:unit t))))
         units (filter #(= :open (:status %)) (sort-by :id (vals (:units state))))
@@ -539,6 +580,72 @@
   [state unit-id]
   (some #(contains? (concerned-units state %) unit-id) (awaiting-person state)))
 
+;; ── the core's own rebases ───────────────────────────────────────────────────
+
+(declare never-admitted?)
+
+(defn- unended-jobs
+  "The admitted Jobs of unit `unit-id` that have not ended: active, or cancelled with their Attempt's
+   process still awaited."
+  [state unit-id]
+  (filter #(and (= unit-id (:unit %)) (not (client-job? %)) (not (never-admitted? %))
+                (or (active-statuses (:status %)) (attempt-awaited? %)))
+          (vals (:jobs state))))
+
+(defn- rebase-bar
+  "What keeps the core from rebasing unit `u` now, whoever owes the rebase, or nil: :held,
+   :no-session, :unknown, :asking, :turn — an admitted Job of it has not ended — or :turn-ending
+   when all that has not ended is cancelled Jobs whose processes are being ended."
+  [state u]
+  (let [unended (unended-jobs state (:id u))]
+    (cond
+      (:held? u)                                   :held
+      (not= :ready (get-in u [:session :status]))  :no-session
+      (seq (:unknowns u))                          :unknown
+      (concerns-open-ask? state (:id u))           :asking
+      (empty? unended)                             nil
+      (every? #(and (= :cancelled (:status %)) (not (stuck? %))) unended) :turn-ending
+      :else                                        :turn)))
+
+(defn- core-rebases-owed-now
+  "The rebases the core owes and waits out no try of, each with its `:bar` (`rebase-bar`)."
+  [state now]
+  (when-not (or (:closed? state) (:discarded? state))
+    (for [{:keys [unit project] :as owed} (rebases-owed state)
+          :let [u (get-in state [:units unit])]
+          :when (rebase/due? u (get-in state [:mains project]) now)]
+      (assoc owed :bar (rebase-bar state u)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :int] [:sequential :map]]} core-rebases-due
+  "The rebases the core may start at `now`, as `rebases-owed` gives them: those it owes itself, no
+   wait after an earlier try running (`rebase/due?`), whose unit nothing holds still — not held, its
+   session ready, no open ask concerning it, nothing unknown of its last Job, and no admitted Job
+   of it unended. A Job that still waits for its first admission bars none: it waits for the
+   rebase [waiting-turn-bars-no-core-rebase]."
+  [state now]
+  (vec (for [{:keys [bar] :as due} (core-rebases-owed-now state now) :when (nil? bar)]
+         (dissoc due :bar))))
+
+(defn- first-job?
+  "Whether `job-id` is unit `unit-id`'s automatic first Job (`first-jobs-owed`)."
+  [state unit-id job-id]
+  (boolean (and (get-in state [:units unit-id :first-job]) (= job-id (str unit-id " first")))))
+
+(defn- admission-bar
+  "Why unit Job `t` may not be admitted at `now`, or nil: the unit's other Job runs; the core is
+   rebasing its unit, or will before anything else starts in it
+   [units-turn-waits-for-the-core-rebase]; or it is the unit's first Job and the unit owes a
+   rebase, whoever makes it [first-turn-is-not-admitted-while-a-rebase-is-owed]."
+  [state {:keys [id unit] :as t} now]
+  (when (and unit (not (:unit-of-work state)) (not (client-job? t)) (not (core-rebase? t)))
+    (let [others (remove #(= id (:id %)) (unended-jobs state unit))]
+      (cond
+        (or (some core-rebase? others)
+            (some #(and (= unit (:unit %)) (contains? #{nil :turn-ending} (:bar %))) (core-rebases-owed-now state now)))
+        :unit-is-rebasing
+        (and (first-job? state unit id) (owes-rebase? state unit)) :unit-owes-a-rebase
+        (some #(active-statuses (:status %)) others)               :unit-has-active-job))))
+
 ;; ── the fold ─────────────────────────────────────────────────────────────────
 
 (defn- resolve-call
@@ -590,6 +697,7 @@
   (let [{:keys [unit]} (get-in state [:jobs job-id])]
     (cond-> state
       (and unit
+           (not (core-rebase? (get-in state [:jobs job-id])))
            (not= :completed outcome)
            (contains? (:grants state) :merge)
            (not= :merged (get-in state [:units unit :status])))
@@ -652,9 +760,11 @@
 (defn- retirable?
   "Whether settled Job `t` leaves its stream once newer ones settle: a client Job, whose record is
    its AccountingRow — but not a Session's service Job, whose Enclosure the reaper reads off it
-   until its Session is down [owner-ends-state-ends]."
+   until its Session is down [owner-ends-state-ends]. So does the core's rebase, whose outcome its
+   unit holds and which an occupied session has tried again for as long as it is occupied."
   [t]
-  (and (client-job? t) (not= :session (get-in t [:owner :kind]))))
+  (or (core-rebase? t)
+      (and (client-job? t) (not= :session (get-in t [:owner :kind])))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} settle-events
   "The event settling every Job that a transaction folding `before` to `after` settled
@@ -1001,15 +1111,18 @@
 (defn- job-opening
   "What job `e` of `state` opens with: the machine's memory and its JobType's CPU, one unit of its
    unit's limits' resource and the one unit of each exclusive those limits or its JobType name as
-   its Requests, and the limits' :budget-ms as its :budget Timeout."
+   its Requests, and the limits' :budget-ms as its :budget Timeout. The core's rebase requests nothing, so
+   the commit that opens it admits it, and runs no longer than the policy's budget."
   [state {:keys [unit] :as e}]
-  (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)
+  (if (core-rebase-spec? (:spec e))
+    {:requests [] :timeouts {:budget (policy/of [:rebase :budget-ms])}}
+   (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)
         type       (job-type e)
         exclusives (distinct (concat exclusive (type-exclusives (keyword type))))]
     {:requests (cond-> [memory-request (cpu-request-of type nil)]
                  resource (conj {:resource resource :amount 1})
                  true     (into (map (fn [r] {:resource r :amount 1})) exclusives))
-     :timeouts (if budget-ms {:budget budget-ms} {})}))
+     :timeouts (if budget-ms {:budget budget-ms} {})})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   never-admitted?
@@ -1032,7 +1145,7 @@
    change what runs next, so the job is not kept; the wait it had done is."
   [state unit]
   (when unit
-    (let [t (last (sort-by :started (filter #(= unit (:unit %)) (vals (:jobs state)))))]
+    (let [t (last (sort-by :started (filter #(and (= unit (:unit %)) (not (core-rebase? %))) (vals (:jobs state)))))]
       (when (and (= :concerned-ask (:ended-by t)) (never-admitted? t))
         (arrival t)))))
 
@@ -1045,7 +1158,7 @@
 
 (defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
   (let [heard (select-keys (:inbox state) hears)
-        place (inherited-place state unit)]
+        place (when-not (core-rebase-spec? spec) (inherited-place state unit))]
     (-> state
         (started-next)
         (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
@@ -1078,9 +1191,38 @@
     (-> t (update :starved-ms (fnil + 0) (max 0 (- (or at since) since))) (dissoc :starved-since))
     t))
 
+(defn- brought-onto
+  "`unit` with commit `onto` as its base, and, when that moves it, the base its agent knew kept as
+   :moved until its next agent Job is told (`told-of-the-move`) — `from` where no base was known."
+  [unit onto from]
+  (let [known (or (:base unit) from)]
+    (cond-> (-> unit (assoc :base onto) (dissoc :rebase))
+      (and (not= onto (:base unit)) (not (:moved unit)))
+      (assoc :moved (cond-> {} known (assoc :from known))))))
+
+(defn- moved-note
+  "What an agent Job is told of its working copy having moved since the unit's last one."
+  [{:keys [from]} onto]
+  (str "Since this unit's last turn its working copy was rebased onto a newer main: its base was "
+       (or from "a commit nido has no record of") " and is now " onto ". Files may differ from what "
+       "you last read, and nido ran no check or test after the rebase."))
+
+(defn- told-of-the-move
+  "`state` with unit Job `job-id`, admitted for the first time, told first that its unit's base moved
+   since the unit's last agent Job, where it did [moved-base-is-told-to-the-next-turn]."
+  [state job-id]
+  (let [{:keys [unit spec] :as t} (get-in state [:jobs job-id])
+        {:keys [moved base]} (get-in state [:units unit])]
+    (if-not (and moved (never-admitted? t) (not (command-spec? spec)))
+      state
+      (cond-> (update-in state [:units unit] dissoc :moved)
+        (not= base (:from moved))
+        (update-in [:jobs job-id :spec :instructions] #(str (moved-note moved base) "\n\n" %))))))
+
 (defmethod evolve :job-admitted [state {:keys [job at]}]
   (let [t (get-in state [:jobs job])]
     (-> state
+        (told-of-the-move job)
         ;; A Dispose Job admitted to a later Attempt hears again what it heard: out of the inbox.
         (cond-> (and (conductor-job? t) (seq (get-in t [:machine :attempts])))
           (update :inbox #(apply dissoc % (keys (:hears t)))))
@@ -1104,6 +1246,8 @@
     (and at (nil? (get-in state [:jobs job :starved-since])))
     (assoc-in [:jobs job :starved-since] at)))
 
+(declare rebase-tried)
+
 (defmethod evolve :job-expired [state {:keys [job clock at]}]
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
   ;; on reading it — and its unit hears it ended. An asked Job's pending call goes with it: every
@@ -1111,7 +1255,7 @@
   ;; refusal, as a hold's takeover does [buffer-answers-first]. A conductor's Job never comes here:
   ;; it opens with no clock (`job-opening`), so `:expire-job` refuses it.
   (let [t (get-in state [:jobs job])
-        unit (:unit t)
+        unit (when-not (core-rebase? t) (:unit t))
         withdrawn (filter #(contains? (:binds %) job) (awaiting-person state))
         state (reduce #(close-ask %1 (:id %2) :withdrawn {:refused clock}) state withdrawn)]
     (cond-> (-> state
@@ -1120,6 +1264,8 @@
                                             (dissoc :call)
                                             (move {:event :expired :clock clock :at at})))
                 (under-merge job :cancelled))
+      (core-rebase? t)                       (rebase-tried t {:outcome :failed :onto (get-in t [:spec :rebase-onto])
+                                                              :words "the rebase ran out of time"} at)
       (and unit (:unit-of-work state))       (assoc-in [:units unit :status] :finished)
       (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t :cancelled false)))))
 
@@ -1139,18 +1285,57 @@
   [job attempt]
   (str "job " job " attempt " attempt))
 
+(defn- moot-hand-over?
+  "Whether inbox `item` says a rebase was handed over that no agent owes any more: a newer main was
+   noted, or the rebase was made or recorded failed."
+  [state {:keys [kind unit onto]}]
+  (and (= :rebase-handed-over kind)
+       (not-any? #(and (= unit (:unit %)) (= onto (:onto %)) (= :agent (:by %))) (rebases-owed state))))
+
+(defn- without-moot-hand-overs
+  "`state` with every unheard hand-over that is moot out of the inbox [overtaken-handover-is-unheard]."
+  [state]
+  (if-let [moot (seq (for [[id i] (:inbox state) :when (moot-hand-over? state i)] id))]
+    (update state :inbox #(apply dissoc % moot))
+    state))
+
 (defn- heard-again
-  "`state` with what a conductor job heard, `hears`, back in its inbox — save a :main-moved item
-   no longer naming its project's main, or for a project whose main moved again meanwhile: as when
-   main moves, one unheard :main-moved item per project names the newest main, and an older one is
-   moot."
+  "`state` with what a conductor job heard, `hears`, back in its inbox — save a hand-over that went
+   moot meanwhile."
   [state hears]
-  (let [unheard (into #{} (comp (filter #(= :main-moved (:kind %))) (map :project)) (vals (:inbox state)))
-        moot? (fn [{:keys [kind project commit]}]
-                (and (= :main-moved kind)
-                     (or (contains? unheard project)
-                         (not= commit (get-in state [:mains project :commit])))))]
-    (update state :inbox merge (into {} (remove (comp moot? val)) hears))))
+  (without-moot-hand-overs (update state :inbox merge hears)))
+
+(defn- rebase-outcome
+  "What core rebase Job `t` ended with: the RebaseOutcome `output` is, for the main the Job was
+   opened onto, or :failed where it reported none [try-without-an-outcome-is-a-failed-one]."
+  [t output detail]
+  (let [onto (get-in t [:spec :rebase-onto])
+        {:keys [outcome paths words from]} output]
+    (cond
+      (and (= onto (:onto output)) (= :rebased outcome))
+      (cond-> {:outcome :rebased :onto onto} (string? from) (assoc :from from))
+      (and (= onto (:onto output)) (= :conflicted outcome) (sequential? paths))
+      {:outcome :conflicted :onto onto :paths (mapv str paths)}
+      (and (= onto (:onto output)) (#{:occupied :failed} outcome) (string? words))
+      {:outcome outcome :onto onto :words words}
+      :else {:outcome :failed :onto onto
+             :words (str "the rebase step ended without saying how it went"
+                         (when detail (str ": " (pr-str detail))))})))
+
+(defn- rebase-tried
+  "`state` with the core's try `t` of its unit's rebase settled as `outcome` says at `at`
+   [reported-outcome-is-settled], and the hand-over it made, where it made one onto the newest
+   noted main, put in the conductor's inbox once [handed-over-is-heard-once]."
+  [state {:keys [unit id]} {:keys [onto from] :as outcome} at]
+  (let [u        (get-in state [:units unit])
+        settled  (rebase/settled u outcome (or at 0))
+        u'       (if (= :rebased (:outcome outcome)) (brought-onto u onto from) settled)
+        state    (assoc-in state [:units unit] u')
+        main     (get-in state [:mains (:project u)])]
+    (cond-> (without-moot-hand-overs state)
+      (and (= onto (:commit main)) (= :open (:status u)) (get-in u' [:rebase :handed-over]))
+      (hear-later (merge {:kind :rebase-handed-over :unit unit :project (:project u) :onto onto :job id}
+                         (get-in u' [:rebase :handed-over]))))))
 
 (declare terminal-machine?)
 
@@ -1161,7 +1346,9 @@
   (and (= :running (:status t)) (= :workstream-closed (:reason detail))))
 
 (defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown? at] :as e}]
-  (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
+  (let [{:keys [attempt hears] :as t} (get-in state [:jobs job])
+        ;; the core's rebase of a unit is no turn of it: its outcome is settled, and nobody hears it end
+        unit (when-not (core-rebase? t) (:unit t))
         disposed? (= :completed outcome)
         stopped?  (stopped-by-close? t detail)]
     (cond-> (-> state
@@ -1184,6 +1371,8 @@
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
                 (under-merge job outcome))
+      (core-rebase? t) (rebase-tried t (rebase-outcome t (:output e) detail) at)
+
       (and actions-unknown? unit)
       (update-in [:units unit :unknowns] conj (attempt-unknown-key job attempt))
 
@@ -1257,7 +1446,9 @@
   (let [state (assoc-in state [:operator-asks ask] {:id ask :binds (set binds) :concerns concerns
                                                     :status :open :content content})
         held  (concerned-units state (get-in state [:operator-asks ask]))
-        running (filter #(and (contains? held (:unit %)) (= :running (:status %))) (vals (:jobs state)))]
+        ;; the core's rebase under way ends by itself, within its budget, and nobody is told
+        running (filter #(and (contains? held (:unit %)) (= :running (:status %)) (not (core-rebase? %)))
+                        (vals (:jobs state)))]
     (reduce (fn [s t] (-> s
                           (update-in [:jobs (:id t)] #(-> (assoc % :status :cancelled :ended-by :concerned-ask)
                                                                          (move (cond-> {:event :cancelled} at (assoc :at at)))))
@@ -1346,6 +1537,8 @@
 (defmethod evolve :unit-released [state {:keys [unit]}]
   (-> state
       (assoc-in [:units unit :held?] false)
+      ;; a rebase the core owes is due again at once [release-ends-the-wait]
+      (update-in [:units unit] #(cond-> % (:rebase %) (update :rebase dissoc :retry-at)))
       (hear-later {:kind :unit-released :unit unit})))
 
 (defmethod evolve :unknown-recorded [state {:keys [unit key]}]
@@ -1373,27 +1566,20 @@
       (hear-later {:kind :unit-merged :unit unit})))
 
 (defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]
-  (let [changed? (not= commit (get-in state [:mains project :commit]))
-        s (reduce (fn [s u] (if (= project (get-in s [:units u :project]))
-                              (assoc-in s [:units u :base] commit)
-                              s))
-                  (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
-                  holding)]
-    (if-not changed?
-      s
-      ;; One unheard :main-moved item per project, naming the newest main: an older one is moot.
-      (let [s (update s :inbox #(into {} (remove (fn [[_ i]] (and (= :main-moved (:kind i))
-                                                                   (= project (:project i)))))
-                                      %))]
-        (cond-> s
-          (some #(= project (:project %)) (rebases-owed s))
-          (hear-later {:kind :main-moved :project project :commit commit}))))))
+  ;; Nobody is told [main-move-wakes-no-conductor]: the core makes the rebase, and what it handed
+  ;; over onto the main before this one is no longer anybody's.
+  (without-moot-hand-overs
+   (reduce (fn [s u] (if (= project (get-in s [:units u :project]))
+                       (update-in s [:units u] brought-onto commit nil)
+                       s))
+           (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
+           holding)))
 
 (defmethod evolve :rebase-recorded [state {:keys [unit onto]}]
-  (assoc-in state [:units unit :base] onto))
+  (without-moot-hand-overs (update-in state [:units unit] brought-onto onto nil)))
 
 (defmethod evolve :rebase-failure-recorded [state {:keys [unit onto]}]
-  (assoc-in state [:units unit :rebase-failed] onto))
+  (without-moot-hand-overs (assoc-in state [:units unit :rebase-failed] onto)))
 
 (defmethod evolve :workstream-created [state {:keys [identity]}]
   (assoc state :identity identity))
@@ -1472,15 +1658,16 @@
 
 (defn- unit-blocker
   "Why no job may start on `unit-id` now, or nil when one may. The first that applies wins, in
-   the order a person reading the refusal would want them."
-  [state unit-id]
+   the order a person reading the refusal would want them. Given `past`, a Job's id, that Job is
+   passed over."
+  [state unit-id & [past]]
   (let [unit (get-in state [:units unit-id])]
     (cond
       (nil? unit)                          :no-such-unit
       (not= :open (:status unit))          :unit-not-open
       (:held? unit)                        :unit-held
       (seq (:unknowns unit))               :unit-has-unknowns
-      (seq (active-jobs state unit-id))   :unit-has-active-job
+      (seq (remove #(= past (:id %)) (active-jobs state unit-id))) :unit-has-active-job
       (concerns-open-ask? state unit-id)   :unit-has-open-operator-ask)))
 
 (def ^{:malli/schema :int} question-max
@@ -2213,7 +2400,7 @@
                       ;; nothing more to hear, and the log writes no such outcome (`nido.core.facts`).
                       (and (= :done outcome) (= :up (:want a))
                            (not (get-in state [:units unit :first-job]))
-                           (not-any? #(= unit (:unit %)) (vals (:jobs state)))
+                           (not-any? #(and (= unit (:unit %)) (not (core-rebase? %))) (vals (:jobs state)))
                            (not-any? #(= {:kind :unit-ready :unit unit} (dissoc % :id)) (vals (:inbox state))))
                       (assoc :unit-ready? true))
                     (when gave-up? {:event :provision-gave-up :unit unit})))))
@@ -2228,7 +2415,7 @@
   (cond
     (not= :ready (get-in state [:units unit :session :status])) (refuse :session-not-ready :unit unit)
     ;; A job running is running in it: its end is reported first, and the session is lost after.
-    (some #(= :running (:status %)) (active-jobs state unit))  (refuse :job-running :unit unit)
+    (some #(= :running (:status %)) (session-jobs state unit))  (refuse :job-running :unit unit)
     :else (accept {:event :session-lost :unit unit})))
 
 (defmethod decide :retry-provision [state {:keys [unit now]}]
@@ -2298,6 +2485,14 @@
       (cond-> [(merge e o {:at now})]
         (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
 
+(defn- waiting-first-job
+  "The id of unit `unit-id`'s automatic first Job while it waits for its first admission, or nil. It
+   waits for the rebase the unit owes, so it does not keep the rebase from starting."
+  [state unit-id]
+  (let [t (get-in state [:jobs (str unit-id " first")])]
+    (when (and t (first-job? state unit-id (:id t)) (active-statuses (:status t)) (never-admitted? t))
+      (:id t))))
+
 (defmethod decide :start-job [state {:keys [job unit spec hears rebase? now job-recorded?]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
@@ -2323,8 +2518,22 @@
     (if-let [why (unit-blocker state unit)]
       (refuse why :unit unit)
       (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now)))
+    ;; The core's rebase: judged by what is due in this state alone, never by whoever submitted it.
+    (core-rebase-spec? spec)
+    (let [due (when now (first (filter #(= unit (:unit %)) (core-rebases-due state now))))]
+      (cond
+        (nil? now)                               (refuse :rebase-needs-a-clock)
+        (nil? due)                               (refuse :no-rebase-due :unit unit)
+        (not= (:onto due) (:rebase-onto spec))   (refuse :not-the-noted-main :onto (:rebase-onto spec) :noted (:onto due))
+        :else (apply accept (opened state {:event :job-started :job job :unit unit
+                                           :spec (assoc (select-keys spec [:executor :job-type :argv :rebase-onto])
+                                                        :cwd (get-in state [:units unit :session :cwd]))}
+                                    now))))
+    (and (first-job? state unit job) (owes-rebase? state unit))
+    (refuse :unit-owes-a-rebase :unit unit)
     :else
-    (if-let [why (or (unit-blocker state unit)
+    (if-let [why (or (unit-blocker state unit (when (and rebase? (owes-rebase? state unit))
+                                                (waiting-first-job state unit)))
                      (when-not (= :ready (get-in state [:units unit :session :status])) :session-not-ready))]
       (refuse why :unit unit)
       ;; A unit job works in its unit's session, whatever the command said — and changes no code
@@ -2381,10 +2590,29 @@
       (accept meter)
       :else                                    decision)))
 
-(declare record-outcome)
+(declare record-outcome ledger-event)
+
+(defn- rebased-by-the-core
+  "`decision` with the one :rebased entry a core rebase Job that ended :rebased appends, saying the
+   core made the rebase and nothing was checked after it [core-rebase-recorded-as-unchecked]."
+  [decision state {:keys [job now]}]
+  (let [t     (get-in state [:jobs job])
+        ended (first (filter #(= :job-ended (:event %)) (:events decision)))
+        {:keys [outcome onto from]} (when (and ended (core-rebase? t))
+                                      (rebase-outcome t (:output ended) (:detail ended)))
+        from  (or (get-in state [:units (:unit t) :base]) from)]
+    (cond-> decision
+      (= :rebased outcome)
+      (update :events conj
+              {:event :rebase-recorded :unit (:unit t) :onto onto}
+              (ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
+                            (cond-> {:format :rebased :unit (:unit t) :onto onto :by :core :checked? false}
+                              from (assoc :from from)))))))
 
 (defmethod decide :record-outcome [state command]
-  (metered (record-outcome state command) state command))
+  (-> (record-outcome state command)
+      (rebased-by-the-core state command)
+      (metered state command)))
 
 (defn- record-outcome [state {:keys [job attempt outcome call detail actions-unknown? launched output exit now]}]
   (let [t (get-in state [:jobs job])]
@@ -2524,6 +2752,8 @@
           ;; [effects-recorded-before-attempted-conductor-settles]
           (seq (get-in state [:units (get-in state [:jobs job :unit]) :unknowns]))
           (refuse :unit-has-unknowns :unit (get-in state [:jobs job :unit]))
+          (admission-bar state (get-in state [:jobs job]) now)
+          (refuse (admission-bar state (get-in state [:jobs job]) now) :job job)
           :else      (accept {:event :job-admitted :job job :at now}))))
 
 (defmethod decide :starve-job [state {:keys [job now]}]
@@ -2745,7 +2975,7 @@
 
 ;; nido observed a project's main move on its remote. Admission is ordered by observation time
 ;; alone — dispatch promises no order, so an older observation arriving late must not replace a
-;; newer one — and never by the commit, which only decides whether the conductor is told.
+;; newer one — and never by the commit.
 (defmethod decide :note-main-moved [state {:keys [project commit observed-at holding]}]
   (let [noted (get-in state [:mains project])]
     (cond
@@ -3473,7 +3703,10 @@
                                    (terminal-machine? t)))]
        {:violation :status-disagrees-with-machine :job (:id t)
         :status (:status t) :machine (get-in t [:machine :state])})
-     (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) jobs))
+     ;; the first Job, waiting out the rebase its unit owes, may wait beside the rebase's own
+     (for [[u ts] (group-by :unit (filter #(and (active-statuses (:status %)) (not (core-rebase? %))
+                                                (not (and (first-job? state (:unit %) (:id %)) (never-admitted? %))))
+                                          jobs))
            :when (and u (> (count ts) 1))]
        {:violation :unit-has-two-active-jobs :unit u})
      (when (> (count (filter #(and (conductor-job? %) (= :running (:status %))) jobs)) 1)
@@ -3518,6 +3751,10 @@
            :when (not (and (int? (:lapses-at w)) (int? (:set-at w))
                            (<= (- (:lapses-at w) (:set-at w)) max-lapse-ms)))]
        {:violation :watch-lapse-out-of-bounds :watch (:id w)})
-     (for [[p items] (group-by :project (filter #(= :main-moved (:kind %)) (vals (:inbox state))))
+     (for [u (vals (:units state))
+           :when (and (some core-rebase? (unended-jobs state (:id u)))
+                      (> (count (unended-jobs state (:id u))) 1))]
+       {:violation :rebased-under-a-running-job :unit (:id u)})
+     (for [[u items] (group-by :unit (filter #(= :rebase-handed-over (:kind %)) (vals (:inbox state))))
            :when (> (count items) 1)]
-       {:violation :main-moved-twice :project p}))))
+       {:violation :rebase-handed-over-twice :unit u}))))

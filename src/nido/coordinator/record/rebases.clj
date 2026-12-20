@@ -1,0 +1,67 @@
+(ns nido.coordinator.record.rebases
+  "What each commit of a project's workstreams said about its moving main, as facts a reader of the
+   rebase figures counts: the conductor turns it started and whether a moved main alone woke them,
+   the rebases it recorded and who made them, and the rebases owed once it was made.
+
+   HIDES that this is read from the core's log rather than its state — a moment since passed is in no
+   state — how an inbox item's kind is read off the id a turn heard it by, and how an entry says the
+   core made the rebase. Read on the JVM, which the log is opened on."
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [nido.core.client :as client]
+            [nido.core.domain :as d]
+            [nido.platform.core :as core]))
+
+(def ^:private moved-main-items
+  "The kinds of inbox item a moved main causes: the note each move left in the inbox before the core
+   made the rebase itself, and a rebase the core handed over."
+  #{"main-moved" "rebase-handed-over"})
+
+(defn- item-kind
+  "The kind in an inbox item's id, \"#<tx>.<i>[.<k>] <kind>[ <job>]\"."
+  [id]
+  (second (str/split (str id) #" ")))
+
+(defn- by-core?
+  "Whether `events` hold an entry saying the core made the rebase of `unit`."
+  [events unit]
+  (boolean (some (fn [{:keys [event row content]}]
+                   (when (and (= :entry-appended event) (= :rebased (keyword (:kind row))))
+                     (let [e (try (edn/read-string {:default (fn [_ v] v)} (str content)) (catch Exception _ nil))]
+                       (and (= unit (:unit e)) (= :core (:by e))))))
+                 events)))
+
+(defn- facts
+  "Transaction `tx` of the log as what it says about the moved main."
+  [{:keys [ws at events state]}]
+  (let [main (fn [unit] (get-in state [:mains (get-in state [:units unit :project])]))]
+    {:ws ws :at at
+     ;; a Job started for no unit is a conductor's turn
+     :turns    (vec (for [{:keys [event unit hears]} events
+                          :when (and (= :job-started event) (nil? unit))]
+                      {:moved-main-alone? (boolean (and (seq hears) (every? (comp moved-main-items item-kind) hears)))}))
+     :recorded (vec (for [{:keys [event unit onto]} events
+                          :when (#{:rebase-recorded :rebase-failure-recorded} event)
+                          :let [made? (= :rebase-recorded event)
+                                {:keys [commit observed-at]} (main unit)]]
+                      (cond-> {:unit unit :onto onto
+                               :how  (if made? :rebased :failed)
+                               :by   (if (and made? (by-core? events unit)) :core :agent)}
+                        (and (= onto commit) (int? observed-at)) (assoc :observed-at observed-at))))
+     :owed     (mapv #(select-keys % [:unit :onto :by]) (d/rebases-owed state))
+     :mains    (into {} (for [unit (keys (:units state))] [unit (:commit (main unit))]))}))
+
+(defn ^{:malli/schema [:=> [:cat :project/id fn? :any] :any]}
+  walk
+  "Reduce `f` from `init` over every commit to a workstream of `project`, oldest first, each
+     {:ws :at      the workstream's key, and when it was committed: epoch ms, or nil where the store
+                   it was carried from kept no time
+      :turns       [{:moved-main-alone? b}], the conductor turns it started
+      :recorded    [{:unit :onto :how :by [:observed-at]}], the rebases it recorded — :how :rebased
+                   or :failed, :by :core or :agent, :observed-at when the main it was onto was seen
+                   to move there
+      :owed        [{:unit :onto :by}], the rebases owed after it
+      :mains       {unit commit}, each unit's project's newest noted main after it}"
+  [project f init]
+  ((requiring-resolve 'nido.core.store/history)
+   (str (core/nido-root) "/core/core.db") (client/ws-key project "") (fn [acc tx] (f acc (facts tx))) init))

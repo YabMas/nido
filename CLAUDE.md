@@ -579,6 +579,36 @@ killing it and what it started, and records the outcome its output carries. A ru
 its own is not cleaned up after: what outlives it was detached on purpose (a session's services). A run the core ended whose process still will not exit reads **stuck**
 (⚠ on the dashboard), never "agent working"; its outcome is recorded once the process goes.
 
+### A unit follows its project's main
+
+When a project's main moves, the core itself brings each open unit that owes a rebase onto the newest
+main it has noted, as a command Job (`bb nido:rebase:step`, run from the core's release). No agent
+runs and no check or test does; the `:rebased` entry it records says the core made it and that nothing
+was checked, so a break main and the change cause together shows at the landing or at the next turn
+that runs the tests. Nobody is woken by the move or by a clean rebase. The unit's next turn is told its
+base moved, from which commit to which.
+
+It moves files only while nothing is at work in the unit: no admitted turn, no question waiting on the
+person about it, no hold, and nobody in the session. **Anything open in the session counts**, however
+idle: a terminal, an editor or an agent whose process sits in the worktree or the session home, or a
+connection to its nREPL. What nido runs there itself (the session's services) does not. A graphical
+editor with no process in the worktree is not seen. A session found occupied is looked at again every
+five minutes. Another jj workspace standing on the arc is held to the same rule. Uncommitted edits are
+kept through the rebase, its undo and its failure, and nothing is pushed.
+
+A rebase that conflicts is put back, and the conductor is woken once for that main with the conflicted
+paths, to have the unit's agent make it (`bb nido:workstream:rebase`). One that fails is tried again
+after a growing wait and handed over the same way after six failures in a row; a newer main starts
+over. The bounds are `:rebase` in `nido.core.policy`.
+
+```
+bb nido:rebase:figures :project nido                        # the last 7 days
+bb nido:rebase:figures :project nido :days 14 :to 2027-01-10   # any past window
+```
+
+prints the conductor turns a moved main alone woke, the delay from a main move to its rebase, and the
+share of owed rebases an agent was needed for, read from the core's log.
+
 ### Failed starts recover themselves
 
 Every session start that throws — `session:up`, the TUI or dashboard, a reply re-hydrating a parked session, a Run's spawn — is kept under `~/.nido/failures/` with its error chain, its service logs and on whose behalf it ran. `bb nido:recovery:failures` shows them. Within seconds the intake host records each one in the core, on its project's recovery journal (`:start-failure`, without the logs), which is what the dashboard reads. The process whose start failed may not reach the core, so the one watching what is kept records it.

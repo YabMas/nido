@@ -3,6 +3,7 @@
    what control keeps — leases, running sources, refusals — outlives a reopening, and history a
    migration has not carried is refused."
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -152,6 +153,58 @@
         (is (= :cancelled (get-in st [:jobs "t" :machine :state])) "no Attempt of it ever ran")
         (is (empty? (d/violations (store/state s "w"))))
         (is (= (comparable st) (comparable (store/state s "w"))))))))
+
+;; ── the core's own rebase ────────────────────────────────────────────────────
+
+(deftest a-rebase-and-what-it-left-replays-as-it-was-committed
+  ;; every way the core's rebase ends, a turn told its base moved, and a hand-over put back by a
+  ;; conductor job that failed: the log holds enough of each for a replay to read the same state
+  (with-store [s home]
+    (let [n (atom 0)
+          ok! (fn [c & [now]]
+                (let [[st _ refused] (commit! s "w" (str "k" (swap! n inc)) c :now (or now 1000))]
+                  (is (nil? refused) (pr-str (:command c) refused))
+                  (is (= (comparable st) (comparable (store/state s "w"))) (pr-str c))
+                  st))
+          rebase! (fn [job onto now outcome output]
+                    (ok! {:command :start-job :job job :unit "u1"
+                          :spec {:executor :command :job-type :core-rebase :argv ["step"] :cwd "/w" :rebase-onto onto}} now)
+                    (ok! (cond-> {:command :record-outcome :job job :attempt 1 :outcome outcome}
+                           output (assoc :output output)) (inc now)))
+          noted! (fn [commit at] (ok! {:command :note-main-moved :project "p" :commit commit :observed-at at :holding []}))]
+      (ok! {:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-20T00:00:00Z"}})
+      (ok! {:command :open-unit :unit "u1" :project "p" :goal "g"})
+      (ok! {:command :record-provision-outcome :unit "u1" :attempt "a" :want :up :outcome :done :cwd "/w"})
+      (noted! "c1" 1)
+      (let [st (rebase! "r1" "c1" 1000 :completed {:outcome :rebased :onto "c1" :from "c0"})]
+        (is (= {:from "c0"} (get-in st [:units "u1" :moved]))))
+      (ok! {:command :start-job :job "t1" :unit "u1" :spec {:executor :claude :instructions "go"}} 1100)
+      (let [st (ok! {:command :admit-job :job "t1"} 1101)]
+        (is (re-find #"its base was c0 and is now c1.*go" (str/replace (get-in st [:jobs "t1" :spec :instructions]) "\n" " "))))
+      (ok! {:command :record-outcome :job "t1" :attempt 1 :outcome :completed} 1200)
+      (noted! "c2" 2)
+      (rebase! "r2" "c2" 2000 :failed nil)
+      (rebase! "r3" "c2" 10000000 :completed {:outcome :occupied :onto "c2" :words "open"})
+      (let [st (rebase! "r4" "c2" 20000000 :completed {:outcome :conflicted :onto "c2" :paths ["a"]})
+            item (some (fn [[id i]] (when (= :rebase-handed-over (:kind i)) id)) (:inbox (store/state s "w")))]
+        (is (= {:paths ["a"]} (get-in st [:units "u1" :rebase :handed-over])))
+        (ok! {:command :start-job :job "k1" :unit nil :hears [item] :spec {:executor :claude :instructions "hear"}} 20000100)
+        (ok! {:command :record-outcome :job "k1" :attempt 1 :outcome :failed} 20000200))
+      (ok! {:command :hold-unit :unit "u1"})
+      (ok! {:command :release-unit :unit "u1"})
+      (ok! {:command :record-rebase :unit "u1" :onto "c2" :at "2026-12-20T01:00:00Z"})
+      (let [st (store/state s "w")
+            r  (store/open-reader (db-of home))]
+        (try (is (= st (store/state r "w")))
+             (finally (store/close r)))
+        ;; a commit to another stream is in no reading of this one's prefix
+        (commit! s "other" "o1" {:command :create-workstream
+                                 :identity {:project :nido :external-refs [] :created-at "2026-12-20T00:00:00Z"}})
+        (let [txs (store/history (db-of home) "w" conj [])]
+          (is (= #{"w"} (set (map :ws txs))))
+          (is (= st (:state (last txs))) "each transaction comes with the state it left")
+          (is (= ["c1" "c2"] (for [t txs e (:events t) :when (= :rebase-recorded (:event e))] (:onto e))))
+          (is (= [(first txs)] (store/history (db-of home) "w" (fn [a t] (reduced (conj a t))) []))))))))
 
 ;; ── what one commit writes ───────────────────────────────────────────────────
 

@@ -1173,7 +1173,7 @@
         (do (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " (:conflicts r))))
             r)
         :else
-        (do (println "rebased onto" owed "— no conflicts left. Run the checks your rebase direction calls for, then record it with :record true.")
+        (do (println "rebased onto" owed "— no conflicts left. Record it with :record true.")
             r)))))
 
 (defn ^{:malli/schema [:=> [:catn [:opts :map]]

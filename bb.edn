@@ -1022,6 +1022,18 @@
    :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main nido:land). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."
    :task (apply nido-workstream/pr-land-cmd *command-line-args*)}
 
+  nido:rebase:step
+  {:admission :light
+   :requires ([tasks.nido-rebase :as nido-rebase])
+   :doc "What the core's rebase Job runs, and nobody else: bring one unit's working copy onto a commit when nobody is in its session, put it back when that conflicts, and print the outcome as the Job's report. Runs no agent and no check. :project <p> :ws-id <ws> :unit <u> :onto <commit>"
+   :task (apply nido-rebase/step-cmd *command-line-args*)}
+
+  nido:rebase:figures
+  {:admission :light
+   :requires ([tasks.nido-rebase :as nido-rebase])
+   :doc "What keeping a project's units on its moving main cost, read from the core's records: the conductor turns a moved main alone woke, the delay from a main move to the rebase that answered it (median, p90), and the share of owed rebases an agent was needed for. :project <p> [:days <n>] (7) [:to <yyyy-mm-dd>] (that day included, UTC; now by default) [:edn true]. Reads, writes nothing."
+   :task (apply nido-rebase/figures-cmd *command-line-args*)}
+
   nido:workstream:rebase
   {:admission :light
    :doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."

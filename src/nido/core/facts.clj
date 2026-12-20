@@ -299,7 +299,7 @@
 (def ^:private item-kinds
   "Every kind of item the old fold put in an inbox (`nido.core.domain/hear-later`)."
   ["arrival" "ask-answered" "blocker-answered" "chat" "hand-over" "job-asked" "job-ended"
-   "landing-granted" "main-moved" "notice" "session-failed" "unit-merged" "unit-ready"
+   "landing-granted" "main-moved" "notice" "rebase-handed-over" "session-failed" "unit-merged" "unit-ready"
    "unit-released" "unknown" "watch-fired" "woken"])
 
 (defn- minted-ids

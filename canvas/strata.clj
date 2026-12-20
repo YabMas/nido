@@ -38,6 +38,7 @@
             [canvas.core.ask-tool :refer [core-ask-tool]]
             [canvas.core.reconcile :refer [core-reconcile]]
             [canvas.core.job :refer [core-job]]
+            [canvas.core.rebase :refer [core-rebase]]
             [canvas.platform.launch :refer [platform-launch]]
             [canvas.platform.enclosure :refer [platform-enclosure]]
             [canvas.coordinator.agent :refer [coordinator-agent]]
@@ -216,7 +217,7 @@
 (Stratum core-rules
   "What a workstream, a UnitOfWork, a Job and an ask may be and how each changes: a command decided against current state to events or a refusal, an event
    folded into state. Pure."
-  {:provided-by [core-domain core-job]})
+  {:provided-by [core-domain core-job core-rebase]})
 
 (Stratum core-persistence
   "Committed state: each command's events made durable as one transaction of facts in the log,

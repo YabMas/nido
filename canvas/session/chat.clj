@@ -156,6 +156,14 @@
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]
                       [:opts [:? [:map [:fetch? {:optional true} :boolean]]]]]
                  [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]})
+  (Operation carried
+    "The other workspaces whose working copy a rebase-onto! of the session onto the named commit
+     would rewrite — {:carried [{:name :path}]}, :path nil where the workspace's root cannot be
+     read — empty in a git worktree and where the working copy already holds the commit; or
+     {:failed reason}, never a throw. Fetches the commit when the repository does not know it, and
+     changes nothing else."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
+                 [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
      worktree — answering {:conflicts paths}, the paths left conflicted in its own commits, empty
@@ -179,10 +187,11 @@
     "What is kept of the session's rebases — {:onto commit :tried commit} — :onto the commit its
      last rebase that changed the arc was made onto while it is not abandoned, else nil; :tried the
      commit its last rebase-onto! tried, however that attempt ended — rebased, refused before it
-     changed anything, failed while fetching, or abandoned since — nil when none was; or {:failed
+     changed anything, failed while fetching, or abandoned since — nil when none was; :under-way true
+     while that rebase is a git one git has not finished; or {:failed
      reason} when that could not be read, never a throw. Changes nothing."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
-                 [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]]] [:map [:failed :string]]]]})
+                 [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})

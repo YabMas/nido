@@ -1,0 +1,31 @@
+(ns nido.coordinator.record.rebases-test
+  "What a commit says about a moved main, read off its events and the state it left. The log's own
+   read is tested beside the store (test-jvm)."
+  (:require [clojure.test :refer [deftest is]]
+            [nido.coordinator.record.rebases :as sut]))
+
+(defn- facts [events state] (#'sut/facts {:ws "nido/w" :at 5 :events events :state state}))
+
+(deftest a-turn-is-a-moved-main-s-only-when-it-heard-nothing-else
+  (let [turn  (fn [& hears] {:event :job-started :job "j" :unit nil :hears (vec hears)})
+        alone (fn [e] (map :moved-main-alone? (:turns (facts [e] {}))))]
+    (is (= [true] (alone (turn "#1.0 main-moved"))))
+    (is (= [true] (alone (turn "#1.0 main-moved" "#2.0.1 rebase-handed-over"))))
+    (is (= [false] (alone (turn "#1.0 main-moved" "#2.0 job-ended u 1"))))
+    (is (= [false] (alone (turn))))
+    (is (= [] (alone (assoc (turn "#1.0 main-moved") :unit "u"))) "a unit's turn is no conductor's")))
+
+(deftest a-rebase-is-the-core-s-only-when-its-entry-says-so
+  (let [state {:mains {"nido" {:commit "c2" :observed-at 3}} :units {"u" {:id "u" :project "nido" :status :open :base "c2"}}}
+        entry (fn [e] {:event :entry-appended :row {:kind :rebased} :content (pr-str (merge {:format :rebased :unit "u" :onto "c2"} e))})
+        made  {:event :rebase-recorded :unit "u" :onto "c2"}]
+    (is (= [{:unit "u" :onto "c2" :how :rebased :by :core :observed-at 3}]
+           (:recorded (facts [made (entry {:by :core :checked? false})] state))))
+    (is (= [:agent] (map :by (:recorded (facts [made (entry {})] state)))))
+    (is (= [[:failed :agent]] (map (juxt :how :by) (:recorded (facts [{:event :rebase-failure-recorded :unit "u" :onto "c2"}] state)))))))
+
+(deftest what-is-owed-and-each-unit-s-main-are-read-off-the-state
+  (let [f (facts [] {:mains {"nido" {:commit "c2" :observed-at 3}}
+                     :units {"u" {:id "u" :project "nido" :status :open :base "c1"} "v" {:id "v" :project "brian" :status :open}}})]
+    (is (= [{:unit "u" :onto "c2" :by :core}] (:owed f)))
+    (is (= {"u" "c2" "v" nil} (:mains f)))))

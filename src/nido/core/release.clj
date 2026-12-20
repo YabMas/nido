@@ -745,6 +745,13 @@
 
             :else p)))))))
 
+(defn- release-bb-edn
+  "The bb.edn of the release this process runs — beside the source root it was loaded from — whose
+   verb the core's rebase Jobs run [rebase-step-runs-the-cores-release]."
+  []
+  (some-> (io/resource "nido/core/release.clj") io/file
+          .getParentFile .getParentFile .getParentFile .getParentFile (io/file "bb.edn") str))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -814,6 +821,11 @@
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
                    :machine machine
+                   ;; the release's own verb, so what rebases a working copy is never that copy's code
+                   :rebase-argv (fn [ws unit onto]
+                                  (let [[project ws-id] ((req 'nido.core.client/split-key) ws)]
+                                    [(or bb-bin "bb") "--config" (release-bb-edn) "nido:rebase:step" ":project" project
+                                     ":ws-id" ws-id ":unit" unit ":onto" onto]))
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
                              ;; from the release it loaded, as the executor's hook and ask tool do —

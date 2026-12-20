@@ -42,6 +42,7 @@
             [nido.core.domain :as d]
             [nido.core.job :as job]
             [nido.core.policy :as policy]
+            [nido.core.rebase :as rebase]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]))
 
@@ -169,6 +170,42 @@
           (recur state more out)
           (recur s more (conj out (assoc c :ws ws))))))))
 
+;; ── the core's own rebases ───────────────────────────────────────────────────
+
+(defn- checked
+  "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
+   commits a refusal."
+  [state now envelope]
+  (let [[_ _ refused] (d/step state (assoc (:command envelope) :now now))]
+    (when-not refused envelope)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:map-of :string :map]] [:sequential :map]]} rebases
+  "The keyed commands opening the core's own rebases over `states` ({ws {:state :pos}}, as last
+   committed): for each unit `d/core-rebases-due` names at `:now`, one Job on the command executor
+   running `(rebase-argv ws unit onto)` — nido's rebase step, as the caller says it — onto the
+   newest noted main of the unit's project [core-opens-the-rebase-due]. Each is keyed and named by
+   the position it was decided at: a try that ended moved it, so the next is another Job. None
+   without a `:rebase-argv`."
+  [{:keys [rebase-argv now]} states]
+  (when rebase-argv
+    (for [[ws {:keys [state pos]}] (sort-by key states)
+          {:keys [unit onto]} (d/core-rebases-due state now)
+          :let [job (str unit " rebase " pos)
+                envelope (checked state now
+                                  {:ws ws :key (str "buffer/rebase/" ws "/" job)
+                                   :command {:command :start-job :job job :unit unit
+                                             :spec {:executor d/command-executor :job-type d/core-rebase
+                                                    :argv (vec (rebase-argv ws unit onto)) :rebase-onto onto
+                                                    :cwd (get-in state [:units unit :session :cwd])}}})]
+          :when envelope]
+      envelope)))
+
+(defn- next-rebase-in
+  "Milliseconds from `now` until the next wait after a try of a rebase ends (`rebase/next-due`), or
+   nil when none is waited for."
+  [states now]
+  (some-> (rebase/next-due (update-vals states :state) now) (- now) inc))
+
 ;; ── the dispatcher ───────────────────────────────────────────────────────────
 ;;
 ;; Every Job opens Pending under its Owner, and the dispatcher alone moves it on: admitted once
@@ -210,7 +247,7 @@
    Job with no :machine reads as admitted."
   [state u]
   (let [unit (get-in state [:units u])
-        js   (filter #(= u (:unit %)) (vals (:jobs state)))
+        js   (filter #(and (= u (:unit %)) (not (d/core-rebase? %))) (vals (:jobs state)))
         latest (last (sort-by :started js))
         admitted? #(or (nil? (:machine %)) (seq (get-in % [:machine :admissions])))
         resumed-from-held? (fn [t]
@@ -242,13 +279,6 @@
                   {:resource res :amount 1})]
     (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
             {} (concat by-job by-unit))))
-
-(defn- checked
-  "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
-   commits a refusal."
-  [state now envelope]
-  (let [[_ _ refused] (d/step state (assoc (:command envelope) :now now))]
-    (when-not refused envelope)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} machine-scope?
   "Whether Request `r` is of a machine-scope resource — the memory and the CPU every agent Job
@@ -362,11 +392,14 @@
 
 (defn- barred?
   "Whether waiting Job `t` of stream `ws` is one the dispatcher asks nothing for yet at `now`: a
-   conductor's waiting out its backoff, or a unit's whose unit has unknowns still to settle."
+   conductor's waiting out its backoff, a unit's whose unit has unknowns still to settle, or a
+   unit's the domain refuses to admit — one its unit's rebase comes before."
   [states now [ws t]]
   (let [state (:state (states ws))]
     (boolean (or (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now))
-                 (and (:unit t) (seq (get-in state [:units (:unit t) :unknowns])))))))
+                 (and (:unit t)
+                      (or (seq (get-in state [:units (:unit t) :unknowns]))
+                          (nil? (checked state now {:command {:command :admit-job :job (:id t)}}))))))))
 
 (def ^:private memory-retry-ms
   "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
@@ -387,6 +420,9 @@
    overtaken by a stream of smaller ones [cpu-admission]; a nested one is still asked, since its
    parent waits on it. The refused Job can always fit at last: the gate clamps a request to its
    capacity and admits one whatever it reads while nothing reserves CPU.
+
+   A unit's Job its unit's rebase comes before (`d/step` refuses its admission) is passed over too:
+   it takes no lease and is not Starved, and the commit that ends the rebase has it considered again.
 
    A Job that `ended?` (fn [ws job]) says has ended since `states` was read is passed over: no lease
    is taken for it and no command issued. What it requests is counted all the same, since it may
@@ -512,7 +548,8 @@
                      u (keys (:units state))
                      :let [res (unit-resource state u)]
                      :when (and res (unit-holds? state u))
-                     :let [t (last (sort-by :started (filter #(= u (:unit %)) (vals (:jobs state)))))]]
+                     :let [t (last (sort-by :started (filter #(and (= u (:unit %)) (not (d/core-rebase? %)))
+                                                             (vals (:jobs state)))))]]
                  [res :holders (assoc (queue-job ws t) :by :unit)]))
         ;; What the dispatcher asks for nothing of yet comes after all it asks for.
         order (sort-by #(barred? states now %) (dispatch-order states))
@@ -708,8 +745,14 @@
                           "LAPSED before it happened: look at where it stands, and set another watch if you still wait on it"
                           (str "fired: " (describe-observed (:on item) (:observed item))
                                ". Act on it now")))
-    :main-moved    (str "nido observed " (:project item) "'s main move to " (:commit item)
-                        " (not the person's word; it owes no reply) — the rebase it owes is said under Rebase below")
+    :rebase-handed-over
+    (str "nido could not bring unit " (:unit item) " onto " (:onto item) ", the commit " (:project item)
+         "'s main moved to: "
+         (if (seq (:paths item))
+           (str "the rebase conflicts in " (str/join ", " (:paths item)) ", and was put back")
+           (str "it kept failing — " (:words item)))
+         ". An agent makes the rebase now (nido's word, not the person's; it owes "
+         "no reply) — said under Rebase below")
     (pr-str kind)))
 
 (defn- recipe-running? [state]
@@ -921,24 +964,18 @@
 
 (defn- rebase-instructions
   "What the job started as a unit's rebase onto `project`'s main `onto` is told
-   [rebase-job-contract]: rebase with nido's verb, resolve every conflict itself, run the checks
-   the rebase calls for — never all of them again for a rebase that changed nothing of the arc's —
-   record the rebase — and, when it cannot finish, abandon it and record the failure with its
+   [rebase-turn-contract]: rebase with nido's verb, resolve every conflict itself, check only that
+   what it resolved still loads, record the rebase — and, when it cannot finish, abandon it and record the failure with its
    reason, so it is not tried onto the same commit again — asking the person only when it can name
    the done-when condition or design claim the move breaks."
   [project onto]
   (str "Rebase this working copy onto " onto ", the commit " project "'s main moved to. "
        "1. Run `" d/rebase-verb "` here: it rebases the arc onto the commit the workstream owes and prints the conflicted paths. "
        "2. Resolve every conflict yourself, keeping what the arc means on top of what the new main says. "
-       "3. Run the checks this rebase calls for, not all of them again. When it left no conflicts and the arc's own "
-       "patch is unchanged, every check and review the arc already passed still stands: see what the new main commits "
-       "changed, and run only the tests of the code the arc touches that those commits can affect — of a file both "
-       "changed, or of code that uses something main changed — and none when there is none. When you resolved a "
-       "conflict or the patch changed, run the project's checks for the parts that changed (in nido: `bb nido:test` "
-       "and `bb nido:land:check`; elsewhere the project's own). A check the arc had not passed before is owed as it was. "
+       "3. Check only that each file whose conflict you resolved still loads or compiles; run nothing else. "
        "4. Record the rebase with `" d/rebase-verb " :record true`. "
-       "If it cannot finish — a conflict you cannot resolve, or checks that fail on the new main for a reason "
-       "that leaves the design intact, such as a broken main — abandon it and record the failure with `"
+       "If it cannot finish — a conflict you cannot resolve, or a rebase the verb cannot make — abandon it and "
+       "record the failure with `"
        d/rebase-verb " :abandon true :reason \"<why>\"` before you end: the working copy returns to what it "
        "was, and the rebase is not tried onto this commit again. "
        "Ask the person through the core (mcp__nido__ask) instead — after `" d/rebase-verb " :abandon true` — "
@@ -947,21 +984,29 @@
 
 (defn- rebase-lines
   "What the conductor is told of the rebases its units owe [conductor-directs-the-rebase]: for
-   each unit `rebases-owed` names, the commit it owes, and either to start its next job as the
-   rebase, before any other direction to it, or — while a job of it is active — to direct nothing
-   to it and wait for that job to end. Nothing when none is owed."
+   each unit whose rebase an agent owes (`d/rebases-owed`), the commit, why the core could not make
+   it, and either to start its next job as the rebase, before any other direction to it, or — while
+   a job of it is active — to direct nothing to it and wait for that job to end. A rebase the core
+   owes is nobody's to direct [core-owed-rebase-directs-nobody]. Nothing when no agent owes one."
   [state]
-  (when-let [owed (seq (d/rebases-owed state))]
+  (when-let [owed (seq (filter #(= :agent (:by %)) (d/rebases-owed state)))]
     (concat
      ["" "Rebase:"]
      (for [{:keys [unit project onto]} owed
-           :let [active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %)))
+           :let [{:keys [paths words]} (get-in state [:units unit :rebase :handed-over])
+                 why    (if (seq paths)
+                          (str " It conflicts in " (str/join ", " paths) ".")
+                          (str " nido's own tries kept failing: " words "."))
+                 active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %))
+                                             (not (d/core-rebase? %))
+                                             ;; its first Job, waiting for this very rebase, is no turn under way
+                                             (not (and (= (str unit " first") (:id %)) (d/never-admitted? %))))
                                        (vals (:jobs state))))]]
        (if active
-         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. A job of it is "
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main." why " A job of it is "
               (name (:status active)) " (" (:id active) "): direct nothing to that unit now and wait to hear "
               "that job end; the rebase is its next job then. Never cancel the job for it.")
-         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. Start its next job as that "
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main." why " Start its next job as that "
               "rebase now, before any other direction to that unit and without asking the person: "
               "start_unit_job with rebase: true and these instructions:\n"
               (quoted (rebase-instructions project onto)))))
@@ -1413,6 +1458,8 @@
      :wake-cap      conductor jobs hearing no person's input that may run at once
      :withheld-retry-ms  how soon wakes are decided again after one was withheld
                     (each defaulting to the policy's [:conductor …])
+     :rebase-argv   (fn [ws unit onto]) -> the command line of nido's rebase step, which brings `unit`
+                    onto commit `onto` (`rebases`); absent, the core makes no rebase
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
                     {:kind :type :class :cpu :declared? :parent}]) -> whether the machine's gate
                     leased that start at once, in its admission class, nested in the :parent's
@@ -1422,7 +1469,7 @@
                     Enclosure members}; absent, a machine-scope Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."
-  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine]
+  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine rebase-argv]
     :or {max-failures      (policy/of [:conductor :max-failures])
          wake-cap          (policy/of [:conductor :wake-cap])
          withheld-retry-ms (policy/of [:conductor :withheld-retry-ms])}}]
@@ -1445,6 +1492,8 @@
                                                           (next-watch-in @states decided)
                                                           ;; a Job's budget running out
                                                           (next-expiry-in @states decided)
+                                                          ;; the wait after a try of a rebase
+                                                          (next-rebase-in @states decided)
                                                           ;; memory or cores another clutch or the host frees
                                                           (when (memory-waiting? @states) memory-retry-ms)
                                                           (when withheld? withheld-retry-ms)]
@@ -1480,6 +1529,11 @@
                                    (doseq [envelope (try (fires-due @states now)
                                                          (catch Throwable e (log! "watches" e) nil))]
                                      (submit envelope)))
+                                 ;; The core's own rebases, before the dispatcher, which passes
+                                 ;; over a unit's Job its rebase comes before.
+                                 (doseq [envelope (try (doall (rebases {:rebase-argv rebase-argv :now now} @states))
+                                                       (catch Throwable e (log! "rebases" e) nil))]
+                                   (submit envelope))
                                  ;; The dispatcher: admit, starve and expire over every stream.
                                  ;; The machine's leases follow the Jobs as committed first:
                                  ;; what a Hold or an end released frees memory for this pass.

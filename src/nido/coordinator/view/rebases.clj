@@ -1,0 +1,102 @@
+(ns nido.coordinator.view.rebases
+  "How a project's units were brought onto its moving main over a window: the conductor turns a moved
+   main alone woke, the delay from a main move to the rebase that answered it, and the share of owed
+   rebases an agent was needed for. Read from the core's records alone (`record.rebases/walk`), so any
+   past window can be read; it writes nothing.
+
+   HIDES how a main move is paired with the rebase that answered it, and how a rebase owed is followed
+   to its end.
+
+   A rebase is owed by one unit onto one main. It ends :rebased or :failed by the entry recorded onto
+   that main, :overtaken once a newer main is noted first, :dropped when the unit stops owing it some
+   other way — it closed — and has no end while it is still owed at the window's end."
+  (:require [nido.coordinator.record.rebases :as records]))
+
+(defn- ended
+  "`acc` with rebase `r` of stream `ws` recorded at `at`."
+  [{:keys [from] :as acc} ws at {:keys [unit onto how by observed-at]}]
+  (let [k [ws unit onto]]
+    (cond-> acc
+      (get-in acc [:owed k])
+      (update-in [:owed k] #(cond-> (assoc % :end how) (= :agent by) (assoc :agent? true)))
+      (and (= :rebased how) (>= at from) observed-at)
+      (update :delays conj (- at observed-at)))))
+
+(defn- rebases
+  "`acc` with what transaction `tx` did to the rebases owed: :owed holds each by [ws unit main], :live
+   what each stream owes now. One counts in the window its owing began in, a delay in the window its
+   rebase was recorded in."
+  [acc {:keys [ws at recorded owed mains]}]
+  (let [now  (into {} (for [{:keys [unit onto by]} owed] [[ws unit onto] by]))
+        acc  (reduce #(ended %1 ws at %2) acc recorded)
+        ;; what this stream owed before and owes no more, with no entry saying how it ended
+        acc  (reduce (fn [a [_ unit onto :as k]]
+                       (let [newest (get mains unit)]
+                         (cond-> (update-in a [:live ws] disj k)
+                           (nil? (get-in a [:owed k :end]))
+                           (assoc-in [:owed k :end] (if (and newest (not= onto newest)) :overtaken :dropped)))))
+                     acc
+                     (remove #(contains? now %) (get-in acc [:live ws])))]
+    (reduce-kv (fn [a k by]
+                 (-> a
+                     (update-in [:live ws] (fnil conj #{}) k)
+                     ;; owed again — its change left the landing queue, say — it is the same rebase
+                     (update-in [:owed k] #(cond-> (dissoc (or % {:at at}) :end)
+                                             (= :agent by) (assoc :agent? true)))))
+               acc now)))
+
+(defn- turns
+  "`acc` with the conductor turns transaction `tx` started."
+  [acc tx]
+  (reduce #(cond-> (update-in %1 [:turns :all] inc)
+             (:moved-main-alone? %2) (update-in [:turns :moved-main-alone] inc))
+          acc (:turns tx)))
+
+(defn- quantile
+  "The `q` quantile of the sorted vector `xs`, nearest rank; nil of none."
+  [xs q]
+  (when (seq xs) (nth xs (max 0 (dec (long (Math/ceil (* q (count xs)))))))))
+
+(defn- started
+  "The accumulator of the window [from, to) before any transaction."
+  [from to]
+  {:from from :to to :turns {:all 0 :moved-main-alone 0} :delays [] :owed {} :live {}})
+
+(defn- counted
+  "`acc` with transaction `tx` counted. What came to be owed before the window is followed into it.
+   A transaction with no time is taken to be of the time of the one before it."
+  [{:keys [from to last] :as acc} tx]
+  (let [at (or (:at tx) last 0)
+        tx (assoc tx :at at)]
+    (cond-> (-> acc (assoc :last at) (update :since #(or % (when (pos? at) at))))
+      (< at to)                    (rebases tx)
+      (and (<= from at) (< at to)) (turns tx))))
+
+(defn- answered
+  "The figures accumulator `acc` comes to."
+  [{:keys [from to since turns delays owed]}]
+  (let [owed (filter #(<= from (:at %)) (vals owed))
+        n    (fn [k] (count (filter #(= k (:end %)) owed)))
+        ans  (filter #(or (:agent? %) (#{:rebased :failed} (:end %))) owed)
+        ag   (count (filter :agent? ans))
+        ds   (vec (sort delays))]
+    {:from from :to to :since since :turns turns
+     :delay {:rebases (count ds) :median-ms (quantile ds 0.5) :p90-ms (quantile ds 0.9)}
+     :owed  {:all (count owed) :rebased (n :rebased) :failed (n :failed) :overtaken (n :overtaken)
+             :dropped (n :dropped) :open (n nil) :answered (count ans) :agent ag
+             :agent-share (when (seq ans) (double (/ ag (count ans))))}}))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :int :int] :map]} figures
+  "`project`'s rebase figures over [from, to), epoch ms:
+     :turns  {:all :moved-main-alone} — conductor turns started, and those that heard nothing but
+             what a moved main caused
+     :delay  {:rebases :median-ms :p90-ms} — over the rebases recorded, from the move that named
+             their main to their entry
+     :owed   {:all :rebased :failed :overtaken :dropped :open :answered :agent :agent-share} — the
+             rebases that came to be owed, how they stood at the window's end, :answered those
+             rebased, failed or handed over, and :agent the ones of them an agent was needed for:
+             handed over, or recorded by an agent
+     :since  when the first commit read was made: what lies before it is in no figure
+   Read on the JVM, as the records are."
+  [project from to]
+  (assoc (answered (records/walk project counted (started from to))) :project (name project)))

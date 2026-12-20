@@ -338,12 +338,43 @@
   (some #(fs/exists? (git! dir "rev-parse" "--path-format=absolute" "--git-path" %))
         ["rebase-merge" "rebase-apply"]))
 
+(defn- uncommitted
+  "A git worktree's uncommitted edits at `dir` as one commit on HEAD that no ref names — tracked and
+   untracked files both, ignored ones not — or nil when it has none. The worktree's own index is
+   left as it was."
+  [dir]
+  (when-not (str/blank? (git! dir "status" "--porcelain"))
+    (let [index (fs/path (fs/temp-dir) (str "nido-index-" (random-uuid)))
+          git   (fn [& args]
+                  (let [{:keys [exit out err]}
+                        (launch/sh! {:dir dir :timeout-ms vcs-ms :env {"GIT_INDEX_FILE" (str index)}} "git" args)]
+                    (when-not (zero? exit)
+                      (throw (ex-info (str "the uncommitted edits could not be kept: git " (first args) " failed: "
+                                           (str/trim (str err)))
+                                      {:exit exit :err err})))
+                    (str/trim (str out))))]
+      (try (git "read-tree" "HEAD")
+           (git "add" "--all")
+           (git "commit-tree" "-p" "HEAD" "-m" "nido: uncommitted edits before a rebase" (git "write-tree"))
+           (finally (fs/delete-if-exists index))))))
+
+(defn- fresh!
+  "Bring the files of the jj workspace at `dir` up to the commit the repository has it on, where
+   another workspace's command moved that commit and left them behind: jj refuses every other
+   command in such a workspace. Changes nothing in one that is up to date."
+  [dir]
+  (jj! dir "workspace" "update-stale"))
+
+(declare abandon-rebase*)
+
 (defn- rebase-onto*
   "`rebase-onto!`'s work: the conflicted paths, or a throw naming why it could not."
   [project session commit]
   (let [dir     (worktree project session)
+        asked   session
         session (session-name session)]
     (note-tried! (rebase-record-path project dir) commit)
+    (when (jj-dir? dir) (fresh! dir))
     (fetch-unknown! dir commit)
     (when-not (known? dir commit)
       (throw (ex-info (str "commit " commit " is not known to the repository, even after a fetch")
@@ -378,6 +409,9 @@
           ;; autostash puts them back when the rebase ends, and the undo from here
           stash  (when-not (or jj? (git-ok? dir "diff" "--quiet" "HEAD"))
                    (not-empty (git! dir "stash" "create")))
+          ;; the same edits and the untracked files with them, in a commit the record names, so an
+          ;; undo that fails loses none [failed-undo-loses-no-work]; in jj `before` holds them
+          edits  (when-not jj? (uncommitted dir))
           ;; what `-b @` rewrites, as it stood: the heads of the arc — layers above the working
           ;; copy included — and the bookmarks on it, which the rewrite moves
           arc    (arc-over commit)
@@ -397,16 +431,32 @@
                      ;; a rebase that never happened leaves the record as it found it — the commit
                      ;; it tried included, noted before it began
                      (if prior (spit (str rec) prior) (fs/delete-if-exists rec))
-                     (throw e))]
+                     (throw e))
+          cut-off! (fn [e]
+                     ;; a rebase cut off part-way — refused, its command killed or past its deadline —
+                     ;; is undone before it is answered as failed [failed-rebase-loses-no-work]; one
+                     ;; that cannot be undone keeps its record and names where the edits are
+                     (try
+                       (when (or (not jj?)
+                                 (do (fresh! dir)
+                                     (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))))
+                         (abandon-rebase* project asked))
+                       (catch Exception undo
+                         (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
+                                              (when-let [held (if jj? before edits)]
+                                                (str "; the uncommitted edits are in commit " held)))
+                                         {:session session :commit commit} undo))))
+                     (refused! e))]
       (fs/create-dirs (fs/parent rec))
       (spit (str rec) (pr-str (cond-> {:before before :onto commit :tried commit :vcs (if jj? :jj :git)}
                                 stash         (assoc :stash stash)
+                                edits         (assoc :uncommitted edits)
                                 (seq heads)   (assoc :heads heads)
                                 (seq marks)   (assoc :bookmarks marks)
                                 (seq changes) (assoc :changes changes))))
       (if jj?
         (do (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
-                 (catch Exception e (refused! e)))
+                 (catch Exception e (cut-off! e)))
             ;; each other workspace whose working copy this rewrite made a new commit of: its name,
             ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
             (let [now   (other-workspaces dir)
@@ -417,15 +467,39 @@
               (when (seq moved)
                 (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
             (conflicts dir (own (arc-over commit))))
-        (let [{:keys [exit err]} (launch/sh! {:dir dir :timeout-ms vcs-ms}
-                                             "git" "rebase" "--autostash" commit)
+        (let [{:keys [exit err timed-out]} (try (launch/sh! {:dir dir :timeout-ms vcs-ms}
+                                                            "git" "rebase" "--autostash" commit)
+                                                (catch Exception e (cut-off! e)))
               left (git-conflicts dir)]
           (cond
+            timed-out
+            (cut-off! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
             (zero? exit)        left
             (seq left)          left
             (git-rebasing? dir) ["(git rebase stopped with no conflict: see `git status`)"]
-            :else (refused! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
+            :else (cut-off! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
+                        [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]}
+  carried
+  "The other workspaces whose working copy a `rebase-onto!` of `session` onto `commit` would rewrite
+   — {:carried [{:name :path}]}, :path nil where the workspace's root cannot be read — empty in a
+   git worktree and where the working copy already holds `commit`; or {:failed reason}, never a
+   throw. Fetches `commit` when the repository does not know it, and changes nothing else."
+  [project session commit]
+  (try (let [dir (worktree project session)]
+         (when (jj-dir? dir) (fresh! dir))
+         (fetch-unknown! dir commit)
+         {:carried (if (or (not (jj-dir? dir)) (contains-commit? dir commit))
+                     []
+                     (let [arc (set (lines (jj! dir "log" "--no-graph" "-r" (arc-over commit)
+                                                "-T" "commit_id ++ \"\\n\"")))]
+                       (vec (for [[w c] (other-workspaces dir) :when (arc c)]
+                              {:name w
+                               :path (try (jj! dir "workspace" "root" "--name" w)
+                                          (catch Exception _ nil))}))))})
+       (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
                         [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]}
@@ -468,6 +542,7 @@
   [project session]
   (let [dir  (worktree project session)
         session (session-name session)
+        _    (when (jj-dir? dir) (fresh! dir))
         rec  (rebase-record-path project dir)
         {:keys [before onto vcs stash heads bookmarks] :as kept}
         (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
@@ -572,16 +647,19 @@
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
-                        [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]]] [:map [:failed :string]]]]}
+                        [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]}
   rebase-standing
   "What is kept of `session`'s rebases — {:onto commit :tried commit} — :onto the commit its last
    rebase that changed the arc was made onto, while that rebase is not abandoned, else nil; :tried
    the commit its last `rebase-onto!` tried, whether that attempt rebased, was refused before it
-   changed anything, failed while fetching, or was abandoned since; nil when none was tried. Or
+   changed anything, failed while fetching, or was abandoned since; nil when none was tried; and
+   :under-way true while that rebase is a git one git has not finished. Or
    {:failed reason} when that could not be read; never a throw. Changes nothing."
   [project session]
-  (try (let [{:keys [before onto tried]} (rebase-record (rebase-record-path project (worktree project session)))]
-         {:onto (when before onto) :tried (or tried onto)})
+  (try (let [dir (worktree project session)
+             {:keys [before onto tried]} (rebase-record (rebase-record-path project dir))]
+         (cond-> {:onto (when before onto) :tried (or tried onto)}
+           (and before (not (jj-dir? dir)) (git-rebasing? dir)) (assoc :under-way true)))
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}

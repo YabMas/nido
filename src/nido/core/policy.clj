@@ -52,6 +52,12 @@
    :turn        {:default-deadline-ms (* 2 hour-ms) ; start-to-close when a spec names none
                  :settle-ms           (* 2 minute-ms) ; at rest this long at a final answer, ended
                  :check-ms            (* 15 second-ms)}
+   ;; The core's own rebases onto a moved main (`nido.core.rebase`).
+   :rebase      {:max-failures 6                   ; in a row onto one main, before an agent takes it over
+                 :backoff {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10}
+                 ;; a session somebody is in is looked at again after
+                 :occupied-recheck-ms (* 5 minute-ms)
+                 :budget-ms (* 30 minute-ms)}      ; one try: a fetch, a rebase and, at worst, its undo
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

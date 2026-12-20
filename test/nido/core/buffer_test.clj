@@ -810,33 +810,38 @@
 ;; ── the owed rebase onto a moved main [conductor-directs-the-rebase] [rebase-turn-contract] ──
 
 (defn- rebasing-ws
-  "A recorded workstream with unit u1 in project p, its session ready, and p's main noted at c1."
+  "A recorded workstream with unit u1 in project p, its session ready, p's main noted at c1, and the
+   core's rebase onto it conflicted, so an agent owes it."
   [& more]
   (state-after (concat [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
                         {:command :open-unit :unit "u1" :project "p" :goal "g" :session-cwd "/w"}
-                        {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}]
+                        {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}
+                        {:command :start-job :job "u1 rebase" :unit "u1" :now 11
+                         :spec {:executor :command :job-type :core-rebase :argv ["step"] :cwd "/w" :rebase-onto "c1"}}
+                        {:command :record-outcome :job "u1 rebase" :outcome :completed :now 12
+                         :output {:outcome :conflicted :onto "c1" :paths ["a.clj"]}}]
                        more)))
 
 (deftest a-unit-owing-a-rebase-is-directed-to-it-as-its-next-turn
   (let [t (b/brief "nido/ws" (rebasing-ws) [])]
     (is (re-find #"Rebase:" t))
-    (is (re-find #"unit u1 owes a rebase onto c1, p's new main\. Start its next job as that rebase now, before any other direction to that unit" t))
+    (is (re-find #"unit u1 owes a rebase onto c1, p's new main\. It conflicts in a\.clj\. Start its next job as that rebase now, before any other direction to that unit" t))
     (is (re-find #"start_unit_job with rebase: true" t))
     (is (re-find #"never ask them whether to rebase" t))
     (testing "the job's instructions carry the whole contract"
-      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself"
-                  #"Run the checks this rebase calls for, not all of them again"
-                  #"no conflicts and the arc's own patch is unchanged, every check and review the arc already passed still stands"
-                  #"only the tests of the code the arc touches that those commits can affect"
-                  #"When you resolved a conflict or the patch changed, run the project's checks for the parts that changed"
-                  #"A check the arc had not passed before is owed as it was"
+      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself" #"Check only that each file whose conflict you resolved still loads or compiles; run nothing else"
                   #":record true" #":abandon true :reason" #"not tried onto this commit again"
                   #"only when you can name, by id, the intent's done-when condition or the design claim"]]
         (is (re-find re t) (str re))))
-    (testing "the :main-moved item says what it is and points at the rebase"
+    (is (not (re-find #"nido:test|project's checks" t)) "no check of the project is asked for")
+    (testing "the handed-over item says what it is and points at the rebase"
       (let [s (rebasing-ws)
             t (b/brief "nido/ws" s (vals (:inbox s)))]
-        (is (re-find #"nido observed p's main move to c1 .*said under Rebase below" t))))))
+        (is (re-find #"nido could not bring unit u1 onto c1.*conflicts in a\.clj.*said under Rebase below" t))))))
+
+(deftest a-rebase-the-core-owes-directs-nobody
+  (let [t (b/brief "nido/ws" (rebasing-ws {:command :note-main-moved :project "p" :commit "c2" :observed-at 20 :holding []}) [])]
+    (is (not (re-find #"Rebase:|owes a rebase" t)))))
 
 (deftest a-unit-whose-turn-is-active-is-left-to-finish-it
   (doseq [[label more] [["running" [{:command :start-job :job "t1" :unit "u1" :spec spec}]]

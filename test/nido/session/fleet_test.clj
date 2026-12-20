@@ -199,5 +199,9 @@
   (is (= :occupied (occupancy-with [["100" wt] ["300" home]] []))
       "a shell opened at the session home is someone"))
 
+(deftest occupancy-ignores-a-sibling-whose-name-begins-the-same
+  (is (= :vacant (occupancy-with [["100" wt] ["200" (str wt "-b/src")] ["300" (str home "-b")]] []))
+      "run-a-b is another session, not run-a"))
+
 (deftest occupancy-sees-a-connection-held-on-the-nrepl
   (is (= :occupied (occupancy-with [["100" wt]] ["localhost:5000->localhost:61234 (ESTABLISHED)"]))))

@@ -12,6 +12,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.client :as client]
+            [nido.core.domain :as domain]
             [nido.core.release :as release]
             [nido.platform.launch :as launch])
   (:import [java.net URLEncoder]
@@ -103,5 +104,6 @@
                              r     {:project (str (or (:project r) (client/key-project k)))
                                     :stream {:kind :run :run (str (:id r)) :trigger (str (:trigger r))}})]
                :when (and owner (or (nil? ws) (= ws ws-id)))
-               t (sort-by (juxt #(:started % 0) :id) (vals (:jobs st)))]
+               ;; the core's rebase of a unit is a command, no turn of an agent's
+               t (sort-by (juxt #(:started % 0) :id) (remove domain/core-rebase? (vals (:jobs st))))]
            (turn-facts root k owner t)))))
