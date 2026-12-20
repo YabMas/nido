@@ -1569,7 +1569,9 @@
   ;; Nobody is told [main-move-wakes-no-conductor]: the core makes the rebase, and what it handed
   ;; over onto the main before this one is no longer anybody's.
   (without-moot-hand-overs
-   (reduce (fn [s u] (if (= project (get-in s [:units u :project]))
+   ;; every unit it names as holding the commit has it as its base, whatever project the unit is
+   ;; of: the Lane names only units it found holding it [main-move-note-takes-named-bases]
+   (reduce (fn [s u] (if (get-in s [:units u])
                        (update-in s [:units u] brought-onto commit nil)
                        s))
            (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
