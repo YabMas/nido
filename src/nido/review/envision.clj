@@ -396,21 +396,21 @@
   (rf/compose (some->> (ws/read-ws project ws-id) (ws/inherited-delta project)) (:design design)))
 
 (defn- canvas-claims
-  "The Claim instances the canvas `files` declare, by name, as {:doc :owner}. A file the reader
-   cannot read contributes none: its claims read as stated nowhere, and a reader is told to look."
+  "The claims the canvas `files` declare, by name, as {:doc :owner} — written at top level or
+   inside the form of the element that owns them. A file the reader cannot read contributes none:
+   its claims read as stated nowhere, and a reader is told to look."
   [files]
   (into {}
         (for [f     files
-              form  (try
-                      (with-open [r (java.io.PushbackReader. (io/reader (str f)))]
-                        (binding [*read-eval* false]
-                          (doall (take-while #(not= ::eof %)
-                                             (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
-                      (catch Exception _ nil))
-              :when (and (seq? form) (= 'Claim (first form)) (symbol? (second form)))
-              :let  [[_ nm doc opts] form]
+              [[_ nm doc] owner] (design/canvas-statements
+                                  (try
+                                    (with-open [r (java.io.PushbackReader. (io/reader (str f)))]
+                                      (binding [*read-eval* false]
+                                        (doall (take-while #(not= ::eof %)
+                                                           (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
+                                    (catch Exception _ nil)))
               :when (string? doc)]
-          [(str nm) {:doc doc :owner (when (map? opts) (some-> (:owner opts) str))}])))
+          [(str nm) {:doc doc :owner owner}])))
 
 (defn ^{:malli/schema [:=> [:cat :project/id [:maybe :workstream/id] :string :map] [:vector :map]]}
   rested-on

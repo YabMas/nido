@@ -666,3 +666,26 @@
         split (ev/laws-of-change {:laws []} tip {:laws []})]
     (is (= [] (:own split)) "the whole reading holds the law: the partial one's offender was an artefact")
     (is (= [] (:unattributed split)))))
+
+(deftest a-claim-written-in-its-owners-form-is-read-with-that-owner
+  ;; fukan's clauses on elements: a claim inside an element's form is owned by that element, and
+  ;; states no :owner of its own
+  (let [dir    (fs/create-temp-dir)
+        canvas (str (fs/path dir "canvas" "address.clj"))
+        design {:format :design :envisioned true :intent {:seq 1} :summary "s" :scope ["shop.address"]
+                :argue [{:element "address" :part 1 :premises ["one-reader" "reads-in-order" "top"]
+                         :because "b"}]}]
+    (try
+      (fs/create-dirs (fs/parent canvas))
+      (spit canvas (str "(ns canvas.address)\n"
+                        "(Module address \"The address.\" {}\n"
+                        "  (Operation read! \"Read it.\" {}\n"
+                        "    (Claim one-reader \"Exactly one reader.\" {:evidence \"test\"}))\n"
+                        "  (Guarantee reads-in-order \"Reads come in order.\" {:source \"judged\"}))\n"
+                        "(Claim top \"At top level.\" {:owner address :reads [address]})\n"))
+      (with-redefs [nido.design.check/design-of (constantly {:files [canvas]})]
+        (is (= [{:id "one-reader" :statement "Exactly one reader." :owner "read!"}
+                {:id "reads-in-order" :statement "Reads come in order." :owner "address"}
+                {:id "top" :statement "At top level." :owner "address"}]
+               (ev/rested-on :brian nil (str dir) design))))
+      (finally (fs/delete-tree dir)))))

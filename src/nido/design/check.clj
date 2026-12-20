@@ -1010,6 +1010,30 @@
                            (not-empty (str/trim (str err)))
                            (str "fukan exited " exit))})))))))
 
+(def statement-heads
+  "The forms that declare a claim in a canvas: nido's Claim and the fabric's statement types."
+  '#{Claim Guarantee Rely Assumption Requirement})
+
+(defn- instance-form?
+  "Whether `form` is a named instance form, `(Sort name …)`."
+  [form]
+  (and (seq? form) (symbol? (first form)) (symbol? (second form))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :any]] [:sequential [:tuple :any [:maybe :string]]]]}
+  canvas-statements
+  "Every claim the canvas `forms` declare, at any depth, as `[form owner]`: a claim at top level is
+   owned by the `:owner` it writes, one written inside an element's form by that element — the form
+   it is written in fills its owner (fukan's clauses on elements, doc/STACK.md §4). Read from the
+   forms' text: no canvas namespace is loaded."
+  [forms]
+  (letfn [(walk [enclosing form]
+            (when (instance-form? form)
+              (let [[head nm & body] form
+                    here (when (statement-heads head)
+                           [[form (or enclosing (some-> (some #(when (map? %) %) body) :owner str))]])]
+                (concat here (mapcat #(walk (str nm) %) (filter seq? body))))))]
+    (mapcat #(walk nil %) forms)))
+
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   claim-text
   "`s` with every run of whitespace one space — the form a claim's statement is compared in. A

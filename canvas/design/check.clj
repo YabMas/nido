@@ -295,6 +295,11 @@
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:base-dir :string]
                             [:scope [:? [:maybe :any]]]] DesignDiff]
      :delegates [describe]})
+  (Operation canvas-statements
+    "Every claim canvas forms declare, at any depth, with its owner: the :owner a top-level claim
+     writes, or the element whose form a claim is written in — read from the forms' text, no canvas
+     namespace loaded."
+    {:signature [:=> [:catn [:forms [:sequential :any]]] [:sequential [:tuple :any [:maybe :string]]]]})
   (Operation claim-text
     "A claim's statement in the form two of them are compared in: whitespace squashed, since where
      a docstring wraps says nothing about what the claim is."
