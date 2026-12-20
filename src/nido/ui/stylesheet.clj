@@ -60,8 +60,7 @@
         .app-state-failed { background: var(--failed-bg); color: var(--failed); }
         .app-state-dormant { background: var(--dormant-bg); color: var(--dormant); }
         .error-msg { color: var(--failed); font-size:var(--fs-xs); margin-top: var(--space-4);
-                     max-width: 420px; overflow: hidden; text-overflow: ellipsis;
-                     white-space: nowrap; }
+                     max-width: var(--measure); overflow-wrap: anywhere; }
         .action-err { color: var(--failed); background: var(--failed-bg); border: 1px solid var(--failed-border);
                       border-radius: var(--radius-4); padding: var(--space-8) var(--space-10); margin-top: var(--space-16);
                       font-size:var(--fs-xs); }
@@ -227,7 +226,7 @@
            the leading indentation are an artifact of the source file, not of the
            prose; pre-wrap renders them as hard breaks with the indent showing. */
         .hold .hb { font-size:var(--fs-sm); line-height:1.55; color:var(--text);
-                    overflow-wrap:anywhere; }
+                    overflow-wrap:anywhere; max-width:var(--measure); }
         .hold .hf { margin-top:var(--space-6); font-size:var(--fs-xs); }
         .hold .ok { color:var(--ok-dim); }
         .hold .no { color:var(--waiting-dim); }
@@ -318,7 +317,8 @@
         .viewer > .md { border:none; border-radius:0; background:none; }
         .md { font-family:var(--font-prose);
               font-size:var(--fs-sm); line-height:1.7; color:var(--text); background:var(--surface-sunken);
-              border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-16) var(--space-18); }
+              border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-16) var(--space-18);
+              max-width:var(--measure); }
         .md code { background:var(--surface-code); padding:var(--space-1) var(--space-5); border-radius:var(--radius-3); color:var(--accent-strong); }
         .md pre { background:var(--surface-code); padding:var(--space-8) var(--space-10); border-radius:var(--radius-4); overflow-x:auto;
                   white-space:pre; font-size:var(--fs-xs); line-height:1.5; }
@@ -428,6 +428,7 @@
      .doing-badge.ship-queued { color:var(--text-faint); }
      .error-mark { margin-right:var(--space-6); }
      .error-block { border-color:var(--failed-border); }
+     .error-block p { max-width:var(--measure); }
      .error-failures { font-size:var(--fs-sm); padding-left:var(--space-16); }
      .error-stderr { font-size:var(--fs-xs); white-space:pre; max-height:12em; overflow:auto;
                      background:var(--neutral-bg); padding:var(--space-6); margin:var(--space-4) 0; }
