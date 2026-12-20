@@ -393,6 +393,19 @@ list rather than a failure. Quote the digest the diff prints in the approval:
 a design reviewed over a working copy is carried by no revision, so nothing
 else names what was approved.
 
+**A claim lives on the element that owns it.** fukan's clauses on elements
+(`doc/STACK.md` §4 in fukan) let a claim be written inside the form of the
+Module, Operation, Kind or Role that owns it: the form fills its `:owner`, and
+its `:reads` defaults to that owner. Nesting is notation — the same claim, the
+same digest, the element's own digest untouched — but the claim's id takes the
+element's namespace, so a session that moves an area's claims out of
+`canvas/claims/` into their elements runs `bb nido:fabric:retrace` before its
+review: it copies every ledger record about a moved claim (and about an argument
+resting on one) onto the new ids, so nothing is judged again because it moved.
+Areas move in as workstreams touch them, never as a sweep. A docstring carries
+no weight — rewording one moves no digest and asks nothing to be judged — so
+what must hold goes in a claim, never in an element's docstring.
+
 **An invariant fukan can check beats one only a warden can.** A design record's
 invariants are prose judged by an agent; a `canvas/` law is judged by a machine
 on every landing. Where a claim can be written as a law, writing it there is

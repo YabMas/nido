@@ -65,7 +65,15 @@ they are the survey. There is no separate survey record.
 
 1. **Edit the design** where the change moves it: add or amend the elements,
    operations and claims it needs (canvas: in `canvas/`; held: in the record's
-   `:design` delta). Establish every NOT COVERED namespace in scope: its element,
+   `:design` delta). In a canvas, write a claim **inside the form of the
+   element that owns it** — `(Claim id "…" {…})` nested in its Module,
+   Operation, Kind or Role form, with no `:owner` (the form fills it) and no
+   `:reads` when it reads only its owner. An area whose claims still sit in
+   `canvas/claims/<area>.clj` moves them in when a change touches it — never as
+   a sweep — and the session that moves them runs `bb nido:fabric:retrace`
+   before its review, so what was judged of them carries to their new ids. A
+   docstring carries no weight: say what must hold in a claim, never in an
+   element's docstring, and cite no claim there. Establish every NOT COVERED namespace in scope: its element,
    the operations its public functions realize, the claims its behaviour keeps.
 2. **Say which element serves which part** (`:serves`) — every part served.
 3. **Argue each one** (`:argue`): for an element and a part it serves, the claims

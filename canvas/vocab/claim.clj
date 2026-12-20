@@ -21,7 +21,11 @@
    liveness reading. nido still decides everything by its own records; the fabric reads alongside,
    in shadow. What a claim is about is its `:reads` — the elements, roles or strata it names, the
    set a landing compares with its design record's `:about` — and, where one element answers for
-   it, its `:owner`."
+   it, its `:owner`.
+
+   A claim may be written inside the form of the element that owns it (fukan's clauses on
+   elements): the form fills its `:owner`, and its `:reads` is that element unless it says
+   otherwise. Its id then names the element's namespace."
   (:require [fukan.canvas.core.structure :refer [defstructure]]
             [fukan.common.vocab.code.module]
             [fukan.common.vocab.code.operation]
