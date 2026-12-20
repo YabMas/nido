@@ -537,6 +537,12 @@
    :doc "Check a worktree against the project's declared design (fukan canvas/). Exits 1 on a violation, 2 when undecidable. [:cwd <dir>]"
    :task (apply nido-design/cmd *command-line-args*)}
 
+  nido:fabric:retrace
+  {:admission :light
+   :requires ([tasks.nido-design :as nido-design])
+   :doc "Carry the fabric records about the claims this branch moved — written into their owner's form, under another id, nothing else changed — onto their new ids, so nothing is judged again because it moved: each copy, naming the record it copies, goes to the ledger its original is in (the project's, or the session's workstream's). Run in the session that moves them, before its review. [:rename-from main] [:dry-run true] [:cwd <dir>]"
+   :task (apply nido-design/retrace-cmd *command-line-args*)}
+
   nido:design:diff
   {:admission :light
    :requires ([tasks.nido-design :as nido-design])

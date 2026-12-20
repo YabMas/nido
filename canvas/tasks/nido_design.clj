@@ -13,7 +13,8 @@
 (Module nido-design
   "`bb nido:design:check` — does this worktree's code stand up the project's declared design?
    `bb nido:design:diff` — what does this branch change about the declaration it stands up?
-   `bb nido:design:readings` — what did the heavy fukan readings cost on this machine?"
+   `bb nido:design:readings` — what did the heavy fukan readings cost on this machine?
+   `bb nido:fabric:retrace` — carry what was judged of the claims this branch moved."
   (Operation coords
     "[project worktree] for `cwd`: a nido session's if cwd is inside one, otherwise the project's"
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
@@ -30,6 +31,15 @@
   (Operation diff-cmd
     "bb entry point for the diff."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation retrace
+    "Carry the fabric records about the claims this change moved onto their new ids, each copy into
+     the ledger its original is in. Returns the exit code."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [coords jj/materialize-spec-dirs!]})
+  (Operation retrace-cmd
+    "bb entry point for retrace."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [retrace]})
   (Operation readings-summary
     "The readings log as a row per project, verb, scope and fukan commit — how many ran, how many a
      remembered reading answered, the median and p95 wall clock, the median build, work and

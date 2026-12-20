@@ -943,3 +943,26 @@
                  (is (>= (:ms r) (:admission-ms r)) "inside the call's whole wall clock")
                  (is (nat-int? (:wait-ms r)))))))
       (finally (fs/delete-tree wt) (fs/delete-tree gate)))))
+
+(deftest a-claim-written-under-another-namespace-is-read-as-moved
+  ;; fukan's clauses on elements: a claim moved into its owner's form keeps its name and takes its
+  ;; owner's namespace as its id's
+  (let [base (fs/create-temp-dir)
+        tip  (fs/create-temp-dir)
+        put! (fn [root rel text] (let [f (fs/path root "canvas" rel)] (fs/create-dirs (fs/parent f)) (spit (str f) text)))]
+    (try
+      (put! base "claims/a.clj" (str "(ns canvas.claims.a)\n"
+                                     "(Claim moves \"M.\" {:owner m :reads [m]})\n"
+                                     "(Claim stays \"S.\" {:owner m :reads [m]})\n"))
+      (put! base "platform/m.clj" "(ns canvas.platform.m)\n(Module m \"M.\" {})\n")
+      (put! tip "claims/a.clj" "(ns canvas.claims.a)\n(Claim stays \"S.\" {:owner m :reads [m]})\n")
+      (put! tip "platform/m.clj" (str "(ns canvas.platform.m)\n(Module m \"M.\" {}\n"
+                                      "  (Operation op \"O.\" {}\n"
+                                      "    (Guarantee moves \"M.\" {:source \"judged\"})))\n"))
+      (is (= {"canvas.claims.a/moves" "canvas.platform.m/moves"}
+             (design/claim-renames (str base) (str tip) ["canvas"]))
+          "only the claim written elsewhere, under its name")
+      (is (= {"stays" "canvas.claims.a/stays" "moves" "canvas.platform.m/moves"}
+             (design/claim-ids (str tip) ["canvas"]))
+          "a claim in an element's form is read at any depth")
+      (finally (fs/delete-tree base) (fs/delete-tree tip)))))

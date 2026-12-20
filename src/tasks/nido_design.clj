@@ -2,6 +2,7 @@
 (ns tasks.nido-design
   "`bb nido:design:check` — does this worktree's code stand up the project's declared design?
    `bb nido:design:diff`  — what does this branch change about that declaration?
+   `bb nido:fabric:retrace` — carry what was judged of the claims this branch moved
 
    The terminal-facing half of the same readings the briefing, the review loop and the landing
    gate use. It exists so a human can ask the questions directly and get the answers a machine
@@ -12,6 +13,7 @@
    [nido.design.check :as design]
    [nido.platform.config :as config]
    [nido.platform.task-args :as task-args]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.workstream :as cws]
    [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]
@@ -154,6 +156,70 @@
   "bb entry point for the diff."
   [& args]
   (let [code (apply diff args)]
+    (when-not (zero? code) (System/exit code))))
+
+;; ── retrace: carry what was judged of claims a change moved ─────────────────────────────────
+
+(defn- original-id
+  "The id of the record a carried copy copies — fukan's `<original id>~<digest>`."
+  [id]
+  (subs id 0 (or (str/last-index-of id "~") (count id))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  retrace
+  "Carry the fabric records about the claims this change MOVED — written into their owner's form,
+   so under another id, nothing else about them changed — onto their new ids, so nothing is judged
+   again because it moved. The moves are read off the canvas against `:rename-from` (main): a claim
+   of the same name under another id. fukan copies every record the moves touch (`retrace`); each
+   copy is appended to the ledger its original is in — the project's, or this session's
+   workstream's. A copy is not a new verdict or acceptance, and its id names the record it copies.
+   Returns the exit code: 0 carried or nothing moved, 2 when fukan did not answer. `:dry-run true`
+   prints what would be carried and writes nothing."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:rename-from})
+        cwd      (or (:cwd opts) (System/getProperty "user.dir"))
+        from     (or (:rename-from opts) "main")
+        dry?     (contains? #{true "true"} (:dry-run opts))]
+    (if-let [[project worktree] (coords cwd)]
+      (if-let [{:keys [spec-dirs]} (design/design-of project worktree)]
+        (if-let [base-dir (jj/materialize-spec-dirs! worktree from spec-dirs)]
+          (try
+            (let [renames (design/claim-renames (str base-dir) (str worktree) spec-dirs)
+                  ws-id   (second (try (rcwd/project+ws-from-cwd cwd) (catch Throwable _ nil)))
+                  ws-file (when ws-id (let [f (rf/ledger-path project ws-id)] (when (fs/exists? f) (str f))))
+                  files   (cond-> (rf/project-ledger-files project) ws-file (conj ws-file))]
+              (println (str "fabric:retrace · " (count renames) " claim(s) moved against " from))
+              (doseq [[o n] renames] (println (str "  " o " → " n)))
+              (cond
+                (empty? renames) 0
+                (empty? files)   (do (println "fabric:retrace · no ledger to carry") 0)
+                :else
+                (let [{:keys [status records error]} (design/retrace project worktree files renames)]
+                  (if (not= :carried status)
+                    (do (println (str "fabric:retrace UNDECIDABLE · " (or error (name status)))) 2)
+                    (let [in-ws   (if ws-id (into #{} (map :id) (rf/read-records project ws-id)) #{})
+                          {ws true proj false} (group-by #(contains? in-ws (original-id (:id %))) records)]
+                      (println (str "fabric:retrace · " (count records) " record(s) to carry — "
+                                    (count proj) " in the project's ledger, " (count ws)
+                                    " in the workstream's"))
+                      (if dry?
+                        (doseq [r records] (prn r))
+                        (let [a (when (seq proj)
+                                  (rf/write-project-records! project (str "retrace-" (subs (str (random-uuid)) 0 8)) proj))
+                              b (when (seq ws) (rf/write-records! project ws-id ws))]
+                          (println (str "fabric:retrace · carried " (+ (count a) (count b))
+                                        " (the rest were carried already)"))))
+                      0)))))
+            (finally (fs/delete-tree base-dir)))
+          (do (println (str "fabric:retrace · could not read " project " at " from)) 2))
+        (do (println (str "fabric:retrace · " (design/unmodelled-line project) " — nothing to carry")) 0))
+      (do (println (str "fabric:retrace · " cwd " belongs to no registered project")) 0))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  retrace-cmd
+  "bb entry point for retrace."
+  [& args]
+  (let [code (apply retrace args)]
     (when-not (zero? code) (System/exit code))))
 
 ;; ── readings: what the heavy fukan readings cost on this machine ─────────────────────────────

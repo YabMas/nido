@@ -300,6 +300,25 @@
      writes, or the element whose form a claim is written in — read from the forms' text, no canvas
      namespace loaded."
     {:signature [:=> [:catn [:forms [:sequential :any]]] [:sequential [:tuple :any [:maybe :string]]]]})
+  (Operation claim-ids
+    "The id of every claim a tree's canvas declares, by its name — its namespace and its name — read
+     from the files' text."
+    {:signature [:=> [:catn [:dir :string] [:spec-dirs [:sequential :string]]] [:map-of :string :string]]
+     :delegates [canvas-statements]})
+  (Operation claim-renames
+    "The claims a tree declares under another id than a base tree does, by name: moved, old id to
+     new — into their owner's form, say."
+    {:signature [:=> [:catn [:base-dir :string] [:worktree :string] [:spec-dirs [:sequential :string]]]
+                 [:map-of :string :string]]
+     :delegates [claim-ids]})
+  (Operation retrace
+    "fukan's retrace over ledger files for a tree's canvas: a copy of every record a set of renames
+     touches, naming the new ids and the digests now of the nodes relating to what moved — or why
+     fukan did not answer. A copy is no new verdict; its id names the record it copies."
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:files [:sequential :string]]
+                            [:renames [:map-of :string :string]]]
+                 :map]
+     :delegates [design-of fukan-argv]})
   (Operation claim-text
     "A claim's statement in the form two of them are compared in: whitespace squashed, since where
      a docstring wraps says nothing about what the claim is."

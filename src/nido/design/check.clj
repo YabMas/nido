@@ -19,6 +19,7 @@
    switched off within a week — after which it would not be there for the projects that do."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
@@ -1045,6 +1046,73 @@
 (def ^:private claim-sorts
   "The sorts, by name, whose instances are claims (`statement-heads`)."
   (into #{} (map str) statement-heads))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string :string]]}
+  claim-ids
+  "`{name id}` of every claim the canvas under `dir`'s `spec-dirs` declares — at top level or in an
+   element's form — read from the files' text: a claim's id is its namespace and its name. A file
+   that does not read declares none."
+  [dir spec-dirs]
+  (into {}
+        (for [d     spec-dirs
+              :let  [root (fs/path dir d)]
+              :when (fs/directory? root)
+              f     (fs/glob root "**.clj")
+              :let  [forms (try (with-open [r (java.io.PushbackReader. (io/reader (fs/file f)))]
+                                  (binding [*read-eval* false]
+                                    (doall (take-while #(not= ::eof %)
+                                                       (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
+                                (catch Exception _ nil))
+                     ns    (some #(when (and (seq? %) (= 'ns (first %))) (second %)) forms)]
+              :when ns
+              [[_ nm] _] (canvas-statements forms)]
+          [(str nm) (str ns "/" nm)])))
+
+(defn ^{:malli/schema [:=> [:cat :string :string [:sequential :string]] [:map-of :string :string]]}
+  claim-renames
+  "`{old-id new-id}` of every claim the canvas at `worktree` declares under another id than the one
+   at `base-dir` — the same name, written in another namespace: moved, into its owner's form say.
+   A claim's name is unique across a declaration (nido's Claim law), so its name is what follows it."
+  [base-dir worktree spec-dirs]
+  (let [was (claim-ids base-dir spec-dirs)
+        now (claim-ids worktree spec-dirs)]
+    (into (sorted-map) (for [[nm old] was
+                             :let [new (get now nm)]
+                             :when (and new (not= old new))]
+                         [old new]))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:sequential :string] [:map-of :string :string]] :map]}
+  retrace
+  "fukan's `retrace` over the ledger `files` for the canvas at `worktree`: a copy of every record
+   `renames` (`{old-id new-id}`) touches, naming the new ids — and, for a record traced at a node
+   relating to one that moved (an argument resting on a moved claim), at that node's digest now:
+   `{:status :carried :records [...]}`. A copy is not a new verdict or acceptance; its id names the
+   record it copies (`<original id>~<digest>`). `{:status :undecidable :cause c :error \"…\"}`
+   when fukan did not answer."
+  [project-name worktree files renames]
+  (if-let [{:keys [spec-dirs] :as design} (design-of project-name worktree)]
+    (let [done (run-fukan design worktree "retrace"
+                          ["--spec-dirs" (str/join "," spec-dirs)
+                           "--ledger" (str/join "," files)
+                           "--rename" (str/join "," (for [[o n] renames] (str o "=" n)))]
+                          check-timeout-ms)]
+      (cond
+        (= ::timeout done)
+        {:status :undecidable :cause :timeout
+         :error (str "retrace did not finish within " (quot check-timeout-ms 1000) "s")}
+
+        (zero? (long (:exit done)))
+        (try {:status  :carried
+              :records (into [] (comp (remove str/blank?)
+                                      (map edn/read-string))
+                             (str/split-lines (:out done)))}
+             (catch Exception e
+               {:status :undecidable :cause :unanswered :error (str "unreadable records: " (ex-message e))}))
+
+        :else
+        {:status :undecidable :cause :unanswered
+         :error (or (not-empty (str/trim (str (:err done)))) (str "fukan exited " (:exit done)))}))
+    {:status :unmodelled}))
 
 (defn ^{:malli/schema [:=> [:cat :DeclaredElements] [:map-of :string :map]]}
   declared-claims
