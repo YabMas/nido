@@ -46,7 +46,8 @@
   {:evidence [:enum "round" "test" "law"]}
   (sub fabric/Claim)
   (law "a Claim reads only declared modules, operations, kinds, roles or strata"
-    {:offenders [?claim ?x]
+    {:key :nido-claim/reads-undeclared
+     :offenders [?claim ?x]
      :where [(is ?claim :canvas.vocab.claim/Claim)
              (reads ?claim ?x)
              (not (is ?x :fukan.common.vocab.code.module/Module))
@@ -55,7 +56,8 @@
              (not (is ?x :fukan.common.vocab.role/Role))
              (not (is ?x :fukan.common.vocab.code.stratum/Stratum))]})
   (law "one Claim per name — a claim id names exactly one Claim anywhere in the declaration"
-    {:offenders [?claim]
+    {:key :nido-claim/name-twice
+     :offenders [?claim]
      :where [(named ?claim ?id)
              (is ?other :canvas.vocab.claim/Claim)
              (named ?other ?id)
