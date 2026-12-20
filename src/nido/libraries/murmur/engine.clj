@@ -72,6 +72,26 @@
    while a fold's group may be computed whole though some of its rows' keys are evicted; or nil."
   nil)
 
+(def ^:private ^:dynamic *away-every*
+  "While a rebuild computes a relation over keys away in the store, the derived relations it computes
+   for every owner, the :stale keys included; or nil. `*away-slice*` then hands every group its
+   slices' away rows, whatever its kind."
+  nil)
+
+(def ^:private ^:dynamic *settling*
+  "True while `settle!` runs the engine's pending rebuild on this thread: what it calls does not
+   settle again."
+  false)
+
+(def ^:private ^:dynamic *admit-needs*
+  "An atom while a rebuild computes over keys away: a key a slice needs resident is noted in it,
+   and the read goes on, instead of failing the computation at the first (`admit-check`), no
+   derivation being run from there on, since its slices may lack rows (`compute-group`); the
+   rebuild then answers :admit naming them all, at once."
+  nil)
+
+(declare settle! run-pending! ^:private owner-index)
+
 (def ^:private empty-state {:pos 0 :base {} :rels {} :idx {} :moved {} :hot {} :maintained #{}})
 
 ;; ---------------------------------------------------------------------------------------------
@@ -195,22 +215,41 @@
   [vocab]
   (into #{} (filter #(held-base? vocab %)) (:base vocab)))
 
+(defn- as-logged?
+  "Whether the rows of `rel` are the log's facts as they are — a base relation's, or a pass-through
+   union's — so no definition a key's stored rows of it were computed under can go out of date: they
+   are current in the store though the key is :stale there."
+  [vocab rel]
+  (boolean (or (contains? (:base vocab) rel) (get-in vocab [:plans rel :pass-through]))))
+
 (defn- admit-check
-  "A read of a slice whose attributes `by` include the admission attribute, at a value no key
-   admitted yet or one evicted, makes that key resident: it fails what is being computed with the
-   rule :admit naming it, and the engine admits it — restoring it from the store, or recomputing its
+  "A read of a slice of `rel` whose attributes `by` include the admission attribute, at a value no key
+   admitted yet or one evicted — but, during a rebuild that reads keys away from the store, one
+   whose rows of `rel` are current there or in memory: the key is not :stale, or `rel` holds the log's
+   facts (`as-logged?`), is owned by no key, or is computed for every owner here (`*away-every*`) — makes that key resident: it fails what is
+   being computed with the rule :admit naming it, and the engine admits it — restoring it from the store, or recomputing its
    rows from the log — and computes again."
-  [vocab state by vals]
+  [vocab state rel by vals]
   (when-let [attr (get-in vocab [:admission :attr])]
     (let [i (.indexOf ^java.util.List by attr)]
       (when-not (neg? i)
         (let [v (nth vals i)]
-          (when (or (not (admitted-key? vocab state v)) (contains? (:evicted state) v))
-            (throw (ex-info (str "a read names " (pr-str v) ", not resident")
-                            {:murmur/rule :admit :murmur/admit #{v}}))))))))
+          (when (or (not (admitted-key? vocab state v))
+                    (and (contains? (:evicted state) v)
+                         ;; a rebuild reads an admitted key away from the store (`*away-every*`) —
+                         ;; unless what the store holds of it is :stale
+                         (or (not *away-every*)
+                             (and (contains? (or (:stale state) #{}) v)
+                                  (not (as-logged? vocab rel))
+                                  (some? (owner-index vocab rel))
+                                  (not (contains? *away-every* rel))))))
+            (if *admit-needs*
+              (swap! *admit-needs* conj v)
+              (throw (ex-info (str "a read names " (pr-str v) ", not resident")
+                              {:murmur/rule :admit :murmur/admit #{v}})))))))))
 
 (defn- slice [vocab state rel by vals]
-  (admit-check vocab state by vals)
+  (admit-check vocab state rel by vals)
   (get-in state [:idx [rel by] vals] {}))
 
 (defn- specs-of [vocab rel] (filter #(= rel (first %)) (:index-specs vocab)))
@@ -266,21 +305,26 @@
   (boolean (and tier (or (seq (get-in state [:idx [tier (get-in vocab [:plans tier :group])] gkey]))
                          (some #(contains? (get-in state [:cold-away %]) [tier gkey]) gkey)))))
 
+(defn- within-bound!
+  "Fails `rel` where its read `n` of `in` at `vals`, declared :bounded by `bounded`, holds `held` rows,
+   over that bound."
+  [rel n {in :rel :keys [bounded]} vals held]
+  (when (and bounded (< bounded held))
+    (fail! :bound-exceeded rel
+           (str rel "'s slice " n " of " in " at " (pr-str vals) " holds " held " rows, over its bound " bounded))))
+
 (defn- group-reads
   "The slices the group `gkey` of `plan` reads now, as `{name {:slice [rel by vals] :rows rows}}`,
    a :broadcast read withheld when the group is cold. Throws when a bounded slice is over its bound."
   [vocab state rel {:keys [group reads] :as plan} gkey]
   (let [gm (zipmap group gkey)
         cold (cold? vocab state plan gkey)]
-    (reduce-kv (fn [acc n {in :rel :keys [by on bounded broadcast]}]
+    (reduce-kv (fn [acc n {in :rel :keys [by on broadcast] :as rd}]
                  (if (and broadcast cold)
                    acc
                    (let [vals (mapv gm on)
                          rows (slice vocab state in by vals)]
-                     (when (and bounded (< bounded (count rows)))
-                       (fail! :bound-exceeded rel
-                              (str rel "'s slice " n " of " in " at " (pr-str vals) " holds "
-                                   (count rows) " rows, over its bound " bounded)))
+                     (within-bound! rel n rd vals (count rows))
                      (assoc acc n {:slice [in by vals] :rows rows}))))
                {} reads)))
 
@@ -399,11 +443,16 @@
   (into {} (map (fn [k] [k (when (pos? (:n g)) (extracted plan gkey k ((:extract fold) (:acc g) k)))])) ks))
 
 (defn- with-away-rows
-  "The reads `rs` of a group of `plan`, a fold keeping no rows also handed those its slice holds of
-   evicted keys: such a fold lets its input's rows leave memory without it (`evictable?`)."
-  [{:keys [kind fold]} rs]
-  (if (and *away-slice* (= :fold kind) (not (:needs-rows fold)))
-    (update-vals rs (fn [{[rel by vals] :slice :as rd}] (update rd :rows into (*away-slice* rel by vals))))
+  "The reads `rs` of a group of `rel`, whose plan is `plan`, a fold keeping no rows also handed those its slice holds of
+   evicted keys: such a fold lets its input's rows leave memory without it (`evictable?`); during a
+   rebuild (`*away-every*`), every group is. A bounded slice is held to its bound with those rows."
+  [rel {:keys [kind fold reads]} rs]
+  (if (and *away-slice* (or *away-every* (and (= :fold kind) (not (:needs-rows fold)))))
+    (reduce-kv (fn [acc n {[in by vals] :slice :as rd}]
+                 (let [{:keys [rows] :as rd} (update rd :rows into (*away-slice* in by vals))]
+                   (within-bound! rel n (get reads n) vals (count rows))
+                   (assoc acc n rd)))
+               {} rs)
     rs))
 
 (defn- compute-group
@@ -413,12 +462,16 @@
    tier, whose slice the group's trace records as read too (`trace-reads`) — with :murmur/tier and
    the tier's rows in the group, which decided whether a :broadcast read was withheld. Whoever asks
    for it — a repair, a fill, a lazy read, an explanation — what it reads of a host service is
-   counted under `rel`."
+   counted under `rel`. While a rebuild has keys to ask for (`*admit-needs*`) the slices are read,
+   noting what they need too, and the group answers as one that does not exist: the derivation is
+   never handed slices that lack a key's rows."
   [vocab state rel {:keys [kind compute fold group tier] :as plan} gkey record]
   (binding [*repairing* rel]
-  (let [rs (with-away-rows plan (group-reads vocab state rel plan gkey))
+  (let [rs (with-away-rows rel plan (group-reads vocab state rel plan gkey))
         ex (exists? plan rs)
         _ (when tier (record :murmur/tier (slice vocab state tier (get-in vocab [:plans tier :group]) gkey)))]
+    (if (seq (some-> *admit-needs* deref))
+    {:reads rs :exists? false :group {:out {}}}
     {:reads rs
      :exists? ex
      :group
@@ -432,7 +485,7 @@
                      _ (record n rows)
                      g (reduce (fn [g [_ k row]] (fold-add fold g k row)) (fresh-fold fold)
                                (in-order fold (map (fn [[k row]] [:add k row]) rows)))]
-                 (assoc g :out (into {} (filter val) (extract-at plan gkey g (touched-keys plan gkey (vals rows))))))))})))
+                 (assoc g :out (into {} (filter val) (extract-at plan gkey g (touched-keys plan gkey (vals rows))))))))}))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Hot groups
@@ -471,7 +524,7 @@
                     (if broadcast
                       (reduce (fn [acc row]
                                 (when (and attr (some #{attr} by) (contains? (:evicted state) (get row attr)))
-                                  (admit-check vocab state by (mapv row by)))
+                                  (admit-check vocab state in by (mapv row by)))
                                 (reduce #(update %1 %2 (fnil identity [])) acc
                                         (get-in state [:hot [rel n] (mapv row by)])))
                               acc (remove nil? [b a]))
@@ -511,7 +564,12 @@
                   (let [{g :group} (compute-group vocab state rel plan gkey (fn [_ r] r))]
                     [g (pos? (:n g)) (zset/diff old-out (:out g))])
                 (guarded rel
-                  (let [g (reduce (fn [g [op k row]]
+                  (let [[n {[_ _ vals] :slice}] (first rs)
+                        ;; counted from the group: a fold keeping no rows lets those of evicted keys
+                        ;; leave the slice in memory
+                        _ (within-bound! rel n (get-in plan [:reads n]) vals
+                                         (reduce (fn [held [op]] (if (= op :add) (inc held) (dec held))) (:n prior 0) ops))
+                        g (reduce (fn [g [op k row]]
                                     (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
                                   (or prior (fresh-fold fold))
                                   (in-order fold ops))
@@ -687,8 +745,9 @@
   "State `state`, derived under an :admission while nothing read the base relations `rels`, made to
    hold of them what it would had `vocab`, which reads them, derived it from the log `lg`'s start:
    the rows of every key it derives, and of a relation no key owns all of them; the directory
-   entries their facts move; and the keys it does not derive noted as unread. What reads them is
-   the caller's to compute (`rebuilt`)."
+   entries their facts move; and the keys it does not derive noted as unread. The rows of a key away
+   are noted for the next flush too: the store lacks them, or holds them as of when they were last
+   read. What reads them is the caller's to compute (`rebuilt`)."
   [lg vocab state rels]
   (let [rels (set rels)
         pos (:pos state 0)
@@ -712,6 +771,10 @@
         state (cond-> state
                 (seq unread) (update :unread (fnil into #{}) unread)
                 (:track state) (-> (update :dirty-owners (fnil into #{}) owners)
+                                   (update :dirty (fnil into #{})
+                                           (for [k owners :when (contains? (:evicted state) k)
+                                                 rel rels :when (owned? rel)]
+                                             [rel [k :murmur/base]]))
                                    (update :dirty-base (fnil into #{}) (remove owned?) rels)))]
     (reduce #(note-history lg vocab %1 %2) state owners)))
 
@@ -798,18 +861,115 @@
                (if (contains? maintained rel) st (evict st rel (get-in policy [:evict :max-groups]))))
              state (or policies {})))
 
+(declare ^:private stored-rows ^:private away? ^:private superseded-noted ^:private index-rows)
+
+(defn- away-rows
+  "The rows keys away in the store `g` hold, as of the state `state`, by slice: `:slice` (rel by
+   vals → rows, as `stored-rows` answers them: never a group computed under another definition) and
+   `:slice-keys` (rel by → the slice values they hold rows at, under any definition: a group of a
+   relation computed over them is then found whatever its input's definition was), each relation
+   read from the store once; and under :computed, `computed`, the relations the rebuild computes for
+   every owner (`*away-every*`)."
+  [vocab state g computed]
+  (let [by-slice (memoize (fn [rel by]
+                            (reduce (fn [m [k row]] (assoc-in m [(mapv row by) k] row))
+                                    {} (stored-rows {:store g} {:vocab vocab :state state} rel))))
+        attr (get-in vocab [:admission :attr])
+        any-def (memoize (fn [rel by]
+                           (into #{}
+                                 (map (fn [row] (mapv row by)))
+                                 (cond
+                                   ;; sliced by its owner alone: the keys away holding a group of it,
+                                   ;; read off the store's owners, nothing parsed
+                                   (and (= [attr] by) (contains? (:plans vocab) rel)
+                                        (not (get-in vocab [:plans rel :pass-through])) (owner-index vocab rel))
+                                   (for [{:keys [owner gkey] :as entry} (groups/of-rel g rel false)
+                                         :when (and (away? state entry) (not (contains? (get-in state [:rels rel]) gkey)))]
+                                     {attr owner})
+                                   (and (contains? (:plans vocab) rel) (not (get-in vocab [:plans rel :pass-through])))
+                                   (for [{:keys [gkey] stored :state :as entry} (groups/of-rel g rel)
+                                         :when (and (away? state entry) (not (contains? (get-in state [:rels rel]) gkey)))
+                                         row (vals (:out stored))]
+                                     row)
+                                   :else (map second (stored-rows {:store g} {:vocab vocab :state state} rel))))))]
+    {:computed computed
+     :slice (fn [rel by vals] (get (by-slice rel by) vals))
+     :slice-keys (fn [rel by] (any-def rel by))
+     :base-rows (memoize (fn [rel] (into {} (stored-rows {:store g} {:vocab vocab :state state} rel))))}))
+
+(defn- computed-over
+  "The group `gkey` of `rel` computed whole (`compute-group`), over the rows of keys away too with
+   `away` (`away-rows`)."
+  [vocab state rel plan gkey away]
+  (binding [*away-slice* (or (:slice away) *away-slice*)
+            *away-every* (or (:computed away) *away-every*)]
+    (compute-group vocab state rel plan gkey (fn [_ r] r))))
+
+(defn- group-keys-over
+  "`group-keys`, with those the slices of keys away hold rows for with `away` (`away-rows`)."
+  [state plan away]
+  (cond-> (group-keys state plan)
+    away (into (for [[_ {r :rel :keys [by broadcast] :as rd}] (:reads plan)
+                     :when (not broadcast)
+                     vals ((:slice-keys away) r by)]
+                 (gkey-from (:group plan) rd (zipmap by vals))))))
+
+(defn- fill-stale
+  "The state with every group of `rel` the keys `stale`, away, own computed whole and held beside
+   those it holds: `rel` is kept as it is, and the store holds these under another definition, or
+   not at all. The keys stay away."
+  [vocab state rel away stale]
+  (let [plan (get-in vocab [:plans rel])
+        i (owner-index vocab rel)]
+    (reduce (fn [state gkey]
+              (let [{:keys [group exists? reads]} (computed-over vocab state rel plan gkey away)]
+                (if (kept? plan exists? (:out group))
+                  (-> (index-rows vocab state rel (:out group) true)
+                      (update :dirty (fnil conj #{}) [rel gkey])
+                      (assoc-in [:rels rel gkey]
+                                (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
+                                                                  (get-in vocab [:hashes rel]) (:pos state) nil true)))
+                      (update-hot rel plan gkey (not (cold? vocab state plan gkey))))
+                  state)))
+            state
+            (filter #(and (contains? stale (nth % i)) (not (contains? (get-in state [:rels rel]) %)))
+                    (group-keys-over state plan away)))))
+
+(defn- stale-noted
+  "State `state` with every group the store `g` holds of the relations `rels` for the keys `stale`,
+   and the state does not, noted for the next flush to write over or delete, and no longer read
+   there: `fill-stale` computes them, tiers among them."
+  [state g rels stale]
+  (if (empty? rels)
+    state
+    (-> state
+        (update :dirty (fnil into #{})
+                (for [rel rels
+                      {:keys [gkey owner] :as entry} (groups/of-rel g rel false)
+                      :when (and (contains? entry :owner) (contains? stale owner)
+                                 (not (contains? (get-in state [:rels rel]) gkey)))]
+                  [rel gkey]))
+        (update :cold-away (fn [m] (reduce (fn [m k] (cond-> m (contains? m k)
+                                                       (update k #(into #{} (remove (comp (set rels) first)) %))))
+                                           m stale))))))
+
 (defn- fill-rel
   "The state with every group of `rel` computed whole at the state's position — a pass-through
-   union's none, only its index."
-  [vocab state rel]
+   union's none, only its index. With `away` (`away-rows`), the groups whose owners are away in the
+   store are computed too, over their stored slices, the keys staying away."
+  ([vocab state rel] (fill-rel vocab state rel nil nil))
+  ([vocab state rel away] (fill-rel vocab state rel away nil))
+  ([vocab state rel away skipped]
   (if-let [inputs (get-in vocab [:plans rel :pass-through])]
-    (do (merged-inputs rel inputs (:base state))
+    ;; two inputs holding one row key fail it, whether the key is resident or away
+    (do (merged-inputs rel inputs (cond->> (:base state)
+                                    away (merge-with merge (into {} (for [r inputs] [r ((:base-rows away) r)])))))
         (ensure-indexes vocab (drop-rel state rel)))
   (let [plan (get-in vocab [:plans rel])
         pos (:pos state)
         state (drop-rel state rel)
         state (reduce (fn [state gkey]
-                        (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))]
+                        (let [{:keys [group exists? reads]} (computed-over vocab state rel plan gkey away)]
                           (if (kept? plan exists? (:out group))
                             (-> (cond-> state (:track state) (update :dirty (fnil conj #{}) [rel gkey]))
                                 (assoc-in [:rels rel gkey]
@@ -817,8 +977,14 @@
                                                                             (get-in vocab [:hashes rel]) pos nil true)))
                                 (update-hot rel plan gkey (not (cold? vocab state plan gkey))))
                             state)))
-                      state (group-keys state plan))]
-    (ensure-indexes vocab state))))
+                      state (cond->> (group-keys-over state plan away)
+                              ;; `skipped`, an atom: a group whose owner is away is not computed here,
+                              ;; its owner noted in it (`rebuilt` makes it :stale)
+                              skipped (remove (fn [gkey]
+                                                (when-let [i (owner-index vocab rel)]
+                                                  (let [o (nth gkey i)]
+                                                    (when (contains? (:evicted state) o) (swap! skipped conj o) true)))))))]
+    (ensure-indexes vocab state)))))
 
 (defn- rows-held
   "The sorted rows a maintained :needs-rows fold group `gkey` of `rel` holds: its keyed read's
@@ -867,7 +1033,8 @@
    restored then steps as the state persisted from would have. An ordered fold's group keeps the
    :order value of the last row it was handed, so that value must be one the store gives back."
   [state]
-  (-> (dissoc state :idx :hot :dirty :dirty-owners :dirty-base :track :admission-n :admission-rows :away :away-from)
+  (-> (dissoc state :idx :hot :dirty :dirty-owners :dirty-base :track :admission-n :admission-rows :away :away-from :pending
+              :catching-up)
       (update :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -933,7 +1100,7 @@
   (let [maintained (maintained-set vocab policies)
         tracked #(cond-> % store (assoc :track (:path store)))
         st (if state
-             (let [r (rebuilt vocab policies (assoc (tracked state) :log log) (:hashes vocab))]
+             (let [r (rebuilt vocab policies (cond-> (assoc (tracked state) :log log) store (assoc :store store)) (:hashes vocab))]
                (if-let [f (:failed r)] (throw (ex-info (:why f) {:failure f}))
                        (cond->> (:ok r) (and store (not cut)) (all-dirty vocab))))
              (tracked (stamped vocab (assoc empty-state :maintained maintained))))
@@ -976,10 +1143,33 @@
     (let [k (nth gkey i)]
       (when (or (contains? (:dir state) k) (contains? (:evicted state) k)) [k]))))
 
+(defn- unwritten?
+  "Whether the next flush writes over or deletes the stored entry: what it holds is no longer the
+   state's."
+  [state {:keys [rel gkey]}]
+  (contains? (or (:dirty state) #{}) [rel gkey]))
+
 (defn- away?
-  "Whether the stored entry is one an evicted key of `state` owns."
+  "Whether the stored entry is one an evicted key of `state` owns, and still what the state holds of
+   it (`unwritten?`)."
   [state {:keys [owner] :as entry}]
-  (and (contains? entry :owner) (contains? (:evicted state) owner)))
+  (and (contains? entry :owner) (contains? (:evicted state) owner) (not (unwritten? state entry))))
+
+(defn- superseded
+  "Every entry the store `g` holds, its state unread, of a derived relation that moved from the
+   definition hashes `hashes` to `vocab`'s, or that `vocab` no longer declares."
+  [vocab g hashes]
+  (for [rel (into (set (keys hashes)) (:order vocab))
+        :when (not (or (contains? (:base vocab) rel) (= (get hashes rel) (get-in vocab [:hashes rel]))))
+        entry (groups/of-rel g rel false)]
+    entry))
+
+(defn- superseded-noted
+  "State `state`, of the vocabulary `vocab`, with every group the store `g` holds under a definition
+   it moved from since the hashes `hashes` (`superseded`) noted for the next flush to write over or delete. Left there, one would pass for current once a later
+   vocabulary declares the definition it was computed under again."
+  [vocab g hashes state]
+  (update state :dirty (fnil into #{}) (map (juxt :rel :gkey)) (superseded vocab g hashes)))
 
 (defn- readers-of [vocab rel]
   (for [[r p] (:plans vocab) [n rd] (:reads p) :when (= rel (:rel rd))] [r n rd]))
@@ -1084,14 +1274,16 @@
   [vocab g state]
   (let [dirty (or (:dirty state) #{})
         {live true gone false} (group-by (fn [[rel gkey]] (boolean (get-in state [:rels rel gkey]))) dirty)
-        ;; an evicted key's base rows are the store's already: a pinned group of its may be dirty
+        ;; an evicted key's base rows are the store's already: a pinned group of its may be dirty. Those
+        ;; read while it was away (`reading`) are not, and are noted in `dirty` relation by relation
         owners (into #{} (remove #(contains? (:evicted state) %))
                      (concat (:dirty-owners state) (mapcat (fn [[rel gkey]] (owner-of vocab state rel gkey)) dirty)))
         owned (into {} (for [rel (:base vocab) :when (base-owned? vocab rel)]
                          [rel (group-by (comp first key) (get-in state [:base rel]))]))
         emptied (for [[rel by-owner] owned k owners :when (not (contains? by-owner k))] [rel [k :murmur/base]])
         base (concat
-              (for [[rel by-owner] owned [k rows] by-owner :when (contains? owners k)]
+              (for [[rel by-owner] owned [k rows] by-owner
+                    :when (or (contains? owners k) (contains? dirty [rel [k :murmur/base]]))]
                 {:rel rel :gkey [k :murmur/base] :defkey "" :owner k :state (into {} rows)})
               (for [rel (:dirty-base state)]
                 {:rel rel :gkey [:murmur/base] :defkey "" :state (get-in state [:base rel] {})}))]
@@ -1140,6 +1332,13 @@
   [now state]
   (when-not (identical? now state)
     (seq (remove #(as-evicted? now state %) (:evicted state)))))
+
+(defn- away-anew
+  "State `state` with those of the keys `ks` it has evicted away from a new eviction: what the store
+   holds of them is no longer what a value taken before may read (`as-evicted?`)."
+  [state ks]
+  (let [n (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong evictions)]
+    (update state :away (fnil into {}) (comp (filter #(contains? (:evicted state) %)) (map #(vector % n))) ks)))
 
 (defn- evicted-state
   "State `state` with the resident keys `ks` evicted to the store `g`, after a flush (so the store
@@ -1195,6 +1394,26 @@
           (update :cold-away merge cold-away)
           (assoc :pinned (+ (:pinned state 0) (count pin)))))))
 
+(defn- away-held-evicted
+  "State `state`, just flushed, with what keys away hold in memory of relations whose groups leave
+   with their owner — a rebuild computes them, and reads the rows of a base relation nothing read
+   before, for every owner (`rebuilt`) — dropped again (`evicted-state`, whose flush then writes
+   nothing): the residency as it was before the rebuild."
+  [vocab g state]
+  (let [owners (into #{}
+                     (filter #(contains? (:evicted state) %))
+                     (concat
+                      (for [[rel gs] (:rels state)
+                            :let [i (owner-index vocab rel)]
+                            :when (and i (evictable? vocab rel))
+                            gkey (keys gs)]
+                        (nth gkey i))
+                      (for [[rel rows] (:base state)
+                            :when (and (seq (:evicted state)) (base-owned? vocab rel) (evictable? vocab rel))
+                            k (keys rows)]
+                        (first k))))]
+    (if (and g (seq owners)) (evicted-state vocab g state owners) state)))
+
 (defn- returned
   "State `state` with the keys `ks` no longer noted as away."
   [state ks]
@@ -1207,10 +1426,13 @@
   "State `state` with the evicted key `k` resident again from the store `g`: its base rows and moved
    positions, then its groups in the vocabulary's order — each with its rows in every index — then
    the hot sets and, for a fold keeping its rows, those rows. A group the engine holds already
-   (pinned) is not restored, nor is one of a relation not maintained: it is computed when read. Answers nil when a stored group was computed under another definition
+   (pinned) is not restored, nor is one of a relation not maintained: it is computed when read; nor
+   is anything the next flush replaces, base rows read since among them (`unwritten?`). Answers nil when a stored group was computed under another definition
    key: the key is then recomputed from the log instead."
   [vocab g state k]
-  (let [entries (remove (fn [{:keys [rel]}] (and (contains? (:plans vocab) rel) (not (contains? (:maintained state) rel))))
+  (let [entries (remove (fn [{:keys [rel] :as entry}]
+                          (or (unwritten? state entry)
+                              (and (contains? (:plans vocab) rel) (not (contains? (:maintained state) rel)))))
                         (groups/of-owner g k))
         state (returned state [k])]
     (when-not (some (fn [{:keys [rel defkey]}] (and (contains? (:plans vocab) rel) (not= defkey (get-in vocab [:hashes rel]))))
@@ -1245,6 +1467,21 @@
         newest (reduce (fn [m {:keys [rel key] :as c}] (assoc m [rel key] c)) {} changes)]
     (mapv #(select-keys % [:op :rel :key :row])
           (sort-by ::i (filter #(= :assert (:op %)) (vals newest))))))
+
+(defn- base-rows-noted
+  "State `state` holding the base rows of the keys `ks`, away in it, as the log `lg` has them at the
+   state's position, noted for the next flush to write over what the store holds of them: the store
+   then holds every key's base rows as they are, a :stale key's too (`as-logged?`)."
+  [lg vocab state ks]
+  (let [owned (filter #(and (base-owned? vocab %) (held-base? vocab %)) (:base vocab))
+        rows (reduce (fn [m {:keys [rel key row]}] (assoc-in m [rel key] row))
+                     {} (mapcat #(key-history lg vocab % (:pos state)) ks))]
+    (reduce (fn [st rel]
+              (let [rs (apply dissoc (get rows rel {}) (keys (get-in st [:base rel])))]
+                (cond-> (update st :dirty (fnil into #{}) (map (fn [k] [rel [k :murmur/base]])) ks)
+                  (seq rs) (-> (as-> st (index-base-rows vocab st rel rs true))
+                               (update-in [:base rel] merge rs)))))
+            state owned)))
 
 (defn- recomputed-state
   "State `state` with the evicted keys `ks` resident again, recomputed instead of restored: their
@@ -1311,7 +1548,6 @@
                    (vals reads))))))
       [state rows] (filter (:maintained state) (:order vocab))))))
 
-(declare ^:private stored-rows)
 
 (defn- away-slices
   "What `*away-slice*` is bound to at the engine value `v`: the rows a slice holds of the keys
@@ -1449,12 +1685,18 @@
   "Apply the transactions after the engine's position, one position at a time, answering the
    derived deltas each position emitted, stamped with it — `{:pos p :deltas {rel delta}
    :repaired n}` — or the failed position, relation and rule beside the positions applied before
-   it. Each position is published whole: the engine is at the last position that applied."
+   it. Each position is published whole: the engine is at the last position that applied. A
+   restart's pending rebuild runs first (`settle!`), the positions it caught up over answered as
+   the steps they are."
   [engine]
   (locking (:lock engine)
-    (if (:halted (:state @(:db engine)))
+    (let [{f :failed caught-up :applied :or {caught-up []}} (run-pending! engine true)]
+    (cond
+      f {:failed f :applied caught-up}
+      (:halted (:state @(:db engine)))
       {:failed (halted-failure (:state @(:db engine))) :applied []}
-    (loop [applied []]
+      :else
+    (loop [applied caught-up]
       (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]) {:limit 256})]
         (if (empty? txs)
           {:ok applied}
@@ -1464,17 +1706,20 @@
                                 (do (publish-value! engine v) (conj applied out))
                                 (reduced {:failed out :applied applied}))))
                           applied txs)]
-            (if (map? r) r (recur r)))))))))
+            (if (map? r) r (recur r))))))))))
 
 (defn- batch-to!
   "`batch!` over the transactions up to the position `to`, or over every one when it is nil."
   [engine to]
   (locking (:lock engine)
-    (let [{:keys [pos halted] :as state} (:state @(:db engine))
+    (let [unsettled (settle! engine)
+          {:keys [pos halted] :as state} (:state @(:db engine))
           txs (when-not halted
                 (log/read-from (:log engine) pos (if to {:limit (max 0 (- to pos))} {})))]
       (cond
         halted {:failed (halted-failure state) :applied []}
+        ;; the rebuild failed, and stays pending: the moved relations are not there to be stepped
+        (:pending state) {:failed unsettled :applied []}
         (empty? txs) {:ok []}
         :else
         (let [[v out] (apply-one engine @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs)) :txs txs})]
@@ -1486,7 +1731,8 @@
   batch!
   "Apply every transaction after the engine's position as one batch: their changes netted
    together, in order, and every group they reach repaired once, as one step stamped with the last
-   position. A cold start without an :admission folds its log this way. A halted engine refuses, as it does a step."
+   position. A cold start without an :admission folds its log this way. A halted engine refuses, as it
+   does a step; a restart's pending rebuild runs first, and where it fails nothing is applied."
   [engine]
   (batch-to! engine nil))
 
@@ -1496,29 +1742,54 @@
    position it was named at. Under an :admission the log is stepped, each named key admitted at its
    position — a step admits the keys its derivations name there, and a batch, netting the steps,
    would never see one a later fact names no more. Without one it is folded as one batch; so is
-   what follows a step that fails, since a later fact may mend what it failed on. Answers nil, or
-   the Failure."
-  [{:keys [db] :as engine} to named]
+   what follows a step that fails, since a later fact may mend what it failed on. With `stepped?`
+   every position is a step whatever the vocabulary, and the first that fails ends it, the engine
+   left at the position before. `note` is called
+   with what each position emitted, once it is published, and with nil once named keys were
+   admitted. Answers nil, or the Failure."
+  [{:keys [db] :as engine} to named note & [stepped?]]
   (let [vocab (:vocab @db)
         pos #(get-in @db [:state :pos])
         at (group-by val named)
         admit-named! (fn [entries]
                        (when-let [ks (seq (for [[k] entries :when (not (admitted-key? vocab (:state @db) k))] k))]
-                         (admit! engine ks)))]
+                         (admit! engine ks)
+                         (note nil)))]
     (admit-named! (filter #(<= (val %) (pos)) named))
-    (let [unstepped? (or (nil? (:admission vocab))
-                         (loop []
-                           (let [txs (log/read-from (:log engine) (pos) {:limit (if to (max 0 (min 256 (- to (pos)))) 256)})]
-                             (when (seq txs)
-                               (or (some (fn [tx]
-                                           (let [[v] (apply-one engine @db tx)]
-                                             (if v
-                                               (do (publish-value! engine v) (admit-named! (get at (:pos tx))) nil)
-                                               true)))
-                                         txs)
-                                   (recur))))))
-          failed (when unstepped? (:failed (batch-to! engine to)))]
+    (let [step-all! (fn []
+                      (loop []
+                        (let [txs (log/read-from (:log engine) (pos) {:limit (if to (max 0 (min 256 (- to (pos)))) 256)})]
+                          (when (seq txs)
+                            (or (some (fn [tx]
+                                        (let [[v out] (apply-one engine @db tx)]
+                                          (if v
+                                            (do (publish-value! engine v) (note out) (admit-named! (get at (:pos tx))) nil)
+                                            out)))
+                                      txs)
+                                (recur))))))
+          step? (or stepped? (:admission vocab))
+          step-failed (when step? (step-all!))
+          failed (if (or stepped? (and step? (nil? step-failed)))
+                   step-failed
+                   (let [{:keys [ok failed]} (batch-to! engine to)] (run! note ok) failed))]
       (or failed (do (admit-named! named) nil)))))
+
+(defn- cold-away-noted
+  "State `state` with :cold-away holding what the tiers of the relations `computed` — about to be
+   computed for keys away too — read as cold there: of a tier kept as it is, every group the store
+   `g` holds a row of for a key away; of one in `filling`, computed here itself, nothing the store
+   held of it."
+  [vocab state g computed filling]
+  (reduce (fn [st tier]
+            (if (contains? filling tier)
+              (update st :cold-away update-vals (fn [cold] (into #{} (remove #(= tier (first %))) cold)))
+              (reduce (fn [st {:keys [gkey owner]}]
+                        (update-in st [:cold-away owner] (fnil conj #{}) [tier gkey]))
+                      st
+                      (for [{:keys [defkey] stored :state :as entry} (groups/of-rel g tier)
+                            :when (and (away? st entry) (= defkey (get-in vocab [:hashes tier])) (seq (:out stored)))]
+                        entry))))
+          state (into #{} (keep #(get-in vocab [:plans % :tier])) computed)))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :map :map] :map]}
   rebuilt
@@ -1531,13 +1802,19 @@
    directory was kept under, the directory is folded from that log again. Answers `{:ok state}`, or `{:failed f}` — with the rule :base-redefined when a base
    relation's hash differs, since then the log itself has to be folded again; :admission-redefined
    when the state was derived under another :admission, whose keys are not this one's; :evicted-keys
-   when a relation has to be computed while some keys' rows are away in a store; and :admit, the keys
-   beside it under :admit, when computing one reads keys not read yet: the caller has the engine admit
-   them (`admit!`) and builds again."
+   when a relation has to be computed while some keys' rows are away and the state came without the
+   store that holds them (under :store; keys stay away: see below); and :admit, the keys
+   beside it under :admit, when computing one reads keys not read yet: the caller has the engine
+   admit them (`admit!`) and builds again. A derived relation's rows of keys away that are :stale —
+   the store holds those under another definition, or not at all — are computed for those keys
+   where one computed here reads them (`fill-stale`)."
   [vocab policies state hashes]
   (let [pos (:pos state 0)
         lg (:log state)
-        state (dissoc state :log)
+        ;; the store keys away are kept in: what a relation computed whole reads of them
+        g (:store state)
+        ;; nor is a state built from one taken during a catch-up itself catching up
+        state (dissoc state :log :store :catching-up)
         ;; nothing is missing at position 0, nor held by a halted state
         newly (when (and (:admission vocab) (pos? pos) (not (:halted state)))
                 (seq (remove (or (:read state) #{}) (held-bases vocab))))
@@ -1562,6 +1839,7 @@
       (let [maintained (maintained-set vocab policies)
             kept (into #{} (filter #(= (get hashes %) (get-in vocab [:hashes %]))) (:order vocab))
             state (stamped vocab (merge empty-state state))
+            state (if g (superseded-noted vocab g hashes state) state)
             state (if redirected (directory-folded lg vocab state) state)
             state (if newly (reading lg vocab state newly) state)
             state (update state :base #(into {} (filter (fn [[rel _]] (held-base? vocab rel))) %))
@@ -1572,17 +1850,127 @@
             ;; a store or another engine may have kept more lazy groups than these policies allow
             state (bounded policies maintained state)
             held (into #{} (filter kept) (:maintained state))
-            fill (filter #(and (contains? maintained %) (not (contains? held %))) (:order vocab))
-            state (normalize vocab (assoc state :maintained held))]
-        (if (and (seq fill) (seq (:evicted state)))
+            ;; a restart's pending rebuild (`from-store`) is computed later, by `settle!`
+            pending (set (get-in state [:pending :rels]))
+            fill (filter #(and (contains? maintained %) (not (contains? held %)) (not (contains? pending %))) (:order vocab))
+            state (normalize vocab (assoc state :maintained held))
+            ;; the keys computing needs resident, noted as they are met (`*admit-needs*`)
+            needs (atom #{})]
+        ;; a relation whose groups leave and return with their owner may be computed over the keys
+        ;; resident when every key away is :stale — each is recomputed when it comes back
+        ;; keys away stay away: a relation that must stay resident, and what it reads that is computed
+        ;; here, is computed for every owner over the slices the store holds of those away
+        ;; (`away-rows`) — what an away owner then holds of a relation whose groups leave with it goes
+        ;; back to the store at the engine's next flush (`away-held-evicted`)
+        (if (and (seq fill) (seq (:evicted state)) (nil? g)
+                 (not (and (every? #(recomputable-by-key? vocab %) fill)
+                           (every? #(contains? (or (:stale state) #{}) %) (:evicted state)))))
           {:failed {:pos pos :rel (first fill) :rule :evicted-keys
-                    :why (str (first fill) " cannot be computed whole while keys are evicted; make them resident first")}}
+                    :why (str (first fill) " cannot be computed whole while keys are evicted and no store holds their rows")}}
           (try
-            {:ok (assoc (reduce #(fill-rel vocab %1 %2) state fill) :maintained maintained)}
+            (let [any-away (boolean (and g (seq (:evicted state))))
+                  ;; a relation whose groups leave with their owner is computed for every owner only
+                  ;; where one that must stay resident reads it, directly or through others computed
+                  ;; here; otherwise for the keys resident, its away owners :stale — recomputed, and a
+                  ;; key that fails failing alone, when each comes back
+                  fill-set (set fill)
+                  inputs-of (fn [rel] (let [p (get-in vocab [:plans rel])]
+                                        (cond-> (concat (map :rel (vals (:reads p))) (:pass-through p))
+                                          ;; the tier decides which broadcasts each owner's group is handed
+                                          (:tier p) (conj (:tier p)))))
+                  ;; what is computed for every owner, or on a read, from slices naming no key would
+                  ;; take a :stale key's rows as missing: the store holds them under another definition,
+                  ;; or not at all. A derived relation kept as it is whose rows leave with their key has the
+                  ;; :stale keys' groups computed here too (`again`), from what they read in turn; base
+                  ;; rows are read from the store as any key's away are (`as-logged?`). No key comes back
+                  stale (when any-away (into #{} (filter #(contains? (:evicted state) %)) (:stale state)))
+                  again? (fn [rel] (and (seq stale) (not (contains? fill-set rel))
+                                        (not (as-logged? vocab rel)) (some? (owner-index vocab rel))))
+                  on-read (remove #(or (kept %) (contains? maintained %) (recomputable-by-key? vocab %)) (:order vocab))
+                  whole (loop [todo (into (vec (remove #(recomputable-by-key? vocab %) fill))
+                                          (comp (mapcat inputs-of) (filter again?))
+                                          on-read)
+                               seen #{}]
+                          (if-let [[r & more] (seq todo)]
+                            (if (contains? seen r)
+                              (recur more seen)
+                              (recur (into (vec more) (filter #(or (contains? fill-set %) (again? %))) (inputs-of r))
+                                     (conj seen r)))
+                            seen))
+                  needed (into #{} (filter fill-set) whole)
+                  again (into #{} (remove fill-set) whole)
+                  state (if (seq again) (stale-noted state g again stale) state)
+
+                  ;; a relation kept as it is that this declaration keeps resident, whose groups of
+                  ;; keys away were in the store — the old one let them go — is held again, as a
+                  ;; restart holds what must be resident (`eager-entry?`)
+                  resident-again (when any-away
+                                   (filter #(and (contains? kept %) (contains? maintained %)
+                                                 (owner-index vocab %) (not (evictable? vocab %)))
+                                           (:order vocab)))
+                  ;; whether such a group is hot asks its tier, which may be away with it
+                  state (if any-away (cold-away-noted vocab state g resident-again fill-set) state)
+                  state (if any-away
+                          (reduce (fn [st rel]
+                                    (let [plan (get-in vocab [:plans rel])
+                                          held (get-in st [:rels rel])]
+                                      (reduce (fn [st {:keys [gkey] stored :state}]
+                                                (let [grp (held-group stored)
+                                                      st (index-rows vocab (assoc-in st [:rels rel gkey] grp) rel (:out grp) true)]
+                                                  (update-hot st rel plan gkey (not (cold? vocab st plan gkey)))))
+                                              st
+                                              (for [{:keys [gkey defkey] :as e} (groups/of-rel g rel)
+                                                    :when (and (away? st e) (not (contains? held gkey))
+                                                               (= defkey (get-in vocab [:hashes rel])))]
+                                                e))))
+                                  state resident-again)
+                          state)
+                  ;; so are the base rows of keys away, of a relation a reader new here keeps resident
+                  state (if any-away
+                          (reduce (fn [st rel]
+                                    (let [held (get-in st [:base rel])
+                                          rows (into {} (remove #(contains? held (key %)))
+                                                     (stored-rows {:store g} {:vocab vocab :state st} rel))]
+                                      (if (empty? rows)
+                                        st
+                                        (-> (index-base-rows vocab st rel rows true)
+                                            (update-in [:base rel] merge rows)))))
+                                  state
+                                  (filter (fn [rel]
+                                            (and (base-owned? vocab rel) (held-base? vocab rel) (not (evictable? vocab rel))
+                                                 (some (fn [[reader]] (not (kept reader)))
+                                                       (mapcat #(readers-of vocab %) (cons rel (unions-of vocab rel))))))
+                                          (:base vocab)))
+                          state)
+                  lazy-per-key (remove needed fill)
+                  ;; marked once everything is computed: a key :stale is one a computation reads from
+                  ;; the log, not the store, and what `needed` reads of it in the store is current
+                  ;; every key away, not only those that held a group of it: one an old predicate
+                  ;; or a relation new here gave none may hold one now
+                  lazy-owners (when (and any-away (seq lazy-per-key)) (:evicted state))
+                  ;; computing an away owner's group asks its tier first, which may be away with it
+                  state (if any-away (cold-away-noted vocab state g whole fill-set) state)
+                  away (when any-away (away-rows vocab state g whole))]
+              (let [skipped (atom #{})
+                    filled (binding [*admit-needs* (when any-away needs)]
+                             (reduce (fn [st rel] (cond
+                                                    (contains? again rel) (fill-stale vocab st rel away stale)
+                                                    (contains? needed rel) (fill-rel vocab st rel away)
+                                                    :else (fill-rel vocab st rel nil (when any-away skipped))))
+                                     state (filter #(or (contains? fill-set %) (contains? again %)) (:order vocab))))
+                    filled (cond-> filled
+                             (or (seq @skipped) (seq lazy-owners)) (update :stale (fnil into #{}) (concat @skipped lazy-owners)))]
+                (if (seq @needs)
+                  {:failed {:pos pos :rel :rebuild :rule :admit
+                            :why (str "computing reads " (count @needs) " keys not resident")}
+                   :admit @needs}
+                  {:ok (assoc filled :maintained (apply disj maintained pending))})))
             (catch clojure.lang.ExceptionInfo e
               (if-let [f (failure-of e pos :rebuild)]
-                ;; a read naming keys not resident: the caller admits them and builds again
-                (let [ks (:murmur/admit (ex-data e))] (cond-> {:failed f} ks (assoc :admit ks)))
+                ;; a read naming keys not resident: the caller admits them and builds again — as it
+                ;; does when something failed over slices lacking the rows of keys noted by then
+                (let [ks (seq (into @needs (:murmur/admit (ex-data e))))]
+                  (cond-> {:failed f} ks (assoc :admit (set ks))))
                 (throw e)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :map] :map]}
@@ -1594,15 +1982,23 @@
    (`value`) the state was built from, the swap is made only if no other adoption has replaced the
    engine's vocabulary or policies since — steps alone it catches up over — and is otherwise
    refused with the rule :adopt-conflict, so a caller builds again from the value now. A key the
-   engine admitted since is admitted in the new state too. Over a store, the next flush leaves it
+   engine admitted since is admitted in the new state too. A state built while a restart's rebuild was
+   pending (`settle!`) is refused as :adopt-conflict too: it holds none of the relations that rebuild
+   computes. Over a store, the next flush leaves it
    holding the adopted state (`noted-for`). A halted engine refuses. Answers
    `{:ok pos}`, or the failure, leaving the engine as it was."
   [engine {:keys [vocab policies state expect]}]
   (locking (:lock engine)
-    (let [cur @(:db engine)
+    (let [unsettled (settle! engine)
+          cur @(:db engine)
           target (get-in cur [:state :pos])]
       (cond
         (:halted (:state cur)) {:failed (halted-failure (:state cur))}
+        ;; the rebuild failed, and stays pending: there is no settled state to replace
+        (:pending (:state cur)) {:failed unsettled}
+        (:pending state)
+        {:failed {:pos target :rel :engine :rule :adopt-conflict
+                  :why "the state was built while a restart's rebuild was pending, which has run since"}}
         (and expect (not (and (identical? (:vocab cur) (:vocab expect))
                               (identical? (:policies cur) (:policies expect)))))
         {:failed {:pos target :rel :engine :rule :adopt-conflict
@@ -1611,13 +2007,16 @@
         (let [;; a key away in `state` that the engine has had back since is no longer in the store
               ;; as `state` left it: it is recomputed from the log when it is faulted in
               moved (moved-on (:state cur) state)
-              state (cond-> state
-                      moved (-> (update :stale (fnil into #{}) moved)
-                                (update :away (fnil into {})
-                                        (let [n (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong evictions)]
-                                          (map #(vector % n) moved)))))
+              state (cond-> (dissoc state :catching-up)
+                      moved (-> (update :stale (fnil into #{}) moved) (away-anew moved)))
               v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur))
                  :state (noted-for (or vocab (:vocab cur)) (:store engine) (:state cur) state)}
+              v (if-let [g (:store engine)]
+                  ;; what the engine evicted while the state was built was stored under its old vocabulary
+                  (update v :state #(superseded-noted (:vocab v) g (get-in cur [:vocab :hashes]) %))
+                  v)
+              v (cond-> v
+                  (and moved (:store engine)) (update :state #(base-rows-noted (:log engine) (:vocab v) % moved)))
               _ (check-policies! (:vocab v) (:policies v))
               r (reduce (fn [v tx]
                           (let [[v' out] (apply-one engine v tx)]
@@ -1628,6 +2027,13 @@
                   (try (first (admitted-value engine r since))
                        (catch clojure.lang.ExceptionInfo e
                          (if-let [f (failure-of e target :rebuild)] {:failed f} (throw e))))
+                  r)
+              ;; the next flush replaces or deletes what the store holds under the old definitions, which
+              ;; a value held from before reads there: it has those keys recomputed from the log instead
+              r (if-let [g (when-not (:failed r) (:store engine))]
+                  (update r :state away-anew
+                          (into [] (comp (filter #(contains? % :owner)) (map :owner))
+                                (superseded (:vocab r) g (get-in cur [:vocab :hashes]))))
                   r)
               same-hash (fn [[rel _]] (= (get-in cur [:vocab :hashes rel]) (get-in (:vocab v) [:hashes rel])))]
           (if (:failed r)
@@ -1652,27 +2058,44 @@
 (defn- no-store! []
   (throw (ex-info "the engine keeps no store: residency needs one (`:store`)" {:murmur/rule :no-store})))
 
+(defn- settled-to-write!
+  "Run the engine's pending rebuild (`settle!`) before its state is written to its store, under its
+   lock. Where the rebuild fails, and so stays pending, throws ex-info carrying the `:failure`: the
+   state lacks the moved relations, and written under the new definition hashes it would pass for a
+   cut of them, where the store's own is still good. A catch-up that fails leaves a whole state, at
+   the position before it, to write."
+  [engine]
+  (let [f (settle! engine)]
+    (when (get-in @(:db engine) [:state :pending])
+      (throw (ex-info (:why f) {:failure f})))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :int]}
   flush!
   "Write to the engine's store every group a step repaired since the last write, the base rows of
    every key whose facts it held since, and what the engine keeps of itself — one cut, at its
    position. Answers the position written. A halted engine has nothing to write: the store keeps the
-   cut it is restarted from, whose position is answered."
+   cut it is restarted from, whose position is answered. A restart's pending rebuild runs first;
+   where it fails nothing is written, and this throws ex-info carrying the `:failure`."
   [engine]
   (locking (:lock engine)
+    (settled-to-write! engine)
     (let [{:keys [vocab state]} @(:db engine) g (or (:store engine) (no-store!))]
       (if (:halted state)
         (:pos (groups/meta-of g) 0)
-        (do (swap! (:db engine) assoc :state (flushed vocab g state))
+        ;; what a rebuild computed for keys away, of relations whose groups leave with them, is
+        ;; written and then dropped again (`away-held-evicted`)
+        (do (swap! (:db engine) assoc :state (away-held-evicted vocab g (flushed vocab g state)))
             (:pos state))))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:sequential :any]] :map]}
   evict!
   "Evict the resident keys `ks` to the engine's store (`evicted-state`): a flush, then every group
    they own that the readers rule lets go, with their base rows and moved positions, dropped from
-   memory; the groups it does not let go are pinned. Answers {:evicted n :pinned n}."
+   memory; the groups it does not let go are pinned. Answers {:evicted n :pinned n}. Throws as
+   `flush!` does where a restart's pending rebuild fails."
   [engine ks]
   (locking (:lock engine)
+    (settled-to-write! engine)
     (let [{:keys [vocab state]} @(:db engine) g (or (:store engine) (no-store!))
           ks (into #{} (remove #(contains? (:evicted state) %)) (as-held ks))
           before (:pinned state 0)]
@@ -1702,8 +2125,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sweep!
-  "Evict every key the residency ends now (`due`). Answers what `due` named, with the counts."
+  "Evict every key the residency ends now (`due`). Answers what `due` named, with the counts.
+   Throws as `flush!` does where a restart's pending rebuild fails."
   [engine]
+  (locking (:lock engine) (settled-to-write! engine))
   (let [d (due engine)]
     (merge d (evict! engine (concat (:ended d) (:idle d))))))
 
@@ -1746,10 +2171,20 @@
    :admission, stepped, every key the store says a read had named admitted at the position it was
    named at (`replay-to!`). A store whose cut the
    log does not reach, or written under another :admission or another :ends or :clock of its
-   :residency, or under another declaration of a relation that may hold a group that must be resident, or of any base
-   relation, is cleared and the whole log folded instead; under another declaration of a relation
-   whose groups come and go with their owner (`recomputable-by-key?`), every key is :stale:
-   recomputed from the log, not restored, when it is faulted in. A relation the policies maintain and
+   :residency, or under another declaration of any base relation, is cleared and the whole log
+   folded instead; so is one where a moved relation that must stay resident newly reads a base
+   relation no key owns, whose rows the cut does not hold. Under another declaration of a derived relation (its hash moved) the cut is kept
+   and the engine answers at once (R5 item 5): the moved relations' stored groups are not read back,
+   and they are rebuilt (`rebuilt`), and the log after the cut caught up, by whoever next takes the
+   engine's lock (`settle!`) — a read of a moved relation waiting for it, one of any other answering
+   at the cut. Keys away stay away (`rebuilt`): a moved relation that must stay resident, and what it
+   reads that is rebuilt too, is computed for every owner over the slices the store holds; a moved
+   relation whose groups leave with their owner (`recomputable-by-key?`) and that none of those
+   reads is computed for the keys resident, its away owners :stale. The rows of a base relation read
+   now and not at the cut are read from the log (`reading`), for the keys away too. Keys already :stale at the cut
+   stay away too: where what is rebuilt reads rows a derived relation holds of them, those are computed
+   for them (`fill-stale`), and their base rows are read from the store, as any key's away are (`as-logged?`). What the store held of a moved
+   relation is replaced at the next flush. A relation the policies maintain and
    the cut's did not counts as under another declaration while keys are away; a stored group of one
    they do not maintain whose key is away is dropped, to be computed when read. Answers `{:ok engine :from pos}` — 0 when folded whole —
    or `{:failed f}`. With `(:to opts)`, a position at or after the cut, the log is folded up to it
@@ -1763,21 +2198,47 @@
         cold (cold-in-store vocab store)
         lets-go? (memoize #(evictable? vocab %))
         stale? (fn [{:keys [rel defkey]}] (and (contains? (:plans vocab) rel) (not= defkey (get-in vocab [:hashes rel]))))
+        undeclared? (fn [rel] (not (or (contains? (:plans vocab) rel) (contains? (:base vocab) rel) (= "murmur" (namespace rel)))))
         {:keys [eager named outdated dropped]}
         (groups/reduce-entries store
                                (fn [acc {:keys [rel gkey owner] :as e}]
                                  (cond
                                    (= :murmur/admitted rel) (update acc :named assoc (first gkey) (edn/read-string (:state-text e)))
+                                   ;; no definition keeps it, and one declared again later must not find it (`superseded-noted`)
+                                   (undeclared? rel) (update acc :dropped conj [rel gkey])
                                    ;; kept, it would count toward no :max-groups until its key came back
                                    (and (unmaintained? rel) (away? probe e)) (update acc :dropped conj [rel gkey])
+                                   ;; a key :stale at the cut is recomputed, though a relation new here
+                                   ;; has its groups stay resident now
+                                   (and (stale? e) (away? probe e) (contains? (:stale meta) owner))
+                                   (update acc :outdated conj [rel owner])
                                    (eager-entry? vocab probe cold lets-go? e) (update acc :eager conj e)
-                                   (stale? e) (update acc :outdated conj owner)
+                                   (stale? e) (update acc :outdated conj [rel owner])
                                    :else acc))
                                {:eager [] :named {} :outdated #{} :dropped #{}})
         moved? #(not= (get-in meta [:hashes %]) (get-in vocab [:hashes %]))
         ;; a relation the cut did not maintain has no group there for a key that is away
         unfilled? #(and (seq (:evicted probe)) (contains? maintained %) (not (contains? (:maintained meta) %)))
         changed (filter #(or (moved? %) (unfilled? %)) (:order vocab))
+        settled (if (:resident? meta) (remove #(recomputable-by-key? vocab %) changed) changed)
+        ;; every one of them is rebuilt, pending, by `settle!` — one that did not move and is
+        ;; maintained only now, by a policy or a reader new here, too. Only one that must stay
+        ;; resident (one computed on read need not) and itself reads a base relation no key owns,
+        ;; not read at the cut, folds the log again: an unmoved one reads none such. No relation
+        ;; between the two hides such a read: one another reads is maintained, and so is itself
+        ;; among these
+        rebuilt-rels (set changed)
+        newly-read (into #{} (remove (or (:read meta) #{})) (held-bases vocab))
+        pinned-reads-unheld? (fn [rel]
+                               (and (contains? maintained rel)
+                                    (let [{:keys [reads pass-through]} (get-in vocab [:plans rel])]
+                                      (some #(and (contains? newly-read %) (not (base-owned? vocab %)))
+                                            (concat (map :rel (vals reads)) pass-through)))))
+        eager (remove #(contains? rebuilt-rels (:rel %)) eager)
+        ;; a key with a group stored under another definition is recomputed when it comes back —
+        ;; unless that relation is rebuilt at start, which does not read its stored groups
+        outdated (into #{} (keep (fn [[rel owner]] (when-not (contains? rebuilt-rels rel) owner))) outdated)
+
         ;; a cut past the log's end is of no prefix of it, and would skip what is appended next
         reached? (fn [pos] (or (zero? pos) (= pos (:pos (first (log/read-from log (dec pos) {:limit 1}))))))
         usable? (and (:pos meta) (:maintained meta)
@@ -1788,11 +2249,11 @@
                      (= (:admission meta) (get-in vocab [:admission :declared]))
                      ;; as is the directory the residency's: which keys it ends, and since when each is idle
                      (= (:residency meta) (get-in vocab [:residency :declared]))
-                     (or (empty? changed) (and (:resident? meta) (every? #(recomputable-by-key? vocab %) changed)))
+                     (not-any? pinned-reads-unheld? settled)
                      (not-any? stale? eager))
         named (merge (zipmap (:admitted meta) (repeat (:pos meta))) named)
         caught-up (fn [e from]
-                    (try (if-let [f (replay-to! e to named)]
+                    (try (if-let [f (replay-to! e to named (fn [_]))]
                            {:failed f}
                            (do (swap! (:db e) update :state dissoc :admission-n :admission-rows)
                                {:ok e :from from}))
@@ -1822,22 +2283,31 @@
                                        (cond-> m (and owned (contains? cold [tier gkey]))
                                                (update owner (fnil conj #{}) [tier gkey]))))
                                    {} grps)
-                :stale (if (seq changed) (:evicted probe) (into (or (:stale meta) #{}) outdated))
+                ;; a key away is :stale — recomputed from the log, not restored, when it comes back —
+                ;; as it was at the cut; the away owners of a relation rebuilt key by key are :stale'd
+                ;; by `rebuilt`, once what reads keys away from the store has been computed
+                :stale (into (or (:stale meta) #{}) outdated)
                 :base (reduce (fn [m {:keys [rel state]}] (if (seq state) (update m rel merge state) m)) {} base)
                 :rels (reduce (fn [m {:keys [rel gkey state]}] (assoc-in m [rel gkey] state)) {} grps)
-                :maintained (into (:maintained meta) changed)
+                ;; a relation rebuilt at start is not held yet: the engine computes it whole
+                :maintained (apply disj (set (:maintained meta)) rebuilt-rels)
+                ;; the rows of a base relation read now and not at the cut are read from the log as the
+                ;; engine starts, keys away staying away (`rebuilt`)
+                :read (or (:read meta) #{})
                 :dirty dropped}
-            ;; a base relation read now and not at the cut is keyed by its owner, as everything that
-            ;; reads it is: each key holding facts of it is recomputed from the log when faulted in
-            newly (remove (or (:read meta) #{}) (held-bases vocab))
-            st (if (and (:admission vocab) (seq newly))
-                 (let [read (reading log vocab st newly)
-                       ks (into (:evicted st) (keys (:dir read)))]
-                   (assoc read :base (:base st) :evicted ks :stale ks))
-                 st)
-            st (assoc st :read (held-bases vocab))
+            ;; R5 item 5: the engine answers as soon as the cut is restored; the moved relations
+            ;; are rebuilt, and the log after the cut caught up, by whoever takes the lock next
+            ;; (`settle!`), reads of them waiting for it
+            st (cond-> st
+                 (seq rebuilt-rels) (assoc :pending {:rels rebuilt-rels :to to :named named
+                                                     ;; the state rebuilt at the cut, for whoever still
+                                                     ;; holds a value from before (`settled-value`)
+                                                     :settled (atom nil)}))
             e (start st)]
-        (if (:failed e) e (caught-up e (:pos meta)))))))
+        (cond
+          (:failed e) e
+          (seq rebuilt-rels) {:ok e :from (:pos meta)}
+          :else (caught-up e (:pos meta)))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :nil]}
   halt!
@@ -1947,7 +2417,7 @@
       v
       (swap! db vary-meta assoc ::engine (select-keys engine [:log :lock :db :store])))))
 
-(declare read-value unavailable)
+(declare read-value unavailable settled-value await-catch-up!)
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword :any] :any]}
   fold-accumulator
@@ -1957,7 +2427,9 @@
    that reads a group whole, where extracting it as rows would cost its size at every step. A group
    whose key is evicted is made resident first, as a read naming the key does (`read-value`); where
    that fails, or the engine is halted — whichever value is handed, resident group or not — throws
-   ex-info carrying the `:failure`. A key not read yet is not admitted by it: its group holds no row."
+   ex-info carrying the `:failure`. A key not read yet is not admitted by it: its group holds no row.
+   A fold pending a restart's rebuild is settled first, as a read of it is, and answers at `v`'s
+   position (`settled-value`); a rebuild that fails throws as above."
   [v rel gkey]
   (let [{:keys [vocab state]} v
         gkey (log/admitted gkey)
@@ -1965,7 +2437,11 @@
         refuse (fn [f] (throw (ex-info (:why f) {:failure f})))
         refuse-halted (fn [] (when (or (:halted state) (and engine (halted? engine)))
                                (refuse (:failed (unavailable state rel)))))]
+    (await-catch-up! engine state rel)
     (refuse-halted)
+    (if (contains? (set (get-in state [:pending :rels])) rel)
+      (let [{settled :ok f :failed} (settled-value engine v)]
+        (if f (refuse f) (fold-accumulator settled rel gkey)))
     (when (and (= :fold (get-in vocab [:plans rel :kind])) (contains? (:maintained state) rel))
       (let [[k :as owned] (owner-of vocab state rel gkey)
             v (if-not (and owned (contains? (:evicted state) k))
@@ -1976,7 +2452,114 @@
                   (try (made-resident engine v [k])
                        (catch clojure.lang.ExceptionInfo e
                          (if-let [f (failure-of e (:pos state) rel)] (refuse f) (throw e))))))]
-        (get-in v [:state :rels rel gkey :acc])))))
+        (get-in v [:state :rels rel gkey :acc]))))))
+
+(defn- take-admitted!
+  "What admitting keys outside a step changed since the last one, as one delta per relation
+   (`made-resident`), no longer noted in the engine's state."
+  [{:keys [db]}]
+  (let [rows (get-in @db [:state :admission-rows])]
+    (swap! db update :state dissoc :admission-rows)
+    (reduce (fn [acc [rel deltas]] (reduce #(composed %1 {rel %2}) acc deltas)) {} rows)))
+
+(defn- run-pending!
+  "`settle!`, under the engine's lock: answers nil where nothing is pending, else `{:applied [out …]}`
+   — what each position the catch-up applied emitted, as a step answers it, what keys admitted on
+   the way changed being part of it — with the Failure beside it under :failed. `told?` says the
+   caller answers those as steps, so each position is one, and one that fails leaves the engine
+   before it; otherwise the catch-up is a cold start's (`replay-to!`), and each relation they changed is counted under
+   :admission-n, as one keys admitted outside a step changed is, so a subscriber whose view is of
+   the cut is owed its rows anew."
+  [{:keys [db] :as engine} told?]
+  (when (and (not *settling*) (get-in @db [:state :pending]))
+    (binding [*settling* true]
+      (let [{counted :admission-n noted :admission-rows} (:state @db)
+            ;; changed by keys admitted before the first position caught up over, then the positions
+            early (volatile! {})
+            applied (volatile! [])
+            note (fn [out]
+                   (if out
+                     (do (vswap! applied conj (update out :deltas #(composed @early %)))
+                         (vreset! early {}))
+                     (let [delta (take-admitted! engine)]
+                       (if (seq @applied)
+                         (vswap! applied #(conj (pop %) (update (peek %) :deltas composed delta)))
+                         (vswap! early composed delta)))))
+            _ (swap! db update :state dissoc :admission-rows)
+            failed
+            (loop []
+              (let [{:keys [vocab policies state] :as v} @db
+                    {:keys [rels to named settled]} (:pending state)
+                    r (rebuilt vocab policies
+                               (cond-> (assoc (dissoc state :pending) :log (:log engine))
+                                 (:store engine) (assoc :store (:store engine)))
+                               (apply dissoc (:hashes vocab) rels))]
+                (cond
+                  (:admit r) (do (made-resident engine v (vec (:admit r))) (recur))
+                  (:failed r) (:failed r)
+                  :else
+                  (let [st (update (:ok r) :dirty (fnil into #{})
+                                   (for [rel rels gkey (keys (get-in (:ok r) [:rels rel]))] [rel gkey]))]
+                    (when settled (reset! settled st))
+                    ;; the positions caught up over are published one by one: a read of a moved
+                    ;; relation waits for the last of them (`:catching-up`), as it did for the rebuild
+                    (swap! db assoc :state (assoc st :catching-up (set rels)))
+                    (try
+                      (note nil)
+                      (replay-to! engine to named note told?)
+                      (finally (swap! db update :state dissoc :catching-up)))))))
+            _ (note nil)
+            untold (cond-> [@early] (not told?) (into (map :deltas) @applied))
+            rows (reduce (fn [m deltas] (reduce-kv (fn [m rel d] (cond-> m (seq d) (update rel (fnil conj []) d))) m deltas))
+                         {} untold)]
+        (swap! db update :state
+               #(assoc % :admission-n (reduce (fn [n rel] (update n rel (fnil inc 0))) (or counted {}) (keys rows))
+                         :admission-rows (merge-with into (or noted {}) rows)))
+        (cond-> {:applied @applied} failed (assoc :failed failed))))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  settle!
+  "Run the engine's pending work, once, holding its lock: a restart's rebuild of the relations whose
+   definition moved (`from-store`), then the catch-up over the log after the cut. Whoever takes the
+   lock next runs it — the host's derivation thread, by a step or a flush, or a read of a pending
+   relation — and everyone else waits on the lock until the catch-up is done too: a read of a pending
+   relation never answers from its old definition, nor from a position caught up over, and one of any other relation answers at the cut meanwhile. A key the
+   rebuild reads that is not read yet is made resident and the rebuild run again; a key away stays away. Answers nil, or the failure: of the rebuild, which then stays pending for
+   whoever comes next, or of the catch-up, which leaves the engine at the position before it."
+  [engine]
+  (let [{:keys [pending catching-up]} (:state @(:db engine))]
+    (when (and (not *settling*) (or pending catching-up))
+      (locking (:lock engine)
+        (:failed (run-pending! engine false))))))
+
+(defn- moved-relation?
+  "Whether `rel` is one a restart's pending work recomputes, that work not done yet in `state`: the
+   rebuild is still owed, or the catch-up after it was still running when `state` was taken."
+  [state rel]
+  (or (contains? (set (get-in state [:pending :rels])) rel)
+      (contains? (or (:catching-up state) #{}) rel)))
+
+(defn- await-catch-up!
+  "Where the engine value's `state` was taken during a restart's catch-up, wait for that catch-up to
+   end before reading the moved relation `rel` from it: it runs under the engine's lock."
+  [engine state rel]
+  (when (and engine (contains? (or (:catching-up state) #{}) rel))
+    (locking (:lock engine) nil)))
+
+(defn- settled-value
+  "The engine value `v`, taken while a restart's rebuild was pending, with that rebuild done:
+   `{:ok v'}` at `v`'s position, however far the catch-up took the engine, or `{:failed f}`."
+  [engine {{:keys [pos pending]} :state :as v}]
+  (let [f (settle! engine)
+        rebuilt-state (some-> (:settled pending) deref)
+        now (value engine)]
+    (cond
+      rebuilt-state {:ok (assoc v :state rebuilt-state)}
+      f {:failed f}
+      ;; a halt dropped the rebuild `v` waited for
+      (or (:halted (:state now)) (= pos (get-in now [:state :pos]))) {:ok now}
+      :else {:failed {:pos pos :rel :engine :rule :unavailable
+                      :why "the engine was halted before the rebuild this value waits for ran; read its value now"}})))
 
 (defn ^{:malli/schema [:=> [:cat :any [:sequential :any]] :nil]}
   admit!
@@ -1985,6 +2568,7 @@
    (`admitted-value`). A vocabulary declaring no admission reads every key already. A halted engine
    derives nothing: it notes the keys in its store, and reads them once restarted."
   [engine ks]
+  (settle! engine)
   (locking (:lock engine)
     (let [v @(:db engine)
           new (filter #(or (not (admitted-key? (:vocab v) (:state v) %)) (contains? (:evicted (:state v)) %)) (as-held ks))]
@@ -2027,10 +2611,13 @@
    the failure and keeps nothing."
   ([engine rel] (read-rel engine rel {}))
   ([engine rel where]
+   (if-let [f (when (moved-relation? (:state (value engine)) rel) (settle! engine))]
+     ;; a relation pending a restart's rebuild is read once it ran, at the position that caught up to
+     {:failed f}
    (if (and (:store engine) (seq (get-in (value engine) [:state :evicted])))
      ;; the value read at is the one the store goes with
      (locking (:lock engine) (read-value engine (value engine) rel where))
-     (read-value engine (value engine) rel where))))
+     (read-value engine (value engine) rel where)))))
 
 (defn- computed-without-evicted?
   "Whether computing the groups of the unmaintained relation `rel` that a read of its slice `where`
@@ -2154,31 +2741,44 @@
    policies and admitted keys, and still does not maintain `rel`; a key the read made resident stays so whatever the
    engine holds by then. A halted engine answers no read, :unavailable until it restarts."
   [engine v rel where]
+  (await-catch-up! engine (:state v) rel)
+  (if (contains? (set (get-in v [:state :pending :rels])) rel)
+    ;; a relation pending a restart's rebuild answers from its new definition only (`settle!`), and
+    ;; at `v`'s position, though settling caught the engine up past it
+    (let [{settled :ok :as r} (settled-value engine v)]
+      (if settled (read-value engine settled rel where) r))
   (if (and (:store engine) (seq (get-in v [:state :evicted])))
     (locking (:lock engine) (read-at engine v rel where))
-    (read-at engine v rel where)))
+    (read-at engine v rel where))))
 
 (defn- explain-support
   "What explain needs of an engine, handed to it as capabilities so the trace module never reaches
    the engine's state itself: pin the engine's value now, locate a row's group in a pinned value,
-   and re-run one group of it with its reads recorded — both at the one pinned position."
+   and re-run one group of it with its reads recorded — both at the one pinned position. Locating
+   a row of a relation pending a restart's rebuild settles the engine (`settle!`) and reads the
+   value that left, which the group key located carries as metadata: the group is re-run over it."
   [engine]
   {:pin (fn [] (value engine))
    :locate (fn [v rel k]
-             (let [{:keys [vocab state]} v
+             (let [pending? (contains? (set (get-in v [:state :pending :rels])) rel)
+                   failed (when pending? (settle! engine))
+                   {:keys [vocab state] :as v} (if pending? (value engine) v)
                    k (log/admitted k)
                    {:keys [group key] :as plan} (get-in vocab [:plans rel])]
-               (if (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
+               (cond
+                 failed {:failed failed}
+                 (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
                  {:failed {:pos (:pos state) :rel rel :rule :unknown-relation
                            :why (str rel " is not a derived relation keyed by " (pr-str k))}}
+                 :else
                  (let [gm (select-keys (zipmap key k) group)
                        r (read-value engine v rel gm)]
                    (cond
                      (:failed r) r
                      (not (contains? (:ok r) k)) {:absent k}
-                     :else {:gkey (mapv gm group) :key k :row (get (:ok r) k)})))))
+                     :else {:gkey (with-meta (mapv gm group) {::read-at v}) :key k :row (get (:ok r) k)})))))
    :rerun (fn rerun [v rel gkey record]
-            (let [{:keys [vocab state]} v
+            (let [{:keys [vocab state] :as v} (::read-at (meta gkey) v)
                   plan (get-in vocab [:plans rel])]
               (try
                 ;; locked: the store the evicted keys' rows are read from does not move on meanwhile
@@ -2189,5 +2789,5 @@
                       {:ok (:out (:group (compute-group vocab state rel plan gkey record))) :pos (:pos state)})))
                 (catch clojure.lang.ExceptionInfo e
                   (if-let [ks (:murmur/admit (ex-data e))]
-                    (rerun (made-resident engine v ks) rel gkey record)
+                    (rerun (made-resident engine v ks) rel (with-meta gkey nil) record)
                     (if-let [f (failure-of e (:pos state) rel)] {:failed f} (throw e)))))))})

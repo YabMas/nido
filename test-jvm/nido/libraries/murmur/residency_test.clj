@@ -12,11 +12,14 @@
    project fold no key owns, and one keeping its rows; an ordered fold across keys, keeping none; and a broadcast under a tier, whose group may
    go cold only when its tier reads it so."
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.data] [clojure.test :refer [deftest is testing]]
+            [nido.libraries.murmur.client :as client]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.log :as log]
+            [nido.libraries.murmur.serve :as serve]
             [nido.libraries.murmur.store :as store]
+            [nido.libraries.murmur.trace :as trace]
             [nido.libraries.murmur.vocab :as vocab])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
@@ -141,11 +144,16 @@
 ;; ── the reference, from the log alone ────────────────────────────────────────
 
 (defn- read-at
-  "The keys read once position `pos` is applied: the kinds read; every loop a claim has named by
-   then; the operator stream once admitted by name (at n/2); the late stream, read by key from the
-   first position on."
+  "The keys read once position `pos` is applied: the kinds read; every loop some stream's newest
+   claim named at a whole position by then — a claim another in the same transaction replaced named
+   nothing a read saw; the operator stream once admitted by name (at n/2); the late stream, read by
+   key from the first position on."
   [txs pos n]
-  (let [named (set (for [cs (take pos txs) c cs :when (= :claim (:rel c))] (get-in c [:row :loop])))]
+  (let [named (second (reduce (fn [[newest named] cs]
+                                (let [newest (reduce (fn [m c] (if (= :claim (:rel c)) (assoc m (get-in c [:row :ws]) (get-in c [:row :loop])) m))
+                                                     newest cs)]
+                                  [newest (into named (vals newest))]))
+                              [{} #{}] (take pos txs)))]
     (fn [ws] (or (read-kind? ws) (contains? named ws) (= late ws) (and (>= pos (quot n 2)) (= operator ws))))))
 
 (defn- reference [txs pos read?]
@@ -164,9 +172,13 @@
    {:board {:policy :lazy :evict {:max-groups 2}} :ev-count {:policy :none} :rebase {:policy :lazy} :st {:policy :lazy}}
    {:board {:policy :none} :ev-count {:policy :lazy :evict {:max-groups 1}} :seen {:policy :lazy} :top-commits {:policy :lazy}}])
 
+(declare bumped)
+
 (defn- run-seed
-  "One seed's run, every start under a materialization `policies-of` picks with the run's random."
-  [seed n policies-of]
+  "One seed's run, every start under a materialization `policies-of` picks with the run's random,
+   and the declaration `vocab-of` picks — `resident` unless it is given."
+  ([seed n policies-of] (run-seed seed n policies-of (constantly nil)))
+  ([seed n policies-of vocab-of]
   (let [txs (generate seed n)
         dir (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)))
         lg (log/open (str dir "/log.db") resident)
@@ -177,7 +189,7 @@
                            (fn [from limit] (let [m (- @cap from)] (if (pos? m) (rd from (if limit (min limit m) m)) [])))))
         g (groups/open-store (str dir "/store.db"))
         r (java.util.Random. (+ 7919 seed))
-        start (fn [] (:ok (store/cold-start {:log capped :vocab resident :store g :policies (policies-of r)})))
+        start (fn [] (:ok (store/cold-start {:log capped :vocab (or (vocab-of r) resident) :store g :policies (policies-of r)})))
         e (atom (start))
         bad (atom [])
         acts (atom {})
@@ -221,7 +233,7 @@
             (reset! pinned [(engine/value @e) ref pos]))))
       {:seed seed :bad @bad :acts @acts
        :evicted (count (:evicted (:state (engine/value @e)))) :pinned (:pinned (:state (engine/value @e)) 0)}
-      (finally (groups/close-store! g) (log/close! lg)))))
+      (finally (groups/close-store! g) (log/close! lg))))))
 
 (deftest a-resident-engine-derives-what-a-plain-one-does-over-the-keys-read
   (let [rs (vec (for [s (range 1 13)] (run-seed s 240 (constantly {}))))
@@ -748,3 +760,813 @@
       (doseq [where [{:ws "x"} {}]]
         (is (= expect (:ok (engine/read-value e held :r where))) (str "recomputed for the value held, " where))))
     (groups/close-store! g)))
+
+
+(defn- bumped [rel v] (residency (assoc-in decl [:derived rel :version] v)))
+
+(deftest a-restart-after-a-redefinition-keeps-the-cut-and-rebuilds-what-moved
+  (let [txs (generate 5 120)
+        lg (log/in-memory resident)
+        g (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db"))]
+    (doseq [cs txs] (log/append! lg cs))
+    (let [e (:ok (store/cold-start {:log lg :vocab resident :store g}))
+          expect (rows-of e)]
+      (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+      (engine/flush! e)
+      (doseq [[label v] [["a relation that must stay resident (:board)" (bumped :board 2)]
+                         ["one whose groups leave with their owner (:st, :stale per key)" (bumped :st 2)]
+                         ["one read by others that must stay resident (:proj-main)" (bumped :proj-main 2)]]]
+        (testing label
+          (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab v :store g})]
+            (is (= 120 from) "the cut is kept, the log is not folded again")
+            (is (= expect (rows-of e2)) "every view equals the stepped engine's")
+            (engine/flush! e2)
+            (let [{e3 :ok from3 :from} (store/cold-start {:log lg :vocab v :store g})]
+              (is (= 120 from3))
+              (is (= expect (rows-of e3)) "and so does the next restart, from what the flush wrote"))))))))
+
+(deftest restarts-under-redefinitions-answer-as-an-engine-that-never-restarted
+  (let [vs [nil (bumped :board 2) (bumped :st 2) (bumped :proj-main 2) (bumped :claims 3)]]
+    (doseq [s (range 40 52)
+            :let [{:keys [bad acts]} (run-seed s 240 (constantly {}) (fn [^java.util.Random r] (nth vs (.nextInt r (count vs)))))]]
+      (is (pos? (:restart acts 0)))
+      (is (empty? bad) (str "seed " s ": " (pr-str (take 3 bad)))))))
+
+(defn board-row-v2 [g reads] (map #(assoc % :v2 true) (board-row g reads)))
+
+(defn- store-in-tmp [] (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db")))
+
+(deftest a-running-rebuild-and-a-restart-rebuild-of-one-redefinition-agree
+  (doseq [[label d2] [["a relation that must stay resident" (assoc-in decl [:derived :board :fn] `board-row-v2)]
+                      ["one whose groups leave with their owner" (assoc-in decl [:derived :ev-count :fold :extract] `ten-times)]]]
+    (testing label
+      (let [v2 (residency d2)
+            lg (log/in-memory resident)
+            g1 (store-in-tmp) g2 (store-in-tmp)]
+        (doseq [cs (generate 9 120)] (log/append! lg cs))
+        (let [running (:ok (store/cold-start {:log lg :vocab resident :store g1}))
+              _ (engine/evict! running (vec (keys (:dir (:state (engine/value running))))))
+              r (store/rebuild! running v2)
+              restarting (:ok (store/cold-start {:log lg :vocab resident :store g2}))
+              _ (engine/evict! restarting (vec (keys (:dir (:state (engine/value restarting))))))
+              _ (engine/flush! restarting)
+              {restarted :ok from :from} (store/cold-start {:log lg :vocab v2 :store g2})]
+          (is (:ok r))
+          (is (= 120 from))
+          (is (= (rows-of running) (rows-of restarted)))
+          (is (= (rows-of (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)}))) (rows-of restarted))
+              "and both are what a fresh engine under the new definition answers"))))))
+
+(deftest a-restart-serves-before-it-rebuilds-and-never-answers-from-the-old-definition
+  (let [v2 (residency (assoc-in decl [:derived :board :fn] `board-row-v2))
+        lg (log/in-memory resident)
+        g (store-in-tmp)]
+    (doseq [cs (generate 9 120)] (log/append! lg cs))
+    (let [e (:ok (store/cold-start {:log lg :vocab resident :store g}))
+          before (rows-of e)]
+      (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+      (engine/flush! e)
+      (testing "the engine answers as soon as the cut is restored, the moved relation pending"
+        (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
+          (is (= 120 from))
+          (is (contains? (get-in (engine/value e2) [:state :pending :rels]) :board))
+          (is (= (:st before) (:ok (engine/read-rel e2 :st {}))) "an unchanged relation answers at the cut")
+          (is (contains? (get-in (engine/value e2) [:state :pending :rels]) :board) "and runs nothing pending")
+          (let [rows (:ok (engine/read-rel e2 :board {}))]
+            (is (seq rows))
+            (is (every? :v2 (vals rows)) "a read of the moved relation answers from its new definition only"))
+          (is (nil? (get-in (engine/value e2) [:state :pending])) "the read ran the pending work")))
+      (testing "a step runs the pending work first"
+        (let [{e3 :ok} (store/cold-start {:log lg :vocab v2 :store (doto (store-in-tmp) (as-> s (engine/flush! (:ok (store/cold-start {:log lg :vocab resident :store s})))))})]
+          (engine/step! e3)
+          (is (nil? (get-in (engine/value e3) [:state :pending])))))
+      (testing "a halt drops it, and a restart takes the same path again"
+        (let [g4 (store-in-tmp)
+              _ (engine/flush! (:ok (store/cold-start {:log lg :vocab resident :store g4})))
+              {e4 :ok} (store/cold-start {:log lg :vocab v2 :store g4})]
+          (engine/halt! e4)
+          (is (nil? (get-in (engine/value e4) [:state :pending])))
+          (engine/restart! e4)
+          (is (every? :v2 (vals (:ok (engine/read-rel e4 :board {}))))))))))
+
+(defn- restarted-pending
+  "An engine restarted under the vocabulary `v` from the cut an engine under `resident` flushed over
+   the log `lg`, its rebuild still pending, and its store."
+  [lg v]
+  (let [g (store-in-tmp)]
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab resident :store g})))
+    {:store g :engine (:ok (store/cold-start {:log lg :vocab v :store g}))}))
+
+(deftest pending-work-runs-before-a-flush-a-rebuild-and-any-read-of-what-moved
+  (let [board-v2 (assoc-in decl [:derived :board :fn] `board-row-v2)
+        v2 (residency board-v2)
+        lg (log/in-memory resident)
+        pending #(get-in (engine/value %) [:state :pending :rels])
+        board #(:ok (engine/read-rel % :board {}))
+        v2-board? #(and (seq %) (every? :v2 (vals %)))]
+    (doseq [cs (generate 9 120)] (log/append! lg cs))
+    (testing "a flush runs it first, and writes what it computed"
+      (let [{e :engine g :store} (restarted-pending lg v2)]
+        (is (contains? (pending e) :board))
+        (is (= 120 (engine/flush! e)))
+        (is (nil? (pending e)))
+        (let [{again :ok} (store/cold-start {:log lg :vocab v2 :store g})]
+          (is (nil? (pending again)) "the store holds the new definition's groups")
+          (is (v2-board? (board again))))))
+    (testing "a rebuild runs it first, then moves what it was asked to"
+      (let [{e :engine} (restarted-pending lg v2)
+            v3 (residency (assoc-in board-v2 [:derived :ev-count :fold :extract] `ten-times))]
+        (is (contains? (pending e) :board))
+        (is (= [:ev-count] (get-in (store/rebuild! e v3) [:ok :rebuilt])))
+        (is (nil? (pending e)))
+        (is (v2-board? (board e)) "the relation the rebuild did not move was computed by the pending work")
+        (is (= (rows-of (:ok (store/cold-start {:log lg :vocab v3 :store (store-in-tmp)}))) (rows-of e)))))
+    (testing "the pending work catches up over the log after the cut, an unchanged relation answering at the cut until then"
+      (let [txs (generate 9 120)
+            lg (log/in-memory resident)
+            g (store-in-tmp)
+            _ (doseq [cs (take 80 txs)] (log/append! lg cs))
+            old (:ok (store/cold-start {:log lg :vocab resident :store g}))
+            at-cut (:ok (engine/read-rel old :st {}))
+            _ (engine/flush! old)
+            _ (doseq [cs (drop 80 txs)] (log/append! lg cs))
+            {e :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})
+            fresh (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)}))]
+        (is (= 80 from))
+        (is (= at-cut (:ok (engine/read-rel e :st {}))))
+        (is (contains? (pending e) :board))
+        (is (= (board fresh) (board e)) "the read that ran it answers past the cut")
+        (is (nil? (pending e)))
+        (is (= 120 (get-in (engine/value e) [:state :pos])))
+        (is (not= at-cut (:ok (engine/read-rel e :st {}))))
+        (is (= (rows-of fresh) (rows-of e)))))
+    (testing "a read of a moved relation waits for whoever holds the lock to run it"
+      (let [{e :engine} (restarted-pending lg v2)
+            read (locking (:lock e)
+                   (let [read (future (board e))]
+                     (is (= ::waiting (deref read 200 ::waiting)))
+                     (is (nil? (engine/settle! e)))
+                     read))]
+        (is (v2-board? (deref read 60000 nil)))))
+    (testing "and for the catch-up after the rebuild, whether or not keys are away"
+      ;; without a residency no key leaves, and no read takes the lock for the store's sake
+      (doseq [[away? before v2] [[true resident v2]
+                                 (into [false] (map #(:ok (vocab/vocabulary (assoc % :admission {:attr :ws :admits `read-kind?}))))
+                                       [decl board-v2])]]
+        (let [txs (generate 9 120) lg (log/in-memory before) g (store-in-tmp)
+              _ (doseq [cs (take 80 txs)] (log/append! lg cs))
+              _ (engine/flush! (:ok (store/cold-start {:log lg :vocab before :store g})))
+              _ (doseq [cs (drop 80 txs)] (log/append! lg cs))
+              reached (promise) go (promise)
+              ;; the log is read up to position 90, and from there only once told to go on
+              gated (update-in lg [:storage :read]
+                               (fn [rd] (fn [from limit]
+                                          (when (= 90 from) (deliver reached true) (deref go 60000 nil))
+                                          (rd from (if (< from 90) (min (or limit 10) (- 90 from)) limit)))))
+              e (:ok (store/cold-start {:log gated :vocab v2 :store g}))
+              settling (future (engine/settle! e))]
+          (is (true? (deref reached 60000 nil)) "the catch-up is under way")
+          (is (nil? (pending e)) "the rebuild has run")
+          (let [held (engine/value e)
+                reads [(future (board e))
+                       (future (:ok (engine/read-value e held :board {})))]]
+            (is (= 90 (get-in held [:state :pos])) "past the cut, short of the log's end")
+            (is (= away? (boolean (seq (get-in held [:state :evicted])))))
+            (when-not away?
+              (is (seq (:ok (deref (future (engine/read-rel e :st {})) 60000 nil))) "an unchanged relation answers"))
+            (is (= [::waiting ::waiting] (mapv #(deref % 200 ::waiting) reads)))
+            (deliver go true)
+            (is (nil? (deref settling 60000 ::waiting)))
+            (let [[now then] (mapv #(deref % 60000 nil) reads)
+                  fresh (fn [n] (let [lg (log/in-memory v2)]
+                                  (doseq [cs (take n txs)] (log/append! lg cs))
+                                  (board (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)})))))]
+              (is (= (fresh 120) now) "a read answers where the catch-up ended")
+              (is (= (fresh 90) then) "and one of a value held meanwhile at that value's position"))
+            (is (not (contains? (:state (engine/value e)) :catching-up)))))))
+    (testing "a moved fold's accumulator is read after the rebuild, not as a group holding no row"
+      (doseq [[rel gkey] [[:proj-main ["p"]] [:ev-count ["p/ws-1"]]]]
+        (let [{e :engine} (restarted-pending lg (bumped rel 2))
+              fresh (:ok (store/cold-start {:log lg :vocab resident :store (store-in-tmp)}))
+              expect (engine/fold-accumulator (engine/value fresh) rel gkey)]
+          (is (contains? (pending e) rel))
+          (is (some? expect))
+          (is (= expect (engine/fold-accumulator (engine/value e) rel gkey)) (str rel))
+          (is (nil? (pending e))))))
+    (testing "a row of a moved relation is explained from the new definition's inputs"
+      (let [{e :engine} (restarted-pending lg (bumped :st 2))
+            fresh (:ok (store/cold-start {:log lg :vocab (bumped :st 2) :store (store-in-tmp)}))]
+        (is (contains? (pending e) :board))
+        (is (= (trace/explain fresh :board ["p/ws-1"]) (trace/explain e :board ["p/ws-1"])))))))
+
+(deftest a-cold-group-rebuilt-while-its-key-is-away-is-handed-no-broadcast
+  (doseq [moved [:rebase :closed-tier]
+          [how start] {"a restart" (fn [lg v g e] (engine/flush! e) (:ok (store/cold-start {:log lg :vocab v :store g})))
+                       "a running rebuild" (fn [_ v _ e] (is (:ok (store/rebuild! e v))) e)}]
+    (testing (pr-str moved how)
+      (let [with-all #(residency (cond-> (assoc-in decl [:derived :rebase :fn] `rebase-all)
+                                   % (assoc-in [:derived moved :version] 2)))
+            lg (log/in-memory (with-all false))
+            g (temp-store)
+            e (:ok (store/cold-start {:log lg :vocab (with-all false) :store g}))
+            behind (fn [e ws] (:behind (get (:ok (engine/read-rel e :rebase {})) [ws "p"])))]
+        (log/append! lg [(fact "p/ws-1" 1 :life {:how :closed}) (fact "p/ws-1" 2 :ev {:kind :a :n 0})
+                         (fact "p/ws-2" 1 :ev {:kind :a :n 0}) (fact "journal:p" 1 :main {:project "p" :commit 7})])
+        (engine/step! e)
+        (is (= [-1 7] [(behind e "p/ws-1") (behind e "p/ws-2")]))
+        (engine/evict! e ["p/ws-1"])
+        (let [e (start lg (with-all true) g e)]
+          (is (= [-1 7] [(behind e "p/ws-1") (behind e "p/ws-2")]) "rebuilt, no fact having changed")
+          (is (contains? (:evicted (:state (engine/value e))) "p/ws-1"))
+          (when-let [trace (get-in (engine/value e) [:state :rels :rebase ["p/ws-1" "p"] :trace :reads])]
+            (is (not-any? #(= :proj-main (first %)) (keys trace)) "its trace records no broadcast"))
+          (log/append! lg [(fact "journal:p" 2 :main {:project "p" :commit 9})])
+          (engine/step! e)
+          (is (= [-1 9] [(behind e "p/ws-1") (behind e "p/ws-2")]))
+          (engine/flush! e)
+          (log/append! lg [(fact "journal:p" 3 :main {:project "p" :commit 11})])
+          (engine/step! e)
+          (is (= [-1 11] [(behind e "p/ws-1") (behind e "p/ws-2")]) "nor once flushed")
+          (log/append! lg [(fact "p/ws-1" 4 :life {:how :reopened})])
+          (engine/step! e)
+          (is (= 11 (behind e "p/ws-1")) "its own fact wakes it"))
+        (groups/close-store! g)))))
+
+(defn- behind-the-log
+  "An engine restarted under `v` from a cut at position 80 over a log of 120, its rebuild pending."
+  [v]
+  (let [txs (generate 9 120) lg (log/in-memory resident) g (store-in-tmp)]
+    (doseq [cs (take 80 txs)] (log/append! lg cs))
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab resident :store g})))
+    (doseq [cs (drop 80 txs)] (log/append! lg cs))
+    {:log lg :engine (:ok (store/cold-start {:log lg :vocab v :store g}))}))
+
+(deftest a-value-held-while-the-rebuild-was-pending-answers-its-own-position
+  (let [v2 (residency (assoc-in decl [:derived :board :fn] `board-row-v2))
+        at-80 (let [lg (log/in-memory v2)]
+                (doseq [cs (take 80 (generate 9 120))] (log/append! lg cs))
+                (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)})))
+        {e :engine} (behind-the-log v2)
+        held (engine/value e)
+        expect (:ok (engine/read-rel at-80 :board {}))]
+    (is (= 80 (get-in held [:state :pos])))
+    (is (= expect (:ok (engine/read-value e held :board {}))) "the read that runs the rebuild")
+    (is (= 120 (get-in (engine/value e) [:state :pos])))
+    (is (= expect (:ok (engine/read-value e held :board {}))) "and one after it")
+    (is (not= expect (:ok (engine/read-rel e :board {}))))
+    (testing "a moved fold's accumulator too"
+      (let [{e :engine} (behind-the-log (bumped :proj-main 2))
+            held (engine/value e)]
+        (is (= (engine/fold-accumulator (engine/value at-80) :proj-main ["p"])
+               (engine/fold-accumulator held :proj-main ["p"])))))
+    (testing "one whose rebuild a halt dropped is refused once the engine is past it"
+      (let [{e :engine} (behind-the-log v2)
+            held (engine/value e)]
+        (engine/halt! e)
+        (is (= :unavailable (get-in (engine/read-value e held :board {}) [:failed :rule])))
+        (engine/restart! e)
+        (engine/step! e)
+        (is (= :unavailable (get-in (engine/read-value e held :board {}) [:failed :rule])))))))
+
+(deftest a-subscriber-from-before-the-catch-up-sees-every-position-after-it
+  (let [drain (fn [sub] (loop [acc []] (if-let [m (serve/take! sub 0)] (recur (conj acc m)) acc)))
+        view (fn [v msgs] (reduce (fn [v m] (let [r (client/apply-message v m)] (or (:ok r) (reduced r)))) v msgs))
+        v2 (residency (assoc-in decl [:derived :board :fn] `board-row-v2))]
+    (doseq [[how settle-by] {"the publish itself" (fn [_])
+                             "a read of what moved" (fn [e] (engine/read-rel e :board {}))}]
+      (testing (str "caught up by " how)
+        (let [{e :engine lg :log} (behind-the-log v2)
+              s (serve/server e {:digest-every 1000})
+              sub (serve/subscribe! s :st {})
+              at-cut (view {:pos 0 :rows {}} (drain sub))]
+          (is (= 80 (:pos at-cut)))
+          (settle-by e)
+          (log/append! lg [(fact "p/ws-1" 121 :ev {:kind :a :n 3})])
+          (serve/publish! s)
+          (is (= {:pos 121 :rows (:ok (engine/read-rel e :st {}))} (view at-cut (drain sub)))))))
+    (testing "and one of a moved relation starts at the position its rows are of"
+      (let [{e :engine lg :log} (behind-the-log v2)
+            s (serve/server e {:digest-every 1})
+            sub (serve/subscribe! s :board {})]
+        (log/append! lg [(fact "p/ws-1" 121 :ev {:kind :a :n 3})])
+        (serve/publish! s)
+        (is (= {:pos 121 :rows (:ok (engine/read-rel e :board {}))} (view {:pos 0 :rows {}} (drain sub))))))))
+
+(defn picks-none [_] false)
+(defn picks-all [_] true)
+
+(deftest a-select-that-now-admits-rows-it-refused-answers-them-after-a-restart
+  (let [with (fn [pred] (residency (assoc-in decl [:derived :picked] {:select {:from :st :where pred}})))
+        before (with `picks-none) after (with `picks-all)
+        lg (log/in-memory before)
+        g (store-in-tmp)]
+    (doseq [cs (generate 9 120)] (log/append! lg cs))
+    (let [e (:ok (store/cold-start {:log lg :vocab before :store g}))]
+      (is (empty? (:ok (engine/read-rel e :picked {}))))
+      (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+      (engine/flush! e))
+    (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab after :store g})
+          fresh (:ok (store/cold-start {:log lg :vocab after :store (store-in-tmp)}))
+          [ws] (ffirst (:ok (engine/read-rel fresh :picked {})))]
+      (is (= 120 from))
+      (is (seq (:ok (engine/read-rel fresh :picked {}))))
+      (is (= (:ok (engine/read-rel fresh :picked {:ws ws})) (:ok (engine/read-rel e2 :picked {:ws ws}))) "a keyed read")
+      (is (= (:ok (engine/read-rel fresh :picked {})) (:ok (engine/read-rel e2 :picked {}))) "and a whole one"))))
+
+(defn over-all [{:keys [f]} {:keys [x]}] [{:f f :n (count x) :sum (reduce + (map :total (vals x)))}])
+(defn facts-of [{:keys [f]} {:keys [x]}] [{:f f :n (count x)}])
+(defn tagged-old [acc [ws]] {:ws ws :f :all :total (inc acc)})
+(defn tagged-none [_ _] nil)
+(defn tagged-new [acc [ws]] {:ws ws :f :all :total acc})
+(defn sum-total [acc row] (+ acc (:total row)))
+(defn sum-less [acc row] (- acc (:total row)))
+(defn sum-extract [acc [f]] {:f f :sum acc})
+
+(deftest a-relation-added-over-one-a-key-away-holds-stale-reads-that-key-s-rows
+  (let [derived (fn [pred & {:as more}]
+                  (update decl :derived merge
+                          {:tagged {:group [:ws] :key [:ws] :reads {:e {:rel :ev}}
+                                    :fold {:init 0 :add `count-add :extract pred}}}
+                          more))
+        fold {:group [:f] :key [:f] :reads {:x {:rel :tagged :by [:f] :on [:f]}}
+              :fold {:init 0 :add `sum-total :retract `sum-less :extract `sum-extract}}
+        whole {:group [:f] :key [:f] :fn `over-all :reads {:x {:rel :tagged :by [:f] :on [:f] :bounded 1000}}}
+        whole-base {:group [:f] :key [:f] :fn `facts-of :reads {:x {:rel :fact :by [:f] :on [:f] :bounded 1000}}}
+        v1s {"groups of the old definition" `tagged-old "no group at all" `tagged-none
+             "nothing stale" `tagged-new}
+        ;; what a policy names is declared all along: before it moved it read no :tagged row
+        elsewhere {:group [:f] :key [:f] :reads {:x {:rel :ev :by [:f] :on [:f]}}
+                   :fold {:init 0 :add `count-add :extract `sum-extract}}
+        move {"a running rebuild" (fn [_ _ e v _] (is (:ok (store/rebuild! e v))) e)
+              "a restart" (fn [lg g e v policies]
+                            (engine/flush! e)
+                            (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab v :store g :policies policies})]
+                              (is (= 60 from) "the cut is kept")
+                              e2))}]
+    (doseq [[was v1] v1s
+            [how to] move
+            [what plan] {"a fold keeping no rows" fold "a function of the whole slice" whole "one over base rows" whole-base}
+            policies [{} {:over {:policy :lazy}} {:over {:policy :none}}]
+            where [{} {:f :all} {:f :ev}]]
+      (testing (pr-str was how what policies where)
+        (let [before (fn [pred] (residency (if (seq policies) (derived pred :over elsewhere) (derived pred))))
+              [v1 v2] [(before v1) (before `tagged-new)]
+              v3 (residency (derived `tagged-new :over plan))
+              _ (is (every? some? [v1 v2 v3]) "every declaration is admitted")
+              lg (log/in-memory v1)
+              g (store-in-tmp)
+              _ (doseq [cs (generate 9 60)] (log/append! lg cs))
+              e (:ok (store/cold-start {:log lg :vocab v1 :store g :policies policies}))
+              _ (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+              e (to lg g e v2 policies)
+              _ (engine/settle! e)
+              _ (is (= (= was "nothing stale") (empty? (:stale (:state (engine/value e))))))
+              away (:evicted (:state (engine/value e)))
+              e (to lg g e v3 policies)
+              _ (is (nil? (engine/settle! e)))
+              _ (is (seq away))
+              _ (is (= away (:evicted (:state (engine/value e)))) "the rebuild makes no key away resident, a :stale one neither")
+              fresh (:ok (store/cold-start {:log lg :vocab v3 :store (store-in-tmp) :policies policies}))
+              same (fn [why]
+                     (is (= (:ok (engine/read-rel fresh :over where)) (:ok (engine/read-rel e :over where))) why)
+                     (is (nil? (:failed (engine/read-rel fresh :tagged {}))))
+                     (is (= (:ok (engine/read-rel fresh :tagged {})) (:ok (engine/read-rel e :tagged {}))) why))]
+          (is (seq (:ok (engine/read-rel fresh :over {}))))
+          (same "as moved")
+          (log/append! lg [(fact "p/ws-1" 61 :ev {:kind :a :n 3})])
+          (engine/step! e) (engine/step! fresh)
+          (same "and stepped"))))))
+
+(deftest a-running-rebuild-reads-keys-away-as-the-engine-it-was-built-from-left-them
+  (let [by-ws {:tagged {:group [:ws] :key [:ws] :reads {:e {:rel :ev}}
+                        :fold {:init 0 :add `count-add :extract `tagged-new}}}
+        v1 (residency (update decl :derived merge by-ws))
+        v2 (residency (update decl :derived merge by-ws
+                              {:over {:group [:f] :key [:f] :reads {:x {:rel :tagged :by [:f] :on [:f]}}
+                                      :fold {:init 0 :add `sum-total :retract `sum-less :extract `sum-extract}}}))
+        rebuilt engine/rebuilt]
+    (doseq [[how evict-again?] {"evicted again" true "left resident" false}]
+      (testing (str "a key away stepped while the rebuild runs, and " how)
+        (let [lg (log/in-memory v1)
+              g (store-in-tmp)
+              e (:ok (store/cold-start {:log lg :vocab v1 :store g}))
+              meanwhile (atom (fn []
+                                (log/append! lg [(fact "p/ws-1" 3 :ev {:kind :a :n 2})])
+                                (engine/step! e)
+                                (when evict-again? (engine/evict! e ["p/ws-1"]))))]
+          (log/append! lg [(fact "p/ws-1" 1 :ev {:kind :a :n 7})])
+          (log/append! lg [(fact "p/ws-2" 2 :ev {:kind :a :n 1})])
+          (engine/step! e)
+          (engine/evict! e ["p/ws-1"])
+          (with-redefs [engine/rebuilt (fn [& args]
+                                         (when-let [f (first (reset-vals! meanwhile nil))] (f))
+                                         (apply rebuilt args))]
+            (is (:ok (store/rebuild! e v2))))
+          (let [same (fn [e why]
+                       (let [fresh (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)}))]
+                         (doseq [rel [:over :tagged]]
+                           (is (= (:ok (engine/read-rel fresh rel {})) (:ok (engine/read-rel e rel {}))) (str rel " " why)))))]
+            (is (= 10 (:sum (get (:ok (engine/read-rel e :over {})) [:all]))))
+            (same e "as swapped in")
+            (log/append! lg [(fact "p/ws-1" 4 :ev {:kind :a :n 5})])
+            (engine/step! e)
+            (same e "and stepped")
+            (engine/flush! e)
+            (same (:ok (store/cold-start {:log lg :vocab v2 :store g})) "and restarted")))))))
+
+(deftest an-engine-rebuilt-restarted-and-evicted-at-random-answers-as-a-fresh-one
+  (let [with (fn [d pred & [more]] (update d :derived merge {:picked {:select {:from :st :where pred}}} more))
+        less (update decl :derived dissoc :notes :board)
+        ;; nothing reads :note: a move to any other of these newly reads it
+        noteless (update-in less [:derived :fact :union] #(vec (remove #{:note} %)))
+        picked-sum {:n-by-f {:group [:f] :key [:f] :reads {:x {:rel :fact :by [:f] :on [:f]}}
+                             :fold {:init [] :add `seen-add :extract `seen-extract :order `fact-order}}
+                    :texts {:group [:ws] :key [:ws] :fn `fact-texts :reads {:f {:rel :fact :bounded 1000}}}
+                    :by-project {:group [:project] :key [:project] :fn `behind-sum
+                                 :reads {:r {:rel :picked :by [:project] :on [:project] :bounded 1000}}}}
+        vs (mapv residency [(with decl `picks-none) (with decl `picks-all) (with decl `claiming?)
+                            (with decl `picks-all picked-sum) (with decl `claiming? picked-sum)
+                            (with less `picks-none) (with less `claiming? picked-sum)
+                            (with noteless `picks-none) (with noteless `claiming? picked-sum)
+                            (assoc-in (with decl `picks-all picked-sum) [:derived :st :version] 2)
+                            (assoc-in (with decl `picks-all) [:derived :claims :version] 2)
+                            (assoc-in (with decl `picks-none) [:derived :ev-count :version] 2)
+                            (assoc-in (with decl `picks-none picked-sum) [:derived :rebase :version] 2)])]
+    (is (every? some? vs))
+    (doseq [seed (range 24)]
+      (let [r (java.util.Random. seed)
+            pick (fn [xs] (nth xs (.nextInt r (count xs))))
+            ;; what a read names is the history's, not the log's: no key is read by name here
+            txs (generate seed 60)
+            lg (log/in-memory resident)
+            g (store-in-tmp)
+            vocab (atom (pick vs))
+            e (atom (:ok (store/cold-start {:log lg :vocab @vocab :store g})))
+            trail (atom [])
+            evicted #(set (:evicted (:state (engine/value @e))))
+            stays-away (fn [move]
+                         (let [away (evicted)]
+                           (move)
+                           (is (nil? (engine/settle! @e)))
+                           (is (empty? (remove (evicted) away)) (str "a key away came back: " (pr-str seed @trail)))))
+            start (fn [v]
+                    (engine/flush! @e)
+                    (stays-away #(do (reset! vocab v) (reset! e (:ok (store/cold-start {:log lg :vocab v :store g}))))))]
+        (doseq [[i cs] (map-indexed vector txs)]
+          (log/append! lg cs)
+          (engine/step! @e)
+          (let [x (.nextInt r 10)
+                residents (vec (sort (remove (or (:evicted (:state (engine/value @e))) #{}) (keys (:dir (:state (engine/value @e)))))))]
+            (cond
+              (and (< x 4) (seq residents)) (do (swap! trail conj [i :evict]) (engine/evict! @e (repeatedly 4 #(pick residents))))
+              (= x 4) (do (swap! trail conj [i :sweep]) (engine/sweep! @e))
+              (= x 5) (let [v (pick vs)] (swap! trail conj [i :restart (.indexOf ^java.util.List vs v)]) (start v))
+              (= x 6) (let [v (pick vs)]
+                        (swap! trail conj [i :rebuild (.indexOf ^java.util.List vs v)])
+                        (stays-away #(is (:ok (store/rebuild! @e v)))) (reset! vocab v))
+              (= x 7) (do (swap! trail conj [i :restart]) (start @vocab))))
+          (when (zero? (mod (inc i) 10))
+            (let [fresh (:ok (store/cold-start {:log lg :vocab @vocab :store (store-in-tmp)}))
+                  diff (for [rel (:order @vocab)
+                             :when (not= (:ok (engine/read-rel fresh rel {})) (:ok (engine/read-rel @e rel {})))]
+                         rel)]
+              (is (empty? diff) (pr-str seed i @trail)))))))))
+
+(defn claimed-loop
+  "A claimed loop with its event count; throws where the loop's row is missing."
+  [{:keys [loop]} {:keys [l]}]
+  [{:loop loop :count (+ 0 (:count (first (vals l))))}])
+
+(deftest a-rebuild-naming-a-key-not-read-yet-derives-nothing-from-its-missing-rows
+  (let [less (update decl :derived dissoc :claim-progress :board)
+        v1 (residency less)
+        v2 (residency (assoc-in less [:derived :claimed-loop]
+                                {:group [:loop] :key [:loop] :fn `claimed-loop
+                                 :reads {:c {:rel :claims :by [:loop] :on [:loop] :bounded 64}
+                                         :l {:rel :st :by [:ws] :on [:loop] :bounded 1}}}))
+        move {"a running rebuild" (fn [_ _ e] (is (:ok (store/rebuild! e v2))) e)
+              "a restart" (fn [lg g e]
+                            (engine/flush! e)
+                            (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
+                              (is (= 3 from))
+                              (is (nil? (engine/settle! e2)))
+                              e2))}]
+    (is (every? some? [v1 v2]))
+    (doseq [[how to] move]
+      (testing how
+        (let [lg (log/in-memory v1)
+              g (store-in-tmp)]
+          (log/append! lg [(fact "loop:p/l0" 1 :ev {:kind :a :n 7})])
+          (log/append! lg [(fact "p/ws-1" 2 :claim {:loop "loop:p/l0"})])
+          (log/append! lg [(fact "p/ws-2" 3 :ev {:kind :a :n 1})])
+          (let [e (:ok (store/cold-start {:log lg :vocab v1 :store g}))
+                _ (is (contains? (:unread (:state (engine/value e))) "loop:p/l0"))
+                _ (engine/evict! e ["p/ws-2"])
+                e (to lg g e)
+                fresh (:ok (store/cold-start {:log lg :vocab v2 :store (store-in-tmp)}))]
+            (is (= {:loop "loop:p/l0" :count 1} (get (:ok (engine/read-rel fresh :claimed-loop)) ["loop:p/l0"])))
+            (is (= (:ok (engine/read-rel fresh :claimed-loop)) (:ok (engine/read-rel e :claimed-loop))))
+            (is (= (:ok (engine/read-rel fresh :st)) (:ok (engine/read-rel e :st))))))))))
+
+(deftest a-restart-whose-rebuild-fails-writes-nothing-over-the-cut
+  (let [;; of a relation no key owns, so the restart computes it over the key away
+        bounded (fn [n] (residency (assoc-in decl [:derived :facts-by]
+                                             {:group [:f] :key [:f] :fn `facts-of
+                                              :reads {:x {:rel :fact :by [:f] :on [:f] :bounded n}}})))
+        [loose tight] (map bounded [1000 1])
+        lg (log/in-memory loose)
+        g (store-in-tmp)]
+    (doseq [pos [1 2]] (log/append! lg [(fact "p/ws-1" pos :note {:text (str "t" pos)})]))
+    (let [e (:ok (store/cold-start {:log lg :vocab loose :store g}))
+          expect (rows-of e)
+          _ (engine/flush! e)
+          cut (groups/meta-of g)
+          {e2 :ok from :from} (store/cold-start {:log lg :vocab tight :store g})]
+      (is (= 2 from))
+      (doseq [[verb f] {"flush!" engine/flush! "sweep!" engine/sweep! "evict!" #(engine/evict! % ["p/ws-1"])}]
+        (is (= :bound-exceeded (try (f e2) nil (catch clojure.lang.ExceptionInfo x (get-in (ex-data x) [:failure :rule])))) verb))
+      (is (= cut (groups/meta-of g)) "the store still holds the old definition's cut")
+      (let [{e3 :ok from :from} (store/cold-start {:log lg :vocab loose :store g})]
+        (is (= 2 from) "which the next restart keeps")
+        (is (= expect (rows-of e3)))))))
+
+(deftest a-value-held-across-a-rebuild-answers-what-it-held-once-the-store-is-written-over
+  (doseq [[what rel] {"one whose groups leave with their owner" :ev-count "one that must stay resident" :proj-main
+                      "one others read" :st}]
+    (testing what
+      (let [lg (log/in-memory resident)
+            g (store-in-tmp)
+            _ (doseq [cs (generate 9 60)] (log/append! lg cs))
+            e (:ok (store/cold-start {:log lg :vocab resident :store g}))
+            _ (engine/evict! e (vec (keys (:dir (:state (engine/value e))))))
+            held (engine/value e)
+            answers (fn [] (into {} (for [r compared] [r (:ok (engine/read-value e held r {}))])))
+            expect (answers)]
+        (is (seq (get expect rel)))
+        (is (:ok (store/rebuild! e (bumped rel 2))))
+        (is (= expect (answers)) "swapped in")
+        (engine/flush! e)
+        (is (= expect (answers)) "and flushed")
+        (is (= expect (rows-of e)) "as the engine answers now")))))
+
+(defn tagged-count [{:keys [ws]} {:keys [e]}] [{:ws ws :f :all :total (count e)}])
+(defn kind-extract [acc [k]] {:kind k :total acc})
+
+(deftest a-bound-counts-the-rows-of-keys-away
+  (testing "in a rebuild of a per-owner function a relation no key owns reads"
+    (let [with (fn [n & {:as more}]
+                 (residency (update decl :derived merge
+                                    {:tagged {:group [:ws] :key [:ws] :fn `tagged-count
+                                              :reads {:e {:rel :ev :bounded n}}}}
+                                    more)))
+          over {:group [:f] :key [:f] :reads {:x {:rel :tagged :by [:f] :on [:f]}}
+                :fold {:init 0 :add `sum-total :retract `sum-less :extract `sum-extract}}
+          v1 (with 100) v2 (with 1 :over over)
+          started (fn []
+                    (let [lg (log/in-memory v1) g (store-in-tmp)]
+                      (doseq [pos [1 2]] (log/append! lg [(fact "p/ws-1" pos :ev {:kind :a :n 1})]))
+                      (let [e (:ok (store/cold-start {:log lg :vocab v1 :store g}))]
+                        (engine/evict! e ["p/ws-1"])
+                        {:log lg :store g :engine e})))]
+      (is (= :bound-exceeded (get-in (store/rebuild! (:engine (started)) v2) [:failed :rule])))
+      (let [{lg :log g :store} (started)
+            {e :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
+        (is (= 2 from))
+        (is (= :bound-exceeded (:rule (engine/settle! e)))))))
+  (testing "in a step of a fold that keeps no rows"
+    (let [v (residency (assoc-in decl [:derived :total]
+                                 {:group [:kind] :key [:kind] :reads {:e {:rel :ev :by [:kind] :on [:kind] :bounded 2}}
+                                  :fold {:init 0 :add `count-add :extract `kind-extract}}))]
+      (is (some? v))
+      (doseq [evict? [false true]]
+        (let [lg (log/in-memory v)
+              e (:ok (store/cold-start {:log lg :vocab v :store (store-in-tmp)}))]
+          (doseq [pos [1 2]] (log/append! lg [(fact (str "p/ws-" pos) pos :ev {:kind :a :n 1})]))
+          (engine/step! e)
+          (when evict? (engine/evict! e ["p/ws-1" "p/ws-2"]))
+          (log/append! lg [(fact "p/ws-3" 3 :ev {:kind :a :n 1})])
+          (is (= [3 :total :bound-exceeded] ((juxt :pos :rel :rule) (:failed (engine/step! e)))) (str "evicted " evict?)))))))
+
+(defn row-count [{:keys [g]} {:keys [x]}] [{:g g :n (count x)}])
+
+(deftest base-rows-first-read-while-their-key-is-away-are-in-the-cut
+  (let [attrs {:ws :string :i :int :g :string}
+        keyed {:key [:ws :i] :attrs attrs}
+        v (fn [derived]
+            (:ok (vocab/vocabulary {:base {:a keyed :b keyed}
+                                    :derived (merge {:per-ws {:group-by {:from :a :by [:ws] :agg {:n :count}}}} derived)
+                                    :admission {:attr :ws :admits `string?} :residency {}})))
+        across (fn [rel] {:group [:g] :key [:g] :fn `row-count :reads {:x {:rel rel :by [:g] :on [:g] :bounded 100}}})
+        selected (fn [from pred] {:select {:from from :where pred}})
+        none-of (fn [rel] (v {:n (selected rel `picks-none) :over (across :n)}))
+        b-per-ws {:b-per-ws {:group-by {:from :b :by [:ws] :agg {:n :count}}}}
+        put (fn [rel ws i] {:op :assert :rel rel :key [ws i] :row {:g "g"}})
+        compare-all (fn [lg vocab e why]
+                      (let [fresh (:ok (store/cold-start {:log lg :vocab vocab :store (temp-store)}))]
+                        (doseq [rel (cons :b (:order vocab)) where [{} {:ws "x"}]
+                                :when (or (empty? where) (#{:b :n :per-ws :b-per-ws} rel))]
+                          (is (= (:ok (engine/read-rel fresh rel where)) (:ok (engine/read-rel e rel where)))
+                              (str why ": " rel " " where)))))]
+    (doseq [[what before after] [["a select rejecting every row" (none-of :a) (none-of :b)]
+                                 ["a reader that keeps the rows resident"
+                                  (v {}) (v {:over (across :b)})]
+                                 ["rows the store holds from an earlier reading"
+                                  (v b-per-ws) (v {:n (selected :b `picks-none) :over (across :n)})]]
+            then [:restart :fault-in :read]]
+      (testing (str what ", " then)
+        (is (and before after) "both are admitted")
+        (let [lg (log/in-memory before) g (temp-store)
+              e (:ok (store/cold-start {:log lg :vocab before :store g}))
+              step! (fn [& cs] (log/append! lg (vec cs)) (is (:ok (engine/step! e))))]
+          (step! (put :a "x" 1) (put :b "x" 1) (put :b "x" 2))
+          (step! (put :a "y" 1))
+          (engine/evict! e ["x"])
+          (when (str/starts-with? what "rows the store")
+            ;; :b goes unread while a fact of it is retracted, its key away again
+            (is (:ok (store/rebuild! e (v {}))))
+            (engine/flush! e)
+            (step! {:op :retract :rel :b :key ["x" 1]})
+            (engine/evict! e ["x"]))
+          (is (:ok (store/rebuild! e after)))
+          (is (contains? (:evicted (:state (engine/value e))) "x") "the key stays away")
+          (case then
+            :restart (do (engine/flush! e)
+                         (when-not (str/starts-with? what "a reader")
+                           (is (empty? (filter #(= "x" (first %)) (keys (get-in (engine/value e) [:state :base :b]))))
+                               "its rows leave memory again"))
+                         (let [{e2 :ok from :from} (store/cold-start {:log lg :vocab after :store g})]
+                           (is (pos? from) "the cut is kept")
+                           (compare-all lg after e2 "restarted")))
+            :fault-in (do (step! (put :a "x" 5)) (compare-all lg after e "faulted in"))
+            :read (compare-all lg after e "read before a flush"))
+          (groups/close-store! g))))))
+
+(defn per-ws-g [{:keys [ws g]} {:keys [x]}] [{:ws ws :g g :n (count x)}])
+
+(deftest a-restart-newly-reading-a-base-relation-keeps-the-cut-and-the-keys-away
+  (let [attrs {:ws :string :i :int :g :string}
+        keyed {:key [:ws :i] :attrs attrs}
+        v (fn [derived]
+            (:ok (vocab/vocabulary {:base {:a keyed :b keyed :c keyed :shared {:key [:i] :attrs {:i :int :g :string}}}
+                                    :derived (merge {:per-ws {:group-by {:from :a :by [:ws] :agg {:n :count}}}} derived)
+                                    :admission {:attr :ws :admits `string?} :residency {}})))
+        across (fn [rel] {:over {:group [:g] :key [:g] :fn `row-count :reads {:x {:rel rel :by [:g] :on [:g] :bounded 100}}}})
+        b-per-ws {:b-per-ws {:group-by {:from :b :by [:ws] :agg {:n :count}}}}
+        put (fn [rel ws i] {:op :assert :rel rel :key [ws i] :row {:g "g"}})
+        evicted #(:evicted (:state (engine/value %)))
+        ;; an engine under `before`, cut with x and y away, and what restarts it under a vocabulary
+        cut (fn [before policies]
+              (let [lg (log/in-memory before) g (temp-store)
+                    e (:ok (store/cold-start {:log lg :vocab before :store g :policies policies}))]
+                (log/append! lg [(put :a "x" 1) (put :b "x" 1) (put :b "x" 2) (put :a "y" 1) (put :b "only-b" 1)
+                                 {:op :assert :rel :shared :key [1] :row {:g "g"}}])
+                (is (:ok (engine/step! e)))
+                (engine/evict! e ["x" "y"])
+                {:log lg :store g :start (fn [vocab] (store/cold-start {:log lg :vocab vocab :store g :policies policies}))}))
+        compare-all (fn [{lg :log} vocab policies e why]
+                      (let [fresh (:ok (store/cold-start {:log lg :vocab vocab :store (temp-store) :policies policies}))]
+                        (doseq [rel (concat (filter #(seq (get-in vocab [:readers %])) [:b :shared]) (:order vocab))]
+                          (is (= (:ok (engine/read-rel fresh rel {})) (:ok (engine/read-rel e rel {}))) (str why ": " rel)))))]
+    (doseq [[what before after] [["one that stays resident" (v {}) (v (across :b))]
+                                 ["one whose groups leave with their owner" (v {}) (v b-per-ws)]
+                                 ["both" (v {}) (v (merge b-per-ws (across :b)))]
+                                 ["one that read another before" (v (across :a)) (v (across :b))]]]
+      (testing (str "a key-owned base relation, read by " what)
+        (let [{:keys [log store start] :as c} (cut before {})
+              {e :ok from :from} (start after)]
+          (is (= 1 from) "the cut is kept")
+          (is (nil? (engine/settle! e)))
+          (is (= #{"x" "y"} (evicted e)) "the rebuild makes no key away resident")
+          (engine/flush! e)
+          (is (= #{"x" "y"} (evicted e)))
+          (is (empty? (filter #(contains? (evicted e) (first %))
+                              (when (not-any? #{:over} (:order after)) (keys (get-in (engine/value e) [:state :base :b])))))
+              "rows read for keys away leave memory with the flush")
+          (let [{again :ok from :from} (start after)]
+            (is (= 1 from))
+            (is (nil? (get-in (engine/value again) [:state :pending])))
+            (compare-all c after {} again "at a later restart"))
+          (compare-all c after {} e "restarted")
+          (log/append! log [(put :b "x" 3) (put :b "y" 1)])
+          (is (:ok (engine/step! e)))
+          (compare-all c after {} e "and stepped")
+          (groups/close-store! store))))
+    (doseq [[policy from'] {:lazy 1 :none 1 :eager 0}]
+      (testing (str "a base relation no key owns, read by a relation " policy)
+        (let [policies {:over {:policy policy}} before (v (across :a)) after (v (across :shared))
+              {:keys [store start] :as c} (cut before policies)
+              {e :ok from :from} (start after)]
+          (is (= from' from) "only one that must stay resident folds the log again")
+          (compare-all c after policies e "restarted")
+          (engine/flush! e)
+          (let [{again :ok from :from} (start after)]
+            (is (= 1 from))
+            (compare-all c after policies again "at a later restart"))
+          (groups/close-store! store))))
+    (doseq [policy [:lazy :none]]
+      (testing (str "a base relation no key owns, read by a relation " policy " beside a moved one that stays resident")
+        (let [pinned (fn [version] {:pinned (assoc (:over (across :a)) :version version)})
+              policies {:over {:policy policy}}
+              before (v (pinned 1)) after (v (merge (pinned 2) (across :shared)))
+              {:keys [store] :as c} (cut before {})
+              start (fn [vocab] (store/cold-start {:log (:log c) :vocab vocab :store store :policies policies}))
+              {e :ok from :from} (start after)]
+          (is (= 1 from) "the resident one does not read it, so the cut is kept")
+          (is (nil? (engine/settle! e)))
+          (is (= #{"x" "y"} (evicted e)))
+          (compare-all c after policies e "restarted")
+          (groups/close-store! store))))
+    (doseq [[what reader] {"across keys" (across :b)
+                           "by key, and pinned by a reader across keys"
+                           {:by-ws-g {:group [:ws :g] :key [:ws :g] :fn `per-ws-g
+                                      :reads {:x {:rel :b :by [:ws :g] :on [:ws :g] :bounded 100}}}
+                            :over {:group [:g] :key [:g] :fn `row-count
+                                   :reads {:x {:rel :by-ws-g :by [:g] :on [:g] :bounded 100}}}}
+                           "through a union"
+                           (merge {:either {:union [:b :c] :key [:ws :i]}} (across :either))}
+            how [:restart :rebuild]]
+      (testing (str "a key-owned base relation newly read " what ", by a " (name how) ", while the keys away are :stale")
+        (let [moved (assoc-in {:per-ws {:group-by {:from :a :by [:ws] :agg {:n :count}}}} [:per-ws :version] 2)
+              before (v moved) after (v (merge moved reader))
+              _ (is (and before after) "both are admitted")
+              {:keys [log store start] :as c} (cut (v {}) {})
+              {e :ok} (start before)
+              _ (is (nil? (engine/settle! e)))
+              _ (engine/flush! e)
+              _ (is (= #{"x" "y"} (:stale (:state (engine/value e)))))
+              e (case how
+                  :restart (let [{e :ok from :from} (start after)] (is (= 1 from) "the cut is kept") e)
+                  :rebuild (do (is (:ok (store/rebuild! e after))) e))]
+          (is (nil? (engine/settle! e)))
+          (is (= #{"x" "y"} (evicted e)) "the rebuild makes no key away resident")
+          (engine/flush! e)
+          (let [{again :ok from :from} (start after)]
+            (is (= 1 from))
+            (is (= #{"x" "y" "only-b"} (evicted again)) "every key is away, none brought back")
+            (compare-all c after {} again "at a later restart"))
+          (log/append! log [(put :b "x" 3) {:op :retract :rel :b :key ["only-b" 1]}])
+          (is (:ok (engine/step! e)))
+          (compare-all c after {} e "and stepped")
+          (groups/close-store! store))))
+    (doseq [how [:restart :rebuild]]
+      (testing (str "a key away in a state adopted from another engine, its base rows then read across keys by a " (name how))
+        (let [before (v b-per-ws) after (v (merge b-per-ws (across :b)))
+              {:keys [log store start] :as c} (cut before {})
+              {from-e :ok} (start before)
+              other (temp-store)
+              e (engine/engine {:log log :vocab before :policies {} :store other})]
+          (is (:ok (engine/adopt! e {:state (:state (engine/value from-e))})))
+          (is (contains? (:stale (:state (engine/value e))) "x") "this engine's store never held the key")
+          (let [away (evicted e)
+                e (case how
+                    :restart (do (engine/flush! e)
+                                 (let [{e :ok from :from} (store/cold-start {:log log :vocab after :store other})]
+                                   (is (= 1 from) "the cut is kept")
+                                   e))
+                    :rebuild (do (is (:ok (store/rebuild! e after))) e))]
+            (is (nil? (engine/settle! e)))
+            (is (every? (evicted e) away) "the rebuild makes no key away resident")
+            (compare-all c after {} e "rebuilt"))
+          (groups/close-store! store)
+          (groups/close-store! other))))
+    (doseq [policy [:lazy :none]
+            [what before] {"across keys" (across :a)
+                           "a base relation no key owns" (across :shared)
+                           "by key, its new reader across keys"
+                           {:over {:group [:ws :g] :key [:ws :g] :fn `per-ws-g
+                                   :reads {:x {:rel :a :by [:ws :g] :on [:ws :g] :bounded 100}}}}}]
+      (testing (str "a relation " policy " reading " what ", unmoved, that a reader new here has maintained")
+        (let [policies {:over {:policy policy}}
+              after (v (merge before {:top {:group [:g] :key [:g] :fn `row-count
+                                            :reads {:x {:rel :over :by [:g] :on [:g] :bounded 100}}}}))
+              _ (is (some? after) "it is admitted")
+              {:keys [log store start] :as c} (cut (v before) policies)
+              {e :ok from :from} (start after)]
+          (is (= 1 from) "no moved relation newly reads a base relation, so the cut is kept")
+          (is (nil? (engine/settle! e)))
+          (is (= #{"x" "y"} (evicted e)) "the rebuild makes no key away resident")
+          (compare-all c after policies e "restarted")
+          (engine/flush! e)
+          (let [{again :ok from :from} (start after)]
+            (is (= 1 from))
+            (compare-all c after policies again "at a later restart"))
+          (log/append! log [(put :a "x" 7) (put :a "y" 2)])
+          (is (:ok (engine/step! e)))
+          (compare-all c after policies e "and stepped")
+          (groups/close-store! store))))
+    (testing "a key-owned base relation newly read as a policy starts maintaining another relation"
+      (let [after (v (across :b))
+            {:keys [log store] :as c} (cut (v {}) {:per-ws {:policy :lazy}})
+            {e :ok from :from} (store/cold-start {:log log :vocab after :store store})]
+        (is (= 1 from) "the cut is kept")
+        (is (nil? (engine/settle! e)))
+        (is (= #{"x" "y"} (evicted e)) "the rebuild makes no key away resident")
+        (compare-all c after {} e "restarted")
+        (engine/flush! e)
+        (let [{again :ok from :from} (store/cold-start {:log log :vocab after :store store})]
+          (is (= 1 from))
+          (compare-all c after {} again "at a later restart"))
+        (log/append! log [(put :a "x" 7) (put :b "y" 1)])
+        (is (:ok (engine/step! e)))
+        (compare-all c after {} e "and stepped")
+        (groups/close-store! store)))))

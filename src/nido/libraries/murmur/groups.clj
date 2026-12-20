@@ -62,10 +62,25 @@
 (defn- exec! [^Connection conn sql]
   (with-open [st (.createStatement conn)] (.execute st sql)))
 
+(defn- snapshot-of
+  "The store at `path` as it stands now, to read from while the store itself is written on: a
+   connection of its own, inside one read transaction, so every read of it answers this one cut."
+  [path]
+  (let [conn (DriverManager/getConnection (str "jdbc:sqlite:" path) (Properties.))]
+    (try
+      (.setAutoCommit conn false)
+      ;; a deferred transaction's cut is the one its first read sees
+      (with-open [st (.createStatement conn)
+                  rs (.executeQuery st "SELECT k FROM murmur_meta LIMIT 1")]
+        (.next rs))
+      {:conn conn :lock (Object.) :path path}
+      (catch Throwable t (.close conn) (throw t)))))
+
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   open-store
   "The store in the SQLite database at `path`, created when absent. Refuses a database holding a
-   Murmur log (as `log/open` refuses one holding a store)."
+   Murmur log (as `log/open` refuses one holding a store). Its :snapshot, called, answers the store
+   as it stands then (`snapshot-of`), for whoever called it to read from and close (`close-store!`)."
   [path]
   (.mkdirs (.getParentFile (.getAbsoluteFile (java.io.File. ^String path))))
   (let [conn (DriverManager/getConnection (str "jdbc:sqlite:" path) (Properties.))]
@@ -82,7 +97,7 @@
                      " defkey TEXT NOT NULL, owner TEXT, state TEXT NOT NULL, PRIMARY KEY (rel, gkey))"))
     (exec! conn "CREATE INDEX IF NOT EXISTS murmur_group_owner ON murmur_group (owner)")
     (exec! conn "CREATE TABLE IF NOT EXISTS murmur_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
-    {:conn conn :lock (Object.) :path path}))
+    {:conn conn :lock (Object.) :path path :snapshot #(snapshot-of path)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]}
   close-store! [{:keys [^Connection conn]}] (.close conn) nil)
@@ -161,11 +176,13 @@
   [g owner]
   (query g (str cols " WHERE owner = ?") #(.setString ^java.sql.PreparedStatement % 1 (printed owner)) true))
 
-(defn ^{:malli/schema [:=> [:cat :map :keyword] [:sequential :map]]}
+(defn ^{:malli/schema [:=> [:cat :map :keyword [:? :boolean]] [:sequential :map]]}
   of-rel
-  "Every group of `rel` the store holds, its state read back."
-  [g rel]
-  (query g (str cols " WHERE rel = ?") #(.setString ^java.sql.PreparedStatement % 1 (printed rel)) true))
+  "Every group of `rel` the store holds, its state read back — or, with `parse?` false, still
+   printed (:state-text), for a caller that reads its keys and owners alone."
+  ([g rel] (of-rel g rel true))
+  ([g rel parse?]
+   (query g (str cols " WHERE rel = ?") #(.setString ^java.sql.PreparedStatement % 1 (printed rel)) parse?)))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :any] :any]}
   reduce-entries

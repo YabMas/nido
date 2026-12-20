@@ -52,12 +52,19 @@
         (is (= 3 from))
         (is (every? #(<= 2 %) @seen) "nothing before the store's cut is read again")
         (is (= (batch-of lg checked) (all-rows e checked)))))
-    (testing "a store written under another derived declaration is never read back"
+    (testing "under another derived declaration the cut is kept: what is unchanged is read back, the redefined relation is rebuilt over it"
       (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
             {e :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
-        (is (= 0 from))
+        (is (= 3 from))
         (is (every? #(= 2 (:v %)) (vals (:ok (engine/read-rel e :summary)))))
-        (is (= (batch-of lg v2) (all-rows e v2)))))
+        (is (= (batch-of lg v2) (all-rows e v2)))
+        (testing "and the next flush replaces what the store held under the old one"
+          (engine/flush! e)
+          (let [stored (groups/reduce-entries g (fn [acc {:keys [rel defkey]}] (cond-> acc (= :summary rel) (conj defkey))) #{})
+                {e3 :ok from3 :from} (store/cold-start {:log lg :vocab v2 :store g})]
+            (is (= #{(get-in v2 [:hashes :summary])} stored))
+            (is (= (count (log/read-from lg 0)) from3) "read back whole, nothing rebuilt")
+            (is (= (batch-of lg v2) (all-rows e3 v2)))))))
     (testing "nor one written under another base declaration"
       (let [g2 (store-at (tmp-dir))]
         (let [{e :ok} (store/cold-start {:log lg :vocab checked :store g2})] (engine/flush! e))
@@ -318,3 +325,62 @@
       (is (= (all-rows e v2) (all-rows (:ok (store/cold-start {:log lg :vocab v2 :store (store-at (tmp-dir))})) v2)))
       (is (= (:closed before) (:closed (defkeys))) "what names no moved namespace keeps its key")
       (is (= #{(get-in v2 [:hashes :maps])} (:maps (defkeys))) "what names one is keyed anew"))))
+
+(defn open-unit
+  "A unit's row, refusing one that is closed."
+  [{:keys [s]} {:keys [u]}]
+  (if (some :closed (vals u)) (throw (ex-info "closed" {})) [{:s s :open true}]))
+
+(deftest a-step-that-runs-a-restart-s-rebuild-catches-up-one-position-at-a-time
+  (let [v (fn [version & {:as more}]
+            (:ok (vocab/vocabulary (merge {:base (:base fns/decl)
+                                           :derived {:r {:group [:s] :key [:s] :fn `open-unit :version version
+                                                         :reads {:u {:rel :unit :bounded 1}}}
+                                                     :same {:select {:from :unit :where `fns/live?}}}}
+                                          more))))
+        unit (fn [closed project] [{:op :assert :rel :unit :key ["a"] :row {:closed closed :project project}}])
+        pos #(get-in (engine/value %) [:state :pos])]
+    (doseq [[what more] {"without an admission" {} "under one" {:admission {:attr :s :admits `string?}}}
+            :let [[v1 v2] [(v 1 more) (v 2 more)]
+                  restarted (fn [& after]
+                              (let [lg (log/in-memory v1) g (store-at (tmp-dir))]
+                                (log/append! lg (unit false "p"))
+                                (engine/flush! (:ok (store/cold-start {:log lg :vocab v1 :store g})))
+                                (doseq [t after] (log/append! lg t))
+                                (let [{e :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
+                                  (is (= 1 from))
+                                  (is (= #{:r} (get-in (engine/value e) [:state :pending :rels])))
+                                  e)))]]
+      (testing what
+        (let [e (restarted (unit false "q") (unit false "r"))
+              {:keys [ok]} (engine/step! e)
+              change (fn [a b] {["a"] [{:s "a" :closed false :project a} {:s "a" :closed false :project b}]})]
+          (is (= [2 3] (map :pos ok)))
+          (is (= [(change "p" "q") (change "q" "r")]
+                 (map #(update-vals (get-in % [:deltas :same]) :change) ok))
+              "each with the changes of its own transaction"))
+        (testing "a position that fails is not mended by a later one"
+          (let [e (restarted (unit true "p") (unit false "p"))
+                r (engine/step! e)]
+            (is (= [2 :threw] ((juxt :pos :rule) (:failed r))))
+            (is (= [] (:applied r)))
+            (is (= 1 (pos e)))
+            (is (= {["a"] {:s "a" :open true}} (:ok (engine/read-rel e :r))))))))))
+
+(defn units-of [{:keys [project]} {:keys [u]}] [{:project project :n (count u)}])
+
+(deftest a-batch-whose-pending-rebuild-fails-applies-nothing
+  (let [v (fn [n] (:ok (vocab/vocabulary {:base (:base fns/decl)
+                                          :derived {:units-of {:group [:project] :key [:project] :fn `units-of
+                                                               :reads {:u {:rel :unit :by [:project] :on [:project] :bounded n}}}}})))
+        unit (fn [s] {:op :assert :rel :unit :key [s] :row {:closed false :project "p"}})
+        lg (log/in-memory (v 9)) g (store-at (tmp-dir))]
+    (log/append! lg [(unit "a") (unit "b")])
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab (v 9) :store g})))
+    (log/append! lg [(unit "c")])
+    (let [e (:ok (store/cold-start {:log lg :vocab (v 1) :store g}))
+          r (engine/batch! e)]
+      (is (= [1 :bound-exceeded] ((juxt :pos :rule) (:failed r))))
+      (is (= [] (:applied r)))
+      (is (= 1 (get-in (engine/value e) [:state :pos])))
+      (is (contains? (get-in (engine/value e) [:state :pending :rels]) :units-of) "the rebuild is still owed"))))

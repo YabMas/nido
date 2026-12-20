@@ -27,7 +27,9 @@
       rebuild left it); then `:board-row` redefined where nothing reads it, :lazy.
    6. COLD START from snapshots A, B and C and with none (the whole log as one batch), the parse
       service emptied before each, reading the snapshot, making the engine and the batch timed apart;
-      each checked against the stepped engine's board and standing digests.
+      each checked against the stepped engine's board and standing digests; then, from a copy of C,
+      restarts after a landing that redefined `:pipeline` and one that redefined `:ws-state`, and
+      under the latter the first read of a cold workstream whose stored groups are under the old key.
    7. On the engine the full rebuild made, the heap each part holds, dropped in turn (`parts`).
    The snapshots are removed at the end, whatever happened. Anything `failures` counts exits 1.
    `:variant no-tiers` points every tier at one that holds no row; `:variant jobs-split` steps R4's
@@ -441,8 +443,8 @@
    service emptied first (a restarted core holds no parse). Timed whole: reading back what must be
    resident, making the engine and the batch over the tail. Checked against the stepped engine's
    board-row and standing digests — and every other relation `digests` names. Answers
-   [result engine]."
-  [home vocab posts head dir digests svc split?]
+   [result engine fetch], the fetch the engine's log reads blobs through."
+  [home vocab posts head dir digests svc split? & [settle?]]
   (blobcache/empty! svc)
   (reset! @#'rv/completed-cache [nil nil])
   (let [stamp (atom nil)
@@ -454,10 +456,25 @@
         g (groups/open-store path)
         [r t] (with-fetch fetch (timed #(mstore/cold-start {:log log :vocab vocab :policies {} :store g})))
         e (:ok r)
+        ;; R5 item 5: the engine serves as soon as the cut is restored (t); the moved relations are
+        ;; rebuilt by whoever takes its lock next — the derivation thread's next step, or a read of
+        ;; one, which waits that long (`engine/settle!`)
+        [settle-f t-wait] (if (and settle? e) (with-fetch fetch (timed #(engine/settle! e))) [nil 0])
+        ;; the first read of a cold workstream whose stored groups are under the old key (:stale),
+        ;; before the digest checks below read every relation whole and bring every such key back
+        first-cold (when (and settle? e)
+                     (let [st (:state (engine/value e))
+                           ws (first (sort (filter #(and (string? %) (re-find #"/ws-" %) (contains? (or (:stale st) #{}) %))
+                                                   (or (:evicted st) #{}))))]
+                       (if ws
+                         (let [[x t] (with-fetch fetch (timed #(engine/read-rel e :ws-state {:ws ws})))]
+                           {:ws ws :ms t :rows (count (:ok x)) :failed (:failed x)})
+                         {:not-exercised "no workstream away and :stale after the rebuild"})))
         ok (some? e)
         agrees (when ok (with-fetch fetch (into (sorted-map) (for [[rel d] digests] [rel (= d (digest-of e rel))]))))]
     (when-not dir (doseq [x ["" "-wal" "-shm"]] (.delete (io/file (str path x)))))
     [{:from (:from r 0) :tail (- head (:from r 0)) :ms t
+      :serve-ms t :settled-ms (+ t t-wait) :read-wait-ms t-wait :settle-failed settle-f :first-cold-read first-cold
       :failed (:failed r)
       :resident-after (when ok (let [st (:state (engine/value e))] (count (remove (or (:evicted st) #{}) (keys (:dir st))))))
       :parse (blobcache/since svc before)
@@ -465,7 +482,28 @@
       :agrees agrees
       :board-row-agrees (when ok (:board-row agrees))
       :standing-agrees (when ok (:standing agrees))}
-     e]))
+     e
+     fetch]))
+
+(defn restarts-redefined
+  "Restarts after a landing that redefines a relation: from a copy of the head's store (`dir`), a
+   cold start under the declaration with `:pipeline`, then `:ws-state`, redefined (its :version
+   moved — the code is the same, so its rows must be too), each checked against the stepped
+   engine's digests. Each reports when the engine served (:serve-ms), when the rebuilt relations
+   answered (:settled-ms) and how long a read of one waited (:read-wait-ms), and the first read of a
+   workstream away whose stored groups are under the old key, recomputed as it faults in
+   (`cold-start`)."
+  [home decl posts head dir digests svc split?]
+  (vec
+   (for [rel [:pipeline :ws-state]]
+     (let [d (str dir "-" (name rel))
+           _ (private-dirs! (.getParent (io/file d)) d)
+           _ (io/copy (io/file dir "store.db") (io/file d "store.db"))
+           vocab (fact-select/checked (bump decl rel 9))
+           [r ce] (cold-start home vocab posts head d digests svc split? true)]
+       (when ce (reset! (:db ce) nil))
+       (doseq [f (reverse (file-seq (io/file d)))] (.delete ^java.io.File f))
+       (assoc r :redefined rel :load (load-avg))))))
 
 ;; ── 7. what each part of the state holds ─────────────────────────────────────
 
@@ -543,7 +581,8 @@
    subscriber whose view is not the engine's, a resync, a throw; an explain that did not answer;
    a rebuild that failed; a parse read by a relation not declared as a blob reader."
   [r]
-  (let [cs (concat (get-in r [:cold-start :from-snapshots]) (some-> (get-in r [:cold-start :full-rebuild]) vector))
+  (let [cs (concat (get-in r [:cold-start :from-snapshots]) (get-in r [:cold-start :redefined])
+                   (some-> (get-in r [:cold-start :full-rebuild]) vector))
         st (:stampede r)]
     (cond-> []
       (some :failed (keep r [:snapshot-a :snapshot-b :snapshot-c])) (conj {:snapshot :failed})
@@ -673,9 +712,13 @@
                               (when ce (reset! (:db ce) nil))
                               (println "cold start" label r)
                               (assoc r :from-snapshot label :load (load-avg))))))
+              redefined (when (:cold only)
+                          (let [rs (restarts-redefined home decl posts head (str dir "/c") digests svc split?)]
+                            (println "restarts redefined" rs)
+                            rs))
               [full fe] (when (or (:cold only) (:parts only))
                           (cold-start home vocab posts head nil digests svc split?))]
-          (swap! res assoc :cold-start (cond-> {:from-snapshots cold}
+          (swap! res assoc :cold-start (cond-> {:from-snapshots cold :redefined redefined}
                                           full (assoc :full-rebuild (assoc full :from-snapshot :none :load (load-avg)))))
           (println "full rebuild" full)
           (when (and fe (:parts only))

@@ -230,6 +230,12 @@
    of eager and subscribed groups — each at most once per step — the cutoff on equal output, how a
    fold's :add, :retract and sorted multiset are driven, and how a group function is re-run over
    its slices. A step applies whole or not at all, so state is always a whole prefix of the log."
+  (Operation settle!
+    "Run the engine's pending work now, once, holding its lock: a restart's rebuild of the relations
+     whose definition moved, then the catch-up over the log after the cut. Steps, flushes and reads
+     of a pending relation run it first; anything else answers at the cut meanwhile. Answers nil,
+     or the failure."
+    {:signature [:=> [:catn [:engine :any]] :any]})
   (Operation step!
     "Apply the transactions after the engine's position, answering the derived deltas each
      position emitted, stamped with it, or the failed position, relation and rule."
@@ -407,8 +413,8 @@
     "Every group a key owns, read back."
     {:signature [:=> [:catn [:g :map] [:owner :any]] [:sequential :map]]})
   (Operation of-rel
-    "Every group of a relation, read back."
-    {:signature [:=> [:catn [:g :map] [:rel :keyword]] [:sequential :map]]})
+    "Every group of a relation, read back, or still printed for a caller reading keys and owners."
+    {:signature [:=> [:catn [:g :map] [:rel :keyword] [:parse? [:? :boolean]]] [:sequential :map]]})
   (Operation reduce-entries
     "Reduce over every group one row at a time, its state still printed."
     {:signature [:=> [:catn [:g :map] [:f :any] [:init :any]] :any]})
