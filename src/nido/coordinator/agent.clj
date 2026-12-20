@@ -44,10 +44,13 @@
   [s]
   (if (or (nil? s) (and (string? s) (str/blank? s)))
     {:refused :budget-undeclared}
-    (if-let [[_ n unit] (re-matches #"(\d+)([smhd])" (str s))]
-      (* (Long/parseLong n)
-         (case unit "s" 1000 "m" 60000 "h" 3600000 "d" 86400000))
-      {:refused :budget-unreadable :budget s})))
+    (or (when-let [[_ n unit] (re-matches #"(\d+)([smhd])" (str s))]
+          ;; a figure too large for a long is unreadable, never thrown
+          (try (Math/multiplyExact (Long/parseLong n)
+                                   (long (case unit "s" 1000 "m" 60000 "h" 3600000 "d" 86400000)))
+               (catch NumberFormatException _ nil)
+               (catch ArithmeticException _ nil)))
+        {:refused :budget-unreadable :budget s})))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :keyword]]}
   agents

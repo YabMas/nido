@@ -88,7 +88,11 @@
   (doseq [[label b refusal] [["absent"     nil          {:refused :budget-undeclared}]
                              ["blank"      ""           {:refused :budget-undeclared}]
                              ["wrong unit" "1w"         {:refused :budget-unreadable :budget "1w"}]
-                             ["prose"      "30 minutes" {:refused :budget-unreadable :budget "30 minutes"}]]]
+                             ["prose"      "30 minutes" {:refused :budget-unreadable :budget "30 minutes"}]
+                             ["too large"  "999999999999999999999999s"
+                              {:refused :budget-unreadable :budget "999999999999999999999999s"}]
+                             ["overflowing" "9223372036854775807d"
+                              {:refused :budget-unreadable :budget "9223372036854775807d"}]]]
     (is (= refusal (agent/parse-budget-ms b)) (str label " is refused, never nil and never thrown")))
   (is (= 28800000 (agent/parse-budget-ms "8h")))
   (is (= 1000 (agent/parse-budget-ms "1s"))))
