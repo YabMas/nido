@@ -256,10 +256,13 @@
         home  (str (fs/create-temp-dir {:prefix "nido-impl-clock-home"}))
         fixes (atom 0)]
     (try
+      (sh! home "jj" "git" "init")
+      (sh! home "jj" "commit" "-m" "base")
+      (sh! home "jj" "bookmark" "set" "main" "-r" "@-")
       (with-redefs [state/nido-root   (constantly home)
                     impl/read-change! (constantly {:tip    {:nodes [{:kind :claim :node id :status :due
                                                                      :why [{:because :failed}]}]}
-                                                   :change {:base "main" :files []}
+                                                   :change (impl/change home)
                                                    :agenda {:claims [id]}})]
         (let [r (impl/review! {:project "p" :worktree home :dir (str (fs/path home "run"))
                                :wall-clock-ms 3000

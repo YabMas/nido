@@ -125,6 +125,7 @@
             [canvas.platform.test-slot :as platform-test-slot]
             [canvas.platform.verdict :as platform-verdict]
             [canvas.requirements.admission :as requirements-admission]
+            [canvas.review.implementation :as review-implementation]
             [canvas.review.merge :as review-merge]
             [canvas.review.passes :as review-passes]
             [canvas.review.tree :as review-tree]
@@ -292,6 +293,7 @@
             platform-secrets/platform-secrets
             platform-test-slot/platform-test-slot
             platform-verdict/platform-verdict
+            review-implementation/review-implementation
             review-merge/review-merge
             review-passes/review-launch
             review-tree/review-tree

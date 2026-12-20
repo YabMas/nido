@@ -360,15 +360,15 @@
      fabric's ledgers, judging nothing): what main already got wrong is not this change's to fix
      and does not hold it;
    - nothing is owed for it — no public function it added that the design does not account for;
-   - the newest review of the change as it is (`impl/outcome-of`, by `impl/change-key`) ran its
-     lens and left no claim the design is missing.
+   - the review that stands for the change (`impl/outcome-of`: main may have moved under it since,
+     the change may not have) ran its lens and left no claim the design is missing.
 
    The same reading the implementation review routes from (`impl/read-change!`); it judges nothing,
    so a change whose review judged it lands on that judgement, and one whose code moved since is
    sent back to be reviewed again."
   [project ws-id worktree design]
   (let [chg     (impl/change worktree)
-        outcome (impl/outcome-of project (impl/change-key worktree chg))
+        outcome (impl/outcome-of project worktree chg)
         ;; the claims the review's lens found broken are at stake as the change's own agenda is
         raised  (vec (:raised outcome))
         {:keys [tip agenda change error]} (impl/read-change! {:project project :ws-id ws-id :raised raised
@@ -731,7 +731,7 @@
     (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
       (when-let [[project worktree] (coords dir ws)]
         (let [[p ws-id] (rcwd/project+ws-from-cwd ws)]
-          {:outcome    (impl/outcome-of project (impl/change-key (str worktree) (impl/change (str worktree))))
+          {:outcome    (impl/outcome-of project (str worktree) (impl/change (str worktree)))
            :objections (objections (concat (rf/read-project-records project)
                                            (when ws-id (rf/read-records p ws-id))))})))
     (catch Exception _ (Object.))))

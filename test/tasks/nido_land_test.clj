@@ -48,8 +48,7 @@
                                                               :agenda {:claims [] :unaccounted []}}))
                     ;; what failed at the base already, and the newest review of the change as it is
                     impl/base-verdicts! (constantly (or base {:pre {} :regress #{} :unknown #{}}))
-                    impl/change (constantly {:base "b" :files []})
-                    impl/change-key (constantly "k")
+                    impl/change (constantly {:base "b" :tip "t" :files []})
                     impl/outcome-of (constantly (if (contains? (or fabric {}) ::no-review) nil
                                                     (or outcome {:lens :answered :gaps []})))]
         [(land/check ":cwd" "/wt") (str out)]))))
@@ -395,6 +394,10 @@
     (let [[code out] (land {:outcome {:lens :answered :gaps [{:statement "The board sorts runs by age."}]}})]
       (is (= 1 code))
       (is (str/includes? out "The board sorts runs by age.")))
+    (let [[code out] (land {:outcome {:status :unreadable :unreadable ["/r/outcome.edn"]
+                                      :lens nil :gaps [] :raised []}})]
+      (is (= 1 code) "an outcome nobody can read is never taken for one that stands")
+      (is (str/includes? out "cannot be read (/r/outcome.edn)")))
     (let [[code out] (land {:outcome {:lens :silent :gaps []}})]
       (is (= 1 code))
       (is (str/includes? out "no defect search was made")))))

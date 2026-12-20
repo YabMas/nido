@@ -15,6 +15,7 @@
             [canvas.coordinator.record.seats :refer [record-seats]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
+            [canvas.review.implementation :refer [review-implementation]]
             [canvas.review.merge :refer [review-merge]]
             [canvas.review.passes :refer [review-launch]]
             [canvas.review.tree :refer [review-tree]]
@@ -98,8 +99,8 @@
 ;;
 ;; Two levels: the language the review programs are written in — a reviewer launched over a prompt
 ;; and an answer schema — and the programs. review-digest belongs to none, because a helper
-;; everything calls is not one either. The Design stage and the implementation review read the
-;; fabric and judge through the launch; neither namespace is itemized here yet.
+;; everything calls is not one either. The Design stage reads the fabric and judges through the
+;; launch; its namespace is not itemized here yet.
 
 (Stratum review-language
   "What every review program is written in: a reviewer opened as a child Job over a prompt and an
@@ -111,12 +112,13 @@
    :rests-on    [job-client job-launch]})
 
 (Stratum review-programs
-  "The review programs a task or the daemon runs: a forked unit's design merged back into its
-   parent's, and the trees the retired record rounds left removed. Nothing else in the review
+  "The review programs a task or the daemon runs: the implementation review, which judges what a
+   change put at stake and answers the landing which outcome stands for it, a forked unit's design
+   merged back into its parent's, and the trees the retired record rounds left removed. Nothing else in the review
    machinery is written in them."
   ;; job-launch directly: the trees are removed through jj, each a bounded call in the program's
   ;; own Enclosure (tree.clj). A bounded call is no Job, so job-client does not offer it.
-  {:provided-by [review-merge review-tree]
+  {:provided-by [review-implementation review-merge review-tree]
    :rests-on    [review-language job-client job-launch record-status ledger record-model record-vocabulary]})
 
 ;; ── the dashboard's visual language, floor first ─────────────────────────────

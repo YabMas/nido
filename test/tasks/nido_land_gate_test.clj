@@ -124,6 +124,37 @@
     (is (fs/exists? (fs/path wt "late.txt")) "the late edit is still in the worktree")
     (is (= #{"default"} (workspaces wt)) "the landing's workspace is forgotten")))
 
+(deftest the-landings-copy-keeps-the-review-of-the-change-it-copies
+  ;; main edits another part of the file the change touches: the copy's tree is no tree a review
+  ;; read, and the review still stands for it — as review-seen, asked of the same copy, says too
+  (let [wt     (repo!)
+        fabric (str (fs/path (fs/parent wt) "fabric"))
+        lines  (mapv #(str "line " %) (range 12))
+        text   #(str (str/join "\n" %) "\n")
+        asked  (atom nil)
+        seen   land/review-seen]
+    (main-moves! wt "shared.txt" (text lines))
+    (jj wt "rebase" "-b" "@" "-d" "main@origin")
+    (spit (str (fs/path wt "shared.txt")) (text (assoc lines 10 "the change")))
+    (jj wt "commit" "-m" "B")
+    (with-redefs [rf/project-fabric-dir    (constantly fabric)
+                  rf/read-project-records  (constantly [])
+                  rcwd/project+ws-from-cwd (constantly nil)
+                  land/coords              (fn [files _] ["p" files])
+                  impl/read-change!        (fn [_] {:tip {:status :read :nodes [] :digests {} :flags {}}
+                                                    :change (impl/change wt)
+                                                    :agenda {:claims [] :unaccounted []}})]
+      (impl/review! {:project "p" :worktree wt :run "r1" :lens (fn [& _] [])})
+      (main-moves! wt "shared.txt" (text (assoc lines 1 "main's")))
+      (let [{:keys [result out]}
+            (run-gate wt nil :on-check (fn [dir] (reset! asked [dir (impl/outcome-of "p" dir (impl/change dir))
+                                                                (seen dir wt)])))
+            [dir outcome by-seen] @asked]
+        (is (:landed result) (pr-str result out))
+        (is (not= wt dir) "asked of the landing's own copy")
+        (is (= ["r1" :answered] [(:run outcome) (:lens outcome)]))
+        (is (= outcome (:outcome by-seen)))))))
+
 (deftest a-landing-the-check-refuses-takes-no-slot-and-runs-no-suite
   (let [wt     (repo!)
         before (rev wt "main@origin")

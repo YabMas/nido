@@ -67,16 +67,62 @@
       (throw (ex-info (str "jj " (str/join " " args) ": " err) {:dir dir})))
     out))
 
-(defn ^{:malli/schema [:=> [:cat :string] [:map [:base :string] [:files [:vector :string]]]]}
+(defn- nul-paths
+  "The distinct paths in `out`, each written between NULs: what a jj template lists, read exactly
+   whatever whitespace a path begins or ends in."
+  [out]
+  (vec (sort (distinct (remove empty? (str/split out #"\u0000"))))))
+
+(def ^:private entry-paths
+  "The jj template of one diff entry's paths, NUL-delimited: where it is and where it came from, so
+   a renamed file names both."
+  "\"\\0\" ++ self.source().path() ++ \"\\0\" ++ self.target().path() ++ \"\\0\"")
+
+(defn ^{:malli/schema [:=> [:cat :string] [:map [:base :string] [:tip :string] [:files [:vector :string]]]]}
   change
-  "The change `worktree` holds: `:base`, the commit it left main at, and `:files`, every path it
-   touches between there and its working copy, relative to the worktree — deleted ones included."
+  "The change `worktree` holds, read at one instant: `:base`, the commit it left main at, `:tip`,
+   the commit its working copy is once jj has snapshotted it, and `:files`, every path that differs
+   between the two, relative to the worktree — deleted ones included, and both ends of a rename."
   [worktree]
-  (let [base (ev/base-of worktree)]
+  (let [rows (str/split-lines
+              (jj-out worktree "log" "--no-graph" "-r" (str "@ | " ev/base-revision)
+                      "-T" (str "commit_id ++ if(current_working_copy, \" tip\") ++ if(self.contained_in(\""
+                                ev/base-revision "\"), \" base\") ++ \"\\n\"")))
+        at   (fn [mark] (some (fn [row] (let [[id & marks] (str/split row #" ")]
+                                          (when (some #{mark} marks) id)))
+                              rows))
+        base (or (at "base") (throw (ex-info "jj names no commit the change left main at" {:dir worktree})))
+        tip  (or (at "tip") (throw (ex-info "jj names no working copy" {:dir worktree})))]
     {:base  base
-     :files (vec (sort (remove str/blank? (map str/trim (str/split-lines
-                                                         (jj-out worktree "diff" "--name-only"
-                                                                 "--from" base "--to" "@"))))))}))
+     :tip   tip
+     :files (nul-paths (jj-out worktree "diff" "--ignore-working-copy" "--from" base "--to" tip
+                               "-T" entry-paths))}))
+
+(defn- touched-paths
+  "Every path a commit of the change `chg` touches, with those its two ends differ in: what a replay
+   of it can touch. A path one commit changes and a later one puts back is among them, since the
+   replay may not put back what main changed there too."
+  [worktree {:keys [base tip files]}]
+  (into (sorted-set)
+        (concat files
+                (nul-paths (jj-out worktree "log" "--ignore-working-copy" "--no-graph" "-r" (str base ".." tip)
+                                   "-T" (str "self.diff().files().map(|e| "
+                                             (str/replace entry-paths "self." "e.") ").join(\"\")"))))))
+
+(defn- same-tree?
+  "Whether the commits `a` and `b` hold the very same tree — paths, bytes, modes and link targets —
+   as the repository stands at operation `op`, when given."
+  ([worktree a b] (same-tree? worktree a b nil))
+  ([worktree a b op]
+   (or (= a b)
+       (str/blank? (apply jj-out worktree "diff" "--ignore-working-copy" "--summary" "--from" a "--to" b
+                          (when op ["--at-operation" op]))))))
+
+(defn- same-change?
+  "Whether the changes `a` and `b` are one tree on one base, whatever commits hold it. False when
+   either is missing."
+  [worktree a b]
+  (boolean (and a b (= (:base a) (:base b)) (same-tree? worktree (:tip a) (:tip b)))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :string] [:maybe :string]]
                        [:=> [:cat [:sequential :string] :string] [:maybe :string]]]}
@@ -788,31 +834,10 @@
   [project run]
   (str (fs/path (rf/project-fabric-dir project) "review" run "pre-existing.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :string :map] :string]}
-  change-key
-  "What identifies the change `chg` at `worktree` whatever main it sits on: the digest of its files'
-   paths and contents. A rebase that leaves its files as they were leaves it; any edit to them moves
-   it. A file's presence counts as well as its bytes, so an emptied file and a deleted one differ;
-   and so does what kind of entry it is — a symlink by its target, never what it points at, and a
-   file by whether it is executable — so a mode change or a file swapped for a link moves it too."
+(defn- still-holds?
+  "Whether `worktree` holds the change `chg` now, whatever commit it is in. False when jj cannot say."
   [worktree chg]
-  (let [md  (java.security.MessageDigest/getInstance "SHA-256")
-        put #(.update md (.getBytes (str %) "UTF-8"))]
-    (doseq [p (sort (:files chg))]
-      (put (str p "\u0000"))
-      (let [f (fs/path worktree p)]
-        (cond
-          (fs/sym-link? f)
-          (put (str "L" (fs/read-link f) "\u0000"))
-
-          (fs/regular-file? f {:nofollow-links true})
-          (do (put (if (fs/executable? f) "x" "+"))
-              (put (str (fs/size f) "\u0000"))
-              (.update md (fs/read-all-bytes f)))
-
-          :else
-          (put "-"))))
-    (.formatHex (java.util.HexFormat/of) (.digest md))))
+  (try (same-change? worktree chg (change worktree)) (catch Exception _ false)))
 
 (defn- write-atomically!
   "Write `s` to `path` so a reader sees the old content or all of the new, never a part of it."
@@ -822,30 +847,82 @@
          (fs/move tmp path {:replace-existing true :atomic-move true})
          (finally (fs/delete-if-exists tmp)))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :map]]}
-  outcome-of
-  "The newest review outcome recorded for the change whose `change-key` is `k` — `{:key :status
-   :gaps :raised :lens :at :run}` — or nil when no review saw the change as it is.
+(defn- replay
+  "The commits `base`..`tip` replayed onto `onto`, as jj rebases them: `{:tip commit :op id
+   :conflict? bool}`, `:tip` the replayed tip, which only operation `:op` knows. Throws when jj
+   cannot replay them — it no longer holds them, say.
 
-   An outcome that cannot be read may be a newer review of this very change, so it is never
-   skipped for an older one: when one was written later than the newest readable outcome for `k`
-   (or there is none), the answer is `{:key k :status :unreadable :unreadable [path …]}` — no lens,
-   no verdict — which the landing refuses. A review run since writes a newer outcome and settles it."
-  [project k]
+   The replay is made in an operation jj is told never to integrate, and without looking at the
+   working copy, so the operation log, the visible commits, the bookmarks and every workspace stay
+   as they were and nothing is left to undo."
+  [worktree {:keys [base tip]} onto]
+  (let [{:keys [exit err]} (jj/jj! worktree "duplicate" "--ignore-working-copy" "--no-integrate-operation"
+                                   "--color" "never" (str base ".." tip) "--onto" onto)
+        op (second (re-find #"--no-integrate-operation was requested: ([0-9a-f]+)" (str err)))]
+    (cond
+      (not (zero? (long exit))) (throw (ex-info (str "jj duplicate: " err) {:dir worktree}))
+      (str/includes? (str err) "No revisions to duplicate") {:tip onto :op nil :conflict? false}
+      (nil? op) (throw (ex-info (str "jj named no operation for the replay: " err) {:dir worktree}))
+      :else
+      (let [rows (str/split-lines
+                  (jj-out worktree "log" "--at-operation" op "--no-graph"
+                          "-r" (str "heads(all() ~ at_operation(" op "-, all()))")
+                          "-T" "commit_id ++ \" \" ++ conflict ++ \"\\n\""))
+            [id conflict] (str/split (first rows) #" ")]
+        (when (or (not= 1 (count rows)) (str/blank? id))
+          (throw (ex-info "the replay has no one tip" {:dir worktree :rows rows})))
+        {:tip id :op op :conflict? (not= "false" conflict)}))))
+
+(defn- names-its-commits?
+  "Whether the outcome `o` says which commits its review read and which paths they touched."
+  [o]
+  (and (map? o)
+       (every? #(re-matches #"[0-9a-f]{40,}" (str %)) [(:base o) (:tip o)])
+       (sequential? (:files o))))
+
+(defn- standing
+  "What the outcome `o` is to the change `chg` at `worktree`: `:stands` when its commits, replayed
+   onto the change's base, meet no conflict at the tip and give the change's own tree; `:unknown`
+   when that cannot be told and it may be the change's; nil when it is of another change.
+
+   A replay touches no path its commits do not, so one whose commits leave a path of the change
+   alone is another's without asking jj."
+  [worktree chg o]
+  (cond
+    (not (names-its-commits? o))                   :unknown
+    (not-every? (set (:files o)) (:files chg))     nil
+    :else (try (let [{:keys [tip op conflict?]} (replay worktree o (:base chg))]
+                 (when (and (not conflict?) (same-tree? worktree tip (:tip chg) op)) :stands))
+               (catch Exception _ :unknown))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] [:maybe :map]]}
+  outcome-of
+  "The review outcome that stands for the change `chg` (`change`), read in `worktree`, whose
+   repository holds the commits: `{:base :tip :files :status :gaps :raised :lens :at :run}`, the
+   newest whose reviewed commits, replayed onto the commit the change left main at, give the
+   change's own tree without a conflict — so main moving under the change keeps its review and any
+   edit to the change loses it. nil when no review has seen the change.
+
+   An outcome that may be a newer review of this very change is never skipped for an older one:
+   where one no older than the newest that stands cannot be read, does not say which commits its
+   review read, or names commits jj cannot replay while touching every path the change does, the
+   answer is `{:status :unreadable :unreadable [path …]}`, naming the newest such — no lens, no
+   verdict — which the landing refuses. A review run since writes a newer outcome and settles it."
+  [project worktree chg]
   (let [d (fs/path (rf/project-fabric-dir project) "review")]
     (when (fs/directory? d)
-      (let [read  (for [p (fs/glob d "*/outcome.edn")]
-                    (let [o (try (edn/read-string (slurp (str p))) (catch Exception _ ::bad))]
-                      {:path (str p) :o (when (map? o) o)
-                       :mtime (.toMillis (fs/last-modified-time p))}))
-            best  (->> (keep :o read) (filter #(= k (:key %))) (sort-by :at) last)
-            since (if best (:at best) Long/MIN_VALUE)
-            bad   (vec (sort (for [{:keys [path o mtime]} read
-                                   :when (and (nil? o) (>= mtime since))]
-                               path)))]
-        (if (seq bad)
-          {:key k :status :unreadable :unreadable bad :lens nil :gaps [] :raised []}
-          best)))))
+      (->> (for [p (fs/glob d "*/outcome.edn")]
+             (let [o (try (edn/read-string (slurp (str p))) (catch Exception _ nil))]
+               {:path (str p) :o o
+                :at   (if (int? (:at (when (map? o) o))) (:at o) (.toMillis (fs/last-modified-time p)))}))
+           (sort-by :at >)
+           (partition-by :at)
+           (some (fn [as-old]
+                   (let [by (group-by #(standing worktree chg (:o %)) as-old)]
+                     (if-let [unknown (seq (:unknown by))]
+                       {:status :unreadable :unreadable (vec (sort (map :path unknown)))
+                        :lens nil :gaps [] :raised []}
+                       (:o (first (:stands by)))))))))))
 
 (defn- outage
   "What a run whose launches the core refused says: the refusal, how many, and that nothing was
@@ -874,8 +951,9 @@
    with `:rounds`, `:agenda`, `:change`, `:dropped` (the lens's out-of-scope defects), `:judged`
    (how many verdicts were recorded), `:pre-existing` (claims failing at the base too, `{id
    reason}`, never owed — written beside the run as `pre-existing.edn`) and `:fukan`. The outcome
-   — its status, the gaps it owes and whether the lens answered — is kept under the change's
-   `change-key` (`outcome-of`), which the landing reads.
+   — its status, the gaps it owes and whether the lens answered — is kept with the two commits of
+   the change as the last reading took them, and the landing asks which outcome stands for the
+   change it holds (`outcome-of`).
 
    `ctx`: `:project :worktree`, optional `:ws-id` and `:design`, `:run` (the run's name, its file in
    the project's fabric ledger), the agents' `:dir`, `:budget`, `:reviewer`, `:fixer-model`,
@@ -901,11 +979,13 @@
                    (when chg
                      (let [p (outcome-path project (:run ctx))]
                        (fs/create-dirs (fs/parent p))
-                       (write-atomically! p (pr-str (let [k (change-key (:worktree ctx) chg)]
-                                         {:key k :run (:run ctx) :status (:status r)
+                       (write-atomically! p (pr-str
+                                         {:base (:base chg) :tip (:tip chg)
+                                          :files (vec (touched-paths (:worktree ctx) chg))
+                                          :run (:run ctx) :status (:status r)
                                           ;; a lens that read an earlier state of the change searched
                                           ;; a change that is no longer this one
-                                          :lens (when (= k (:lens-key r)) (:lens r))
+                                          :lens (when (same-change? (:worktree ctx) chg (:lens-change r)) (:lens r))
                                           ;; every gap the run's lens found, routed or not: a
                                           ;; round whose reading failed routes nothing, and the
                                           ;; gaps it found earlier still stand against the change
@@ -914,7 +994,7 @@
                                           ;; the claims the lens found broken: at stake too, so the
                                           ;; landing routes them as the review did
                                           :raised (vec (:raised r))
-                                          :at (System/currentTimeMillis)})))
+                                          :at (System/currentTimeMillis)}))
                        (when (seq (:pre-existing r))
                          (spit (pre-existing-path project (:run ctx))
                                (pr-str {:base (:base chg)
@@ -924,7 +1004,7 @@
     (binding [launch/*deadline-ms* deadline
               launch/*refused*     (atom [])]
       (loop [round 1 run {:raised [] :gaps [] :disputed {} :pre {} :regress #{} :dropped 0 :judged 0
-                          :lens nil :lens-key nil}]
+                          :lens nil :lens-change nil}]
         (tell {:round round :phase :reading})
         (let [{:keys [tip change agenda error]} (read-change! (-> ctx (dissoc :change) (assoc :raised (:raised run))))
               done (fn [r status & [rn]]
@@ -932,7 +1012,7 @@
                        (keep! (assoc r :status status :rounds round :change change :fukan (:fukan tip)
                                      :project project :run (:run ctx)
                                      :dropped (:dropped rn) :judged (:judged rn) :raised (:raised rn)
-                                     :pre-existing (:pre rn) :lens (:lens rn) :lens-key (:lens-key rn))
+                                     :pre-existing (:pre rn) :lens (:lens rn) :lens-change (:lens-change rn))
                               change (:gaps rn))))
               owed (fn [routed] (cond (seq (:agent routed))  :agent
                                       (seq (:person routed)) :person
@@ -986,14 +1066,13 @@
                     routedr (cond-> routedr
                               (seq unanswered) (-> (update :fixer (fn [xs] (vec (remove (comp (set unanswered) :id) xs))))
                                                    (assoc :clear? false)))
-                    lens-k  (change-key (:worktree ctx) change)
                     routed  (put-back routedr (:rejudge run))
                     found   (+ (count (:judge routed)) (count (:judge-just routed)) (count (:fixer routed))
                                (count (:agent routed)))
                     ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
                     ;; claim reads is the gap it is there to find: at the first reading, and again
                     ;; whenever the fixer has moved the change since it last looked
-                    seen?   (= lens-k (:lens-key run))
+                    seen?   (same-change? (:worktree ctx) change (:lens-change run))
                     lensed  (when (and (not seen?) (<= round cap))
                               (future (try (lens ctx tip agenda) (catch Exception _ nil))))]
                 (cond
@@ -1018,6 +1097,9 @@
                                                                                       :judge-just  (:judge-just routed)}
                                                                                  (vec verdicts) (now) "judge")))
                         answer   (when lensed @lensed)
+                        ;; the lens reads the live worktree: it searched this round's change only
+                        ;; if nobody edited it meanwhile. Asked before the fixer moves it.
+                        searched (when (and lensed (still-holds? (:worktree ctx) change)) change)
                         lf       (when lensed (lens-findings tip (or answer []) (now) token))
                         _        (when (seq (:records lf)) (rf/write-project-records! project (:run ctx) (:records lf)))
                         _        (tell {:round round :phase :fix :findings found})
@@ -1048,7 +1130,7 @@
                                      (assoc :rejudge (vec (distinct (concat unmoved disputes unheard))))
                                      (update :rejudged (fnil into #{}) unmoved)
                                      (cond-> lensed (assoc :lens (if (some? answer) :answered :silent)
-                                                           :lens-key lens-k)))
+                                                           :lens-change searched)))
                         moved?   (or (seq written) (seq (:records lf)) (seq (:files fixed)) (seq (:disputed fixed))
                                      (seq unmoved))
                         silent   (cond (seq unanswered)

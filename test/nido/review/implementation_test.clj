@@ -215,11 +215,21 @@
             (is (= ["c.txt"] files) "work origin already landed is not the change's own"))))
       (finally (fs/delete-tree tmp)))))
 
+(defn- repo!
+  "A jj repository at a new directory `wt` under `home`, whose main is its one commit."
+  [home]
+  (let [wt (str (fs/create-dirs (fs/path home "wt")))]
+    (sh! wt "jj" "git" "init")
+    (sh! wt "jj" "commit" "-m" "base")
+    (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+    (spit (str (fs/path wt "a.txt")) "a\n")
+    wt))
+
 (deftest a-gap-the-lens-found-stands-when-a-later-reading-fails
   ;; round 1 reads, the lens finds a missing claim and the judge writes evidence; round 2's reading
   ;; fails — the outcome the landing reads must still name the gap
   (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-gap"}))
-        wt    (str (fs/create-dirs (fs/path home "wt")))
+        wt    (repo! home)
         reads (atom 0)
         tip   (reading {"c" "1"} (claim "c" :due :footprint []))]
     (try
@@ -228,8 +238,8 @@
                     nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
                     impl/read-change! (fn [_]
                                         (if (= 1 (swap! reads inc))
-                                          {:tip tip :change {:base "b" :files []} :agenda {:claims ["c"] :unaccounted []}}
-                                          {:tip {:status :undecidable} :change {:base "b" :files []}
+                                          {:tip tip :change (impl/change wt) :agenda {:claims ["c"] :unaccounted []}}
+                                          {:tip {:status :undecidable} :change (impl/change wt)
                                            :error "the reading did not finish"}))
                     impl/lens-findings (fn [& _] {:records [{:id "x"}] :raised []
                                                   :gaps [{:id "gap: x" :statement "x"}] :dropped 0})
@@ -238,52 +248,10 @@
                                :judge (fn [& _] [{:id "c" :verdict :holds}])
                                :lens (fn [& _] [])
                                :fix (fn [& _] nil)})
-              o (impl/outcome-of "p" (impl/change-key wt {:files []}))]
+              o (impl/outcome-of "p" wt (impl/change wt))]
           (is (= :undecidable (:status r)))
           (is (= :answered (:lens o)))
           (is (= ["x"] (map :statement (:gaps o))) "the gap the earlier round found still stands")))
-      (finally (fs/delete-tree home)))))
-
-(deftest an-emptied-file-and-a-deleted-one-are-different-changes
-  (let [wt (str (fs/create-temp-dir {:prefix "nido-key-"}))]
-    (try
-      (spit (str (fs/path wt "r.txt")) "")
-      (let [emptied (impl/change-key wt {:files ["r.txt"]})]
-        (fs/delete (fs/path wt "r.txt"))
-        (is (not= emptied (impl/change-key wt {:files ["r.txt"]}))))
-      (finally (fs/delete-tree wt)))))
-
-(deftest a-mode-change-or-a-link-swap-is-a-different-change
-  (let [wt (str (fs/create-temp-dir {:prefix "nido-key-"}))
-        f  (fs/path wt "run.sh")]
-    (try
-      (spit (str f) "echo hi\n")
-      (spit (str (fs/path wt "target")) "echo hi\n")
-      (let [plain (impl/change-key wt {:files ["run.sh"]})]
-        (fs/set-posix-file-permissions f "rwxr-xr-x")
-        (let [exec (impl/change-key wt {:files ["run.sh"]})]
-          (is (not= plain exec) "the executable bit counts")
-          (fs/delete f)
-          (fs/create-sym-link f "target")
-          (is (not= plain (impl/change-key wt {:files ["run.sh"]})) "a link is not the file it points at")))
-      (finally (fs/delete-tree wt)))))
-
-(deftest an-unreadable-newer-outcome-is-never-skipped-for-an-older-one
-  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-outcome"}))
-        dir  (fs/path home "fabric" "review")]
-    (try
-      (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))]
-        (fs/create-dirs (fs/path dir "old"))
-        (spit (str (fs/path dir "old" "outcome.edn")) (pr-str {:key "k" :lens :answered :gaps [] :at 1}))
-        (is (= :answered (:lens (impl/outcome-of "p" "k"))))
-        (fs/create-dirs (fs/path dir "new"))
-        (spit (str (fs/path dir "new" "outcome.edn")) "{:key \"k\" :lens :answered :gaps [{:statement")
-        (let [o (impl/outcome-of "p" "k")]
-          (is (= :unreadable (:status o)))
-          (is (nil? (:lens o))))
-        (spit (str (fs/path dir "old" "outcome.edn"))
-              (pr-str {:key "k" :lens :answered :gaps [] :at (+ 60000 (System/currentTimeMillis))}))
-        (is (= :answered (:lens (impl/outcome-of "p" "k"))) "a review written since settles it"))
       (finally (fs/delete-tree home)))))
 
 (deftest a-loop-no-claim-names-is-ended-as-abandoned
@@ -355,7 +323,7 @@
   (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))
                 nido.coordinator.record.fabric/read-project-records (constantly [])
                 nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
-                impl/read-change! (constantly {:tip tip :change {:base "b" :files []}
+                impl/read-change! (constantly {:tip tip :change (impl/change wt)
                                                :agenda {:claims ["c"] :unaccounted []}})
                 nido.review.envision/records (fn [& _] [{:id "e" :subject "c"}])]
     [(impl/review! {:project "p" :worktree wt :max-rounds 4 :wall-clock-ms 1
@@ -363,12 +331,12 @@
                     :lens (fn [& a] (Thread/sleep 20) (if lens (apply lens a) []))
                     :base (or based (fn [& _] {:pre {} :regress #{} :unknown #{}}))
                     :fix (fn [& _] (throw (ex-info "no fixer past the wall clock" {})))})
-     (impl/outcome-of "p" (impl/change-key wt {:files []}))]))
+     (impl/outcome-of "p" wt (impl/change wt))]))
 
 (deftest a-review-past-its-wall-clock-ends-timed-out-naming-why
   ;; round 1 judges and moves the fabric; by round 2 the wall clock has run out
   (let [home (str (fs/create-temp-dir {:prefix "nido-impl-clock"}))
-        wt   (str (fs/create-dirs (fs/path home "wt")))]
+        wt   (repo! home)]
     (try
       (let [[r o] (review-past-the-wall-clock home wt (reading {"c" "1"} (claim "c" :due :footprint [])) {})]
         (is (= :timed-out (:status r)) "a review that ran out of time is not owed by anyone")
@@ -381,7 +349,7 @@
   ;; round 1: the base cannot say whether "c" held, so nobody repairs it; the lens's finding moves
   ;; the fabric. Round 2 is past the wall clock with "c" still unclassified.
   (let [home (str (fs/create-temp-dir {:prefix "nido-impl-clock"}))
-        wt   (str (fs/create-dirs (fs/path home "wt")))]
+        wt   (repo! home)]
     (try
       (let [tip   (reading {"c" "1"} (claim "c" :due :footprint [] :why [{:because :failed}]))
             [r o] (review-past-the-wall-clock
