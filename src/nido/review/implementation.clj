@@ -745,6 +745,19 @@
         (try (jj/jj! worktree "workspace" "forget" nm) (catch Exception _ nil))
         (fs/delete-tree dir)))))
 
+(defn- with-change-tree!
+  "Call `(f dir)` with the tree of the change `chg` of `worktree`'s repo checked out at `dir`, as the
+   working copy of a jj workspace of its own on the change's base, forgotten after the call with the
+   commit that held it. The commit is a copy made on the base, never the change's own tip or a child
+   of it, so nothing done to `worktree` meanwhile rewrites what `dir` holds."
+  [project worktree {:keys [base tip]} f]
+  (with-base-tree! project worktree base
+    (fn [dir]
+      (try
+        (jj-out dir "restore" "--from" tip)
+        (f dir)
+        (finally (try (jj/jj! dir "abandon" "@") (catch Exception _ nil)))))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :string] [:maybe fn?]] :map]}
   base-verdicts!
   "Whether each claim of `ids` — claims found failing at the tip — held where the change left main:
@@ -836,11 +849,6 @@
   "Where review `run` lists the claims it found failing on main too, each with what was found."
   [project run]
   (str (fs/path (rf/project-fabric-dir project) "review" run "pre-existing.edn")))
-
-(defn- still-holds?
-  "Whether `worktree` holds the change `chg` now, whatever commit it is in. False when jj cannot say."
-  [worktree chg]
-  (try (same-change? worktree chg (change worktree)) (catch Exception _ false)))
 
 (defn- write-atomically!
   "Write `s` to `path` so a reader sees the old content or all of the new, never a part of it."
@@ -963,7 +971,8 @@
    `:max-rounds`, `:wall-clock-ms`, `:must-hold` (claims wanted of the change, which must hold at
    its tip whatever the base says, and is stale where the tip reading does not produce it —
    `route`); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
-   `lens!`, `fix!` and `base-verdicts!`; `:progress` is called with `{:round :phase :findings}` as
+   `lens!`, `fix!` and `base-verdicts!` — the lens is called with `:worktree` a private checkout of
+   the round's change, never the live worktree; `:progress` is called with `{:round :phase :findings}` as
    the run moves."
   [{:keys [project max-rounds progress wall-clock-ms] :as ctx}]
   (let [token    (subs (str (random-uuid)) 0 8)
@@ -1077,7 +1086,11 @@
                     ;; whenever the fixer has moved the change since it last looked
                     seen?   (same-change? (:worktree ctx) change (:lens-change run))
                     lensed  (when (and (not seen?) (<= round cap))
-                              (future (try (lens ctx tip agenda) (catch Exception _ nil))))]
+                              ;; in a copy of this round's tree nobody else edits: the worktree may
+                              ;; move, and move back, while the lens reads
+                              (future (try (with-change-tree! project (:worktree ctx) change
+                                             #(lens (assoc ctx :worktree %) tip agenda))
+                                           (catch Exception _ nil))))]
                 (cond
                   (and (> round 1) (:clear? routed) seen?)
                   (done routed :converged run)
@@ -1100,9 +1113,6 @@
                                                                                       :judge-just  (:judge-just routed)}
                                                                                  (vec verdicts) (now) "judge")))
                         answer   (when lensed @lensed)
-                        ;; the lens reads the live worktree: it searched this round's change only
-                        ;; if nobody edited it meanwhile. Asked before the fixer moves it.
-                        searched (when (and lensed (still-holds? (:worktree ctx) change)) change)
                         lf       (when lensed (lens-findings tip (or answer []) (now) token))
                         _        (when (seq (:records lf)) (rf/write-project-records! project (:run ctx) (:records lf)))
                         _        (tell {:round round :phase :fix :findings found})
@@ -1133,7 +1143,7 @@
                                      (assoc :rejudge (vec (distinct (concat unmoved disputes unheard))))
                                      (update :rejudged (fnil into #{}) unmoved)
                                      (cond-> lensed (assoc :lens (if (some? answer) :answered :silent)
-                                                           :lens-change searched)))
+                                                           :lens-change change)))
                         moved?   (or (seq written) (seq (:records lf)) (seq (:files fixed)) (seq (:disputed fixed))
                                      (seq unmoved))
                         silent   (cond (seq unanswered)

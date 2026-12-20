@@ -118,13 +118,34 @@
     (fs/move (at wt "run.sh") (at wt " moved "))
     (is (= [" moved " "blob.bin" "code.clj" "gone.txt" "link" "run.sh"] (:files (impl/change wt))))))
 
-(deftest a-lens-whose-tree-moved-while-it-searched-answers-for-nothing
-  (let [wt (worktree)]
-    (review! wt "r1" (fn [& _] (spit (at wt "run.sh") "edited meanwhile\n") []))
-    (is (nil? (stands wt)) "the outcome is of the tree the review read")
-    (spit (at wt "run.sh") "echo changed\n")
-    (is (= "r1" (:run (stands wt))))
-    (is (nil? (:lens (stands wt))))))
+(deftest a-lens-searches-the-tree-its-outcome-names-whatever-the-worktree-does-meanwhile
+  (let [wt     (worktree)
+        base   (rev wt "main")
+        before (jj wt "log" "--no-graph" "-r" "all()" "-T" "commit_id ++ \"\\n\"")
+        saw    (atom nil)]
+    (testing "an edit made and undone while the lens looks is never what it searched"
+      (review! wt "r1" (fn [ctx _ _]
+                         (let [dir (:worktree ctx)]
+                           (spit (at wt "run.sh") "edited meanwhile\n")
+                           (jj wt "status")
+                           (reset! saw {:dir dir :run (slurp (at dir "run.sh")) :code (slurp (at dir "code.clj"))
+                                        :diff (jj dir "diff" "--name-only" "--from" base)})
+                           (spit (at wt "run.sh") "echo changed\n")
+                           [])))
+      (is (not= wt (:dir @saw)))
+      (is (= "echo changed\n" (:run @saw)))
+      (is (str/includes? (:code @saw) "the change"))
+      (is (= ["blob.bin" "code.clj" "gone.txt" "link" "run.sh"] (str/split-lines (:diff @saw)))
+          "and the lens's copy reads as the whole change over its base")
+      (is (= :answered (:lens (stands wt)))))
+    (testing "the copy is gone once it answered"
+      (is (not (fs/exists? (:dir @saw))))
+      (is (= 1 (count (str/split-lines (jj wt "workspace" "list")))))
+      (is (= (count (str/split-lines before))
+             (count (str/split-lines (jj wt "log" "--no-graph" "-r" "all()" "-T" "commit_id ++ \"\\n\""))))))
+    (testing "an edit that stays is another change, which the lens never answered for"
+      (review! wt "r2" (fn [& _] (spit (at wt "run.sh") "edited meanwhile\n") []))
+      (is (nil? (stands wt))))))
 
 (deftest a-conflict-free-rebase-keeps-the-review
   (let [wt (worktree)]
