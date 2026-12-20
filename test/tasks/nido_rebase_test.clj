@@ -60,6 +60,15 @@
       (is (nil? (own :enclosures {:unavailable {:socket "x" :message "m"}})))
       (is (nil? (own :live #{svc} :members {}))))))
 
+(deftest a-job-is-the-steps-own-only-in-its-own-stream
+  ;; a Job's id is its stream's alone: the same id running in another stream is work under way
+  (let [running [{:enclosure "e-mine" :ws "nido/ws-1" :job "j1" :owners [{:kind :workstream :id "nido/ws-1"}]}
+                 {:enclosure "e-other" :ws "nido/ws-2" :job "j1" :owners [{:kind :workstream :id "nido/ws-2"}]}]
+        own     (set (#'sut/own-enclosures #{"e-mine" "e-other"}
+                                           {:ws "nido/ws-1" :job "j1" :chats #{} :running running}))]
+    (is (contains? own "e-mine"))
+    (is (not (contains? own "e-other")))))
+
 (deftest the-figures-are-printed-with-what-they-count
   (let [lines (#'sut/figure-lines {:project "nido" :from 0 :to 86400000 :since 3600000
                                    :turns {:all 773 :moved-main-alone 408}

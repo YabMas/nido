@@ -19,17 +19,20 @@
 (defn- own-enclosures
   "Of the Enclosures `live`, those holding only what nido itself runs and nobody works in: every one
    but a session's chat and the operator's — where a person's agent, and what a person started from
-   nido, run — and those of a Job still running, save `job`'s own and the services of a Session."
-  [live {:keys [job chats running]}]
-  (let [working (into #{} (keep (fn [{:keys [enclosure owners] j :job}]
-                                  (when-not (or (= job j) (= :session (:kind (first owners)))) enclosure)))
+   nido, run — and those of a Job still running, save `job`'s own and the services of a Session.
+   A Job is named by its stream `ws` and its id together, since a Job's id is its stream's alone."
+  [live {:keys [ws job chats running]}]
+  (let [own?    (fn [{w :ws j :job}] (and (some? job) (= job j) (= ws w)))
+        working (into #{} (keep (fn [{:keys [enclosure owners] :as r}]
+                                  (when-not (or (own? r) (= :session (:kind (first owners)))) enclosure)))
                       running)]
     (remove #(or (contains? chats %) (contains? working %) (= :operator (enclosure/class-of %))) live)))
 
 (defn- own-pids
-  "The pids of what nido itself runs that is nobody, for a step running as Job `job`; nil when the
-   core or the machine could not be asked, since a person could then not be told from a service."
-  [job]
+  "The pids of what nido itself runs that is nobody, for a step running as Job `job` of stream `ws`;
+   nil when the core or the machine could not be asked, since a person could then not be told from a
+   service."
+  [ws job]
   (let [now      (System/currentTimeMillis)
         sessions (core-client/states "session:")
         running  (core-client/enclosures now now)
@@ -37,7 +40,8 @@
         call     (memoize launch/call!)
         live     (:live (enclosure/live call))]
     (when (and live (:states sessions) (:enclosures running))
-      (let [ids (own-enclosures live {:job     job
+      (let [ids (own-enclosures live {:ws      ws
+                                      :job     job
                                       :chats   (into #{} (comp (mapcat :chat-enclosures) (keep #(get-in % [:enclosure :id])))
                                                      (vals (:states sessions)))
                                       :running (remove :ended-at (:enclosures running))})
@@ -56,7 +60,7 @@
       (lrebase/bring-onto! (keyword project)
                            {:session  {:name (provision/unit-session-name (assoc u :id unit)) :path cwd}
                             :base     (:base u)
-                            :own-pids (own-pids job)}
+                            :own-pids (own-pids (core-client/ws-key project ws-id) job)}
                            onto))))
 
 (defn- missing! [& words]
