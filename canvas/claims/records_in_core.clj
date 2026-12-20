@@ -15,7 +15,7 @@
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim one-store-per-workstream
-  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store; apart from the schema migrations core-store runs each time it is opened and core-store's move-workstreams!, which nido:clutch:split runs while neither clutch's core runs, nothing writes a row of the core database but core-writer."
+  "A workstream has one store, the core's: its identity, every work-record entry on its ledger and its coordination state are committed by core-writer from keyed commands core-domain decides, and read back from core-store; apart from the schema migrations core-store runs each time it is opened, the AccountingRows a writable open flushes from what a stop left pending, and core-store's move-workstreams!, which nido:clutch:split runs while neither clutch's core runs, nothing writes a row of the core database but core-writer."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim one-store-per-workstream-no-other
@@ -23,7 +23,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/read-ws] :kind "guarantee" :source "judged"})
 
 (Claim append-after-what-was-read
-  "An entry is appended by an :append-entry command naming the newest seq its author read. core-domain numbers the entry one past that seq and refuses the command, changing nothing, when the workstream's ledger has moved since or the workstream has no identity; so no two entries of a ledger share a seq, and an entry is never numbered against a ledger its author did not read. The core's own records of what it did to a unit's working copy — :record-rebase and :record-rebase-failed — are the exception: they name no seq read, and core-domain numbers each one past the ledger's newest seq in the step that decides it, so they too share no seq."
+  "An entry is appended by an :append-entry command naming the newest seq its author read. core-domain numbers the entry one past that seq and refuses the command, changing nothing, when the workstream's ledger has moved since or the workstream has no identity; so no two entries of a ledger share a seq, and an entry is never numbered against a ledger its author did not read. The exceptions are the entries other commands append: the core's own records of what it did to a unit's working copy (:record-rebase and :record-rebase-failed), a send-back (:send-back) and a generation's opening (:open-generation). They name no seq read, and core-domain numbers each one past the ledger's newest seq in the step that decides it, so they too share no seq."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim checks-before-the-command

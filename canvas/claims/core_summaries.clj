@@ -43,7 +43,7 @@
   {:evidence "test" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim unread-project-said-needs-says-it
-  "Needs you shows the focused project, one section per kind: a gate kind's section of a project whose gates could not be read says that project is not loaded, and a section says 'Nothing here.' only when it holds no item and its project's gates were read. Another project's unread gates are said on the project switcher [badge-says-unread], not in this list."
+  "Needs you shows the focused project, one section per kind: a gate kind's section of a project whose gates could not be read says that project is not loaded, and a gate kind's section says 'Nothing here.' only when it holds no item and its project's gates were read; the chat section, which holds no gate, says 'Nothing here.' whenever it is empty. Another project's unread gates are said on the project switcher [badge-says-unread], not in this list."
   {:evidence "test" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim badge-says-unread

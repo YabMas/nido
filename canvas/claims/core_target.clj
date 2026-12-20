@@ -16,7 +16,7 @@
             [canvas.core.reconcile :refer [core-reconcile]]))
 
 (Claim one-writer
-  "Every durable change to the state the core holds — workstreams, units of work, turns, asks, each conductor's inbox, the work records on each workstream's ledger, and what control keeps beside the log (review-claim leases, provision attempts, the running sources) — goes through core-writer, whose one thread at a time applies commands and is the only writer of core-store [one-store-per-workstream]."
+  "Every durable change to the state the core holds — workstreams, units of work, turns, asks, each conductor's inbox, the work records on each workstream's ledger, and what control keeps beside the log (review-claim leases, provision attempts, the running sources) — goes through core-writer, whose one thread at a time applies commands and is the only writer of core-store [one-store-per-workstream], but for the AccountingRows a writable open of the store flushes from what a stop left pending, before any writer starts."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commands-are-keyed
@@ -24,7 +24,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commit-is-the-fold
-  "core-store commits each command's events as one transaction of the log, and the state it serves is core-domain's fold of that log: opening the store replays the log and folds every stream from it, each commit folds its own transaction into the state held in memory only once the log holds it, and no state rows are stored beside the log, so stored state cannot differ from the fold and a release that changes the fold needs no migration of state."
+  "core-store commits each command's events as one transaction of the log, and the state it serves is core-domain's fold of that log: opening the store replays the log and folds every stream from it, each commit folds its own transaction into the state held in memory only once the log holds it, and no state rows are stored beside the log — but for what control keeps of the streams the log holds nothing of (the running sources), restored from control when the store opens — so stored state cannot differ from the fold and a release that changes the fold needs no migration of state."
   {:evidence "round" :owner core-store :reads [core-store canvas.core.store/commit! canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim output-gate
