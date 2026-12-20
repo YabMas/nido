@@ -32,7 +32,7 @@
   {:evidence "round" :owner core-release/core-release :reads [core-release/core-release] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three
-  "upgrade! points the dashboard's release link at the release it points current at, and a restore puts both back on the release that ran, so a core upgrade leaves all three services on one release whatever a Surface-only landing moved the dashboard onto before it."
+  "upgrade! points the dashboard's release link at the release it points current at, so an upgrade that goes live leaves all three services on one release whatever a Surface-only landing moved the dashboard onto before it; a restore puts each link back on the release it pointed at before the upgrade."
   {:evidence "round" :owner core-release/upgrade! :reads [core-release/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim status-names-each-services-release
