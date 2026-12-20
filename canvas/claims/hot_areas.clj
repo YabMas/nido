@@ -8,5 +8,5 @@
             [canvas.strata :refer [record-vocabulary]]))
 
 (Claim record-schemas-carry-step-back
-  "The record kinds gain two optional fields: a design decision's :step-back, whose entries carry an area id, a step among :restate, :recut, :resurvey and :ask, and the classes of finding that made the area hot as strings; and a :rejected entry's :area, an element or claim id. Entries written before carry neither and validate and parse as they did."
+  "The record kinds gain two optional fields: a design decision's :step-back, whose entries carry an area id, a step among :restate, :recut, :resurvey and :ask, and the classes of finding that made the area hot as strings; and a :rejected entry's :area, an element or claim id. Entries written before carry neither and still read as they did (read-schemas); the :design-decision kind's write contract is retired, the Design stage having replaced the rounds that wrote it, so none is written new."
   {:evidence "round" :owner canvas.coordinator.report/coordinator-report :reads [canvas.coordinator.report/coordinator-report] :kind "guarantee" :source "judged"})

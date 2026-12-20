@@ -432,6 +432,7 @@
         .step { display:inline-flex; gap:var(--space-4); align-items:center; color:var(--text-muted); }
         .step-done { color:var(--ok); }
         .step-current { color:var(--accent-strong); font-weight:600; }
+        .step-ahead { color:var(--text-muted); }
         .step-g { font-size:var(--fs-xs); }
         .chart { display:block; width:100%; max-width:var(--measure); height:auto; overflow:visible; }
         .chart-axis { stroke:var(--border); stroke-width:1; }
