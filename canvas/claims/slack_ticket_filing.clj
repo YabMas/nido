@@ -29,7 +29,7 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim notion-triage-stands-down
-  "Once filing has recorded its page as a :notion ref of the workstream holding the unaccepted proposal — written before conclude! or apply! returns — tickets/gate-decision answers :skip-active for that BR, so :triage-new spawns no /triage-bug for it: status-of, which reads that workstream's ledger and the core's units and stores nothing, finds the unaccepted verdict and answers :awaiting-input. Accepting makes it :triaged, or :planning once it is put in progress, which the gate skips too. The one gap is the window between Notion creating the page and that ref being written, which Jaap accepted at entry 55."
+  "Once filing has recorded its page as a :notion ref of the workstream holding the unaccepted proposal — written before conclude! or apply! returns — tickets/gate-decision answers :skip-active for that BR, so :triage-new spawns no /triage-bug for it: status-of, which reads that workstream's ledger and the core's units and stores nothing, answers :investigating while the triage-slack unit that filed the page is still open, and :awaiting-input from the unaccepted verdict once it has finished — both of which the gate skips as owned. Accepting makes it :triaged, or :planning once it is put in progress, which the gate skips too. The one gap is the window between Notion creating the page and that ref being written, which Jaap accepted at entry 55."
   {:evidence "round" :owner coordinator-work :reads [conclude! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim pre-change-proposal-filed-as-written
