@@ -19,15 +19,15 @@
 
 (Claim every-control-class-styled
   "Every class the control set writes on a control is named by a rule in the assembled stylesheet."
-  {:evidence "round" :owner ui-visual-language :reads [ui-visual-language] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/ui-components-control :reads [canvas.ui.surface/ui-components-control] :kind "guarantee" :source "judged"})
 
 (Claim fields-one-look
   "Text input, textarea and select share one sunken-field look at one size, with one focus treatment. A field's width is set by the layout it sits in, never by a variant of the field."
-  {:evidence "round" :owner ui-visual-language :reads [ui-visual-language] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/ui-components-control :reads [canvas.ui.surface/ui-components-control] :kind "guarantee" :source "judged"})
 
 (Claim one-quiet-button
   "Every borderless or icon button is the set's quiet button. The icon-only form cannot be rendered without an accessible label."
-  {:evidence "round" :owner ui-visual-language :reads [ui-visual-language] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/ui-components-control :reads [canvas.ui.surface/ui-components-control] :kind "guarantee" :source "judged"})
 
 (Claim choices-are-house-controls
   "A selectable option is the control set's choice card, with its chosen and primary states: an Ask's options are drawn with it, and its question stepper is drawn with the quiet icon button."
