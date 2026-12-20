@@ -148,6 +148,12 @@
         "an instance its element no longer produces goes to the agent, named")
     (is (false? (:clear? r)) "and the change is not clear while it is")))
 
+(deftest a-claim-the-lens-found-broken-that-the-reading-does-not-hold-is-stale-never-dropped
+  (let [r (impl/route (reading {} (claim "g@a" :live)) {:claims [] :unaccounted []}
+                      {:raised ["g@a" "g@gone"] :records []})]
+    (is (= [{:id "g@gone" :why :stale}] (:agent r)))
+    (is (false? (:clear? r)))))
+
 (deftest a-defect-names-a-broken-claim-or-a-missing-one-or-is-out-of-scope
   (let [tip (reading {} (claim "board-lists" :live))
         lf  (impl/lens-findings tip [{:where "src/a.clj:3" :why "skips archived runs" :breaks "board-lists" :missing nil}

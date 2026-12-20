@@ -384,6 +384,14 @@
     (is (= 1 code) out)
     (is (str/includes? out "  c"))))
 
+(deftest a-claim-the-review-s-lens-found-broken-that-this-tree-s-reading-lacks-holds-the-landing
+  (let [[code out] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                         :fabric {:tip (fabric-reading {:node "c" :kind :claim :status :live})
+                                  :agenda {:claims ["c"] :unaccounted []}}
+                         :outcome {:lens :answered :gaps [] :raised ["gone"]}})]
+    (is (= 1 code) out)
+    (is (str/includes? out "  gone"))))
+
 (deftest a-change-no-review-saw-or-whose-review-found-a-gap-is-refused
   (let [fabric {:tip (fabric-reading {:node "c" :kind :claim :status :live}) :agenda {:claims ["c"] :unaccounted []}}
         land   #(run (merge {:session? true :design a-design :standing stands :structure {:status :satisfied}

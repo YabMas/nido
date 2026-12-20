@@ -370,15 +370,18 @@
    (claims found failing at the change's base too — what main already got wrong, not this change:
    never the fixer's, never owed, and no hold on the change being clear; answered as
    `:pre-existing`), `:must-hold` (claims WANTED of this change — they must hold at its tip, so
-   failing at the base too never excuses them: never pre-existing, always on the agenda — and one
-   the tip reading does not produce is STALE: its element was renamed or removed, or stopped
-   matching, and it is routed to the agent as `:stale`, never dropped, so the change is not clear
-   while any is) and `:records` (the fabric records findings are read from)."
+   failing at the base too never excuses them: never pre-existing, always on the agenda) and
+   `:records` (the fabric records findings are read from).
+
+   A `:raised` or `:must-hold` claim the tip reading does not produce is STALE: its element was
+   renamed or removed, or stopped matching. It is routed to the agent as `:stale`, never dropped,
+   so the change is not clear while any is."
   [reading agenda {:keys [raised gaps disputed pre must-hold records]}]
   (let [rows     (claims-by-node reading)
         compound (set (map :claim (get-in reading [:flags :compound])))
         must     (set must-hold)
-        stale    (vec (sort (remove rows must)))
+        ;; asked for by name and not in the reading: nothing here says it holds
+        stale    (vec (sort (remove rows (into must raised))))
         put      (distinct (filter rows (concat (:claims agenda) raised must)))
         ;; a premise a claim at stake waits on, at any depth, that is due only for want of a
         ;; verdict, is at stake too: what waits on it cannot hold until it is judged, and nothing
