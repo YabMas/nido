@@ -621,18 +621,27 @@
   []
   (not-empty (System/getenv "NIDO_ENCLOSURE")))
 
+(def ^:private job-cgroup
+  "A Job's allocation cgroup: a `nido-jobs-` slice, or the `nido-in-` scope the systemd driver
+   places a launched command in beneath one."
+  #"/nido-jobs-[^/]+\.slice(?:/nido-in-[^/]+\.scope)?$")
+
+(def ^:private session-scope
+  "The `nido-in-` scope the systemd driver places a launched command in beneath a :session
+   Enclosure's slice — a chat's wrapper, started in its Session's chat Enclosure."
+  #"/nido-sessions-[^/]+\.slice/nido-in-[^/]+\.scope$")
+
 (defn- own-container
   "The container of a start this process is the wrapper of: on a host that places, the cgroup it
-   runs in where that is a Job's allocation (a `nido-jobs-` slice, or the `nido-in-` scope the
-   systemd driver places a launched command in beneath one) that no live start names yet — its
-   wrapper the cgroup's first process — else this process itself, as `{:pid :start}`, which is
-   what a start's container is on a host that places nothing."
-  [records]
+   runs in where that matches `placed` — by default a Job's allocation (`job-cgroup`) — and no
+   live start names it yet — its wrapper the cgroup's first process — else this process itself,
+   as `{:pid :start}`, which is what a start's container is on a host that places nothing."
+  [records & [placed]]
   (let [cg (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
                          (re-find #"(?m)^0::(.*)$") second str/trim)
                 (catch Exception _ nil))
         named (set (keep #(get-in % [:container :cgroup]) records))]
-    (if (and cg (re-find #"/nido-jobs-[^/]+\.slice(?:/nido-in-[^/]+\.scope)?$" cg) (not (named cg)))
+    (if (and cg (re-find (or placed job-cgroup) cg) (not (named cg)))
       (cond-> {:cgroup cg} (*own-tag*) (assoc :tag (*own-tag*)))
       (cond-> {:pid (self-pid) :start (process-start (self-pid))}
         ;; The Enclosure the wrapper runs in: what its command carries, so a process placed in
@@ -1540,16 +1549,22 @@
   wrapper-container!
   "The container a wrapper (`nido:admission:run`) that runs inside no allocation admits its start
    in, made before it waits: `:self` where it was placed in a Job's allocation cgroup no live start
-   names yet (`own-container`) — that cgroup is a `:job` Enclosure's, already under its cap — else
-   an allocation of its own for `owner` (`*own-allocation!*`), capped at its class's memory cap, or
-   held to it by a watchdog where the driver adopts no running process. Never a bare process with
-   no cap: every helper started inside the allocation runs on it and under its cap, admitted no
-   more [nested-work-runs-on-its-allocation]. Throws, naming why, where the allocation cannot be
-   made."
+   names yet (`own-container`) — that cgroup is a `:job` Enclosure's, already under its cap; where
+   it was started inside a :session Enclosure — a Session's chat, which is Session work and never a
+   Job [session-enclosure] — where it runs now, neither moved nor re-tagged: the `nido-in-` scope
+   its driver placed it in there, else itself, uncapped as its Session's Enclosure is, its bounded
+   calls staying in that Enclosure, which the Session's down ends; else a Job allocation of its own
+   (`*own-allocation!*`), capped at its class's memory cap, or held to it by a watchdog where the
+   driver adopts no running process — every helper started inside it runs on it and under its cap,
+   admitted no more [nested-work-runs-on-its-allocation]. Work a chat starts that needs a cap is
+   a Job of its own, admitted and capped where it is opened. Throws, naming why, where the
+   allocation cannot be made."
   [owner]
-  (if (:cgroup (own-container (read-records)))
-    :self
-    (*own-allocation!* owner)))
+  (let [records (read-records)]
+    (cond
+      (:cgroup (own-container records))                       :self
+      (= :session (some-> (*own-tag*) enclosure/class-of))    (own-container records session-scope)
+      :else                                                   (*own-allocation!* owner))))
 
 (defn- place-inside!
   "Where this process runs inside the allocation `id` but was handed no Enclosure tag (a helper

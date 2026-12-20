@@ -236,10 +236,12 @@
   (Operation wrapper-container!
     "The container a launched command's wrapper, run inside no allocation, admits its start in,
      made before it waits: itself where it was placed in a Job's allocation cgroup no live start
-     names yet — that Job's capped Enclosure — else an allocation of its own, capped at its class's
-     memory cap or held to it by a watchdog where the driver adopts no running process, so the
-     helpers inside it run under that cap [nested-work-runs-on-its-allocation]. Throws, naming
-     why, where the allocation cannot be made."
+     names yet — that Job's capped Enclosure; where it was started inside a :session Enclosure — a
+     Session's chat — where it runs now, neither moved nor re-tagged and uncapped as that Enclosure
+     is [session-enclosure]; else a Job allocation of its own, capped at its class's memory cap or
+     held to it by a watchdog where the driver adopts no running process, so the helpers inside it
+     run under that cap [nested-work-runs-on-its-allocation]. Throws, naming why, where the
+     allocation cannot be made."
     {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:id :string]]]] :any]})
   (Operation covered?
     "Whether a start of `kind` made here runs on what is already admitted: the allocation this

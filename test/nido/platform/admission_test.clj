@@ -1594,6 +1594,30 @@
                                  (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
            (is (empty? @touched) "nothing made, nothing moved")))))
 
+(deftest a-chat-wrapper-stays-in-its-session-s-enclosure
+  ;; [session-enclosure] [nested-work-runs-on-its-allocation]: a wrapper started inside a :session
+  ;; Enclosure — a Session's chat — is held where it runs, neither moved nor re-tagged, uncapped as
+  ;; its Session's Enclosure is, so the Session's down ends it.
+  (let [chat "nido-enc-session-0123456789abcdef"]
+    (with-redefs-fn {#'launch/inherited-enclosure (constantly chat)
+                     #'admission/*own-tag*        (constantly chat)
+                     #'admission/read-records     (constantly [])
+                     #'admission/*own-allocation!* (fn [_] (throw (ex-info "moved into a Job allocation" {})))}
+      #(let [c (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})]
+         (is (= chat (:tag c)) "its container names the Session's Enclosure it runs in")
+         (is (or (= (.pid (java.lang.ProcessHandle/current)) (:pid c)) (string? (:cgroup c)))
+             "itself, or the scope its driver placed it in there")
+         (is (not (contains? c :marker)) "no marker of a new Enclosure")
+         (is (= {:env {"NIDO_ENCLOSURE" chat}} (#'launch/placement))
+             "its bounded calls stay in the Session's Enclosure"))))
+  (testing "a wrapper started in another Enclosure is made a Job allocation"
+    (let [made (atom false)]
+      (with-redefs-fn {#'admission/*own-tag*         (constantly "nido-enc-operator-0123456789abcdef")
+                       #'admission/read-records      (constantly [])
+                       #'admission/*own-allocation!* (fn [_] (reset! made true) {:pid 1})}
+        #(do (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})
+             (is @made))))))
+
 (deftest a-helper-found-inside-with-no-tag-places-its-calls-in-the-allocation
   ;; [nested-work-runs-on-its-allocation]: a helper inside an allocation's cgroup that was handed
   ;; no Enclosure tag enters :inside and places its bounded calls in the allocation's Enclosure,
