@@ -573,6 +573,17 @@
   []
   (refused-throws! (supervisor/with-service :dashboard #(supervisor/install! (bb-service-spec :dashboard)))))
 
+(defn- restore-dashboard!
+  "move-dashboard!'s :restore!: give the dashboard back `before`, the definition it ran under
+   before the move rewrote it, never one rendered anew; a dashboard that had none is removed
+   [restore-puts-back-every-definition]. Answers nil once it serves, or at once when it had no
+   definition, else why not. Throws when the manager refused it."
+  [before]
+  (let [since      (System/currentTimeMillis)
+        definition (:dashboard before)]
+    (refused-throws! (supervisor/with-service :dashboard #(supervisor/put-definition! definition)))
+    (when definition (not-serving [:dashboard] since))))
+
 (defn- dashboard-verdict!
   "Print the dashboard move's one verdict line for answer `r` and answer the verb's exit code."
   [ps r]
@@ -595,7 +606,8 @@
 (defn- upgrade-dashboard*
   "upgrade :only dashboard's steps, under the clutch's upgrade lock: install this checkout as a
    release and move the dashboard alone onto it (`release/move-dashboard!`), restarting only the
-   dashboard and waiting, up to `ready-timeout-ms`, for it to serve on its port. Answers the exit
+   dashboard and waiting, up to `ready-timeout-ms`, for it to serve on its port. A refused move
+   gives the dashboard back the definition read before it (`restore-dashboard!`). Answers the exit
    code."
   []
   (let [ps (release/paths)
@@ -615,6 +627,7 @@
                     (binding [*path-env* (service-path (System/getenv "PATH") before)]
                       (release/move-dashboard! {:home (:home ps) :from-dir dir :rev rev :base base :tag tag
                                                 :restart! restart-dashboard!
+                                                :restore! #(restore-dashboard! before)
                                                 :serves? (fn [_] (nil? (not-serving [:dashboard] (System/currentTimeMillis))))
                                                 :timeout-ms ready-timeout-ms})))))))]
     (dashboard-verdict! ps r)))

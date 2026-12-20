@@ -1274,15 +1274,18 @@
      :base :tag     recorded in the release, as `upgrade!` records them; optional
      :restart!      (fn []) restart the dashboard alone; it runs whatever `dashboard` points at
      :serves?       (fn [timeout-ms]) whether the dashboard serves within `timeout-ms`
+     :restore!      (fn []) put the dashboard back as it ran before the move, on the release it ran,
+                    its link already put back; answers nil once it does, or why not. Run even when
+                    there is no such release. Default: :restart! again and ask :serves?
      :timeout-ms    default `dashboard-timeout-ms`
    Installs the release (`install-release!`), points `dashboard-previous` at the release the
    dashboard ran (`dashboard-release`) and `dashboard` at the new one, restarts it and waits for it
    to serve: {:live rev}. When it does not — or :restart! or :serves? throws — `dashboard` is
-   pointed back at the release it ran and the dashboard restarted there: {:restored previous-rev
-   :why} once it serves, else {:unrestored previous-rev :why}. A failure before anything moved —
+   pointed back at the release it ran and the dashboard put back there by :restore!, which runs
+   whether or not the relink threw: {:restored previous-rev :why} once both came back, else {:unrestored previous-rev :why}. A failure before anything moved —
    reading the clutch's release, installing the release — is {:refused why}. It never stops,
    restarts or relinks the core, the intake host, `current` or `previous`."
-  [{:keys [home from-dir rev base tag restart! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
+  [{:keys [home from-dir rev base tag restart! restore! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
   (let [[ps prev refused] (try (let [ps (paths (or home (nido-home)))] [ps (dashboard-release ps) nil])
                                (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
         [new refused] (if refused
@@ -1305,15 +1308,24 @@
             pname  (some-> prev io/file .getName)]
         (if-not why
           {:live rev}
-          (let [back (try (relink! (:dashboard ps) prev)
-                          (if-not prev
-                            "there is no previous release for the dashboard to serve as"
-                            (do (restart!)
-                                (let [ok (served)]
-                                  (cond (true? ok) nil
-                                        (string? ok) ok
-                                        :else (str "the previous release " pname " did not serve within " secs "s")))))
-                          (catch Exception e (str "restarting the dashboard on the previous release failed: " (message e))))]
+          (let [restore! (or restore!
+                             (fn []
+                               (when prev
+                                 (restart!)
+                                 (let [ok (served)]
+                                   (cond (true? ok) nil
+                                         (string? ok) ok
+                                         :else (str "the previous release " pname " did not serve within " secs "s"))))))
+                step     (fn [what f]
+                           (try (f) (catch Exception e (str what " failed: " (message e)))))
+                back     (->> [(step "relinking the dashboard's previous release"
+                                     #(do (relink! (:dashboard ps) prev) nil))
+                               (step "putting the dashboard back on the previous release" restore!)
+                               (when-not prev
+                                 "there is no previous release for the dashboard to serve as")]
+                              (remove nil?)
+                              (str/join "; ")
+                              not-empty)]
             (if back
               {:unrestored pname :why (str why "; " back)}
               {:restored pname :why why})))))))

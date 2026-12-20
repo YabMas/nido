@@ -652,7 +652,7 @@
   (let [f (str units "/nido-t-" (name k) ".service")]
     (when (babashka.fs/exists? f) (slurp f))))
 
-(defn- upgrade-in! [{:keys [home from units]} redefs]
+(defn- upgrade-in! [{:keys [home from units]} redefs & args]
   (let [exited (atom nil) calls (atom [])]
     (with-redefs [release/nido-home              (constantly home)
                   nido-core/nido-dir             (constantly from)
@@ -665,7 +665,7 @@
                   supervisor/with-service        (fn [k f] (binding [sd/*unit* (str "nido-t-" (name k))] (f)))
                   sd/unit-dir                    (constantly units)
                   sd/sh!                         (fn [args] (swap! calls conj args) {:exit 0 :out "" :err ""})]
-      (let [out (with-redefs-fn redefs #(with-out-str (nido-core/upgrade)))]
+      (let [out (with-redefs-fn redefs #(with-out-str (apply nido-core/upgrade args)))]
         {:out out :exit @exited :calls @calls}))))
 
 (deftest a-refused-upgrade-gives-every-service-back-the-unit-it-ran-under
@@ -686,6 +686,36 @@
         (doseq [k [:core :intake :dashboard]]
           (is (= (get orig k) (unit-text units k)) (str (name k) "'s unit is the one it ran under")))
         (is (some #{["systemctl" "--user" "daemon-reload"]} calls) "the manager re-read what was put back"))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-refused-dashboard-move-gives-the-dashboard-back-the-unit-it-ran-under
+  ;; The dashboard serves only under the unit it had: the move's rollback must put that text back,
+  ;; not render one anew with what the move brought [restore-puts-back-every-definition].
+  (let [{:keys [units orig root ps] :as h} (unit-home!)
+        written (atom nil)]
+    (try
+      (let [{:keys [out exit]}
+            (upgrade-in! h {#'nido-core/serving?     (fn [k _]
+                                                       (swap! written #(or % (unit-text units k)))
+                                                       (= (get orig k) (unit-text units k)))
+                            #'nido-core/service-path (constantly "/narrow/bin")}
+                         ":only" "dashboard")]
+        (is (= 1 exit))
+        (is (re-find #"dashboard move REFUSED — .* — restored r1" out) out)
+        (is (str/includes? (str @written) "/narrow/bin") "the move had rewritten the unit")
+        (is (str/ends-with? (str (release/dashboard-release ps)) "/r1"))
+        (doseq [k [:core :intake :dashboard]]
+          (is (= (get orig k) (unit-text units k)) (str (name k) "'s unit is the one it ran under"))))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-dashboard-that-had-no-unit-has-none-after-a-refused-move
+  (let [{:keys [units root] :as h} (unit-home!)]
+    (try
+      (babashka.fs/delete (str units "/nido-t-dashboard.service"))
+      (let [{:keys [out exit]} (upgrade-in! h {#'nido-core/serving? (constantly false)} ":only" "dashboard")]
+        (is (= 1 exit))
+        (is (re-find #"dashboard move REFUSED — " out) out)
+        (is (nil? (unit-text units :dashboard)) "the unit the move wrote is gone"))
       (finally (babashka.fs/delete-tree root)))))
 
 (deftest an-upgrade-whose-path-cannot-reach-the-gate-is-refused-before-the-stop

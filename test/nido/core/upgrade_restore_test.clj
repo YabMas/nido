@@ -222,6 +222,22 @@
                                         :restart! (fn []) :serves? (constantly false) :timeout-ms 10})]
         (is (= "r2" (:unrestored r)) (pr-str r))
         (is (= current (release/current-release ps)))))
+    (testing "a given :restore! puts the dashboard back, after its link, in place of :restart!"
+      (let [restarts (atom 0)
+            on       (atom nil)
+            move!    (fn [restore!]
+                       (release/move-dashboard! {:home home :from-dir landed :rev "r6"
+                                                 :restart! #(swap! restarts inc) :restore! restore!
+                                                 :serves? (constantly false) :timeout-ms 10}))]
+        (is (= "r2" (:restored (move! #(do (reset! on (release/dashboard-release ps)) nil)))))
+        (is (= 1 @restarts) "the rollback renders nothing anew")
+        (is (str/ends-with? @on "/r2"))
+        (let [r (move! (constantly "it stayed down"))]
+          (is (= "r2" (:unrestored r)))
+          (is (str/includes? (:why r) "it stayed down")))
+        (let [r (move! #(throw (ex-info "manager refused" {})))]
+          (is (= "r2" (:unrestored r)))
+          (is (str/includes? (:why r) "manager refused")))))
     (testing "an install that fails moves nothing"
       (let [r (with-redefs [release/install-release! (fn [& _] (throw (ex-info "disk full" {})))]
                 (release/move-dashboard! {:home home :from-dir landed :rev "r5"
