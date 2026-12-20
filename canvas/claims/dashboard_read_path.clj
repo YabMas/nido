@@ -31,5 +31,5 @@
   {:evidence "round" :owner core-client :reads [core-client canvas.core.client/records] :kind "guarantee" :source "judged"})
 
 (Claim history-read-once-per-move
-  "Every history derivation of a project — session recovery, and the reads within it — answers from records' runs, which reads that project's runs from the core again only once a run of the project has moved (replica/derived): every request between two such moves answers from one read, which may be one an earlier request made, and none answers from a read the core has moved past."
+  "Every history derivation of a project — session recovery, and the reads within it — answers from records' runs, which reads that project's runs from the core again only once a run of the project has moved (replica/derived): every request between two such moves answers from a read made since the last of them, which may be one an earlier request made — two that both find the runs moved may each read them — and none answers from a read the core has moved past."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work session-recovery] :kind "guarantee" :source "judged"})

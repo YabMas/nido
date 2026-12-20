@@ -30,7 +30,7 @@
   {:evidence "test" :owner surface/ui-components-ask :reads [surface/ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim answer-names-each-question
-  "The person's answer to a multi-question blocker is recorded as one :blocker-answered naming the blocker's seq, whose words give every question in order with its answer — the chosen option, the person's comment on it, or that it was left open. nido resumes no session with it (answer-blocker! answers :answered-unresumed): whatever the blocker halted reads the answer from that record."
+  "The person's answer to a multi-question blocker is recorded as one :blocker-answered naming the blocker's seq, whose words give, when the person answered on the card, every question in order with its answer — the chosen option, the person's comment on it, or that it was left open — and otherwise the words the person replied with, as written. nido resumes no session with it (answer-blocker! answers :answered-unresumed): whatever the blocker halted reads the answer from that record."
   {:evidence "test" :owner work/coordinator-work :reads [work/resolve-gate! work/coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim authors-told-one-question
