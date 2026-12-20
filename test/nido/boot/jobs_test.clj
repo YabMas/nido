@@ -38,22 +38,6 @@
       (is (= {"codex-1" {"gpt" {:input 3}}} (#'jobs/chat-conversations "session:nido/i" ["/w"])))
       (is (= [["/w"] 1000] @asked) "in its directories, from its latest down on"))))
 
-(deftest with-no-core-answering-the-operator-is-confirmed-by-its-store-record-alone
-  ;; [owned-before-it-exists] [operator-enclosure]: no process is started to learn it, and a clutch
-  ;; whose store records no operator — set up by no one — is refused, naming the setup command.
-  (let [home (str (babashka.fs/create-temp-dir {:prefix "jobs-operator"}))
-        ask  #((:owner (:recorder (jobs/launcher-ports))) {:kind :operator :id "operator:clutch"})]
-    (try
-      (with-redefs [client/open-operator! (constantly {:unavailable {:message "not running"}})
-                    nido.core.release/nido-home (constantly home)]
-        (let [r (ask)]
-          (is (= :refused (:recorded r)))
-          (is (re-find #"nido.core.release setup" (:cause r))))
-        (babashka.fs/create-dirs (babashka.fs/path home "core"))
-        (spit (str (babashka.fs/path home "core" "operator.edn")) (pr-str {:id "operator:clutch" :at 7}))
-        (is (= {:recorded :committed :position 0 :committed-at 7} (ask))))
-      (finally (babashka.fs/delete-tree home)))))
-
 (deftest a-sessions-first-down-reads-codex-from-its-chat-s-first-opening
   ;; Before its first down, a Session's chat window opens when its chat Enclosure first did; with
   ;; no chat Enclosure there was no chat, and no rollout is read — never every rollout the

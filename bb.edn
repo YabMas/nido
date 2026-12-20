@@ -56,14 +56,7 @@
           ;; first; an admitted verb is moved into a :job Enclosure the operator Owner owns as it
           ;; enters admission, and its calls run there [operator-enclosure]; a verb started inside
           ;; an Enclosure stays in that one.
-          (require 'nido.platform.launch)
-          (let [ports (delay ((requiring-resolve 'nido.boot.jobs/launcher-ports)))]
-            (alter-var-root (resolve 'nido.platform.launch/*recorder*)
-                            (constantly (delay (:recorder (deref ports)))))
-            (alter-var-root (resolve 'nido.platform.launch/*operator*)
-                            (constantly (fn [] ((:operator (deref ports))))))
-            (alter-var-root (resolve 'nido.platform.launch/*enclosure*)
-                            (constantly (delay ((:operator (deref ports)))))))
+          ((requiring-resolve 'nido.boot.launcher/bind!))
           ;; A fukan check runs as a :fukan-check Job, opened through the job-client.
           (require 'nido.design.check)
           (alter-var-root (resolve 'nido.design.check/*runner*)

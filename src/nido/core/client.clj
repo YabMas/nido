@@ -513,6 +513,33 @@
 
 ;; ── records: what a UnitOfWork did, and journals ────────────────────────────────────
 
+
+(defn ^{:malli/schema [:=> [:cat [:map [:kind :keyword] [:id :string]]] :map]} owner-recorded
+  "The recorder port's answer for whether `owner` is durable in the core store: its clutch's
+   operator, recorded first if it is not yet (`open-operator!`), or a Session already recorded —
+   :committed with the time its stream was opened; any other Owner owns no process that is not a
+   Job's Attempt [owned-before-it-exists]."
+  [{:keys [kind id] :as owner}]
+  (let [o (case kind
+            :operator (open-operator!)
+            :session  {:events []}
+            nil)]
+    (cond
+      (nil? o)                  {:recorded :refused :reason :not-an-owned-process}
+      (unavailable? o)   {:recorded :unreachable :cause (str (get-in o [:unavailable :message]))}
+      (:refused o)              {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
+      :else
+      (let [r  (state id)
+            st (:state r)
+            at (case kind
+                 :operator (get-in st [:operator-stream :at])
+                 :session  (when (= id (get-in st [:session-stream :id])) 0))]
+        (cond (unavailable? r) {:recorded :unreachable :cause (str (get-in r [:unavailable :message]))}
+              (and (= :operator kind) (not= id (get-in st [:operator-stream :id])))
+              {:recorded :refused :reason :owner-not-held}
+              (nil? at)               {:recorded :refused :reason :owner-not-held}
+              :else                   {:recorded :committed :position 0 :committed-at at})))))
+
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] ReadReply]} records
   "{:records [record …]} of the UnitOfWork, journal or loop `k`, in append order, each with its `:seq` —
    empty for a stream that holds none — or `Unavailable`. `opts` narrows them: `:from`/`:to` a seq

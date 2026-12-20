@@ -6,7 +6,10 @@
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
    run …` rather than as a task: a core release carries no bb.edn, and a wrapper that resolved
-   none would refuse every run the core starts.
+   none would refuse every run the core starts. Without bb.edn's :init, `run` is its own
+   composition root: it binds the launcher's ports itself (`nido.boot.launcher/bind!`), so every
+   Enclosure it makes is owned by its clutch's operator, an Owner the recorder confirms
+   [owned-before-it-exists].
 
    `run` is what `nido.platform.admission/wrap-command` prefixes a launch with: it waits for a
    lease of `:kind`, runs the command holding it, covers the command's process with it, and exits
@@ -17,6 +20,7 @@
    [babashka.fs :as fs]
    [clojure.pprint]
    [clojure.string :as str]
+   [nido.boot.launcher :as launcher]
    [nido.design.check :as design]
    [nido.platform.admission :as admission]
    [nido.platform.launch :as launch]
@@ -143,14 +147,17 @@
     (when (empty? argv)
       (err! "nido:admission:run: nothing to run — usage: :kind <kind> -- <argv…>")
       (System/exit 2))
+    ;; The composition root's ports, as bb.edn's :init binds them for a verb: its clutch's
+    ;; operator and the recorder that confirms that Owner durable [owned-before-it-exists].
+    (launcher/bind!)
     ;; Inside an allocation — launched by a verb that entered admission, or by anything running in
     ;; one — the command is a helper of it: it runs on that allocation, never admitted again
     ;; [nested-work-runs-on-its-allocation].
     (when-let [id (admission/allocation)]
       ;; `enter!` answers `:inside` here, and places this helper's bounded calls in that
-      ;; allocation — a helper handed no Enclosure tag (found inside by its cgroup or ancestry) and
-      ;; started with -m, so no root bound the launcher's ports, would otherwise be refused as
-      ;; unenclosed, or placed outside the allocation and its cap.
+      ;; allocation — a helper handed no Enclosure tag (found inside by its cgroup or ancestry)
+      ;; would otherwise run its calls in the operator Enclosure its root bound, outside the
+      ;; allocation and its cap.
       (admission/enter! kind {:owner {:kind :verb :id "nido:admission:run"}})
       (System/exit (run-holding! {:id id} argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))

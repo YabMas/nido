@@ -1476,18 +1476,25 @@
 (defn- ^:dynamic *own-allocation!*
   "Make this running process an allocation of its own, before it waits, and answer the container
    its description names: where the host's driver enforces caps in the kernel (systemd --user), a
-   new :job Enclosure — this clutch's operator's, else `owner`'s — into which the driver moves this
+   new :job Enclosure owned by this clutch's operator — the Owner the recorder confirms durable
+   before any call is placed in it [owned-before-it-exists] — into which the driver moves this
    process (`enclosure/adopt!`) and holds it to the Enclosure's caps, the allocation's cgroup this
    process its first; and every bounded call it makes from
    then on is placed in that Enclosure (`launch/*enclosure*`), so every process it starts runs
    inside the allocation, under its cap, never in an Enclosure beside it; on a host that places
    nothing (macOS), this process itself, as `{:pid :start :marker}`, its bounded calls placed in
    that Enclosure all the same, and its whole process tree — however each helper was started —
-   held to its cap by a watchdog (`watch-cap!`). Throws, naming why, where the driver could not
-   move it under its caps."
+   held to its cap by a watchdog (`watch-cap!`). Throws, naming why, before anything is made or
+   moved where its composition root binds no operator port (`launch/*operator*`) — an Enclosure
+   no recorder could confirm the Owner of is never made — and where the driver could not move it
+   under its caps. `owner` names whose start the allocation is for, in that refusal."
   [owner]
-  (let [op  (operator-owner)
-        enc (enclosure/make (or op owner) :job {})]
+  (let [op  (or (operator-owner)
+                (throw (ex-info (str "nido admission: " (:kind owner) " " (:id owner)
+                                     " binds no operator port, so no allocation can be made for it: an"
+                                     " Enclosure is owned only by an Owner the recorder confirms")
+                                {:reason :no-operator :owner owner})))
+        enc (enclosure/make op :job {})]
     ;; Whether the host's driver holds the Enclosure to its caps by placing a process in it (the
     ;; kernel's) or by a watchdog over what it tags is the Capabilities the port gives it: how
     ;; the process is moved and capped is the driver's alone [placement-is-platforms].
@@ -1499,9 +1506,8 @@
                           {:reason :not-placed :failed failed})))
         ;; Its bounded calls are wrapped into the allocation's own slice, beneath its cap, by an
         ;; Owner the recorder confirms — never into the operator Enclosure the root bound.
-        (when op
-          (alter-var-root #'launch/*enclosure* (constantly enc))
-          (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil))))
+        (alter-var-root #'launch/*enclosure* (constantly enc))
+        (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil)))
         ;; The Enclosure this process was started inside: what its helpers started any other way
         ;; carry, so they are told from one started in another (`placed-tag?`).
         (cond-> {:enclosure (:id enc)} (*own-tag*) (assoc :tag (*own-tag*))))
@@ -1522,14 +1528,10 @@
         ;; watchdog's `allocation-tree` — and it would run past the cap
         ;; [nested-work-runs-on-its-allocation]. Placed through the bound Enclosure, not the
         ;; inherited tag, so each call still waits on the recorder's answer that its Owner is
-        ;; durable [owned-before-it-exists]. A process whose root binds no operator port (a
-        ;; wrapper run as `bb -m tasks.nido-admission`) has no Owner the recorder could confirm, so
-        ;; its calls carry the marker as the Enclosure they were started inside, as a helper placed
-        ;; inside an allocation carries its marker (`place-inside!`) — never the inherited tag.
-        (if op
-          (do (alter-var-root #'launch/*enclosure* (constantly enc))
-              (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil))))
-          (alter-var-root #'launch/inherited-enclosure (constantly (constantly (:id enc)))))
+        ;; durable [owned-before-it-exists] — the wrapper included, whose root binds its clutch's
+        ;; operator and recorder as every verb's does (`nido.boot.launcher/bind!`).
+        (alter-var-root #'launch/*enclosure* (constantly enc))
+        (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil)))
         (watch-cap! enc (self-pid) (cond-> #{(:id enc)} ran-under (conj ran-under)))
         (cond-> {:pid (self-pid) :start (process-start (self-pid)) :marker (:id enc)}
           ran-under (assoc :tag ran-under))))))

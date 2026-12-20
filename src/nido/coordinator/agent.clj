@@ -201,51 +201,6 @@
         (:refused o)            {:answer :core-refused :reason (or (get-in o [:refused :reason]) :refused)}
         (:error o)              {:answer :unreachable :cause (pr-str (:error o))}))
 
-(defn- owner-recorded
-  "The recorder port's answer for whether `owner` is durable in the core store: its clutch's
-   operator, recorded first if it is not yet (`client/open-operator!`), or a Session already recorded —
-   :committed with the time its stream was opened; any other Owner owns no process that is not a
-   Job's Attempt."
-  [{:keys [kind id] :as owner}]
-  (let [o (case kind
-            :operator (client/open-operator!)
-            :session  {:events []}
-            nil)]
-    (cond
-      (nil? o)                  {:recorded :refused :reason :not-an-owned-process}
-      (client/unavailable? o)   {:recorded :unreachable :cause (str (get-in o [:unavailable :message]))}
-      (:refused o)              {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
-      :else
-      (let [r  (client/state id)
-            st (:state r)
-            at (case kind
-                 :operator (get-in st [:operator-stream :at])
-                 :session  (when (= id (get-in st [:session-stream :id])) 0))]
-        (cond (client/unavailable? r) {:recorded :unreachable :cause (str (get-in r [:unavailable :message]))}
-              (and (= :operator kind) (not= id (get-in st [:operator-stream :id])))
-              {:recorded :refused :reason :owner-not-held}
-              (nil? at)               {:recorded :refused :reason :owner-not-held}
-              :else                   {:recorded :committed :position 0 :committed-at at})))))
-
-(defn ^{:malli/schema [:=> [:cat] :map]}
-  owner-recorder
-  "The recorder port a process outside the core binds platform-launch to while it starts an owned
-   process that is no Job's Attempt — a landing or core update kept past its starter, the desk's
-   connection — in an Enclosure of its clutch's operator or of a Session: the Owner confirmed
-   durable in the core store first, its clutch's operator recorded if it is not yet
-   [owned-before-it-exists]. It commits no Attempt."
-  []
-  {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
-   :owner   owner-recorded})
-
-(defn ^{:malli/schema [:=> [:cat] :map]}
-  operator-enclosure
-  "Its clutch's operator Enclosure: the :operator-class Enclosure owned by the :operator Owner its
-   clutch's core store records [operator-enclosure], in which a person's verb, or what the
-   dashboard keeps past itself, starts an owned process."
-  []
-  (enclosure/make {:kind :operator :id (client/operator-key)} :operator {}))
-
 (defn ^{:malli/schema [:=> [:cat :string :string] :map]}
   recorder
   "The recorder port platform-launch is bound to while it starts an Attempt of client Job `job` on
@@ -266,7 +221,7 @@
    :began   (fn [{:keys [enclosure process]}]
               (admission/began! enclosure process)
               {:recorded :committed})
-   :owner   owner-recorded})
+   :owner   client/owner-recorded})
 
 (def ^:private terminal-statuses #{:completed :failed :cancelled})
 

@@ -1476,7 +1476,7 @@
     (with-redefs-fn {#'launch/call!                 (fn [argv _] (swap! calls conj argv) {:exit 0 :out "" :err ""})
                      #'launch/*enclosure*           nil
                      #'launch/inherited-enclosure   (constantly nil)
-                     #'admission/operator-owner     (constantly nil)
+                     #'admission/operator-owner     (constantly {:kind :operator :id "op"})
                      #'admission/*own-tag*          (constantly nil)
                      (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
                      (resolve 'nido.platform.enclosure/adopt!) (fn [_ e pids] (swap! adopts conj [e pids])
@@ -1484,7 +1484,7 @@
       #(do (is (= {:enclosure (:id enc)} (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
            (is (= [[enc [(.pid (java.lang.ProcessHandle/current))]]] @adopts))
            (is (empty? @calls) "no systemctl of admission's own")))
-    (with-redefs-fn {#'admission/operator-owner     (constantly nil)
+    (with-redefs-fn {#'admission/operator-owner     (constantly {:kind :operator :id "op"})
                      (resolve 'nido.platform.enclosure/make)   (fn [_ _ _] enc)
                      (resolve 'nido.platform.enclosure/adopt!) (fn [_ _ pids]
                                                                  {:adopted [] :failed [{:pid (first pids) :why "caps were refused"}]})}
@@ -1544,29 +1544,55 @@
                                 "nido-enc-job-mark"))))
              "a helper reparented away is still in the tree the watchdog caps")))))
 
-(deftest a-wrapper-with-no-operator-port-tags-its-helpers-with-its-marker
-  ;; [nested-work-runs-on-its-allocation]: a wrapper run as `bb -m tasks.nido-admission` binds no
-  ;; operator port; started inside an Enclosure, its bounded calls still carry its new allocation's
-  ;; marker, never the tag it inherited, so a helper that daemonizes stays in the watchdog's tree.
-  (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
-                   #'launch/*enclosure*             nil
-                   #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
-                   #'admission/operator-owner       (constantly nil)
-                   #'admission/watch-cap!           (fn [& _] nil)
-                   (resolve 'nido.platform.enclosure/make)
-                   (fn [_ _ _] {:id "nido-enc-job-mark" :driver :darwin :class :job
-                                :caps {:memory GiB} :capabilities {:enforcement :watchdog}})}
-    #(let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})]
-       (is (= "nido-enc-job-mark" (:marker container)))
-       (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-mark"}} (#'launch/placement))
-           "its bounded calls carry the allocation's marker, not the tag it inherited")
-       (is (= #{10 20}
-              (set (map :pid (#'admission/allocation-tree
-                              [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"}
-                               {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}]
-                              10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
-                              "nido-enc-job-mark"))))
-           "a helper reparented away is still in the tree the watchdog caps"))))
+(deftest a-bound-wrapper-tags-its-helpers-with-its-marker
+  ;; [nested-work-runs-on-its-allocation] [owned-before-it-exists]: a wrapper run as
+  ;; `bb -m tasks.nido-admission` binds its clutch's operator and recorder as its own composition
+  ;; root (`nido.boot.launcher/bind!`); started inside an Enclosure, its bounded calls carry its new
+  ;; allocation's marker, never the tag it inherited — so a helper that daemonizes stays in the
+  ;; watchdog's tree — and each waits on the recorder's answer that the operator is durable.
+  (let [made (atom nil)
+        op   {:kind :operator :id "operator:clutch"}]
+    (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
+                     #'launch/*enclosure*             nil
+                     #'launch/*operator*              nil
+                     #'launch/*recorder*              nil
+                     #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
+                     #'admission/watch-cap!           (fn [& _] nil)
+                     (resolve 'nido.platform.enclosure/make)
+                     (fn [owner class _]
+                       (if (= :operator class)
+                         {:id "nido-enc-operator-0" :owner owner :driver :darwin :class :operator :caps {}
+                          :capabilities {:enforcement :watchdog}}
+                         (do (reset! made owner)
+                             {:id "nido-enc-job-mark" :owner owner :driver :darwin :class :job
+                              :caps {:memory GiB} :capabilities {:enforcement :watchdog}})))
+                     (resolve 'nido.core.client/operator-key) (constantly "operator:clutch")
+                     (resolve 'nido.core.client/owner-recorded)
+                     (fn [o] (if (= o op) {:recorded :committed :position 0 :committed-at 1}
+                                 {:recorded :refused :reason :owner-not-held}))}
+      #(do ((requiring-resolve 'nido.boot.launcher/bind!))
+           (let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:admission:run"})]
+             (is (= op @made) "the allocation's Enclosure is owned by the clutch's operator")
+             (is (= "nido-enc-job-mark" (:marker container)))
+             (is (= "nido-enc-job-mark" (get-in (#'launch/placement) [:enclosure :id]))
+                 "its bounded calls carry the allocation's marker, not the tag it inherited, once the recorder confirmed its Owner")
+             (is (= #{10 20}
+                    (set (map :pid (#'admission/allocation-tree
+                                    [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"}
+                                     {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}]
+                                    10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
+                                    "nido-enc-job-mark"))))
+                 "a helper reparented away is still in the tree the watchdog caps"))))))
+
+(deftest a-process-with-no-operator-port-is-made-no-allocation
+  ;; [owned-before-it-exists]: no Enclosure is made for an Owner no recorder could confirm.
+  (let [touched (atom [])]
+    (with-redefs-fn {#'admission/operator-owner     (constantly nil)
+                     (resolve 'nido.platform.enclosure/make)   (fn [& a] (swap! touched conj :make) {})
+                     (resolve 'nido.platform.enclosure/adopt!) (fn [& a] (swap! touched conj :adopt) {})}
+      #(do (is (thrown-with-msg? clojure.lang.ExceptionInfo #"binds no operator port"
+                                 (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})))
+           (is (empty? @touched) "nothing made, nothing moved")))))
 
 (deftest a-helper-found-inside-with-no-tag-places-its-calls-in-the-allocation
   ;; [nested-work-runs-on-its-allocation]: a helper inside an allocation's cgroup that was handed

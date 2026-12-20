@@ -111,6 +111,13 @@
      a core refused before it knew the command never answers for the cores after it."
     {:signature [:=> [:catn] CommandOutcome]
      :delegates [state command!]})
+  (Operation owner-recorded
+    "Whether an Owner is durable in the core store, as a recorder port answers it: its clutch's
+     operator, recorded first if it is not yet, or a Session already recorded — :committed with
+     the time its stream was opened, else :refused or :unreachable; any other Owner owns no process
+     that is not a Job's Attempt [owned-before-it-exists]."
+    {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:id :string]]]] :map]
+     :delegates [open-operator! state]})
   (Operation workstream-key?
     "Whether a core key names a workstream — neither a UnitOfWork with no workstream, a journal,
      a loop, a Session nor its clutch's operator."

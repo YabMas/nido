@@ -2,8 +2,8 @@
   "The job port a composition root binds for the Session band (`nido.session.service-job`): a
    Session's service Jobs opened, recorded and failed, its chat's Enclosure and a chat's
    conversations recorded, and its downs committed, through the job-client and the core client.
-   bb.edn's :init installs it, lazily, in every task's process — with the launcher's own ports for an owned process that is no Job's Attempt: the recorder that
-   confirms its Owner durable, and its clutch's operator Enclosure (`launcher-ports`)."
+   bb.edn's :init installs it, lazily, in every task's process, beside the launcher's own ports
+   (`nido.boot.launcher`)."
   (:require [babashka.fs :as fs]
             [nido.coordinator.agent :as agent]
             [nido.core.client :as client]
@@ -58,38 +58,6 @@
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!
    :runner      (fn [type] (command-runner type))})
-
-(defn- operator-in-store
-  "Whether its clutch's operator `owner` is durable in the core store when no core answers — a
-   verb run while the core is stopped (its start, an upgrade, a split): read in this process from
-   the record the core writes once its store holds that Owner (`release/operator-of`), so nothing
-   is started to learn it; refused, naming the setup command, where the store holds none yet — a
-   clutch set up by no one [owned-before-it-exists] [operator-enclosure]."
-  [{:keys [id]} _unreached]
-  (let [home ((requiring-resolve 'nido.core.release/nido-home))
-        op   ((requiring-resolve 'nido.core.release/operator-of) home)]
-    (cond
-      (nil? op)          {:recorded :refused :reason :clutch-not-set-up
-                          :cause (str "no core answers, and the store under " home " records no operator: "
-                                      "set the clutch up first — `clojure -M -m nido.core.release setup` "
-                                      "from nido's checkout, with NIDO_HOME naming its home")}
-      (= id (:id op))    {:recorded :committed :position 0 :committed-at (:at op)}
-      :else              {:recorded :refused :reason :owner-not-held})))
-
-(defn ^{:malli/schema [:=> [:cat] :map]}
-  launcher-ports
-  "platform-launch's ports in a process that reaches the core through its client: :recorder, the
-   job-client's `owner-recorder` — its clutch's operator, when no core answers, confirmed by its
-   store instead (`operator-in-store`) — and :operator, its clutch's operator Enclosure."
-  []
-  (let [r (agent/owner-recorder)]
-    {:recorder (update r :owner (fn [owner-recorded]
-                                  (fn [owner]
-                                    (let [a (owner-recorded owner)]
-                                      (if (and (= :unreachable (:recorded a)) (= :operator (:kind owner)))
-                                        (operator-in-store owner a)
-                                        a)))))
-     :operator agent/operator-enclosure}))
 
 (defn- slurp-quietly [f] (try (slurp (str f)) (catch Exception _ "")))
 
