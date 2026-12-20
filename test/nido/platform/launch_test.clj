@@ -75,6 +75,35 @@
         (is (int? (:last-write-ms r)))
         (is (= [] (:unreadable r)))))))
 
+(deftest only-an-old-finished-attempt-of-the-type-loses-its-output
+  (let [now  (System/currentTimeMillis)
+        day  (* 24 60 60 1000)
+        keep! (fn [job age exit]
+                (let [dir (io/file *root* "launch" "jobs" (java.net.URLEncoder/encode job "UTF-8") "attempt-1")
+                      at  (- now age)]
+                  (.mkdirs dir)
+                  (doseq [[f s] (cond-> {"out" "report" "err" "why"} exit (assoc "exit" exit))]
+                    (spit (io/file dir f) s)
+                    (.setLastModified (io/file dir f) at))))
+        old    "operator:clutch/fukan-check-0a1b2c3d"
+        fresh  "nido/ws-1/fukan-check-0a1b2c3e"
+        going  "nido/ws-1/fukan-check-0a1b2c3f"
+        agent  "nido/ws-1/agent-run-0a1b2c3d"
+        named  "nido/fukan-check-0a1b2c3d/agent-run-0a1b2c3d"
+        out    #(:stdout (launch/kept-record % 1))]
+    (is (= {:files 0 :bytes 0} (launch/expire-outputs! "fukan-check" day now)) "no job has run yet")
+    (keep! old (* 2 day) "0")
+    (keep! fresh 1000 "0")
+    (keep! going (* 2 day) nil)
+    (keep! agent (* 2 day) "0")
+    (keep! named (* 2 day) "0")
+    (is (= {:files 1 :bytes 6} (launch/expire-outputs! "fukan-check" day now)))
+    (is (nil? (out old)))
+    (is (= "why" (:stderr (launch/kept-record old 1))) "the rest of its record stays")
+    (is (= {:exit 0} (launch/exit-of (str "attempt:1:" old))))
+    (doseq [j [fresh going agent named]] (is (= "report" (out j)) j))
+    (is (= {:files 0 :bytes 0} (launch/expire-outputs! "fukan-check" day now)) "and goes once")))
+
 (deftest a-program-the-host-cannot-run-exits-127-with-why
   (binding [launch/*recorder* committed]
     (let [s (launch/start-attempt! {:id "j" :attempt 1 :argv ["nido-no-such-program"]} (job-enclosure "j"))]

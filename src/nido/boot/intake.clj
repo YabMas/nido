@@ -66,6 +66,7 @@
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]
    [nido.review.envision :as envision]
    [nido.review.implementation :as review-impl]
@@ -80,6 +81,10 @@
    ;; session's state dir exists for its whole boot before its registry entry does.
    :reclaim-interval-ms     (* 60 60 1000)
    :reclaim-min-age-ms      (* 60 60 1000)
+   ;; What a finished fukan check printed, megabytes each and thousands a day, is kept a day: its
+   ;; caller has read it by then, and fukan-gate remembers the readings worth keeping.
+   :outputs-interval-ms     (* 60 60 1000)
+   :outputs-keep-ms         (* 24 60 60 1000)
    ;; Review loop streams no claim names are ended (`review-impl/end-dead-loops!`) every quarter
    ;; hour: a dead review's claim can still be unexpired at one sweep (its lease, minutes), and the
    ;; next must still fall within the hour of its death.
@@ -967,7 +972,16 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
       (when (seq ended)
         (println "nido intake: ended" (count ended) "abandoned review loop(s):" (str/join ", " ended))))))
 
+(defn- expire-outputs! [now-ms]
+  (when (due? :expire-outputs now-ms (:outputs-interval-ms defaults))
+    (off-the-loop :expire-outputs
+                  #(let [{:keys [files bytes]} (launch/expire-outputs! "fukan-check" (:outputs-keep-ms defaults) now-ms)]
+                     (when (pos? files)
+                       (println "nido intake: expired the output of" files "finished fukan check(s),"
+                                (quot bytes (* 1024 1024)) "MB"))))))
+
 (defn- hygiene! [now-ms]
+  (expire-outputs! now-ms)
   (when (due? :reclaim now-ms (:reclaim-interval-ms defaults))
     (let [{:keys [deleted]} (reclaim/reclaim-orphans! {:min-age-ms (:reclaim-min-age-ms defaults)
                                                        :now-ms now-ms})]

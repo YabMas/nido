@@ -150,6 +150,10 @@
   (Operation kept-record
     "What the launcher kept of an Attempt, read from its run directory, which no other module reads."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] KeptRecord]})
+  (Operation expire-outputs!
+    "Delete the stdout kept of every Attempt of one JobType that wrote its exit longer ago than an age, leaving the rest of its record; answers how many files went and the bytes they held. An Attempt with no exit written is left alone. For a JobType whose output nobody reads back once its Job has ended."
+    {:signature [:=> [:catn [:job-type :string] [:min-age-ms :int] [:now-ms :int]]
+                 [:map [:files :int] [:bytes :int]]]})
   (Operation start-service!
     "Start a session service Job's admitted Attempt in its Enclosure once its record is durable, bound to its Session, its program in the exit-keeping wrapper's foreground and never detached from it; answers its handle at once, or why nothing started. Nothing awaits it and no clock is armed on it: its Job's Timeouts are ServiceLifetime."
     {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]

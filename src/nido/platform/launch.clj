@@ -38,7 +38,7 @@
             [nido.platform.enclosure :as enclosure])
   (:import (java.io File)
            (java.lang ProcessBuilder$Redirect)
-           (java.net URLEncoder)
+           (java.net URLDecoder URLEncoder)
            (java.nio.channels FileChannel)
            (java.nio.charset StandardCharsets)
            (java.nio.file OpenOption StandardOpenOption)
@@ -849,6 +849,31 @@
      :forks-refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))
      :usage         (or (safe "usage.edn" #(when (.exists ^File %) (edn/read-string (slurp %)))) {})
      :unreadable    @bad}))
+
+;; ── expiring ─────────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :string :int :int] [:map [:files :int] [:bytes :int]]]}
+  expire-outputs!
+  "Delete the stdout kept of every Attempt of a Job of type `job-type` that wrote its exit more
+   than `min-age-ms` before `now-ms`, and answer how many files went and the bytes they held.
+   Every other file of the record stays, so `kept-record` and `exit-of` still say how it went. An
+   Attempt with no exit written is left alone: it may still run. For a JobType whose output nobody
+   reads back once its Job has ended: an agent turn's is read again when it is resumed."
+  [job-type min-age-ms now-ms]
+  (let [cutoff (- now-ms min-age-ms)
+        ;; a Job's id is its stream, then its type and eight hex digits
+        of-type? (let [re (re-pattern (str ".*/" (java.util.regex.Pattern/quote job-type) "-[0-9a-f]{8}"))]
+                   #(re-matches re (URLDecoder/decode (str %) "UTF-8")))]
+    (reduce (fn [acc ^File out]
+              (let [size (.length out)]
+                (if (.delete out) (-> acc (update :files inc) (update :bytes + size)) acc)))
+            {:files 0 :bytes 0}
+            (for [^File job     (.listFiles (io/file (core/nido-root) "launch" "jobs"))
+                  :when (of-type? (.getName job))
+                  ^File attempt (.listFiles job)
+                  :let [out (file-in attempt "out") exit (file-in attempt "exit")]
+                  :when (and (.exists out) (pos? (.length exit)) (< (.lastModified exit) cutoff))]
+              out))))
 
 ;; ── awaiting ─────────────────────────────────────────────────────────────────
 
