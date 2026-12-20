@@ -19,7 +19,7 @@
   {:plays [ui-components-row ui-components-ask canvas.ui.surface/ui-components-chat canvas.ui.surface/ui-components-dialog]})
 
 (Generic blocks-render-from-a-value
-  "Every block the module publishes renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries; none reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. The one call it makes outside the component namespaces is View's single wording of what a workstream is doing, a pure function of the value it is given; inside them, a row calls a mark, the level edge ui-blocks declares onto ui-state-marks."
+  "Every block the module publishes renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries; none reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. What it calls outside the component namespaces is pure over the values it is given: the UI library (block registration and rendering, name derivation) and the Markdown renderer; inside them, a row calls a mark, the level edge ui-blocks declares onto ui-state-marks."
   {:owner ui-blocks :kind "guarantee" :source "judged"
    :select '[(plays ?r ?n) [?r :entity/name "ui-block-modules"]]})
 
