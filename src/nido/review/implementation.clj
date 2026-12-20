@@ -211,7 +211,9 @@
 (defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string] [:set :string]] [:map [:claims [:vector :string]] [:unaccounted [:vector :string]]]]}
   agenda
   "What the change put at stake, from its `base` and `tip` readings: `:claims`, every claim the tip
-   holds whose own digest or a footprint member's differs between the two, and `:unaccounted`, the
+   holds whose own digest or a footprint member's differs between the two — a claim the change only
+   moved, written elsewhere and otherwise unchanged (`ev/moved-claims`), read under the id it had at
+   the base — and `:unaccounted`, the
    public functions of the namespaces in `changed-nss` the tip leaves unaccounted for that are the
    change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
    `:unresolved`, the names the change's design brought that the tip still answers nothing to
@@ -229,14 +231,21 @@
   (let [bd     (:digests base)
         td     (:digests tip)
         bc     (claims-by-node base)
+        ;; a claim the change only moved — written elsewhere, unchanged — is the base's under the id
+        ;; it had there, so what it reads is compared with what it read
+        mv     (ev/moved-claims base tip)
         nss    (set changed-nss)
         ns-of  (fn [id] (first (str/split id #"/")))
         unread? (fn [id] (let [n (ns-of id)] (and (contains? code-nss n) (not (nss n)))))
         moved? (fn [id] (if (contains? bd id)
                           (not= (get bd id) (get td id))
-                          (not (unread? id))))]
+                          (not (unread? id))))
+        own?   (fn [id] (let [was (get mv id id)]
+                          (if (contains? bd was) (not= (get bd was) (get td id)) (not (unread? id)))))]
     {:claims      (vec (sort (for [[id row] (claims-by-node tip)
-                                   :when (some moved? (concat [id] (:footprint row) (:footprint (bc id))))]
+                                   :let [was (get mv id id)]
+                                   :when (or (own? id)
+                                             (some moved? (concat (:footprint row) (:footprint (bc was)))))]
                                id)))
      ;; the claims whose OWN digest moved — the change rewrote what they say or what they are
      ;; about, or brought them: what the base found of them was found of another guarantee. The

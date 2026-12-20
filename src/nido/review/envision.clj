@@ -640,16 +640,42 @@
         (when dir (fs/delete-tree dir))
         (fs/delete-if-exists empty)))))
 
+(defn- claim-ids [reading]
+  (into #{} (comp (filter #(= :claim (:kind %))) (map :node)) (:nodes reading)))
+
+(defn- id-name
+  "The name part of a canvas id, `<ns>/<name>`, or nil for an id with none."
+  [id]
+  (when-let [i (str/last-index-of id "/")] (subs id (inc i))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:map-of :string :string]]}
+  moved-claims
+  "`{tip-id base-id}` for each claim the change MOVED without changing it: written elsewhere — into
+   its owner's form, say (fukan's clauses on elements) — so the `tip` reading holds it under another
+   id, its name the same and its own digest the base's. A tip claim the base does not hold, whose
+   name names exactly one base claim the tip does not hold, at the same digest. A claim's name is
+   unique across a declaration (nido's Claim law), so the name is what says it is the same claim;
+   the digest, that nothing about it changed."
+  [base tip]
+  (let [bd   (:digests base) td (:digests tip)
+        bc   (claim-ids base) tc (claim-ids tip)
+        gone (group-by id-name (remove tc bc))]
+    (into {} (for [id (remove bc tc)
+                   :let [[was & more] (some->> (id-name id) (get gone))]
+                   :when (and was (empty? more) (some? (get td id)) (= (get bd was) (get td id)))]
+               [id was]))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   own-claims
   "The claims the `tip` reading holds that the change states itself: those whose own digest differs
    from the `base` reading's, or that the base does not hold. A claim's digest is its statement and
    what it names — never the code it reads — so two readings over different code agree on every
-   claim neither moved, and one the change rewrote or brought reads as its own."
+   claim neither moved, and one the change rewrote or brought reads as its own. A claim the change
+   only moved (`moved-claims`) is the base's, under the id it had there."
   [base tip]
-  (let [bd (:digests base) td (:digests tip)]
+  (let [bd (:digests base) td (:digests tip) mv (moved-claims base tip)]
     (vec (sort (for [r (:nodes tip) :when (= :claim (:kind r)) :let [id (:node r)]
-                     :when (not= (get bd id) (get td id))]
+                     :when (not= (get bd (get mv id id)) (get td id))]
                  id)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map fn?] [:vector :string]]}

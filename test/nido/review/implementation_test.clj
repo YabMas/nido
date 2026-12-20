@@ -55,6 +55,20 @@
            namespace untouched: not moved; a new function in a touched one, or a new canvas element,
            is"))))
 
+(deftest a-claim-only-moved-is-at-stake-only-if-what-it-reads-moved
+  ;; fukan's clauses on elements: a claim written into its owner's form gets another id, its name and
+  ;; content the same — the base's claim, not the change's
+  (let [base (reading {"canvas.claims.a/kept" "1" "canvas.claims.a/reads-moved" "2" "a/f" "x" "a/g" "y"}
+                      (claim "canvas.claims.a/kept" :live :footprint ["a/f"])
+                      (claim "canvas.claims.a/reads-moved" :live :footprint ["a/g"]))
+        tip  (reading {"canvas.a/kept" "1" "canvas.a/reads-moved" "2" "a/f" "x" "a/g" "y2"}
+                      (claim "canvas.a/kept" :live :footprint ["a/f"])
+                      (claim "canvas.a/reads-moved" :live :footprint ["a/g"]))
+        ag   (impl/agenda base tip ["a"] #{"a"})]
+    (is (= ["canvas.a/reads-moved"] (:claims ag))
+        "moved, it is at stake only as any claim is: when what it reads moved")
+    (is (= [] (:redefined ag)) "and it is never the change's own")))
+
 (deftest each-item-goes-to-the-one-actor-who-must-act
   (let [rows [(claim "judge-me" :due)
               (claim "raised" :due :why [{:because :rebutted :by ["rb-1"]}])

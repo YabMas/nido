@@ -429,6 +429,14 @@
               :digests {"design:kept" "k" "design:reworded" "r1" "design:new" "n"}}]
     (is (= ["design:new" "design:reworded"] (ev/own-claims base tip))
         "one main does not hold, and one whose statement moved; never one main holds as it is"))
+  (let [base {:nodes [{:node "canvas.claims.a/moved" :kind :claim} {:node "canvas.claims.a/reworded" :kind :claim}]
+              :digests {"canvas.claims.a/moved" "m" "canvas.claims.a/reworded" "r0"}}
+        tip  {:nodes [{:node "canvas.platform.a/moved" :kind :claim} {:node "canvas.platform.a/reworded" :kind :claim}]
+              :digests {"canvas.platform.a/moved" "m" "canvas.platform.a/reworded" "r1"}}]
+    (is (= {"canvas.platform.a/moved" "canvas.claims.a/moved"} (ev/moved-claims base tip))
+        "a claim written elsewhere under its name, its digest the base's, is the base's claim moved")
+    (is (= ["canvas.platform.a/reworded"] (ev/own-claims base tip))
+        "a claim only moved is not the change's own; one moved and reworded is"))
   (is (= ["sim.board/altered" "sim.board/new" "sim.board/unlinked" "sim.board/unread"]
          (ev/unaccounted-of-change
           {:flags {:unaccounted ["sim.board/old"]}
