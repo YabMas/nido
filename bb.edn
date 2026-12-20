@@ -74,7 +74,8 @@
   ;; it is declared light (`:admission :light`); a verb that starts heavy work in its own process
   ;; declares the kind it waits as (`:admission :session-start`), or `:self` where it enters
   ;; admission itself as its first act, only for what starts something (the core's session verb:
-  ;; its stops, destroys and probes never wait for memory); and one nobody classified is
+  ;; its stops, destroys and probes take no lease before they free their own, and a start one
+  ;; makes afterwards takes a lease of its own); and one nobody classified is
   ;; admitted all the same, as :nido-verb [admission-at-process-entry]. Inside an allocation — run
   ;; by a wrapped launch, or by anything that runs in one — it enters as `:inside` and waits for
   ;; nothing [nested-work-runs-on-its-allocation]. A light verb loads none of it.

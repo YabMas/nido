@@ -97,8 +97,8 @@
         :else
         (case (some-> (:want opts) name)
           "up"        (do ;; The verb enters admission itself, as its first act, only where it brings
-                          ;; something up — a stop, a destroy or the core's :check probe never waits
-                          ;; for memory — in the class of the stream the core named
+                          ;; something up — a stop, a destroy or the core's :check probe takes no lease
+                          ;; before it frees its own; a start one makes later leases its own — in the class of the stream the core named
                           ;; [admission-at-process-entry] [order-is-class-then-arrival].
                           (admission/enter! :session-start
                                             (cond-> {:owner   {:kind :verb :id "nido:session:provision"}
