@@ -31,3 +31,12 @@
                      :units {"u" {:id "u" :project "nido" :status :open :base "c1"} "v" {:id "v" :project "brian" :status :open}}})]
     (is (= [{:unit "u" :onto "c2" :by :core}] (:owed f)))
     (is (= {"u" "c2" "v" nil} (:mains f)))))
+
+(deftest a-rebase-overtaken-while-it-ran-keeps-when-its-own-main-moved
+  ;; [figures-give-the-delay-to-the-rebase]: main moved to c1, then to c2 while the rebase onto c1 ran
+  (let [observed (-> {}
+                     (#'sut/seen {:events [{:event :main-moved-noted :project "nido" :commit "c1" :observed-at 3}]})
+                     (#'sut/seen {:events [{:event :main-moved-noted :project "nido" :commit "c2" :observed-at 7}]}))
+        state    {:mains {"nido" {:commit "c2" :observed-at 7}} :units {"u" {:id "u" :project "nido" :status :open :base "c1"}}}
+        f        (#'sut/facts observed {:ws "nido/w" :at 9 :events [{:event :rebase-recorded :unit "u" :onto "c1"}] :state state})]
+    (is (= [3] (map :observed-at (:recorded f))))))

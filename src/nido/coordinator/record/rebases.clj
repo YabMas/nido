@@ -32,9 +32,28 @@
                        (and (= unit (or (:unit row) (:unit e))) (= :core (or (:by row) (:by e)))))))
                  events)))
 
+(defn- seen
+  "`observed` — when each [project commit] was seen to become its project's main — with what
+   transaction `tx` noted, and the newest main of each project its state holds."
+  [observed {:keys [events state]}]
+  ;; the earliest any stream saw it is when the main moved there
+  (as-> observed o
+    (reduce (fn [o {:keys [event project commit observed-at]}]
+              (cond-> o
+                (and (= :main-moved-noted event) (int? observed-at))
+                (update [project commit] (fnil min observed-at) observed-at)))
+            o events)
+    (reduce-kv (fn [o project {:keys [commit observed-at]}]
+                 (cond-> o
+                   (and commit (int? observed-at))
+                   (update [project commit] (fnil min observed-at) observed-at)))
+               o (or (:mains state) {}))))
+
 (defn- facts
-  "Transaction `tx` of the log as what it says about the moved main."
-  [{:keys [ws at events state]}]
+  "Transaction `tx` of the log as what it says about the moved main, `observed` holding when each
+   [project commit] was seen to become its project's main, this transaction's notes included."
+  ([tx] (facts (seen {} tx) tx))
+  ([observed {:keys [ws at events state]}]
   (let [main (fn [unit] (get-in state [:mains (get-in state [:units unit :project])]))]
     {:ws ws :at at
      ;; a Job started for no unit is a conductor's turn
@@ -44,13 +63,14 @@
      :recorded (vec (for [{:keys [event unit onto]} events
                           :when (#{:rebase-recorded :rebase-failure-recorded} event)
                           :let [made? (= :rebase-recorded event)
-                                {:keys [commit observed-at]} (main unit)]]
+                                ;; the main it was onto, even where a newer one was noted meanwhile
+                                observed-at (get observed [(get-in state [:units unit :project]) onto])]]
                       (cond-> {:unit unit :onto onto
                                :how  (if made? :rebased :failed)
                                :by   (if (and made? (by-core? events unit)) :core :agent)}
-                        (and (= onto commit) (int? observed-at)) (assoc :observed-at observed-at))))
+                        (int? observed-at) (assoc :observed-at observed-at))))
      :owed     (mapv #(select-keys % [:unit :onto :by]) (d/rebases-owed state))
-     :mains    (into {} (for [unit (keys (:units state))] [unit (:commit (main unit))]))}))
+     :mains    (into {} (for [unit (keys (:units state))] [unit (:commit (main unit))]))})))
 
 (defn ^{:malli/schema [:=> [:cat :project/id fn? :any] :any]}
   walk
@@ -64,5 +84,11 @@
       :owed        [{:unit :onto :by}], the rebases owed after it
       :mains       {unit commit}, each unit's project's newest noted main after it}"
   [project f init]
-  ((requiring-resolve 'nido.core.store/history)
-   (str (core/nido-root) "/core/core.db") (client/ws-key project "") (fn [acc tx] (f acc (facts tx))) init))
+  (let [step (fn [[observed acc] tx]
+               (let [observed (seen observed tx)
+                     acc      (f acc (facts observed tx))]
+                 (if (reduced? acc)
+                   (reduced [observed @acc])
+                   [observed acc])))]
+    (second ((requiring-resolve 'nido.core.store/history)
+             (str (core/nido-root) "/core/core.db") (client/ws-key project "") step [{} init]))))
