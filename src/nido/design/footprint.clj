@@ -1,6 +1,7 @@
 (ns nido.design.footprint
   "What an arc touches, read against the bands the project declares: whether it changes only the
-   Surface band, and so may land without restarting anything but be reloaded in place.
+   Surface band, and so may land by moving the dashboard alone onto a release of its own, with no
+   core upgrade.
 
    The classification is read off the declaration and the code at the landed tip, never off a
    label: the Surface band's prefixes from the `(Band Surface …)` form in canvas/, and the
@@ -56,8 +57,7 @@
    it as different namespaces, and when a runtime's read holds any declaration besides that one ns
    form — a second ns form, however nested or
    whatever it names, or an in-ns — whose requires the one form does not show. The single reading
-   of a source's namespace and requires: the classification's graph and the dashboard's reload
-   both take theirs from it."
+   of a source's namespace and requires: the classification's graph takes its from it."
   [text]
   (let [reads (for [features runtime-features
                     :let [opts (e/normalize-opts (assoc parse-opts :features features))
@@ -106,7 +106,7 @@
 (defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
   surface-prefixes
   "The namespace prefixes the declaration in `tree`'s canvas/ gives the Surface band — the one
-   reading of them, for the classification and the dashboard's reload alike. Throws when the
+   reading of them, for the classification. Throws when the
    declaration names no Surface band with a prefix."
   [tree]
   (or (not-empty (get (band-prefixes tree) "Surface"))
@@ -191,11 +191,11 @@
           (tree-seq coll? seq form)))
 
 (defn- canvas-attribution
-  "How a changed canvas/ file stands, read from its forms at `tree`: {:ok true :seeds #{}} when it
+  "How a changed canvas/ file stands, read from its forms at `tree`: {:ok true} when it
    declares at least one Module, holds after its ns form only Module forms and Kind forms some
    Module form in it holds as :child, and every Module form, at any depth, pairs with exactly one
    src namespace and that namespace is a Surface one; else {:why \"…\"} naming the path. Its
-   path below canvas/ plays no part, and it seeds nothing: no service loads it."
+   path below canvas/ plays no part."
   [{:keys [by-ns src-surface?]} tree path]
   (let [no    (fn [why] {:why (str path " is a canvas file that " why ", and only one declaring only Surface modules is Surface-only")})
         forms (when (str/ends-with? path ".clj")
@@ -234,10 +234,10 @@
           unpaired (no (str "declares the Module " (first unpaired) ", which pairs with "
                             (if (zero? (second unpaired)) "no src namespace" (str (second unpaired) " src namespaces"))))
           outside  (no (str "declares the Module " (first outside) ", realized by " (second outside) " outside Surface"))
-          :else    {:ok true :seeds #{}})))))
+          :else    {:ok true})))))
 
 (defn- attribute
-  "How one changed path stands: {:ok true :seeds #{…}} or {:why \"…\"}."
+  "How one changed path stands: {:ok true} or {:why \"…\"}."
   [{:keys [idx src-surface? scoped] :as rd} tree path]
   (let [m    (get idx path)
         root (first (str/split path #"/"))]
@@ -247,7 +247,7 @@
 
       (and m (= :src (:kind m)))
       (if (and (:ns m) (src-surface? (:ns m)))
-        {:ok true :seeds #{(:ns m)}}
+        {:ok true}
         {:why (str path " is the source of " (or (:ns m) "no namespace") ", outside Surface")})
 
       (= "resources" root)
@@ -255,7 +255,7 @@
 
       (= :test (roots root))
       (cond
-        (and (:ns m) (scoped (:ns m))) {:ok true :seeds #{}}
+        (and (:ns m) (scoped (:ns m))) {:ok true}
         (and (:ns m) (:test? m))       {:why (str path " is a test that reaches no Surface namespace")}
         :else {:why (str path " is a test-tree file that is no test reaching Surface, and only such a test is Surface-only")})
 
@@ -275,13 +275,13 @@
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] :map]}
   footprint
   "The footprint of an arc changing `paths` (relative to `tree`) at `tree`: {:surface-only? true
-   :seeds [ns …] :tests [ns …]}, or {:surface-only? false :why \"…\"}.
+   :tests [ns …]}, or {:surface-only? false :why \"…\"}.
 
    Surface-only exactly when every path is a Surface source file, the source of a test namespace
    whose requires reach Surface, or a canvas/ file declaring only Surface modules — never a resource
    or any other test-tree file — and no source
-   namespace outside Surface and Tasks requires its way to Surface. The seeds are the Surface
-   namespaces whose source the arc changes. The tests are `reaching-tests`."
+   namespace outside Surface and Tasks requires its way to Surface. The tests are
+   `reaching-tests`."
   [tree paths]
   (try
     (let [{:keys [by-ns reach src-surface? surface? tasks scoped] :as rd} (reading tree)
@@ -298,7 +298,6 @@
           (if bad
             {:surface-only? false :why bad}
             {:surface-only? true
-             :seeds (vec (sort (apply set/union (map :seeds rs))))
              :tests (vec scoped)}))))
     (catch Exception ex
       {:surface-only? false :why (str "the classification could not read the tree: " (ex-message ex))})))

@@ -14,18 +14,17 @@
    is read from ns forms, and the test namespaces a Surface-only footprint carries are selected."
   (Operation footprint
     "The footprint of an arc at a tree: whether it is Surface-only, why not when it is not, and the
-     Surface namespaces a reload is seeded with — those whose source it changes — with the test
-     namespaces reaching-tests selects."
+     test namespaces reaching-tests selects."
     {:signature [:=> [:catn [:tree :string] [:paths [:sequential :string]]] :map]
      :delegates [reaching-tests]})
   (Operation declared-ns
     "The one ns form a source declares, as each runtime reads it, refusing a source that declares
-     or enters a namespace any other way — the single reading of a namespace and its requires, the
-     classification's graph and the dashboard's reload alike."
+     or enters a namespace any other way — the single reading of a namespace and its requires, for
+     the classification's graph."
     {:signature [:=> [:catn [:text :string]] [:maybe [:vector :any]]]})
   (Operation surface-prefixes
     "The namespace prefixes the declaration in canvas/ gives the Surface band — the one reading of
-     them, for the classification and the dashboard's reload alike."
+     them, for the classification."
     {:signature [:=> [:catn [:tree :string]] [:vector :string]]})
   (Operation reaching-tests
     "The test namespaces at a tree, in the bb and the JVM suite alike, whose transitive requires

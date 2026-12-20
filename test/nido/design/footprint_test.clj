@@ -40,8 +40,8 @@
 
 (deftest surface-source-is-surface-only-and-a-resource-never-is
   (let [t (tree! base)]
-    (testing "a Surface source file seeds its namespace"
-      (is (= {:surface-only? true :seeds '[app.ui.page app.ui.style] :tests '[app.ui.page-test]}
+    (testing "a Surface source file is Surface-only"
+      (is (= {:surface-only? true :tests '[app.ui.page-test]}
              (fp/footprint t ["src/app/ui/page.clj" "src/app/ui/style.clj"]))))
     (testing "a resource is never Surface-only, even one only Surface names, and says why"
       (doseq [r ["resources/app/ui.edn" "resources/app/shared.edn" "resources/app/orphan.edn"]]
@@ -60,7 +60,7 @@
 (deftest only-a-test-reaching-surface-is-surface-only-in-the-test-tree
   (let [t (tree! base)]
     (testing "a test whose requires reach Surface, beside a Surface source"
-      (is (= {:surface-only? true :seeds '[app.ui.style] :tests '[app.ui.page-test]}
+      (is (= {:surface-only? true :tests '[app.ui.page-test]}
              (fp/footprint t ["src/app/ui/style.clj" "test/app/ui/page_test.clj"]))))
     (testing "a helper namespace is not Surface-only, even one only a scoped test reaches"
       (is (false? (:surface-only? (fp/footprint t ["test/app/ui_helper.clj"])))))
@@ -165,11 +165,11 @@
   (let [t (tree! (assoc base
                         "canvas/ui/page.clj"     surface-canvas
                         "canvas/other/style.clj" "(ns canvas.other.style)\n(Module ui-style \"style\")"))]
-    (testing "beside a Surface source, it seeds only that source's namespace"
-      (is (= {:surface-only? true :seeds '[app.ui.style] :tests '[app.ui.page-test]}
+    (testing "beside a Surface source, it is Surface-only"
+      (is (= {:surface-only? true :tests '[app.ui.page-test]}
              (fp/footprint t ["src/app/ui/style.clj" "canvas/ui/page.clj"]))))
-    (testing "alone, it seeds nothing"
-      (is (= {:surface-only? true :seeds [] :tests '[app.ui.page-test]}
+    (testing "alone, it is Surface-only"
+      (is (= {:surface-only? true :tests '[app.ui.page-test]}
              (fp/footprint t ["canvas/ui/page.clj"]))))
     (testing "its path below canvas/ plays no part: one outside canvas/ui/ is Surface-only too"
       (is (true? (:surface-only? (fp/footprint t ["canvas/other/style.clj"])))))))

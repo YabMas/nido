@@ -126,8 +126,8 @@
   nido:core:upgrade
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve."
-   :task (nido-core/upgrade)}
+   :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve. [:only dashboard] installs this checkout as a release and moves the dashboard alone onto it, through its own link core/dashboard, restarting only the dashboard — kept once it serves, else put back on the release it ran; the core and the intake host are left on core/current."
+   :task (apply nido-core/upgrade *command-line-args*)}
 
   nido:core:update
   {:admission :light
@@ -180,7 +180,7 @@
   nido:core:status
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Which core release runs, the release tag it records (or none), and whether it answers on its socket."
+   :doc "Which core release runs, the release tag it records (or none), whether it answers on its socket, and the release each service runs — the core's and the intake host's (core/current) and the dashboard's (core/dashboard)."
    :task (nido-core/status)}
 
   nido:core:start
@@ -481,7 +481,7 @@
   nido:land
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:land:check and then bb nido:test there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and is reloaded in the running dashboard instead, with no core upgrade; a reload the dashboard does not confirm ends that dashboard and upgrades the core. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
+   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:land:check and then bb nido:test there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and moves the dashboard alone onto it instead (bb nido:core:upgrade :only dashboard: a new release, the dashboard's own link core/dashboard pointed at it, the dashboard alone restarted and put back on the release it ran when it does not serve), with no core upgrade; the core and the intake host keep running on core/current. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
 
   nido:verify

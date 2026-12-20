@@ -52,7 +52,7 @@
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim landing-rebases-under-the-lock
-  "restart-daemon!, the landing's step after its push, and for a Surface-only landing the reload in place that rebases before it asks, holds the clutch's upgrade lock through core-release's with-upgrade-lock from before it rebases the mothership's checkout through the nido:core:upgrade it runs as a child, which runs under the hold handed down to it; while another process holds the lock, that step rebases and upgrades nothing and says which process holds it."
+  "restart-daemon!, the landing's step after its push, and for a Surface-only landing the dashboard's move, hold the clutch's upgrade lock through core-release's with-upgrade-lock from before they rebase the mothership's checkout through the nido:core:upgrade each runs as a child (with :only dashboard for the move), which runs under the hold handed down to it; while another process holds the lock, that step rebases and upgrades nothing and says which process holds it."
   {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/land] :kind "guarantee" :source "judged"})
 
 (Claim landing-shares-the-rebase

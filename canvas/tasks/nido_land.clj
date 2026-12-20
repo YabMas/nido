@@ -18,8 +18,8 @@
 (Module nido-land
   "The landing gate: refuse a branch whose design does not stand right now, and record the landing
    once main holds it. HIDES the landing's workspace, the order of the gate's steps, the push, and
-   what follows it — the core upgrade, or for a Surface-only arc the dashboard's reload in place —
-   carrying the arc's classification on the gate's result."
+   what follows it — the core upgrade, or for a Surface-only arc the dashboard's move alone onto a
+   release of its own — carrying the arc's classification on the gate's result."
   (Operation check
     "The landing gate: every question, and a refusal from any is a refusal."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
@@ -68,8 +68,9 @@
      origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
      given the mothership's child-env, the mothership found among clutches, or the legacy home's
      before adoption), which
-     restarts the other two once the new release serves. A rebase that fails, conflicts or leaves
-     the checkout without the landing is undone and upgrades nothing.
+     restarts the other two once the new release serves and points the dashboard's own release
+     link at that release with current, so all three end on one release. A rebase that fails,
+     conflicts or leaves the checkout without the landing is undone and upgrades nothing.
      {:upgraded <commit>} | {:skipped :way-out} | {:failed :way-out}."
     {:signature [:=> [:catn [:landed :string]] :map]
      :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main!
@@ -79,10 +80,13 @@
      saying origin's main took the push, once it has; then the recording, on the worktree's
      workstream, of the commit the gate landed; then the services put onto it by what the gate
      classified, under the clutch's upgrade lock as restart-daemon! holds it — for a Surface-only
-     arc the checkout rebased and the running dashboard asked to
-     reload in place, with no core upgrade; for every other, or a reload the dashboard does not
-     confirm once the dashboard it asked has exited, restart-daemon!. One `land · ` line says which.
-     No option of the verb skips that step."
+     arc the checkout rebased as restart-daemon! rebases it and the dashboard alone moved onto the
+     landed tree (`nido:core:upgrade :only dashboard`, run there as a child): a new release, the
+     dashboard's own link pointed at it and the dashboard alone restarted, the core and the intake
+     host keeping their pids and their release, core/current untouched, and the dashboard put back
+     on the release it ran when it does not serve; for every other, restart-daemon!. One `land · `
+     line says which — `land · dashboard moved onto <commit> · core not upgraded` for the move. No
+     option of the verb skips that step."
     {:signature [:=> [:catn [:args [:* :any]]] :int]
      :delegates [gate! record restart-daemon! release/with-upgrade-lock]})
   (Operation land-cmd

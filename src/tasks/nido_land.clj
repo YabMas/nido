@@ -11,8 +11,6 @@
    only in prose is followed by whoever read the prose."
   (:require
    [babashka.fs :as fs]
-   [babashka.http-client :as http]
-   [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.records :as records]
@@ -38,7 +36,6 @@
    [nido.platform.task-args :as task-args]
    [nido.core.release :as release]
    [nido.platform.jj :as jj]
-   [nido.platform.process :as proc]
    [nido.coordinator.work :as work]))
 
 (defn- way-out
@@ -1002,8 +999,10 @@
    the checkout the mothership's projects registry names as the nido project's :directory onto
    origin's main, then upgrade the mothership's core from it (`nido:core:upgrade`, run as a child
    whose NIDO_HOME is the mothership's home), which restarts the other two once the new release
-   serves. No other clutch's unit is touched: each takes a new release only when its own
-   nido:core:upgrade is run. Returns {:upgraded <commit>}, {:skipped <why>} or {:failed <why>},
+   serves. The upgrade points the dashboard's own release link at the new release with current,
+   so it also brings back onto one release a dashboard an earlier Surface-only landing moved alone
+   (`move-dashboard!`). No other clutch's unit is touched: each takes a new release only when its
+   own nido:core:upgrade is run. Returns {:upgraded <commit>}, {:skipped <why>} or {:failed <why>},
    each with the way out when there is one.
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone (or said not
@@ -1028,112 +1027,64 @@
             {:failed (str "the core upgrade refused: " (str/trim (str out err)))
              :way-out "the previous release still serves; fix the cause, then bb nido:core:upgrade in the checkout"}))))))))
 
-(defn- dashboard-reload-url
-  "The dashboard's reload route, on the loopback port this clutch's dashboard serves: its band's
-   first, or 8800 in the legacy home. Only the mothership lands, so it is the mothership's."
-  []
-  (let [[tag c] (clutch/current)]
-    (str "http://127.0.0.1:" (if (= :clutch tag) (first (:band c)) 8800) "/_reload")))
-
-(defn- ask-reload!
-  "Ask the running dashboard to reload `seeds`: read its pid, then ask it by name.
-   {:confirmed [ns …]} only when it answers that every one reloaded; otherwise {:unconfirmed <why>}
-   with the :pid it read, when it read one — whatever went wrong, it is the one outcome."
-  [seeds]
-  (let [pid (try (let [r (http/get (dashboard-reload-url) {:timeout 5000 :throw false})]
-                   (when (= 200 (:status r)) (:pid (edn/read-string (:body r)))))
-                 (catch Exception _ nil))]
-    (if-not (integer? pid)
-      {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}
-      (let [r (try (http/post (dashboard-reload-url)
-                              {:headers {"x-nido-reload" "1" "content-type" "application/edn"}
-                               :body (pr-str {:namespaces (vec seeds)})
-                               :timeout 120000 :throw false})
-                   (catch Exception e {:error (or (ex-message e) (str (class e)))}))
-            v (try (edn/read-string (str (:body r))) (catch Exception _ nil))]
-        (cond
-          (and (= 200 (:status r)) (map? v) (vector? (:reloaded v))
-               (not (contains? v :failed)) (not (contains? v :refused)))
-          {:confirmed (:reloaded v)}
-
-          (:error r) {:unconfirmed (str "the reload request did not complete: " (:error r)) :pid pid}
-          (and (map? v) (contains? v :refused))
-          {:unconfirmed (str "the dashboard refused the reload"
-                             (when-let [n (:refused v)] (str " at " n)) ": " (:why v)) :pid pid}
-          (and (map? v) (contains? v :failed))
-          {:unconfirmed (str "reloading " (:failed v) " failed: " (:why v)) :pid pid}
-          :else {:unconfirmed (str "the dashboard answered " (:status r) ", not a reload") :pid pid})))))
-
-(defn- end-process!
-  "End process `pid` and return once it has exited: SIGTERM, then SIGKILL, sent again until it is
-   gone."
-  [pid]
-  (proc/stop-process! pid)
-  (loop [n 0]
-    (when (proc/process-alive? pid)
-      (when (and (pos? n) (zero? (mod n 50)))
-        (launch/sh! {:timeout-ms 30000 :out :inherit :err :inherit} "kill" "-9" (str pid)))
-      (Thread/sleep 100)
-      (recur (inc n)))))
-
-(defn- reload-in-place!
-  "The step after a pushed Surface-only landing: rebase the checkout the services load onto
-   origin's main, as `restart-daemon!` does, and ask the running dashboard to reload `seeds` there.
-   {:reloaded [ns …]} when it confirms — no process restarted, no core upgrade. Any other outcome
-   ends the dashboard process it asked and waits for it to exit, then runs `restart-daemon!`, whose
-   result it returns with :unconfirmed <why> and :ended <pid>."
-  [landed seeds]
+(defn- move-dashboard!
+  "The step after a pushed Surface-only landing: rebase the checkout the mothership's projects
+   registry names as the nido project's :directory onto origin's main, as `restart-daemon!` does,
+   then move the mothership's dashboard alone onto the landed tree from it (`nido:core:upgrade
+   :only dashboard`, run as a child whose NIDO_HOME is the mothership's home): it installs the
+   checkout as a new release, points the dashboard's own link at it and restarts the dashboard
+   alone, keeping it there only once it serves and otherwise putting it back on the release it
+   ran. The core and the intake host keep running on core/current, which is left as it was.
+   Returns {:dashboard-moved <commit>}, {:skipped <why>} or {:failed <why>}, each with the way out
+   when there is one. Holds the clutch's upgrade lock from before the rebase through the move, as
+   `restart-daemon!` does."
+  [landed]
   (let [checkout (mothership-checkout)]
     (or (not-upgradable checkout)
         (lock-refusal
          (release/with-upgrade-lock
           (release/paths)
           #(or (rebase-checkout! checkout landed)
-              (if (empty? seeds)
-                {:reloaded []}
-                (let [{:keys [confirmed unconfirmed pid]} (ask-reload! seeds)]
-                  (if confirmed
-                    {:reloaded confirmed}
-                    (do (when pid (end-process! pid))
-                        (assoc (restart-daemon! landed) :unconfirmed unconfirmed :ended pid)))))))))))
+               (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
+                                                         :timeout-ms (* 30 60 1000)}
+                                                        "bb" "--config" (str checkout "/bb.edn")
+                                                        "nido:core:upgrade" ":only" "dashboard")]
+                 (if (zero? exit)
+                   {:dashboard-moved landed}
+                   {:failed  (str "the dashboard was not moved: " (str/trim (str out err)))
+                    :way-out (str "the core still serves; fix the cause, then bb nido:core:upgrade :only dashboard in "
+                                  checkout)}))))))))
 
 (defn- after-push!
-  "What follows a push, by the footprint the gate carried: the in-place reload for a Surface-only
-   arc, the core upgrade for every other."
-  [landed {:keys [surface-only? seeds]}]
+  "What follows a push, by the footprint the gate carried: the dashboard's move onto a release of
+   its own for a Surface-only arc (`move-dashboard!`), the core upgrade for every other
+   (`restart-daemon!`)."
+  [landed {:keys [surface-only?]}]
   (if surface-only?
-    (reload-in-place! landed seeds)
+    (move-dashboard! landed)
     (restart-daemon! landed)))
 
 (defn- report-restart!
   "Print the landing's one `land · ` line about what followed the push and return the exit code it
    adds: only a failure is one. The landing itself stands either way."
-  [{:keys [reloaded upgraded skipped failed way-out unconfirmed ended]}]
-  (let [prefix (when unconfirmed
-                 (str "dashboard reload not confirmed · " unconfirmed
-                      (when ended (str " · ended dashboard pid " ended)) " · "))]
-    (cond
-      reloaded (do (println (str "land · dashboard reloaded in place"
-                                 (if (seq reloaded)
-                                   (str " (" (count reloaded) " namespaces: " (str/join ", " reloaded) ")")
-                                   " (nothing to reload)")
-                                 " · core not upgraded"))
-                   0)
-      upgraded (do (println (str "land · " prefix "core upgraded onto " (short-id upgraded))) 0)
-      skipped  (do (println (str "land · " prefix "core not upgraded · " skipped "\n  " way-out)) 0)
-      :else    (do (println (str "land · " prefix "core not upgraded · FAILED · " failed "\n  " way-out)) 1))))
+  [{:keys [dashboard-moved upgraded skipped failed way-out]}]
+  (cond
+    dashboard-moved (do (println (str "land · dashboard moved onto " (short-id dashboard-moved) " · core not upgraded")) 0)
+    upgraded        (do (println (str "land · core upgraded onto " (short-id upgraded))) 0)
+    skipped         (do (println (str "land · core not upgraded · " skipped "\n  " way-out)) 0)
+    :else           (do (println (str "land · core not upgraded · FAILED · " failed "\n  " way-out)) 1)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
   land
   "bb nido:land — land a revision on nido's main through the gate (`gate!`): `:rev` when given,
    else the worktree's tip read once. Record the commit the gate landed on the worktree's
    workstream (`record`), then put the services on it by what the gate classified: a Surface-only
-   arc is reloaded in place in the running dashboard, and every other — or a reload the dashboard
-   does not confirm, once the dashboard it asked has exited — upgrades the core
-   (`restart-daemon!`). No option skips that step: a landing nido's services are not put onto
+   arc moves the dashboard alone onto a release of its own (`move-dashboard!`), the core and the
+   intake host left running on theirs, and every other upgrades the core, which puts all three on
+   one release (`restart-daemon!`). No option skips that step: a landing nido's services are not put onto
    changes nothing they do. A worktree no workstream owns lands unrecorded, and says so. Returns
    an exit code: non-zero, naming the way out, whenever nothing was pushed, a pushed landing could
-   not be recorded, or the upgrade was refused. The step follows any push, recorded or not."
+   not be recorded, or the upgrade or the dashboard's move was refused. The step follows any push, recorded or not."
   [& args]
   ;; :rev verbatim: EDN reads a hex commit id such as 59e79580 as a number (Infinity)
   (let [[_ opts] (task-args/split-args args #{:rev})

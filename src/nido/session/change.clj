@@ -615,7 +615,7 @@
    `{:exit :log}` — its exit code, and the path of the file its whole output went to. The verb is
    the worktree's own and loads before it prints its first line, so its code is the tree the
    worktree held then. Zero is not the sign of a landing: a landing whose recording, core upgrade or
-   dashboard reload failed exits non-zero after printing `land pushed · `. It acts for this
+   dashboard move failed exits non-zero after printing `land pushed · `. It acts for this
    process's clutch, which the worktree, outside the home, would not resolve from its cwd.
 
    The output is kept: the file is made under the home's publishes/<project>/<session>/ before the

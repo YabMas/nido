@@ -26,7 +26,8 @@
     {:signature [:=> [:catn] :string]
      :delegates [clutch/current]})
   (Operation paths
-    "The core's paths under a nido home: its store, socket, turns, releases and the live link."
+    "The core's paths under a nido home: its store, socket, turns, releases, the live link and the
+     dashboard's own link."
     {:signature [:=> [:catn [:home [:? :string]]] :map]})
   (Operation operator-of
     "Its clutch's :operator Owner as the store under a nido home holds it, read in this process from
@@ -43,6 +44,12 @@
   (Operation current-release
     "The directory of the release the live link points at, or nil."
     {:signature [:=> [:catn [:paths :map]] [:maybe :string]]})
+  (Operation dashboard-release
+    "The directory of the release the dashboard runs: the one its own link points at, or, where
+     that link is absent — a clutch installed before the dashboard had one — the one the live link
+     points at; nil when neither points anywhere."
+    {:signature [:=> [:catn [:paths :map]] [:maybe :string]]
+     :delegates [current-release]})
   (Operation sessions-lost
     "The keyed commands that record lost, at a host boot, the ready session of every open unit —
      what a start owes once the host booted since the last one, so a session the core records
@@ -114,12 +121,14 @@
   (Operation upgrade!
     "Make a release of a checkout live for all three of a clutch's services, or restore the one
      that ran for all three: stop the daemon, rebuild the stored state when the fold changed, point
-     the live link at the release, start the core, and, once it serves in time, run the caller's
-     :start-others! — the start of the intake host and the dashboard on what the live link points
-     at. The release is kept only when the core serves and :start-others! answers that both serve;
+     the live link and the dashboard's own link at the release, start the core, and, once it serves
+     in time, run the caller's :start-others! — the start of the intake host and the dashboard on
+     what those links point at — so all three end on one release whatever a dashboard move left
+     the dashboard on. The release is kept only when the core serves and :start-others! answers that both serve;
      otherwise the core is stopped, the store converted back with the new release's :decode-store!
      when that release writes a later store format than the previous one, the previous release is
-     linked back (its state rebuilt when the fold changed), the core is started on it and the
+     linked back (its state rebuilt when the fold changed) and the dashboard's link put back on the
+     release it pointed at before, the core is started on it and the
      caller's :restore-others! puts the intake host and the dashboard back on it. Once the core has
      been stopped, every failure leads to that restore — a core that does not serve in time,
      :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and
@@ -134,6 +143,18 @@
      upgrade, not as :start! writes it now [restore-puts-back-every-definition]. The options' :base
      and :tag, when given, are recorded in the release it installs."
     {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation move-dashboard!
+    "Move the dashboard alone onto a release of a checkout — what follows a Surface-only landing —
+     keeping it there only once it serves: install the release, point the dashboard's previous
+     link at the release it ran and its own link at the new one, run the caller's :restart!, which
+     restarts the dashboard alone, and ask the caller's :serves? whether it serves within the
+     bounded wait. {:live rev} when it does; otherwise the dashboard's link is put back on the
+     release it ran and :restart! run again: {:restored previous-rev :why} once it serves there,
+     else {:unrestored previous-rev :why}. A failure before anything moved — reading the clutch's
+     release, installing the release — is {:refused why}. It never stops, restarts or relinks the
+     core, the intake host, the live link or the previous one [surface-landing-moves-the-dashboard-alone]."
+    {:signature [:=> [:catn [:opts :map]] :map]
+     :delegates [install-release! dashboard-release]})
   (Operation session-claims
     "The processes live sessions claim under a nido home, each with the owner its claiming record
      names: a service pid a session record names as {:kind :service :parts [<instance> <service>]},

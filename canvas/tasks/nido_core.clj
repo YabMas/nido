@@ -2,9 +2,11 @@
   "Self-spec: `tasks.nido-core` — the bb task entry points for the core's supervised services.
 
    A COMPOSITION ROOT for the `nido:core:*` verbs: it says what each supervised service runs, and
-   where from, and asks the supervisor to install, start, stop or restart it. All three run the
-   release the current clutch's home's `core/current` points at — the core under clojure, the
-   intake host and the dashboard under bb against that release's bb.edn [services-run-a-release]."
+   where from, and asks the supervisor to install, start, stop or restart it. The core and the
+   intake host run the release the current clutch's home's `core/current` points at — the core
+   under clojure, the intake host under bb against that release's bb.edn — and the dashboard runs
+   under bb against the bb.edn of the release its own link `core/dashboard` points at: the same
+   one, but after a Surface-only landing, which moves the dashboard alone [services-run-a-release]."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
@@ -39,13 +41,16 @@
      :delegates [lifecycle/path-env-of]})
   (Operation bb-service-spec
     "The intake host's or the dashboard's supervised service: bb run in the release under the
-     clutch's home's `core/current`, against that release's bb.edn, with the current clutch's
-     child-env as its environment. Refuses a release that carries no bb.edn: no service is ever
+     clutch's home's `core/current` — for the dashboard, under its own link `core/dashboard`, made
+     pointing where current points when it is absent — against that release's bb.edn, with the
+     current clutch's child-env as its environment. The definition names the link, not its target,
+     so a move of the link and a restart move the service. Refuses a release that carries no bb.edn: no service is ever
      defined to run the checkout [services-run-a-release]."
     {:signature [:=> [:catn [:k :keyword]] :map]
      :delegates [release/paths clutch/child-env]})
   (Operation install
-    "`bb nido:core:install`: install this checkout as a release, then the three services, each
+    "`bb nido:core:install`: install this checkout as a release, point current and the dashboard's
+     link at it, then install the three services, each
      run from that release with service-path's PATH, failing unless each serves; nothing is
      installed when the gate's probes do not answer under that PATH."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
@@ -70,9 +75,15 @@
      upgraded: release <rev> is live…` for {:live}, `core upgrade REFUSED — <why> — restored
      <previous>` for {:restored}, and `core upgrade FAILED — <why> — previous <previous> not
      restored` for {:unrestored}; a failure before the core is stopped prints one of those two,
-     by whether the release current still names serves [upgrade-refuses-before-it-stops]."
+     by whether the release current still names serves [upgrade-refuses-before-it-stops].
+     `:only dashboard` moves the dashboard alone instead, under the same lock, through
+     release/move-dashboard!: a release of this checkout installed, the dashboard's link pointed at
+     it and the dashboard alone reinstalled from bb-service-spec, kept once it answers on its port
+     within the bounded wait, else put back on the release it ran; the core, the intake host,
+     current and previous are left as they are. It prints one `dashboard moved: …`, `dashboard move
+     REFUSED — …` or `dashboard move FAILED — …` line and exits 0 only for the first."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/upgrade! release/with-upgrade-lock release/gate release/gate-probes
+     :delegates [release/upgrade! release/move-dashboard! release/with-upgrade-lock release/gate release/gate-probes
                  lifecycle/install! lifecycle/definition lifecycle/put-definition! lifecycle/with-service
                  service-path]})
   (Operation update
@@ -104,9 +115,11 @@
      :delegates [proc/memory-floor-blocker]})
   (Operation status
     "`bb nido:core:status`: which release runs — and the release tag it records, or that it is
-     untagged — and whether it answers on its socket."
+     untagged — whether it answers on its socket, and the release each of the three services runs:
+     the core's and the intake host's (current) and the dashboard's (its own link), saying plainly
+     when the dashboard runs another release than the core."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/paths release/current-release release/release-tag release/serving? lifecycle/status]})
+     :delegates [release/paths release/current-release release/dashboard-release release/release-tag release/serving? lifecycle/status]})
   (Operation start
     "`bb nido:core:start`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]

@@ -278,33 +278,40 @@ undone, not left for you. It is what the catalog's Publish runs. It lands only f
 the **mothership** clutch (or the legacy `~/.nido` home on a machine not yet
 adopted) and refuses anywhere else — see *Clutches* below.
 
-**Upgrade the core onto the landing.** The core daemon, the intake host and the
-dashboard all run the installed release at `<home>/core/current`, so a landing they
-are not upgraded onto changes nothing they do. `bb nido:land` rebases the checkout
+**Upgrade the core onto the landing.** The core daemon and the intake host run the
+installed release at `<home>/core/current`, and the dashboard the one its own link
+`<home>/core/dashboard` points at — the same release, but after a Surface-only
+landing — so a landing they are not upgraded onto changes nothing they do. `bb nido:land` rebases the checkout
 the mothership's projects registry names as the nido project's `:directory` onto
 the landing — a rebase that conflicts is undone — and then runs
 `bb nido:core:upgrade` there before it returns: a gated restart that installs the
-landing as a core release, keeps it only once it serves, and otherwise restores
-the release that ran; the intake host and the dashboard are restarted once the
-new release serves. A turn the core was running survives the upgrade — the new
+landing as a core release, points both links at it, keeps it only once it serves,
+and otherwise restores the release that ran; the intake host and the dashboard are
+restarted once the new release serves, so all three end on one release. A turn the core was running survives the upgrade — the new
 release takes it back at start. The landing prints one `land · core …` line saying
 what was upgraded, or why the previous release still serves. It upgrades the
 mothership's services alone; any other clutch takes the release when its own
 `bb nido:core:upgrade` is run.
 
-**A Surface-only landing reloads in place instead.** The gate classifies the arc
+**A Surface-only landing moves the dashboard alone instead.** The gate classifies the arc
 from the paths it changes, read against the bands `canvas/` declares
 (`nido.design.footprint`): when every path is a Surface source file, a test
 namespace whose requires reach Surface, or a `canvas/` file whose forms declare
 only Modules realized in Surface (and the Kinds they hold) — never a resource, a
 fixture or a test helper, since who reads those cannot be told from the ns forms,
 and never a canvas file holding a Band, a Claim or anything else — the gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and after
-the push the landing rebases the root checkout and asks the running dashboard to
-reload the changed namespaces in place — the core, the intake host and the
-dashboard keep running, and no core upgrade runs. The core's release then names an
-older commit than main; it loads no Surface namespace, and the next landing that is
-not Surface-only upgrades it. Anything short of the dashboard confirming the
-reload ends that dashboard process and takes the core upgrade as above.
+the push the landing rebases the root checkout and runs
+`bb nido:core:upgrade :only dashboard` there: it installs the landed tree as a new
+release, points the dashboard's own link `core/dashboard` at it and restarts the
+dashboard alone. The core and the intake host keep running, with their pids, on
+`core/current`, and no core upgrade runs. The dashboard keeps the new release only
+once it serves; otherwise its link goes back to the release it ran and it is
+restarted there, and the landing says the dashboard was not moved. The landing
+prints `land · dashboard moved onto <commit> · core not upgraded`. The core's
+release then names an older commit than main; it loads no Surface namespace, and
+the next landing that is not Surface-only upgrades all three onto one release.
+`bb nido:core:status` names each service's release, and says so when the
+dashboard runs another release than the core.
 
 **Record the landing after the push.** `bb nido:land:record` closes the
 workstream and appends a `:merged` naming the pushed commit and the design that
@@ -693,9 +700,11 @@ state in its log, `<home>/core/murmur.db` (with `control.db` and `blobs/` beside
 
 Three supervised services per clutch (launchd on macOS, systemd `--user` on
 Linux), named `nido-<clutch>-<role>` / `dev.nido.<clutch>.<role>` — the legacy
-home keeps `nido-<role>` / `dev.nido.<role>`. All three run the clutch's
-installed *release*, `<home>/core/current`, a copy of the checkout under
-`<home>/core/releases/`:
+home keeps `nido-<role>` / `dev.nido.<role>`. All three run a clutch's
+installed *release*, a copy of the checkout under `<home>/core/releases/`: the
+core and the intake host the one `<home>/core/current` points at, the dashboard
+the one its own link `<home>/core/dashboard` points at — the same release, but
+after a Surface-only landing, which moves the dashboard alone:
 
 - **core**: the daemon, on the socket `<home>/core/core.sock`.
 - **intake**: the triggers and sources. Each arrival becomes
@@ -707,8 +716,9 @@ installed *release*, `<home>/core/current`, a copy of the checkout under
 
 ```
 bb nido:core:install        # install this checkout as a release and the services, and start them
-bb nido:core:status         # which release runs, and whether it answers on its socket
+bb nido:core:status         # which release each service runs, and whether the core answers on its socket
 bb nido:core:upgrade        # gated restart onto this checkout; restores the previous release if it does not serve
+bb nido:core:upgrade :only dashboard   # move the dashboard alone onto this checkout; put back if it does not serve
 bb nido:core:start / stop   # the core's service
 bb nido:coordinator:status  # the intake host's heartbeat, halt and breaker state
 bb nido:halt / bb nido:coordinator:resume   # stop / restart intake

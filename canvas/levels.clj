@@ -169,7 +169,6 @@
             [canvas.ui.chat-host :as ui-chat-host]
             [canvas.ui.place :as ui-place]
             [canvas.ui.presentation :as ui-presentation]
-            [canvas.ui.reload :as ui-reload]
             [canvas.ui.side-chat :as ui-side-chat]
             [canvas.ui.surface :as ui-surface]))
 
@@ -337,7 +336,6 @@
             ui-chat-host/ui-chat-host
             ui-place/ui-place
             ui-presentation/ui-presentation
-            ui-reload/ui-reload
             ui-side-chat/ui-side-chat
             ui-surface/ui-catalog ui-surface/ui-catalog-scenes ui-surface/ui-components-ask ui-surface/ui-components-chat ui-surface/ui-components-control ui-surface/ui-components-dialog ui-surface/ui-components-row ui-surface/ui-components-state ui-surface/ui-dev ui-surface/ui-registry ui-surface/ui-server ui-surface/ui-stylesheet ui-surface/ui-tui ui-surface/ui-view-state ui-surface/ui-views]})
 

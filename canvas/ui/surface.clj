@@ -19,7 +19,6 @@
             [canvas.libraries.ui :as lib]
             [canvas.session.chat :as chat]
             [canvas.ui.presentation :as presentation]
-            [canvas.ui.reload :as reload]
             [canvas.ui.structure :as structure]
             [canvas.ui.domain :as domain]
             [fukan.common.typing.malli]))
@@ -638,8 +637,7 @@
      hand beside handle-get; what a census measures."
     {:signature [:=> [:catn] :map] :delegates [work/newest-workstream]})
   (Operation handle-request
-    "One request, routed — /_reload among them: on the loopback interface a landing reads this
-     process's pid there, and asks it, by namespace names alone, to reload in place."
+    "One request, routed."
     {:signature [:=> [:catn [:req :map]] :map]
      :delegates [derive-screen parse-findings-lines resolve-failure-msg
                  work/session-recovery
@@ -647,7 +645,6 @@
                  structure/ensure! structure/forward
                  domain/ensure! domain/forward
                  presentation/target presentation/forward
-                 reload/reload!
                  control-release/standing control-release/update! control-release/last-update]})
   (Operation coalesce-polls
     "Wrap a handler so concurrent requests for the same polling fragment, reading the same parts
@@ -655,9 +652,9 @@
     {:signature [:=> [:catn [:handler :any]] :any]})
   (Operation start!
     "Start the dashboard server. It calls handle-request, and the wrappers around it, through
-     their vars on every request, so a reload's definitions answer the next request."
+     their vars on every request, so a definition evaluated at the REPL answers the next request."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [handle-request wrap-slow-request-log coalesce-polls reload/remember-loaded!]})
+     :delegates [handle-request wrap-slow-request-log coalesce-polls]})
   (Operation stop! "Stop it."
     {:signature [:=> [:catn] :any]}))
 

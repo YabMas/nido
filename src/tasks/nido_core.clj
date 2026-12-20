@@ -3,15 +3,19 @@
 
      bb nido:core:install            install this checkout as a release and the supervised service
      bb nido:core:upgrade            make this checkout's code the running release, or restore the last
+     bb nido:core:upgrade :only dashboard
+                                     move the dashboard alone onto a release of this checkout
      bb nido:core:update             bring the clutch's own checkout onto what it follows (main, or
                                      the newest release tag), then upgrade from it
      bb nido:core:status             which release runs, its release tag, and whether it answers
      bb nido:core:start / stop       the supervised service
 
-   All three services run the release the current clutch's home's `core/current` points at: the
-   core `clojure -M -m nido.core.release run <nido-dir>` there, and the intake host and the
-   dashboard bb against that release's bb.edn. So an upgrade moves that link and restarts them;
-   none of them reads the checkout's code. The units are the current clutch's, named by
+   The core and the intake host run the release the current clutch's home's `core/current` points
+   at — the core `clojure -M -m nido.core.release run <nido-dir>` there, the intake host bb against
+   that release's bb.edn — and the dashboard bb against the bb.edn of the release `core/dashboard`
+   points at: the same release, but after a Surface-only landing, which moves the dashboard alone
+   (`upgrade :only dashboard`). An upgrade moves both links and restarts all three; none of them
+   reads the checkout's code. The units are the current clutch's, named by
    platform-clutch through the supervisor."
   (:refer-clojure :exclude [update])
   (:require [babashka.fs :as fs]
@@ -28,7 +32,8 @@
             [nido.platform.enclosure :as enclosure]
             [nido.platform.jj :as jj]
             [nido.platform.launch :as launch]
-            [nido.platform.process :as proc]))
+            [nido.platform.process :as proc]
+            [nido.platform.task-args :as task-args]))
 
 (def ^:private jj-read-ms 120000)
 (def ^:private verb-ms
@@ -137,13 +142,26 @@
                    "-M" "-m" "nido.core.release" "run" dir]}
            (clutch-env))))
 
+(defn- dashboard-link!
+  "The dashboard's own release link, `core/dashboard`, made pointing where `current` points when
+   it does not exist yet — a clutch installed before the dashboard had one; its path."
+  [ps]
+  (let [link (or (:dashboard ps) (str (:core ps) "/dashboard"))]
+    (when-not (or (fs/sym-link? link) (fs/exists? link))
+      (when-let [target (or (release/current-release ps)
+                            (when (fs/exists? (:current ps)) (:current ps)))]
+        (fs/create-dirs (fs/parent link))
+        (fs/create-sym-link link target)))
+    link))
+
 (defn ^{:malli/schema [:=> [:cat :keyword] :map]} bb-service-spec
   "The supervised service of process `k` — :intake, the intake host, :dashboard, or :read, the
    separate read model only release 9f7df2d6 ran (a JVM; every later core serves its reads itself)
-   — run in the release under the clutch's home's `core/current`,
-   against that release's bb.edn or source tree, so it reads the release's code, never the
-   checkout's, and an upgrade moves it with the core. Like the core's, it outlives a child's OOM
-   kill.
+   — run in the release under the clutch's home's `core/current`, or for the dashboard under its
+   own link `core/dashboard` (made pointing where current points when it is absent), against that
+   release's bb.edn or source tree, so it reads the release's code, never the checkout's. The
+   definition names the link, not its target, so moving the link and restarting the service moves
+   it, with no definition rewritten per release. Like the core's, it outlives a child's OOM kill.
 
    Refuses a release that carries no bb.edn — one installed before releases ran these services:
    no service is ever defined to run the checkout. A rollback onto such a release puts back the
@@ -151,7 +169,7 @@
   [k]
   (let [bb  (str (fs/which "bb"))
         ps  (release/paths)
-        cur (:current ps)]
+        cur (if (= :dashboard k) (dashboard-link! ps) (:current ps))]
     (when-not (fs/exists? (fs/path cur "bb.edn"))
       (throw (ex-info (str "the release at " cur " carries no bb.edn, so it cannot run the " (name k))
                       {:refused :release-without-bb-edn :service k})))
@@ -345,7 +363,7 @@
            " under the services' PATH " path))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
-  "Install this checkout as a release, point `current` at it, and install and start the core's
+  "Install this checkout as a release, point `current` and the dashboard's link `dashboard` at it, and install and start the core's
    supervised service; once it serves, the intake host's and the dashboard's, run from that
    release, as an upgrade starts them (`start-others!`). On a clutch whose store records no
    operator yet, it first opens that store and records its operator (`release/set-up!`), so every
@@ -369,6 +387,9 @@
         (fs/create-dirs (:core ps))
         (fs/delete-if-exists (:current ps))
         (fs/create-sym-link (:current ps) rdir)
+        (let [dl (or (:dashboard ps) (str (:core ps) "/dashboard"))]
+          (fs/delete-if-exists dl)
+          (fs/create-sym-link dl rdir))
         (let [r (service! #(supervisor/install! (service-spec dir)))]
           (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
           (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
@@ -545,6 +566,59 @@
                                         :restore-others! #(restore-others! before)})))))))]
     (verdict! ps r @tried)))
 
+(defn- restart-dashboard!
+  "move-dashboard!'s :restart!: install the dashboard's definition anew from `bb-service-spec`,
+   which restarts it on the release the dashboard's own link points at, and nothing else. Throws
+   when the manager refused it."
+  []
+  (refused-throws! (supervisor/with-service :dashboard #(supervisor/install! (bb-service-spec :dashboard)))))
+
+(defn- dashboard-verdict!
+  "Print the dashboard move's one verdict line for answer `r` and answer the verb's exit code."
+  [ps r]
+  (let [core-rel (or (try (some-> (release/current-release ps) fs/file-name str) (catch Exception _ nil)) "none")]
+    (cond
+      (:live r)
+      (do (line! (str "dashboard moved: release " (:live r) " is live on the dashboard alone"
+                      " · the core and the intake host still run " core-rel))
+          0)
+
+      (contains? r :restored)
+      (do (line! (str "dashboard move REFUSED — " (:why r) " — restored " (:restored r))) 1)
+
+      (contains? r :unrestored)
+      (do (line! (str "dashboard move FAILED — " (:why r) " — previous " (or (:unrestored r) "none") " not restored")) 1)
+
+      :else
+      (do (line! (str "dashboard move REFUSED — " (:refused r) " — nothing moved")) 1))))
+
+(defn- upgrade-dashboard*
+  "upgrade :only dashboard's steps, under the clutch's upgrade lock: install this checkout as a
+   release and move the dashboard alone onto it (`release/move-dashboard!`), restarting only the
+   dashboard and waiting, up to `ready-timeout-ms`, for it to serve on its port. Answers the exit
+   code."
+  []
+  (let [ps (release/paths)
+        r  (release/with-upgrade-lock
+            ps
+            (fn []
+              (let [prep (try (let [dir  (nido-dir)
+                                    _    (fetch-for-tag! dir)
+                                    base (checkout-base dir)]
+                                {:dir dir :rev (release-name dir) :base base :tag (base-tag dir base)
+                                 :before (definitions)})
+                              (catch Exception e
+                                {:refused (str "preparing the move failed: " (or (ex-message e) (str (class e))))}))]
+                (if (:refused prep)
+                  prep
+                  (let [{:keys [dir rev base tag before]} prep]
+                    (binding [*path-env* (service-path (System/getenv "PATH") before)]
+                      (release/move-dashboard! {:home (:home ps) :from-dir dir :rev rev :base base :tag tag
+                                                :restart! restart-dashboard!
+                                                :serves? (fn [_] (nil? (not-serving [:dashboard] (System/currentTimeMillis))))
+                                                :timeout-ms ready-timeout-ms})))))))]
+    (dashboard-verdict! ps r)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
   "One gated restart of all three services onto a release of this checkout, through
    release/upgrade!, given the reinstall of the intake host and the dashboard as its :start-others!:
@@ -566,9 +640,20 @@
    stop left everything serving on it; `core upgrade FAILED — <why> — previous <previous> not
    restored` otherwise. It exits 1 for both of the latter. No throw escapes it, its clutch's
    resolution included: one the steps below did not answer prints the FAILED line, naming the
-   release `current` names when that can still be read [upgrade-refuses-before-it-stops]."
-  [& _]
-  (let [code (try (upgrade*)
+   release `current` names when that can still be read [upgrade-refuses-before-it-stops].
+
+   `:only dashboard` moves the dashboard alone instead (`upgrade-dashboard*`, under the same lock):
+   the core, the intake host, `current` and `previous` are left as they are, and it prints one
+   `dashboard moved: …`, `dashboard move REFUSED — …` or `dashboard move FAILED — …` line, exiting
+   0 only for the first. Any other :only is refused."
+  [& args]
+  (let [[_ opts] (try (task-args/split-args args) (catch Exception e [nil {::bad (ex-message e)}]))
+        only     (let [o (:only opts)] (cond (keyword? o) (name o) (some? o) (str o)))
+        code (try (cond
+                    (::bad opts)          (do (line! (str "core upgrade REFUSED — " (::bad opts) " — nothing changed")) 1)
+                    (= "dashboard" only)  (upgrade-dashboard*)
+                    only                  (do (line! (str "core upgrade REFUSED — :only takes dashboard alone, not " only " — nothing changed")) 1)
+                    :else                 (upgrade*))
                   (catch Exception e
                     (let [prev (or (try (some-> (release/current-release (release/paths)) fs/file-name str)
                                         (catch Exception _ nil))
@@ -749,12 +834,22 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status
   "Which release the core runs — and the release tag it records, or that it records none — and
-   whether it answers on its socket."
+   whether it answers on its socket; and the release each of the three services runs: the core's
+   and the intake host's, `current`, and the dashboard's, its own link `dashboard` — saying so
+   plainly when the dashboard runs another release than the core."
   [& _]
   (let [ps (release/paths)
         rel (try (edn/read-string (slurp (:release-file ps))) (catch Exception _ nil))]
-    (let [cur (release/current-release ps)]
-      (println "current: " (or (some-> cur fs/file-name) "none")))
+    (let [cur  (some-> (release/current-release ps) fs/file-name str)
+          dash (some-> (release/dashboard-release ps) fs/file-name str)]
+      (println "current: " (or cur "none"))
+      (println "core:    " (or cur "none"))
+      (println "intake:  " (or cur "none"))
+      (println "dashboard:" (or dash "none")
+               (if (= cur dash)
+                 "(the core's release)"
+                 (str "— NOT the core's release: a Surface-only landing moved the dashboard alone;"
+                      " the next core upgrade puts all three on one release"))))
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
     ;; the tag the RUNNING release records — the one release.edn names — not current's, which an
     ;; upgrade in flight or one that could not be restored may have moved past it

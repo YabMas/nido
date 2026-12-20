@@ -139,3 +139,119 @@
       (is (nil? (release/on-path "claude" "/nowhere")))
       (spit (str (fs/path bin "plain")) "not executable")
       (is (nil? (release/on-path "plain" bin)) "a file that is not executable is not found"))))
+
+;; ── the dashboard's own link ────────────────────────────────────────────────
+
+(defn- checkout!
+  "A checkout whose Surface source src/nido/ui/page.clj holds `text`."
+  [text]
+  (let [from (str (fs/create-temp-dir {:prefix "from"}))]
+    (spit (str (fs/path from "deps.edn")) "{}")
+    (spit (str (fs/path from "bb.edn")) "{}")
+    (fs/create-dirs (fs/path from "src" "nido" "ui"))
+    (spit (str (fs/path from "src" "nido" "ui" "page.clj")) text)
+    from))
+
+(defn- served-home!
+  "A clutch home whose core, intake host and dashboard all run release r1 of a checkout whose
+   Surface page holds `(def v :old)`: current and dashboard point at it, previous at nothing."
+  []
+  (let [home (str (fs/create-temp-dir {:prefix "dash"}))
+        ps   (release/paths home)]
+    (fs/create-dirs (:core ps))
+    (let [r1 (release/install-release! ps (checkout! "(ns nido.ui.page)\n(def v :old)\n") "r1" nil)]
+      (fs/create-sym-link (:current ps) r1)
+      (fs/create-sym-link (:dashboard ps) r1)
+      (spit (:release-file ps) (pr-str {:rev "r1" :pid 4242})))
+    {:home home :ps ps}))
+
+(defn- page-the-dashboard-loads [ps]
+  (slurp (str (fs/path (:dashboard ps) "src" "nido" "ui" "page.clj"))))
+
+(deftest a-surface-only-move-has-the-dashboard-load-the-landed-code
+  ;; The in-place reload re-evaluated the dashboard's own classpath — the release's src/, which a
+  ;; Surface-only landing never changed — so it could only serve the old code again. The move makes
+  ;; the dashboard load the landed tree.
+  (let [{:keys [home ps]} (served-home!)
+        landed (checkout! "(ns nido.ui.page)\n(def v :landed)\n")]
+    (is (str/includes? (page-the-dashboard-loads ps) ":old"))
+    (let [r (release/move-dashboard! {:home home :from-dir landed :rev "r2"
+                                      :restart! (fn []) :serves? (constantly true) :timeout-ms 10})]
+      (is (= {:live "r2"} r))
+      (is (str/includes? (page-the-dashboard-loads ps) ":landed") "the dashboard serves the landed code")
+      (is (str/ends-with? (release/dashboard-release ps) "/r2"))
+      (is (str/ends-with? (str (fs/read-link (:dashboard-previous ps))) "/r1")))))
+
+(deftest a-dashboard-move-leaves-the-core-alone
+  (let [{:keys [home ps]} (served-home!)
+        landed  (checkout! "(ns nido.ui.page)\n(def v :landed)\n")
+        core    (atom [])
+        current (release/current-release ps)
+        record  (slurp (:release-file ps))]
+    (testing "a move that serves"
+      (release/move-dashboard! {:home home :from-dir landed :rev "r2"
+                                :stop! #(swap! core conj :stop) :start! #(swap! core conj :start)
+                                :restart! (fn []) :serves? (constantly true) :timeout-ms 10})
+      (is (= current (release/current-release ps)) "current still names the release the core runs")
+      (is (not (fs/exists? (:previous ps))) "previous is not touched")
+      (is (= record (slurp (:release-file ps))) "the core's release and pid are as they were")
+      (is (empty? @core) "the core is never stopped or started"))
+    (testing "a move that does not serve puts the dashboard back on the release it ran"
+      (let [restarts (atom 0)
+            answers  (atom [false true])
+            r (release/move-dashboard! {:home home :from-dir (checkout! "(ns nido.ui.page)\n(def v :broken)\n") :rev "r3"
+                                        :restart! #(swap! restarts inc)
+                                        :serves? (fn [_] (let [a (first @answers)] (swap! answers rest) a))
+                                        :timeout-ms 10})]
+        (is (= "r2" (:restored r)) (pr-str r))
+        (is (str/includes? (:why r) "did not serve on release r3") (pr-str r))
+        (is (str/ends-with? (release/dashboard-release ps) "/r2") "the dashboard is back on the release it ran")
+        (is (= 2 @restarts) "restarted onto the new release, then back onto the previous one")
+        (is (= current (release/current-release ps)))
+        (is (= record (slurp (:release-file ps))))))
+    (testing "a dashboard that serves on neither is unrestored"
+      (let [r (release/move-dashboard! {:home home :from-dir landed :rev "r4"
+                                        :restart! (fn []) :serves? (constantly false) :timeout-ms 10})]
+        (is (= "r2" (:unrestored r)) (pr-str r))
+        (is (= current (release/current-release ps)))))
+    (testing "an install that fails moves nothing"
+      (let [r (with-redefs [release/install-release! (fn [& _] (throw (ex-info "disk full" {})))]
+                (release/move-dashboard! {:home home :from-dir landed :rev "r5"
+                                          :restart! #(throw (ex-info "must not restart" {}))
+                                          :serves? (constantly true)}))]
+        (is (str/includes? (str (:refused r)) "disk full") (pr-str r))
+        (is (str/ends-with? (release/dashboard-release ps) "/r2"))))))
+
+(deftest an-upgrade-moves-the-dashboard-with-current-and-a-restore-moves-it-back
+  (let [{:keys [home ps]} (served-home!)
+        moved (checkout! "(ns nido.ui.page)\n(def v :surface)\n")]
+    ;; a Surface-only landing left the dashboard alone on a release of its own
+    (release/move-dashboard! {:home home :from-dir moved :rev "r2"
+                              :restart! (fn []) :serves? (constantly true) :timeout-ms 10})
+    (testing "a refused upgrade puts each link back where it was"
+      (let [r (with-redefs [release/serving? (fn [{:keys [rev]} _] (= "r1" rev))]
+                (release/upgrade! {:home home :from-dir (checkout! "(ns nido.ui.page)\n") :rev "r3" :timeout-ms 10
+                                   :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
+                                   :start-others! (constantly nil) :restore-others! (constantly nil)}))]
+        (is (= "r1" (:restored r)) (pr-str r))
+        (is (str/ends-with? (release/current-release ps) "/r1"))
+        (is (str/ends-with? (release/dashboard-release ps) "/r2") "the dashboard runs again what it ran")))
+    (testing "an upgrade that goes live puts all three on one release"
+      (let [r (with-redefs [release/serving? (constantly true)]
+                (release/upgrade! {:home home :from-dir (checkout! "(ns nido.ui.page)\n") :rev "r4" :timeout-ms 10
+                                   :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
+                                   :start-others! (constantly nil) :restore-others! (constantly nil)}))]
+        (is (= {:live "r4"} r))
+        (is (= (release/current-release ps) (release/dashboard-release ps)))
+        (is (str/ends-with? (release/dashboard-release ps) "/r4"))
+        (is (str/ends-with? (str (fs/read-link (:dashboard-previous ps))) "/r2"))))))
+
+(deftest a-clutch-without-the-dashboards-link-reads-currents-release
+  (let [{:keys [ps] :as h} (home! true)]
+    (is (not (fs/exists? (:dashboard ps))))
+    (is (= (release/current-release ps) (release/dashboard-release ps)))
+    (testing "and a restore leaves the dashboard on the release current runs again"
+      (let [r (with-redefs [release/serving? (fn [{:keys [rev]} _] (= "r1" rev))]
+                (upgrade! h (atom false) {}))]
+        (is (= "r1" (:restored r)) (pr-str r))
+        (is (str/ends-with? (release/dashboard-release ps) "/r1"))))))

@@ -156,7 +156,9 @@
       (testing "each definition is written again, running the release, not the one installed before"
         (is (= 2 (count @installed)))
         (is (every? #(str/ends-with? (second (:argv %)) "--config") @installed))
-        (is (every? #(= (str cur "/bb.edn") (nth (:argv %) 2)) @installed))))
+        (is (= [(str cur "/bb.edn") (str root "/dashboard/bb.edn")] (map #(nth (% :argv) 2) @installed))
+            "the intake host runs current's release, the dashboard its own link's")
+        (is (= cur (str (babashka.fs/read-link (str root "/dashboard")))) "which points where current does")))
     (babashka.fs/delete-tree root)
     (with-redefs [supervisor/with-service  (fn [k f] (if (= :dashboard k) {:ok? false :err "boom"} (f)))
                   nido-core/bb-service-spec (fn [k] {:service k})
@@ -791,3 +793,75 @@
       (babashka.fs/delete (:release-file ps))
       (is (re-find #"tag:\s+unknown" (print-status)))
       (finally (babashka.fs/delete-tree root)))))
+
+;; ── the dashboard's own release link ────────────────────────────────────────
+
+(deftest the-dashboard-runs-its-own-link-and-the-intake-host-current
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "spec-"}))
+        ps   (release/paths root)
+        r1   (str (babashka.fs/create-dirs (str (:releases ps) "/r1")))]
+    (try
+      (spit (str r1 "/bb.edn") "{}")
+      (babashka.fs/create-sym-link (:current ps) r1)
+      (with-redefs [release/paths (constantly ps)]
+        (is (not (babashka.fs/exists? (:dashboard ps))))
+        (let [spec (nido-core/bb-service-spec :dashboard)]
+          (is (= [(str (:dashboard ps) "/bb.edn") (:dashboard ps)] ((juxt #(nth (:argv %) 2) :nido-dir) spec))
+              "the definition names the link, not the release it points at")
+          (is (= r1 (str (babashka.fs/read-link (:dashboard ps)))) "a missing link is made where current points"))
+        (is (= (:current ps) (:nido-dir (nido-core/bb-service-spec :intake)))))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest status-names-the-release-each-service-runs
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "status"}))
+        ps   (release/paths root)
+        rel  (fn [rev] (str (babashka.fs/create-dirs (babashka.fs/path (:releases ps) rev))))
+        print-status #(with-redefs [release/paths (constantly ps)
+                                    release/serving? (constantly true)
+                                    nido-core/read-model-answers? (constantly true)
+                                    supervisor/with-service (fn [& _] :ok)
+                                    nido.platform.process/unit-cgroup (constantly nil)]
+                        (with-out-str (nido-core/status)))]
+    (try
+      (babashka.fs/create-sym-link (:current ps) (rel "r1"))
+      (let [out (print-status)]
+        (is (re-find #"(?m)^core:\s+r1$" out))
+        (is (re-find #"(?m)^intake:\s+r1$" out))
+        (is (re-find #"(?m)^dashboard:\s+r1 \(the core's release\)$" out) "a clutch without the link reads current's"))
+      (babashka.fs/create-sym-link (:dashboard ps) (rel "r2"))
+      (let [out (print-status)]
+        (is (re-find #"(?m)^core:\s+r1$" out))
+        (is (re-find #"(?m)^dashboard:\s+r2 — NOT the core's release" out) out))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest only-dashboard-moves-the-dashboard-alone
+  (let [ran (atom []) exited (atom nil)]
+    (with-redefs [nido-core/upgrade*           #(do (swap! ran conj :all) 0)
+                  nido-core/upgrade-dashboard* #(do (swap! ran conj :dashboard) 0)
+                  nido-core/exit!              (fn [c] (reset! exited c))]
+      (nido-core/upgrade ":only" "dashboard")
+      (is (= [:dashboard] @ran))
+      (nido-core/upgrade)
+      (is (= [:dashboard :all] @ran))
+      (is (re-find #"REFUSED — :only takes dashboard alone, not core"
+                   (with-out-str (nido-core/upgrade ":only" "core"))))
+      (is (= 1 @exited))
+      (is (= [:dashboard :all] @ran) "nothing ran for an :only it does not take"))))
+
+(deftest a-dashboard-move-prints-one-verdict
+  (let [ps (release/paths (str (babashka.fs/create-temp-dir {:prefix "verdict"})))
+        line (fn [r] (let [code (atom nil)
+                           out (with-out-str (reset! code (#'nido-core/dashboard-verdict! ps r)))]
+                       [code out]))]
+    (let [[c out] (line {:live "r2"})]
+      (is (zero? @c))
+      (is (re-find #"^dashboard moved: release r2 is live on the dashboard alone" out)))
+    (let [[c out] (line {:restored "r1" :why "did not serve"})]
+      (is (= 1 @c))
+      (is (re-find #"^dashboard move REFUSED — did not serve — restored r1" out)))
+    (let [[c out] (line {:unrestored "r1" :why "x"})]
+      (is (= 1 @c))
+      (is (re-find #"^dashboard move FAILED" out)))
+    (let [[c out] (line {:refused "installing release r2 failed: disk"})]
+      (is (= 1 @c))
+      (is (re-find #"nothing moved" out)))))

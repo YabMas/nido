@@ -3,15 +3,13 @@
    anything it cannot show, and leaves every other workspace's commits where they were."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [clojure.edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.coordinator.record.fabric :as rf]
             [nido.platform.jj :as jj]
             [nido.review.cwd :as rcwd]
             [nido.review.implementation :as impl]
-            [babashka.http-client :as http]
-            [nido.platform.process :as proc]
+            [nido.platform.launch]
             [nido.test.repos :as repos]
             [nido.platform.test-slot :as test-slot]
             [tasks.nido-land :as land]))
@@ -484,7 +482,6 @@
         {:keys [result]} (run-gate wt nil :tests tests)]
     (is (:landed result))
     (is (true? (get-in result [:footprint :surface-only?])))
-    (is (= '[app.ui.page] (get-in result [:footprint :seeds])))
     (is (= '[app.ui.page-test] @tests) "the gate runs exactly the tests whose requires reach Surface")))
 
 (deftest an-arc-touching-anything-else-runs-the-whole-suite
@@ -495,80 +492,50 @@
     (is (false? (get-in result [:footprint :surface-only?])))
     (is (nil? @tests) "no set named: the whole suite")))
 
-(defn- in-place [{:keys [ask checkout rebase seeds] :or {checkout "/root" seeds '[app.ui.page]}}]
+(defn- move [{:keys [checkout rebase exit] :or {checkout "/root" exit 0}}]
   (let [events (atom [])]
     (with-redefs [land/mothership-checkout (fn [] checkout)
                   land/not-upgradable (constantly nil)
                   land/rebase-checkout! (fn [_ _] (swap! events conj :rebase) rebase)
-                  land/ask-reload! (fn [s] (swap! events conj [:ask s]) ask)
-                  land/end-process! (fn [pid] (swap! events conj [:end pid]))
+                  nido.platform.launch/sh! (fn [opts & argv] (swap! events conj [:run (:dir opts) (vec argv)])
+                                             {:exit exit :out (if (zero? exit) "" "dashboard move REFUSED — x") :err ""})
                   land/restart-daemon! (fn [l] (swap! events conj [:upgrade l]) {:upgraded l})]
-      {:result (#'land/reload-in-place! "tip" seeds) :events @events})))
+      {:result (#'land/move-dashboard! "tip") :events @events})))
 
-(deftest a-confirmed-reload-restarts-nothing
-  (let [{:keys [result events]} (in-place {:ask {:confirmed '[app.ui.page]}})]
-    (is (= {:reloaded '[app.ui.page]} result))
-    (is (= [:rebase [:ask '[app.ui.page]]] events) "the seeds are asked for, and no upgrade runs")))
+(deftest a-surface-only-landing-moves-the-dashboard-alone
+  (let [{:keys [result events]} (move {})]
+    (is (= {:dashboard-moved "tip"} result))
+    (is (= [:rebase [:run "/root" ["bb" "--config" "/root/bb.edn" "nido:core:upgrade" ":only" "dashboard"]]] events)
+        "the checkout is rebased, then the dashboard alone is moved from it; no core upgrade runs")))
 
-(deftest an-unconfirmed-reload-ends-the-dashboard-it-asked-then-upgrades
-  (let [{:keys [result events]} (in-place {:ask {:unconfirmed "boom" :pid 4242}})]
-    (is (= [:rebase [:ask '[app.ui.page]] [:end 4242] [:upgrade "tip"]] events)
-        "the process asked is ended before the upgrade runs")
-    (is (= {:upgraded "tip" :unconfirmed "boom" :ended 4242} result)))
-  (let [{:keys [events]} (in-place {:ask {:unconfirmed "no pid"}})]
-    (is (= [:rebase [:ask '[app.ui.page]] [:upgrade "tip"]] events)
-        "nothing was asked of a dashboard whose pid was not read, so nothing is ended")))
+(deftest a-dashboard-move-that-fails-is-the-landings-failure-with-no-core-upgrade
+  (let [{:keys [result events]} (move {:exit 1})]
+    (is (re-find #"dashboard was not moved" (:failed result)))
+    (is (:way-out result))
+    (is (not-any? #(and (vector? %) (= :upgrade (first %))) events) "the core is not upgraded in its place")))
 
-(deftest a-failed-rebase-asks-for-no-reload
-  (let [{:keys [result events]} (in-place {:rebase {:failed "conflicts" :way-out "w"}})]
+(deftest a-failed-rebase-moves-no-dashboard
+  (let [{:keys [result events]} (move {:rebase {:failed "conflicts" :way-out "w"}})]
     (is (:failed result))
     (is (= [:rebase] events))))
 
 (deftest the-step-after-the-push-follows-the-footprint
   (let [asked (atom nil)]
-    (with-redefs [land/reload-in-place! (fn [l s] (reset! asked [:reload l s]) {:reloaded s})
+    (with-redefs [land/move-dashboard! (fn [l] (reset! asked [:move l]) {:dashboard-moved l})
                   land/restart-daemon! (fn [l] (reset! asked [:upgrade l]) {:upgraded l})]
-      (#'land/after-push! "tip" {:surface-only? true :seeds '[a]})
-      (is (= [:reload "tip" '[a]] @asked))
+      (#'land/after-push! "tip" {:surface-only? true :tests '[a]})
+      (is (= [:move "tip"] @asked))
       (#'land/after-push! "tip" {:surface-only? false :why "x"})
       (is (= [:upgrade "tip"] @asked))
       (#'land/after-push! "tip" nil)
       (is (= [:upgrade "tip"] @asked) "no classification is not Surface-only"))))
 
-(deftest asking-the-dashboard-confirms-only-a-reload-it-reports
-  (let [posted (atom nil)
-        ask (fn [get-r post-r]
-              (with-redefs [http/get (fn [_ _] (if (instance? Exception get-r) (throw get-r) get-r))
-                            http/post (fn [_ opts] (reset! posted opts)
-                                        (if (instance? Exception post-r) (throw post-r) post-r))]
-                (#'land/ask-reload! '[app.ui.page])))
-        pid {:status 200 :body "{:pid 77}"}]
-    (is (= {:confirmed '[app.ui.page]} (ask pid {:status 200 :body "{:reloaded [app.ui.page]}"})))
-    (is (= {:namespaces '[app.ui.page]} (clojure.edn/read-string (:body @posted)))
-        "only the names cross")
-    (is (= 77 (:pid (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"}))))
-    (is (:unconfirmed (ask pid {:status 500 :body "{:failed app.ui.page :why \"boom\" :reloaded []}"})))
-    (let [refused (ask pid {:status 409 :body "{:refused app.ui.page :why \"out of shape\"}"})]
-      (is (= 77 (:pid refused)) "a refusal is unconfirmed")
-      (is (re-find #"refused the reload at app.ui.page: out of shape" (:unconfirmed refused))))
-    (is (:unconfirmed (ask pid {:status 200 :body "{:refused app.ui.page :why \"x\" :reloaded []}"}))
-        "a refusal is never read as a confirmation, whatever else it carries")
-    (is (= 77 (:pid (ask pid (ex-info "timed out" {})))) "a request never answered is unconfirmed")
-    (is (= 77 (:pid (ask pid {:status 200 :body "not edn {"}))))
-    (is (= {:unconfirmed "the dashboard did not answer with its pid, so no reload was asked"}
-           (ask (ex-info "refused" {}) nil)))))
-
-(deftest ending-the-dashboard-returns-only-once-it-has-exited
-  (let [child (p/process ["sleep" "60"])
-        pid   (.pid (:proc child))]
-    (#'land/end-process! pid)
-    (is (not (proc/process-alive? pid)))))
-
 (deftest the-landing-says-what-followed-the-push
   (let [line (fn [o] (with-out-str (#'land/report-restart! o)))]
-    (is (re-find #"(?m)^land · dashboard reloaded in place .*core not upgraded$" (line {:reloaded '[a b]})))
-    (is (re-find #"(?m)^land · dashboard reload not confirmed · boom · ended dashboard pid 9 · core upgraded onto tip$"
-                 (line {:upgraded "tip" :unconfirmed "boom" :ended 9})))))
+    (is (re-find #"(?m)^land · dashboard moved onto 0123456789ab · core not upgraded$"
+                 (line {:dashboard-moved "0123456789abcdef"})))
+    (is (re-find #"(?m)^land · core upgraded onto tip$" (line {:upgraded "tip"})))
+    (is (= 1 (#'land/report-restart! {:failed "x" :way-out "w"})))))
 
 (deftest a-hex-commit-id-reaches-the-gate-as-written
   ;; EDN reads 59e79580 as a number — Infinity — and the landing refused "could not be read".

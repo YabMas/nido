@@ -9,7 +9,10 @@
      turns/                the turns' run directories
      workstreams/<ws>/     a conductor turn's working directory
      releases/<rev>/       one release: deps.edn, src/, resources/
-     current, previous     links to the release running and the one before it
+     current, previous     links to the release the core and the intake host run and the one
+                           before it
+     dashboard,            links to the release the dashboard runs and the one before it: the
+     dashboard-previous    same as current, but after a Surface-only landing (`move-dashboard!`)
      release.edn           {:rev :pid :started-at}, written once the socket is bound
      stopped.edn           {:at epoch-ms}, written as a daemon that served stops; read and removed
                            by the next start
@@ -25,7 +28,9 @@
    An UPGRADE (`upgrade!`) is one restart of all three of a clutch's services onto a new release
    that keeps the previous one: the new release goes live only once its daemon binds the socket
    and the intake host and the dashboard both serve on it, and otherwise the previous release is
-   restored and all three started on it. A release that changes the fold has the stored state rebuilt
+   restored and all three started on it. A DASHBOARD MOVE (`move-dashboard!`) installs a release
+   and restarts the dashboard alone onto it, through its own link, leaving the core, the intake
+   host and `current` as they are. A release that changes the fold has the stored state rebuilt
    under the new fold while neither release serves, and rebuilt under the old fold again before
    the old release is restored.
 
@@ -59,6 +64,7 @@
      {:home home :core core :db (str core "/core.db") :socket (str core "/core.sock") :read-socket (str core "/read.sock")
       :turns (str core "/turns") :workstreams (str core "/workstreams") :images (str core "/images")
       :releases (str core "/releases") :current (str core "/current") :previous (str core "/previous")
+      :dashboard (str core "/dashboard") :dashboard-previous (str core "/dashboard-previous")
       :release-file (str core "/release.edn") :stopped-file (str core "/stopped.edn")
       :operator-file (str core "/operator.edn")})))
 
@@ -116,6 +122,13 @@
   "The directory of the release `current` points at, or nil."
   [ps]
   (link-target (:current ps)))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]} dashboard-release
+  "The directory of the release the dashboard runs: the one its own link `dashboard` points at, or,
+   where that link is absent — a clutch installed before the dashboard had one — the one `current`
+   points at; nil when neither points anywhere."
+  [ps]
+  (or (link-target (:dashboard ps)) (current-release ps)))
 
 ;; ── the health gate ──────────────────────────────────────────────────────────
 
@@ -1139,14 +1152,15 @@
 (defn- restore!
   "Put the previous release `old` back after a failed swap to `new`: stop the core, convert the store
    back when the swap brought it to a later format, rebuild the old fold when it changed, relink
-   `old`, start the core on it unless the conversion failed, and put the others back. Every step
+   `old` — and the dashboard's own link onto the release it pointed at before the swap — start the
+   core on it unless the conversion failed, and put the others back. Every step
    runs even when one before it threw — the check that the core serves included — and the others
    are put back whether or not there is a previous release; with none, current is unlinked rather
    than left on `new`. Answers the steps that did not come back, empty when the core serves as
    `old` again and :restore-others! answered nil. When the previous core is not started — there is
    none, or the store could not be converted back — its definition is still given back, through
    :put-back-core!, so what the upgrade wrote does not outlive the restore."
-  [ps old new {:keys [stop! start! start-previous! put-back-core! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode?]}]
+  [ps old new {:keys [stop! start! start-previous! put-back-core! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode? old-dashboard]}]
   (let [failed (atom [])
         step!  (fn [what f] (try (f) true
                                  (catch Exception e (swap! failed conj (str what " failed: " (message e))) false)))]
@@ -1155,10 +1169,10 @@
       (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
       (if-not old
         (do (swap! failed conj "there is no previous release for the core to serve as")
-            (step! "unlinking the failed release" #(relink! (:current ps) nil))
+            (step! "unlinking the failed release" #(do (relink! (:current ps) nil) (relink! (:dashboard ps) old-dashboard)))
             (when put-back-core! (step! "putting back the core's definition" put-back-core!)))
         (do
-          (step! "relinking the previous release" #(relink! (:current ps) old))
+          (step! "relinking the previous release" #(do (relink! (:current ps) old) (relink! (:dashboard ps) (or old-dashboard old))))
           (if-not decoded?
             (do (swap! failed conj "the previous core was not started, since its store could not be converted back")
                 (when put-back-core! (step! "putting back the core's definition" put-back-core!)))
@@ -1177,7 +1191,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} upgrade!
   "Make release `rev` of checkout `from-dir` live for all three of a clutch's services, or restore
-   the one that ran for all three. Options:
+   the one that ran for all three. It points `current` and the dashboard's own link `dashboard` at
+   the new release (`previous` and `dashboard-previous` at what each pointed at), so the upgrade
+   leaves all three on one release whatever a dashboard move (`move-dashboard!`) left the
+   dashboard on; a restore puts each link back. Options:
      :home :from-dir :rev
      :base          the newest commit of origin's main the checkout contains, recorded in the
                     release (`release-base`); optional
@@ -1198,8 +1215,8 @@
                     with that release's code (`nido.core.store/decode-store!`). Required only when
                     the new release writes a later store format than the one that ran.
      :start-others! (fn []) start the intake host and the dashboard, which run whatever `current`
-                    points at, answering nil once both serve, or why either does not. Run once
-                    the core serves.
+                    and `dashboard` point at, answering nil once both serve, or why either does
+                    not. Run once the core serves.
      :restore-others! (fn []) put the intake host and the dashboard back on the previous release
                     after a restore, answering as :start-others! does.
      :timeout-ms    how long a release has to bind the socket (default `upgrade-timeout-ms`)
@@ -1219,6 +1236,7 @@
   (let [opts (assoc opts :timeout-ms timeout-ms)
         [ps old refused] (try (let [ps (paths (or home (nido-home)))] [ps (current-release ps) nil])
                               (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
+        old-dashboard (when ps (dashboard-release ps))
         plan (if refused {:refused refused} (prepare ps old opts))]
     (if (:refused plan)
       plan
@@ -1230,6 +1248,8 @@
                       (when rebuild? (rebuild! new))
                       (relink! (:previous ps) old)
                       (relink! (:current ps) new)
+                      (relink! (:dashboard-previous ps) old-dashboard)
+                      (relink! (:dashboard ps) new)
                       (start!)
                       (if (serving? (assoc ps :rev rev) timeout-ms)
                         (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
@@ -1237,11 +1257,66 @@
                       (catch Exception e (str "release " rev ": " (message e))))]
             (if-not why
               {:live rev}
-              (let [failed (restore! ps old new opts plan)
+              (let [failed (restore! ps old new opts (assoc plan :old-dashboard old-dashboard))
                     prev   (some-> old io/file .getName)]
                 (if (empty? failed)
                   {:restored prev :why why}
                   {:unrestored prev :why (str why "; " (str/join "; " failed))})))))))))
+
+(def dashboard-timeout-ms
+  "How long `move-dashboard!` gives the dashboard to serve once restarted, on either release."
+  180000)
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]} move-dashboard!
+  "Move the dashboard alone onto release `rev` of checkout `from-dir` — what follows a Surface-only
+   landing — keeping it there only once it serves. Options:
+     :home :from-dir :rev
+     :base :tag     recorded in the release, as `upgrade!` records them; optional
+     :restart!      (fn []) restart the dashboard alone; it runs whatever `dashboard` points at
+     :serves?       (fn [timeout-ms]) whether the dashboard serves within `timeout-ms`
+     :timeout-ms    default `dashboard-timeout-ms`
+   Installs the release (`install-release!`), points `dashboard-previous` at the release the
+   dashboard ran (`dashboard-release`) and `dashboard` at the new one, restarts it and waits for it
+   to serve: {:live rev}. When it does not — or :restart! or :serves? throws — `dashboard` is
+   pointed back at the release it ran and the dashboard restarted there: {:restored previous-rev
+   :why} once it serves, else {:unrestored previous-rev :why}. A failure before anything moved —
+   reading the clutch's release, installing the release — is {:refused why}. It never stops,
+   restarts or relinks the core, the intake host, `current` or `previous`."
+  [{:keys [home from-dir rev base tag restart! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
+  (let [[ps prev refused] (try (let [ps (paths (or home (nido-home)))] [ps (dashboard-release ps) nil])
+                               (catch Exception e [nil nil (str "the clutch's release could not be read: " (message e))]))
+        [new refused] (if refused
+                        [nil refused]
+                        (try [(install-release! ps from-dir rev base tag) nil]
+                             (catch Exception e [nil (str "installing release " rev " failed: " (message e))])))]
+    (if refused
+      {:refused refused}
+      (let [secs   (quot timeout-ms 1000)
+            served (fn [] (try (if (serves? timeout-ms) true false)
+                               (catch Exception e (str "checking that it serves threw: " (message e)))))
+            why    (try (relink! (:dashboard-previous ps) prev)
+                        (relink! (:dashboard ps) new)
+                        (restart!)
+                        (let [ok (served)]
+                          (cond (true? ok) nil
+                                (string? ok) (str "release " rev ": " ok)
+                                :else (str "the dashboard did not serve on release " rev " within " secs "s")))
+                        (catch Exception e (str "release " rev ": " (message e))))
+            pname  (some-> prev io/file .getName)]
+        (if-not why
+          {:live rev}
+          (let [back (try (relink! (:dashboard ps) prev)
+                          (if-not prev
+                            "there is no previous release for the dashboard to serve as"
+                            (do (restart!)
+                                (let [ok (served)]
+                                  (cond (true? ok) nil
+                                        (string? ok) ok
+                                        :else (str "the previous release " pname " did not serve within " secs "s")))))
+                          (catch Exception e (str "restarting the dashboard on the previous release failed: " (message e))))]
+            (if back
+              {:unrestored pname :why (str why "; " back)}
+              {:restored pname :why why})))))))
 
 (defn ^:export -main
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
