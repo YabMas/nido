@@ -4,6 +4,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.role :refer [Role]]
+            [fukan.fabric.generic :refer [Generic]]
             [canvas.libraries.ui :refer [libraries-ui-style]]
             [canvas.strata :refer [ui-visual-language ui-blocks]]
             [canvas.ui.surface :refer [ui-views ui-stylesheet ui-registry ui-catalog-scenes
@@ -29,9 +31,14 @@
   "Every borderless or icon button is the set's quiet button. The icon-only form cannot be rendered without an accessible label."
   {:evidence "round" :owner canvas.ui.surface/ui-components-control :reads [canvas.ui.surface/ui-components-control] :kind "guarantee" :source "judged"})
 
-(Claim choices-are-house-controls
-  "A selectable option is the control set's choice card, with its chosen and primary states: an Ask's options are drawn with it, and its question stepper is drawn with the quiet icon button."
-  {:evidence "round" :owner ui-blocks :reads [ui-blocks] :kind "guarantee" :source "judged"})
+(Role choice-renderers
+  "The modules that render a selectable option: the control set, which draws the choice card, and the ask block, which draws an Ask's options with it."
+  {:plays [canvas.ui.surface/ui-components-control ui-components-ask]})
+
+(Generic choices-are-house-controls
+  "Every selectable option the module renders is the control set's choice card, with its chosen and primary states, and every question stepper it renders is the quiet icon button."
+  {:owner ui-blocks :kind "guarantee" :source "judged"
+   :select '[(plays ?r ?n) [?r :entity/name "choice-renderers"]]})
 
 (Claim no-inline-style
   "Markup nido's server writes in src/nido/ui carries no inline style, with no exception for custom properties: spacing and type go through classes over the tokens, and a value computed from data, the fleet bar's fill for instance, is carried by a control whose element takes it natively (a meter's value); a value the page's own script measures from the live layout at runtime, such as the chat log's --chat-tail scroll room, is outside the rule, by the person's answer, and the written rule says so."
@@ -45,6 +52,3 @@
   "Every public function of the control set has a scene in /_catalog that calls it, and the catalog test's public-function check covers the set's namespace."
   {:evidence "round" :owner ui-catalog-scenes :reads [ui-catalog-scenes] :kind "guarantee" :source "judged"})
 
-(Claim rule-stated-generically
-  "CLAUDE.md and docs/reference/ui-principles.md each state, as a rule for all dashboard UI and not only for form fields, that UI is built from house-style, purpose-made components and never from ad-hoc markup or inline styling. Each names where the set lives, how a new component is added (a function, its one rule and its scene) and the test that holds the rule. Each also says the inline-style ban covers the markup the server writes, and that a value script measures from the live layout at runtime is outside it."
-  {:evidence "round" :owner ui-visual-language :reads [ui-visual-language] :kind "guarantee" :source "judged"})

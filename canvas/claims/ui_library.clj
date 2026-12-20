@@ -5,19 +5,18 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.fabric.generic :refer [Generic]]
             [canvas.libraries.ui :as lib]
             [canvas.strata :as strata]
             [canvas.ui.presentation :as presentation]
             [canvas.ui.surface :as surface]
             [fukan.common.typing.malli]))
 
-(Claim blocks-are-values
-  "Every block nido publishes is registered with the UI library as a value carrying its render function, a props schema, its own CSS, the actions it emits, its morph contract and its scenes, and its markup depends only on its props, the explicit context it is handed (now, locale) and the router its caller passes; a registration's CSS is empty where the block's rules stay among ui-stylesheet's app rules, which share classes with the pages and are ordered against them in the app's cascade layer, each rule still with one owner."
-  {:evidence "round" :owner strata/ui-blocks :reads [strata/ui-blocks] :kind "guarantee" :source "judged"})
+(Generic blocks-are-values
+  "Every block the module publishes is registered with the UI library as a value carrying its render function, a props schema, its own CSS, the actions it emits, its morph contract and its scenes, and its markup depends only on its props, the explicit context it is handed (now, locale) and the router its caller passes; a registration's CSS is empty where the block's rules stay among ui-stylesheet's app rules, which share classes with the pages and are ordered against them in the app's cascade layer, each rule still with one owner."
+  {:owner strata/ui-blocks :kind "guarantee" :source "judged"
+   :select '[(plays ?r ?n) [?r :entity/name "ui-block-modules"]]})
 
-(Claim blocks-are-values-stated-in-prose
-  "Because a registration is a def'd value and fukan realizes an Operation only by a function, a block's canvas module states its registrations in prose and declares no Operation for them."
-  {:evidence "round" :owner strata/ui-blocks :reads [strata/ui-blocks] :kind "guarantee" :source "judged"})
 
 (Claim actions-are-data
   "A block action declared as data — [method name fields], each field a placeholder for a signal or event value ([:signal k] or [:event k]) with the malli schema that value must satisfy — is turned into its Datastar expression through the caller's router, and decoded from a post only by a decoder derived from the same declaration, which returns either the declared fields, each validated against its schema, or a named failure: a body that does not parse, a declared field missing, or a field failing its schema."

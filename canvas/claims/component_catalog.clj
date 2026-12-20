@@ -4,6 +4,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.role :refer [Role]]
+            [fukan.fabric.generic :refer [Generic]]
             [canvas.ui.catalog-chat :refer [ui-catalog-chat]]
             [canvas.libraries.ui :refer [libraries-ui-wire]]
             [canvas.strata :refer [ui-blocks ui-state-marks ui-visual-language]]
@@ -12,9 +14,14 @@
                                         ui-components-state ui-server ui-stylesheet
                                         ui-views workstreams-fragment]]))
 
-(Claim blocks-render-from-a-value
-  "Every block the component modules publish renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries; none reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. The one call any of them makes outside the component namespaces is View's single wording of what a workstream is doing, a pure function of the value it is given; inside them a row calls a mark, the level edge ui-blocks declares onto ui-state-marks."
-  {:evidence "test" :owner ui-blocks :reads [ui-blocks] :kind "guarantee" :source "judged"})
+(Role ui-block-modules
+  "The component modules that publish the dashboard's blocks."
+  {:plays [ui-components-row ui-components-ask canvas.ui.surface/ui-components-chat canvas.ui.surface/ui-components-dialog]})
+
+(Generic blocks-render-from-a-value
+  "Every block the module publishes renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries; none reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. The one call it makes outside the component namespaces is View's single wording of what a workstream is doing, a pure function of the value it is given; inside them, a row calls a mark, the level edge ui-blocks declares onto ui-state-marks."
+  {:owner ui-blocks :kind "guarantee" :source "judged"
+   :select '[(plays ?r ?n) [?r :entity/name "ui-block-modules"]]})
 
 (Claim blocks-are-addressable
   "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, plus shell, which the catalog's chat page is drawn in, and workstream-pane, which the server patches a pane with; fleet-card and pickup-bar are public for their tests and catalog scenes alone, and no production namespace outside it calls them; it holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
