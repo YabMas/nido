@@ -184,6 +184,33 @@
                   (finally (when wait-file (fs/delete-if-exists wait-file))))]
       (System/exit (run-holding! lease argv true (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))))
 
+(def ^:private root
+  "This checkout, or the release this code runs from: where the bb.edn naming its tasks is."
+  (str (fs/parent (fs/parent (fs/parent (fs/canonicalize *file*))))))
+
+(defn- beneath-argv
+  "The argv that runs nido verb `task` with `args` again as a process beneath this one, where this
+   process is the allocation `id`'s own; nil where it runs beneath one already — `inherited`, the
+   lease its environment names, is `id` — or inside none."
+  [task args id inherited]
+  (when (and id (not= id inherited))
+    (into ["bb" "--config" (str root "/bb.edn") task] (map str) args)))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe [:sequential :any]] fn?] :any]}
+  replacing
+  "Run `f`, the body of the admitted nido verb `task` called with `args`, which replaces its process
+   with another program (`launch/exec!`). Where no kernel enforces an allocation's cap, a watchdog
+   thread of the process that became the allocation holds it, and a replaced process has no such
+   thread. So a process that became an allocation as it started is never replaced: it stays, its
+   watchdog with it, and runs the verb again beneath itself, where `f` replaces that process — a
+   helper the watchdog holds to the cap [nested-work-runs-on-its-allocation] — and exits with its
+   exit code."
+  [task args f]
+  (let [id (admission/allocation)]
+    (if-let [argv (beneath-argv task args id (System/getenv lease-env))]
+      (System/exit (run-holding! {:id id} argv false admission/wrapper-end-grace-ms (admission/own-class)))
+      (f))))
+
 (defn- gib [b] (when b (format "%.1f GiB" (/ (double b) 1073741824))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

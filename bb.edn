@@ -438,10 +438,13 @@
    :task (apply nido-bench-surfaces/surfaces *command-line-args*)}
 
   nido:bench:readings
-  {:admission :light
-   :requires ([tasks.nido-bench-readings :as nido-bench-readings])
+  {:admission :nido-verb
+   :requires ([tasks.nido-admission :as nido-admission]
+              [tasks.nido-bench-readings :as nido-bench-readings])
    :doc "Readings bench: Murmur over a read-only copy of a clutch's log against today's readings: copy :clutch mothership | run :home <copy> [:at <pos> ...]"
-   :task (apply nido-bench-readings/readings *command-line-args*)}
+   ;; It replaces its process with the bench's JVM, so it runs beneath its allocation's own.
+   :task (nido-admission/replacing "nido:bench:readings" *command-line-args*
+                                   (fn [] (apply nido-bench-readings/readings *command-line-args*)))}
 
   nido:bench:surfaces:measure
   {:admission :light

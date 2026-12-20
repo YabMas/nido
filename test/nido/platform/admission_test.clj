@@ -1818,3 +1818,22 @@
     (is (= #{21 22} (set (map :pid (:started-by-services c))))
         "the ACP adapter a chat's agent runs as, through npx and as its script")
     (is (every? #(= :agent-run (:kind %)) (:started-by-services c)))))
+
+(deftest the-readings-bench-enters-admission
+  (is (contains? (#'admission/heavy-verbs) "nido:bench:readings")
+      "its guard replaces the verb's own process with a JVM test, so the verb is admitted before
+       it starts one [bypass-is-closed]"))
+
+(deftest a-verb-that-replaces-its-process-runs-beneath-its-allocation
+  (let [argv @(requiring-resolve 'tasks.nido-admission/beneath-argv)]
+    (is (= ["nido:bench:readings" "run" ":home" "/c"]
+           (drop 3 (argv "nido:bench:readings" ["run" ":home" "/c"] "a1" nil)))
+        "the process that became the allocation keeps its watchdog: the verb runs again beneath it")
+    (is (some? (argv "nido:bench:readings" nil "a1" "another"))
+        "a lease the environment names that is not its allocation's is not one it runs beneath")
+    (is (nil? (argv "nido:bench:readings" ["run"] "a1" "a1"))
+        "beneath its allocation already, the verb replaces its own process"))
+  (is (= 'nido-admission/replacing
+         (first (get-in (edn/read-string {:default (fn [_ v] v)} (slurp "bb.edn"))
+                        [:tasks 'nido:bench:readings :task])))
+      "the readings bench, which execs its JVM, goes through it"))
