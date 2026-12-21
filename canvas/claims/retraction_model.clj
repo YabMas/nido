@@ -4,6 +4,11 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.canvas.core.structure :refer [defrelation]]
+            [fukan.common.vocab.role :refer [Role]]
+            [fukan.fabric.generic :refer [Generic]]
+            [canvas.coordinator.record.drain]
+            [canvas.coordinator.record.establish]
             [canvas.coordinator.lane.drive :refer [lane-pipeline of]]
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.record.standing :refer [record-standing of-baseline of-design of-intent]]
@@ -29,9 +34,41 @@
   "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :premise-retracted a baseline, :intent-retracted an intent."
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
-(Claim readers-stratified-over-standing
-  "Standing is declared as the record-status stratum resting on the ledger; the review programs rest on record-status. design:check refuses any dependency between their modules no edge declares."
-  {:evidence "law" :owner record-status :reads [record-status] :kind "guarantee" :source "computed"})
+(Role record-status-readers
+  "The modules that provide the record-status stratum: what a record still holds, a drain's and an
+   Establish workstream's readings."
+  {:plays [record-standing canvas.coordinator.record.drain/record-drain
+           canvas.coordinator.record.establish/record-establish]})
+
+(Generic readers-stratified-over-standing
+  "The module depends on a module of another stratum only along a :rests-on edge its own stratum declares."
+  {:owner record-status :kind "guarantee" :source "computed"
+   :select '[(plays ?r ?n) [?r :entity/name "record-status-readers"]]})
+
+;; ── the rule answering each instance: the strata law, read per module ────────
+(defrelation :nido-reader-reaches-past-its-stratum
+  "Module `?o`'s namespace depends on a module of another stratum than its own along no
+   :rests-on edge its stratum declares — the strata law's offence, from `?o`."
+  [?o]
+  [(corresponds ?o ?from) (ns-depends ?from ?to)
+   (corresponds ?to-module ?to) (provided-by ?to-stratum ?to-module)
+   (provided-by ?from-stratum ?o) [(not= ?from-stratum ?to-stratum)]
+   (not (rests-on ?from-stratum ?to-stratum))])
+
+(defrelation :nido-readers-stratified-holds
+  "An instance of readers-stratified-over-standing holds when its module reaches past its stratum
+   nowhere."
+  (:sub :fabric-computed-holds)
+  [?c ?c]
+  [(fabric-instance-of ?c ?g) (identity ?g "canvas.claims.retraction-model/readers-stratified-over-standing")
+   (fabric-claim-owner ?c ?o) (not-join [?o] (nido-reader-reaches-past-its-stratum ?o))])
+
+(defrelation :nido-readers-stratified-fails
+  "An instance of readers-stratified-over-standing fails when its module reaches past its stratum."
+  (:sub :fabric-computed-fails)
+  [?c ?c]
+  [(fabric-instance-of ?c ?g) (identity ?g "canvas.claims.retraction-model/readers-stratified-over-standing")
+   (fabric-claim-owner ?c ?o) (nido-reader-reaches-past-its-stratum ?o)])
 
 (Claim no-live-workstream-reseated
   "Every workstream on disk when this lands keeps the position it had under the parent change — brian ws-20260921-82071b included: its retracted intent 57 is cited by no baseline or design, so it unseats nothing, and its retracted baseline 73 is not what its current design stands on."
