@@ -546,19 +546,36 @@
   "The other workspaces an `abandon-rebase!` of `session` would put back on the commit they had —
    {:carried [{:name :path}]}, :path nil where the workspace's root cannot be read — those its last
    rebase not abandoned carried along that still stand where it put them; empty in a git worktree
-   and when no rebase is recorded. Or {:failed reason}, never a throw. Changes nothing."
+   and when no rebase is recorded. Or {:failed reason}, never a throw. Changes nothing.
+
+   Beside them, as :standing in the same shape, each other workspace whose working copy stands on
+   the arc the undo brings back — one of the arc's old commits, or a commit above one — which a
+   rebase made again after the undo would rewrite: what the undo leaves where it is, but a try that
+   undoes in order to rebase again moves."
   [project session]
-  (try (let [dir (worktree project session)]
-         {:carried (if-not (jj-dir? dir)
-                     []
-                     (let [_   (fresh! dir)
-                           {:keys [before workspaces]} (rebase-record (rebase-record-path project dir))
-                           now (when (and before (seq workspaces)) (other-workspaces dir))]
-                       (vec (for [[w _ is] (when before workspaces)
-                                  :when (= is (get now w))]
-                              {:name w
-                               :path (try (jj! dir "workspace" "root" "--name" w)
-                                          (catch Exception _ nil))}))))})
+  (try (let [dir (worktree project session)
+             root (fn [w] {:name w
+                           :path (try (jj! dir "workspace" "root" "--name" w)
+                                      (catch Exception _ nil))})]
+         (if-not (jj-dir? dir)
+           {:carried [] :standing []}
+           (let [_   (fresh! dir)
+                 {:keys [before onto heads workspaces]} (rebase-record (rebase-record-path project dir))
+                 now (when before (other-workspaces dir))
+                 back (vec (for [[w _ is] (when before workspaces)
+                                 :when (= is (get now w))]
+                             w))
+                 ;; the old arc — its heads' commits not on the commit it was rebased onto — and
+                 ;; whatever stands above it
+                 old (when (and before onto (seq now))
+                       (set (lines (jj! dir "log" "--no-graph" "-r"
+                                        (str "roots(::(" (str/join "|" (distinct (cons before heads)))
+                                             ") ~ ::" onto ")::")
+                                        "-T" "commit_id ++ \"\\n\""))))]
+             {:carried  (mapv root back)
+              :standing (vec (for [[w c] now
+                                   :when (and old (old c) (not (some #{w} back)))]
+                               (root w)))})))
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]

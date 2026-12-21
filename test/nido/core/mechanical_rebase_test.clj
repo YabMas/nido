@@ -65,6 +65,13 @@
 (defn- due? [state now] (boolean (seq (d/core-rebases-due state now))))
 (defn- failing [commit] {:outcome :failed :onto commit :words "the fetch failed"})
 
+(deftest a-note-gives-its-commit-to-every-unit-it-names
+  ;; [main-move-note-takes-named-bases]: it names only units the stream has, and each is on it
+  (let [s (steps (ws) (note "c1" 10 "u" "nobody"))]
+    (is (= "c1" (get-in s [:units "u" :base])))
+    (is (nil? (get-in s [:units "nobody"])) "a unit the stream has not is not made up")
+    (is (empty? (d/rebases-owed s)))))
+
 (deftest a-clean-rebase-is-the-cores-and-wakes-nobody
   (let [s (moved)]
     (is (= [{:unit "u" :project "p" :onto "c1" :by :core}] (d/rebases-owed s)))

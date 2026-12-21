@@ -3020,8 +3020,11 @@
       (not (int? observed-at))                  (refuse :note-needs-observed-at)
       (and noted (<= observed-at (:observed-at noted)))
       (refuse :not-newer-than-noted :noted noted)
+      ;; it names only units this stream has, so each one it names is given the commit as its base
+      ;; [main-move-note-takes-named-bases]
       :else (accept {:event :main-moved-noted :project project :commit commit :observed-at observed-at
-                     :holding (vec (distinct holding))}))))
+                     :holding (vec (distinct (filter #(contains? (:units state) %)
+                                                     (when (coll? holding) holding))))}))))
 
 (defn- rebase-record-refusal
   "Why a rebase outcome for `unit` onto `onto`, appended at `at`, is refused, or nil."

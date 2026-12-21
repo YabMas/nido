@@ -99,10 +99,22 @@
   (workspaces-bar (change/carried project session commit) commit own-pids))
 
 (defn- carried-back-bar
-  "Why putting back the rebase `session` stands in may not move the other workspaces it carried
-   along, as an outcome onto `commit`, or nil when it may [carried-workspace-occupied-is-not-moved]."
+  "Why putting back the rebase `session` stands in, to rebase again, may not move the other
+   workspaces it would: those the undo puts back, and those standing on the arc it brings back, which
+   the rebase made again would rewrite — as an outcome onto `commit`, or nil when it may
+   [carried-workspace-occupied-is-not-moved]. Read before the undo, so an answer :occupied has
+   changed nothing."
   [project session commit own-pids]
-  (workspaces-bar (change/carried-back project session) commit own-pids))
+  (let [{:keys [carried standing failed]} (change/carried-back project session)]
+    (workspaces-bar (if failed {:failed failed} {:carried (into (vec carried) standing)})
+                    commit own-pids)))
+
+(defn- drop-marker!
+  "Take away the marker at `marker`. One that cannot be is left: it marks a try only while the
+   rebase it names stands unfinished, so a leftover on a finished rebase is read as no try's, and
+   the outcome already made stands."
+  [marker]
+  (try (fs/delete-if-exists marker) (catch Exception _ nil)))
 
 (defn- bring
   "`bring-onto!`'s work, in a session nobody is in."
@@ -119,7 +131,7 @@
                   ;; is put back by the next try
                   (let [{:keys [restored] why :failed} (change/abandon-rebase! project session)]
                     (if restored
-                      (do (fs/delete-if-exists marker) nil)
+                      (do (drop-marker! marker) nil)
                       (failed "the rebase left conflicts in " (str/join ", " paths)
                               " and could not be put back: " why))))
         rebase! (fn []
@@ -130,15 +142,15 @@
                       (cond
                         ;; a git rebase that stopped on a conflict while it held the working copy's
                         ;; edits aside is undone by rebase-onto! itself: a conflict, put back
-                        (seq put-back)  (do (fs/delete-if-exists marker)
+                        (seq put-back)  (do (drop-marker! marker)
                                             {:outcome :conflicted :onto commit :paths (vec put-back)})
                         why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
-                                              (fs/delete-if-exists marker))
+                                              (drop-marker! marker))
                                             (failed why))
                         (seq conflicts) (or (back conflicts)
                                             {:outcome :conflicted :onto commit :paths (vec conflicts)})
                         ;; a rebase that answered no conflict holds the commit: it rebased onto it
-                        :else           (do (fs/delete-if-exists marker)
+                        :else           (do (drop-marker! marker)
                                             (done before))))))
         carried #(carried-bar project session commit own-pids)]
     (or (carried)

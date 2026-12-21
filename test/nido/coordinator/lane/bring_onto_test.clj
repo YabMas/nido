@@ -200,6 +200,27 @@
                  (reset! there nil)
                  (is (= :conflicted (:outcome (bring! unit m1))) "once vacant, put back and tried again"))))))
 
+(deftest putting-back-a-cut-off-rebase-moves-nothing-when-the-retry-would-carry-an-occupied-workspace
+  ;; [carried-workspace-occupied-is-not-moved]: a workspace that came to stand on the arc the undo
+  ;; brings back is one the rebase made again would rewrite, so it is asked after before the undo
+  (let [there (atom nil)]
+    (in-repo :jj (fn [{:keys [worktree]}] (if (= worktree @there) :occupied :vacant))
+             (fn [{:keys [root wt unit]}]
+               (let [old   (sh! wt "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+                     m1    (move-main! root "a.txt" "a, by main\n")]
+                 (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "cut off"})]
+                   (is (= :failed (:outcome (bring! unit m1)))))
+                 ;; after the cut-off try, another workspace comes to stand on the arc's old commit
+                 (let [other (str (fs/path root "other"))
+                       _     (sh! wt "jj" "workspace" "add" "--name" "other" "-r" old other)
+                       tip!  #(sh! wt "jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T" "commit_id")
+                       was   (tip!)]
+                   (reset! there other)
+                   (is (= :occupied (:outcome (bring! unit m1))))
+                   (is (= was (tip!)) "the cut-off rebase was not put back")
+                   (reset! there nil)
+                   (is (= :conflicted (:outcome (bring! unit m1))) "once vacant, put back and tried again")))))))
+
 (deftest a-rebase-an-agent-left-is-never-put-back
   (doseq [kind [:jj :git]]
     (testing kind
