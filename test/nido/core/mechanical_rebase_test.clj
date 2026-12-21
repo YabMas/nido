@@ -157,11 +157,13 @@
                   (steps (note "c2" 200)) (tried 300 {:outcome :rebased :onto "c2" :from "c1"} 2)
                   (turn-started "t" 400) (turn-admitted "t" 401))]
         (is (str/includes? (get-in s [:jobs "t" :spec :instructions]) "its base was c0 and is now c2"))))
-    (testing "a :rebased naming no base it moved from, of a unit whose base nido does not know, is a failed try"
+    (testing "a :rebased naming no base it moved from, of a unit whose base nido does not know, is settled [reported-outcome-is-settled]"
+      ;; the copy was on that main already — a try whose outcome was lost, say: nothing moved to tell
       (let [s (tried (update-in (moved) [:units "u"] dissoc :base) 100 {:outcome :rebased :onto "c1"})]
-        (is (nil? (get-in s [:units "u" :base])))
+        (is (= "c1" (get-in s [:units "u" :base])))
         (is (nil? (get-in s [:units "u" :moved])))
-        (is (seq (d/rebases-owed s)) "the rebase is still owed")))
+        (is (nil? (get-in s [:units "u" :rebase])))
+        (is (empty? (d/rebases-owed s)) "the rebase is owed no more")))
     (testing "of a unit whose base nido knows, it is the move from that base"
       (let [s (tried (moved) 100 {:outcome :rebased :onto "c1"})]
         (is (= {:from "c0"} (get-in s [:units "u" :moved])))))))

@@ -1314,18 +1314,15 @@
 (defn- rebase-outcome
   "What core rebase Job `t` of `state` ended with: the RebaseOutcome `output` is, for the main the
    Job was opened onto, or :failed where it reported none [try-without-an-outcome-is-a-failed-one].
-   A :rebased that names no commit it moved from, of a unit whose base nido does not know, is a
-   :failed one: the move it made could be told to nobody [moved-base-is-told-to-the-next-turn]."
+   A :rebased that names no commit it moved from is still one [reported-outcome-is-settled]: the
+   step names one wherever it moved the working copy, so it names none only where the copy was on
+   that main already."
   [state t output detail]
   (let [onto (get-in t [:spec :rebase-onto])
-        base (get-in state [:units (:unit t) :base])
         {:keys [outcome paths words from]} output]
     (cond
-      (and (= onto (:onto output)) (= :rebased outcome) (or (string? from) base))
-      (cond-> {:outcome :rebased :onto onto} (string? from) (assoc :from from))
       (and (= onto (:onto output)) (= :rebased outcome))
-      {:outcome :failed :onto onto
-       :words "the rebase step said it rebased but named no commit the unit's base was before it"}
+      (cond-> {:outcome :rebased :onto onto} (string? from) (assoc :from from))
       (and (= onto (:onto output)) (= :conflicted outcome) (sequential? paths))
       {:outcome :conflicted :onto onto :paths (mapv str paths)}
       (and (= onto (:onto output)) (#{:occupied :failed} outcome) (string? words))

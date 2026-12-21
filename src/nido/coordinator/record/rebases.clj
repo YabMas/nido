@@ -32,26 +32,44 @@
                        (and (= unit (or (:unit row) (:unit e))) (= :core (or (:by row) (:by e)))))))
                  events)))
 
+(defn- moved
+  "`moves`, a project's main moves as [observed-at commit] oldest first, with `commit` seen to be its
+   main at `t`. A note of the commit the main already moved to, read by another stream, is that move:
+   the earliest any stream saw it is when the main moved there. One after the main moved elsewhere
+   is a move of its own."
+  [moves t commit]
+  (->> (conj (vec moves) [t commit])
+       (sort-by first)
+       (partition-by second)
+       (mapv first)))
+
 (defn- seen
-  "`observed` — when each [project commit] was seen to become its project's main — with what
-   transaction `tx` noted, and the newest main of each project its state holds."
+  "`observed` — each project's main moves, [observed-at commit] oldest first — with what transaction
+   `tx` noted, and the newest main of each project its state holds."
   [observed {:keys [events state]}]
-  ;; the earliest any stream saw it is when the main moved there
   (as-> observed o
     (reduce (fn [o {:keys [event project commit observed-at]}]
               (cond-> o
                 (and (= :main-moved-noted event) (int? observed-at))
-                (update [project commit] (fnil min observed-at) observed-at)))
+                (update project moved observed-at commit)))
             o events)
     (reduce-kv (fn [o project {:keys [commit observed-at]}]
                  (cond-> o
                    (and commit (int? observed-at))
-                   (update [project commit] (fnil min observed-at) observed-at)))
+                   (update project moved observed-at commit)))
                o (or (:mains state) {}))))
 
+(defn- move-to
+  "When `project`'s main last moved to `commit` by time `at` (any time where `at` is nil), of
+   `observed`, or nil."
+  [observed project commit at]
+  (some (fn [[t c]] (when (and (= c commit) (or (nil? at) (<= t at))) t))
+        (rseq (vec (get observed project)))))
+
 (defn- facts
-  "Transaction `tx` of the log as what it says about the moved main, `observed` holding when each
-   [project commit] was seen to become its project's main, this transaction's notes included."
+  "Transaction `tx` of the log as what it says about the moved main, `observed` holding each
+   project's main moves, this transaction's notes included: a rebase is paired with the newest move
+   to the main it was onto, so a main that moved away and back is timed from its move back."
   ([tx] (facts (seen {} tx) tx))
   ([observed {:keys [ws at events state]}]
   (let [main (fn [unit] (get-in state [:mains (get-in state [:units unit :project])]))]
@@ -64,7 +82,7 @@
                           :when (#{:rebase-recorded :rebase-failure-recorded} event)
                           :let [made? (= :rebase-recorded event)
                                 ;; the main it was onto, even where a newer one was noted meanwhile
-                                observed-at (get observed [(get-in state [:units unit :project]) onto])]]
+                                observed-at (move-to observed (get-in state [:units unit :project]) onto at)]]
                       (cond-> {:unit unit :onto onto
                                :how  (if made? :rebased :failed)
                                :by   (if (and made? (by-core? events unit)) :core :agent)}

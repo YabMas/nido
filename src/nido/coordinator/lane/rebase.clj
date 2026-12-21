@@ -138,6 +138,12 @@
         rebase! (fn []
                   (let [before (when-not base (change/fork-point project session commit))
                         token  (str (java.util.UUID/randomUUID))]
+                    (if-not (or base before)
+                      ;; a move from a commit nobody can name could be told to nobody: make none
+                      ;; [moved-base-is-told-to-the-next-turn]
+                      (failed "the commit the working copy sits on could not be read, so a rebase onto "
+                              commit " could not say what it moved from")
+                    (do
                     (fs/create-dirs (fs/parent marker))
                     (spit (str marker) (pr-str {:onto commit :token token}))
                     (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit {:token token})]
@@ -153,7 +159,7 @@
                                             {:outcome :conflicted :onto commit :paths (vec conflicts)})
                         ;; a rebase that answered no conflict holds the commit: it rebased onto it
                         :else           (do (drop-marker! marker)
-                                            (done before))))))
+                                            (done before))))))))
         carried #(carried-bar project session commit own-pids)]
     (or (carried)
         (when-let [onto (stranded project session marker)]

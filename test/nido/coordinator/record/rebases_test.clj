@@ -40,3 +40,12 @@
         state    {:mains {"nido" {:commit "c2" :observed-at 7}} :units {"u" {:id "u" :project "nido" :status :open :base "c1"}}}
         f        (#'sut/facts observed {:ws "nido/w" :at 9 :events [{:event :rebase-recorded :unit "u" :onto "c1"}] :state state})]
     (is (= [3] (map :observed-at (:recorded f))))))
+
+(deftest a-main-that-moved-away-and-back-is-timed-from-its-move-back
+  ;; [figures-give-the-delay-to-the-rebase]: main to c1 at 100, c2 at 200, c1 again at 300
+  (let [note     (fn [o c t] (#'sut/seen o {:events [{:event :main-moved-noted :project "nido" :commit c :observed-at t}]}))
+        observed (-> {} (note "c1" 100) (note "c1" 105) (note "c2" 200) (note "c1" 300))
+        state    {:mains {"nido" {:commit "c1" :observed-at 300}} :units {"u" {:id "u" :project "nido" :status :open :base "c2"}}}
+        at       (fn [t] (map :observed-at (:recorded (#'sut/facts observed {:ws "nido/w" :at t :events [{:event :rebase-recorded :unit "u" :onto "c1"}] :state state}))))]
+    (is (= [300] (at 350)) "the rebase answers the move back")
+    (is (= [100] (at 150)) "another stream's later note of one move is that move")))
