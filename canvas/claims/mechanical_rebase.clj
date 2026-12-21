@@ -114,7 +114,13 @@
   {:evidence "round" :owner fleet/occupancy :reads [fleet/occupancy] :kind "assumption" :source "judged"})
 
 (Claim nidos-own-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running. Another clutch's chats and Jobs are not told apart: every project belongs to one clutch, so they work in other projects' repositories, never on this unit's arc."
+  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running."
+  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
+
+;; Another clutch's chats and Jobs are nido's own here because every project belongs to one
+;; clutch: they work in other projects' repositories, never on this unit's arc.
+(Claim other-clutchs-processes-are-nobody
+  "The rebase step gives bring-onto! as the session's own every process another clutch's nido started, its chats and Jobs included."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim carried-names-every-workspace-the-rebase-moves
@@ -164,7 +170,15 @@
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim clean-rebase-answers-rebased
-  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes completes with no conflict; a rebase whose rewrite took effect but whose reads after it — the workspaces it carried, the conflicts it left — could not be made is cut off part-way, undone, and answers :failed."
+  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes completes with no conflict."
+  {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
+
+(Claim cut-off-rebase-is-undone
+  "rebase-onto! undoes a rebase cut off part-way after its rewrite took effect — its command refused, killed or past its deadline, or a read after it of the workspaces it carried or the conflicts it left failing — before it answers."
+  {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
+
+(Claim cut-off-rebase-answers-failed
+  "bring-onto! answers :failed for a rebase that rebase-onto! cut off part-way."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-answers-conflicted
@@ -196,7 +210,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim conflicting-rebase-is-always-put-back
-  "bring-onto! has the arc restored whenever the rebase it makes leaves a conflict — by abandon-rebase!, or by rebase-onto! undoing a rebase cut off part-way after its rewrite, a git rebase stopped while it held the working copy's edits aside included — and answers :failed when the restoring could not be made."
+  "Whenever the rebase bring-onto! makes leaves a conflict, bring-onto! has the arc put back before it answers — by abandon-rebase!, or by rebase-onto! undoing it, a git rebase stopped while it held the working copy's edits aside included."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-is-put-back

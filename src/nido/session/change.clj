@@ -486,7 +486,8 @@
                          (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved))))))
           cut-off! (fn [e]
                      ;; a rebase cut off part-way — refused, its command killed or past its deadline —
-                     ;; is undone before it is answered as failed [failed-rebase-loses-no-work]; one
+                     ;; is undone before it is answered as failed [cut-off-rebase-is-undone]
+                     ;; [failed-rebase-loses-no-work]; one
                      ;; that cannot be undone keeps its record and names where the edits are. A jj
                      ;; rewrite that took effect before its command was cut off may have carried
                      ;; other workspaces along: they are recorded first, so the undo puts them back

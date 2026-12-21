@@ -20,7 +20,9 @@
   "Of the Enclosures `live`, those holding only what nido itself runs and nobody works in: every one
    but a session's chat and the operator's — where a person's agent, and what a person started from
    nido, run — and those of a Job still running, save `job`'s own and the services of a Session.
-   A Job is named by its stream `ws` and its id together, since a Job's id is its stream's alone."
+   A Job is named by its stream `ws` and its id together, since a Job's id is its stream's alone.
+   `live` is the machine's, so another clutch's chats and Jobs are among them, as nobody
+   [nidos-own-processes-are-nobody] [other-clutchs-processes-are-nobody]."
   [live {:keys [ws job chats running]}]
   (let [own?    (fn [{w :ws j :job}] (and (some? job) (= job j) (= ws w)))
         working (into #{} (keep (fn [{:keys [enclosure owners] :as r}]

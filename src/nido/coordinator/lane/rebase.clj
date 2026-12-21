@@ -152,6 +152,7 @@
                         ;; edits aside is undone by rebase-onto! itself: a conflict, put back
                         (seq put-back)  (do (drop-marker! marker)
                                             {:outcome :conflicted :onto commit :paths (vec put-back)})
+                        ;; cut off part-way, and undone by rebase-onto! [cut-off-rebase-answers-failed]
                         why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
                                               (drop-marker! marker))
                                             (failed why))
