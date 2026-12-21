@@ -1030,14 +1030,20 @@
   "Every claim the canvas `forms` declare, at any depth, as `[form owner]`: a claim at top level is
    owned by the `:owner` it writes, one written inside an element's form by that element — the form
    it is written in fills its owner (fukan's clauses on elements, doc/STACK.md §4). Read from the
-   forms' text: no canvas namespace is loaded."
+   forms' text: no canvas namespace is loaded. Every form is walked, whatever its head — a claim
+   inside `(do …)` or a vector is a claim too, owned by the element enclosing it, if any."
   [forms]
-  (letfn [(walk [enclosing form]
-            (when (instance-form? form)
+  (letfn [(children [form] (if (map? form) (vals form) form))
+          (walk [enclosing form]
+            (cond
+              (instance-form? form)
               (let [[head nm & body] form
                     here (when (claim-sorts (name head))
                            [[form (or enclosing (some-> (some #(when (map? %) %) body) :owner str))]])]
-                (concat here (mapcat #(walk (str nm) %) (filter seq? body))))))]
+                (concat here (mapcat #(walk (str nm) %) (filter coll? body))))
+
+              (coll? form)
+              (mapcat #(walk enclosing %) (filter coll? (children form)))))]
     (mapcat #(walk nil %) forms)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
