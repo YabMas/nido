@@ -213,9 +213,19 @@
 (deftest every-reading-carries-the-judge-s-rule
   (let [planes (with-redefs [nido.coordinator.record.fabric/read-standing (constantly [])]
                  (ev/with-standing "p" :facts {"intent" []}))]
-    (is (= [{:sort :fukan.common.vocab.grouping/Grouping :id ev/rule-id :doc ev/raised-rule}]
-           (get planes "judge"))
-        "the rule is a node of the reading, so a judgement can be traced at its digest")
+    (let [[rule words & more] (get planes "judge")]
+      (is (= ev/rule-id (:id rule)) "the rule is a node of the reading, so a judgement can be traced at its digest")
+      (is (= ev/raised-rule (:doc rule)))
+      (is (= [(:id words)] (get-in rule [:slots :child]))
+          "its words reach its digest through a child whose id names them, not through its docstring")
+      (is (str/starts-with? (:id words) (str ev/rule-id ":")))
+      (is (empty? more)))
+    (is (not= (get (with-redefs [ev/raised-rule "other words"
+                                  nido.coordinator.record.fabric/read-standing (constantly [])]
+                     (ev/with-standing "p" :facts {"intent" []}))
+                   "judge")
+              (get planes "judge"))
+        "other words name another child")
     (is (= [] (get planes "intent")))))
 
 (deftest a-judgement-of-a-claim-something-was-raised-against-is-traced-at-the-rule

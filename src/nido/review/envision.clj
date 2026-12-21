@@ -188,13 +188,25 @@
    judgement of a claim something was raised against is traced at."
   "nido-judge:raised-rule")
 
+(defn- words-id
+  "The id of a node that names `words` and nothing else: a SHA-256 of them under `rule-id`."
+  [words]
+  (str rule-id ":"
+       (apply str (map #(format "%02x" (bit-and 0xff %))
+                       (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                                (.getBytes ^String words "UTF-8"))))))
+
 (defn ^{:malli/schema [:=> [:cat] [:map-of :string [:vector :map]]]}
   rule-facts
   "The words the judge is given beside the design and the code, on the \"judge\" plane: the rule
    for a claim something was raised against, as the node `rule-id`, so a reading carries their
-   digest and a judgement given under other words stops answering for its claim."
+   digest and a judgement given under other words stops answering for its claim. The words reach
+   the digest through the node's child, whose id names them (`words-id`): a docstring carries no
+   weight, and no fukan counts one in an element's digest."
   []
-  {"judge" [{:sort :fukan.common.vocab.grouping/Grouping :id rule-id :doc raised-rule}]})
+  {"judge" [{:sort :fukan.common.vocab.grouping/Grouping :id rule-id :doc raised-rule
+             :slots {:child [(words-id raised-rule)]}}
+            {:sort :fukan.common.vocab.grouping/Grouping :id (words-id raised-rule)}]})
 
 (defn ^{:malli/schema [:=> [:cat :project/id [:enum :canvas :facts] [:map-of :string [:vector :map]]] [:map-of :string [:vector :map]]]}
   with-standing
