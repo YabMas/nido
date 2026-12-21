@@ -141,15 +141,44 @@
                     (doseq [[n content] files] (spit (java.io.File. dir n) content))
                     (#'turn/retire-legacy! {:submit #(reset! sent %)} "p/w" {:id "j" :attempt 1} dir)
                     (:command @sent)))
-        gone    {:reason :launcher-gone :legacy true}]
+        gone    {:reason :launcher-gone :legacy true}
+        ;; a process group no process leads: the Attempt's tree has ended
+        gone-pid "99999999"]
     (is (= {:command :record-outcome :job "j" :attempt 1 :outcome :failed :detail gone}
-           (retired {"err" "" "pid-refusals" "0"}))
+           (retired {"pid" gone-pid "err" "" "pid-refusals" "0"}))
         "nothing kept shows a refusal: its launcher is gone")
     (is (= {:reason :resource-exhausted :was gone}
-           (select-keys (:detail (retired {"err" "fork: Resource temporarily unavailable"})) [:reason :was]))
+           (select-keys (:detail (retired {"pid" gone-pid "err" "fork: Resource temporarily unavailable"})) [:reason :was]))
         "its stderr shows the host refused it")
     (is (= {:reason :resource-exhausted :was gone :pid-refusals 3}
-           (select-keys (:detail (retired {"pid-refusals" "3"})) [:reason :was :pid-refusals]))
+           (select-keys (:detail (retired {"pid" gone-pid "pid-refusals" "3"})) [:reason :was :pid-refusals]))
         "so do the forks refused it")
     (is (nil? (retired {"pid" "not a pid"}))
-        "a pid file it cannot read records nothing: the Attempt may still run, so the next pass ends it")))
+        "a pid file it cannot read records nothing: the Attempt may still run, so the next pass ends it")
+    (is (nil? (retired {"err" ""}))
+        "nor does a missing one")))
+
+(deftest a-legacy-attempt-not-yet-ended-is-tried-again-with-no-commit-to-bring-it
+  ;; [start-is-recovery-ends-running-turns]: a pass that could not end it leaves the Job running,
+  ;; and the executor's own next pass ends it, whether or not another change reaches the stream
+  (let [root   (.toFile (java.nio.file.Files/createTempDirectory
+                         "nido-legacy-root-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        rdir   (java.io.File. root "p%2Fw/j/run-1")
+        sent   (atom [])
+        runner (turn/start {:root (str root) :executors {} :submit (fn [c] (swap! sent conj c)
+                                                                      (doto (promise) (deliver {:events []})))
+                            :check-ms 50 :settle-ms 50})
+        state  {:jobs {"j" {:id "j" :status :running :attempt 1}}}]
+    (try
+      (.mkdirs rdir)
+      (spit (java.io.File. rdir "launched") "100")
+      (turn/changed! runner [{:ws "p/w" :state state}])
+      (Thread/sleep 200)
+      (is (empty? @sent) "with no pid read, nothing is recorded")
+      (spit (java.io.File. rdir "pid") "99999999")
+      (Thread/sleep 400)
+      (is (= [{:command :record-outcome :job "j" :attempt 1 :outcome :failed
+               :detail {:reason :launcher-gone :legacy true}}]
+             (distinct (map :command @sent)))
+          "once its pid reads and its group is gone, its next pass records it failed")
+      (finally (turn/stop! runner)))))

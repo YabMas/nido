@@ -442,33 +442,51 @@
         after  (number "pid-refusals-after")
         shared (when (and before after (> after before)) (- after before))
         refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))]
-    ;; Its outcome is recorded only once it is known to have ended: a pid file kept but not read,
-    ;; or a group the kill did not end, leaves the Job running, reported, for the next pass to end
-    ;; again — never failed while what it started still runs.
-    (when (try
-            (if-not (.exists (io/file rdir "pid"))
-              true
-              (let [pid (or (some-> (slurp (io/file rdir "pid")) str/trim parse-long)
-                            (throw (ex-info "its pid file names no pid" {:rdir (str rdir)})))
-                    group (str "-" pid)
-                    gone? (fn []
-                            (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000})]
-                              (cond (or (:timed-out r) (:not-started r))
-                                    (throw (ex-info "could not ask whether its group lives" r))
-                                    :else (not= 0 (:exit r)))))]
-                (or (gone?)
-                    (let [r (launch/call! ["kill" "-KILL" "--" group] {:timeout-ms 5000})]
-                      (when (or (:timed-out r) (:not-started r))
-                        (throw (ex-info "could not end its group" r)))
-                      ;; what the kill ended is reaped by whoever holds it now, which takes a moment
-                      (or (some (fn [_] (or (gone?) (do (Thread/sleep 100) false))) (range 20))
-                          (throw (ex-info "its group outlived the kill" {:pid pid})))))))
-            (catch Throwable e
-              (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e)
-              false))
-      (submit-outcome! runner ws (:id t) (:attempt t)
-                       (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
-                                            (kept "err") refused (System/currentTimeMillis))))))
+    ;; Its outcome is recorded only once it is known to have ended: a pid file missing or not
+    ;; read, or a group the kill did not end, leaves the Job running, reported, for the next pass
+    ;; to end again — never failed while what it started may still run. Returns whether it was.
+    (if (try
+          (let [pid (or (when (.exists (io/file rdir "pid"))
+                          (some-> (slurp (io/file rdir "pid")) str/trim parse-long))
+                        (throw (ex-info "its pid cannot be read" {:rdir (str rdir)})))
+                  group (str "-" pid)
+                  gone? (fn []
+                          (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000})]
+                            (cond (or (:timed-out r) (:not-started r))
+                                  (throw (ex-info "could not ask whether its group lives" r))
+                                  :else (not= 0 (:exit r)))))]
+              (or (gone?)
+                  (let [r (launch/call! ["kill" "-KILL" "--" group] {:timeout-ms 5000})]
+                    (when (or (:timed-out r) (:not-started r))
+                      (throw (ex-info "could not end its group" r)))
+                    ;; what the kill ended is reaped by whoever holds it now, which takes a moment
+                    (or (some (fn [_] (or (gone?) (do (Thread/sleep 100) false))) (range 20))
+                        (throw (ex-info "its group outlived the kill" {:pid pid}))))))
+          (catch Throwable e
+            (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e)
+            false))
+      (do (submit-outcome! runner ws (:id t) (:attempt t)
+                           (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
+                                                (kept "err") refused (System/currentTimeMillis)))
+          true)
+      false)))
+
+(defn- retry-converge!
+  "Converge stream `ws` again on the newest state handed for it, after `check-ms`: the next pass
+   for a legacy Attempt not yet ended, which no commit need come to bring. One pending per stream."
+  [{:keys [timer states retrying check-ms] :as runner} ws]
+  (let [[old _] (swap-vals! retrying conj ws)]
+    (when-not (contains? old ws)
+      (try
+        (.schedule ^ScheduledExecutorService timer
+                   ^Runnable (fn []
+                               (swap! retrying disj ws)
+                               (when-let [state (get @states ws)]
+                                 (.put ^LinkedBlockingQueue (:queue runner) [{:ws ws :state state}])))
+                   (long check-ms) TimeUnit/MILLISECONDS)
+        (catch Exception _
+          ;; stopped: the next core's start is its next pass
+          (swap! retrying disj ws))))))
 
 (defn- converge!
   "Start or end what stream `ws`'s committed `state` says, that this executor has not."
@@ -491,7 +509,8 @@
       (let [rdir (legacy-run-dir (job-dir root ws job) n)]
         (cond
           (.exists (io/file rdir "launched"))
-          (retire-legacy! runner ws t rdir)
+          (when-not (retire-legacy! runner ws t rdir)
+            (retry-converge! runner ws))
 
           ;; none starts on a unit an unknown holds, whose record the core would refuse: once
           ;; its conductor settles it, the commit that says so starts it
@@ -544,8 +563,10 @@
          settle-ms           (policy/of [:turn :settle-ms])
          check-ms            (policy/of [:turn :check-ms])}}]
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
-                :default-deadline-ms default-deadline-ms :settle-ms settle-ms
+                :default-deadline-ms default-deadline-ms :settle-ms settle-ms :check-ms check-ms
                 :live (atom {})
+                :states (atom {})         ; ws -> the newest state converged on
+                :retrying (atom #{})      ; ws with a converge pass scheduled (`retry-converge!`)
                 :seen (atom {})           ; ws -> the newest position converged on
                 :queue (LinkedBlockingQueue.)
                 :timer (doto (ScheduledThreadPoolExecutor.
@@ -561,6 +582,7 @@
                                                    ;; one it already converged on.
                                                    :when (not (and pos (some-> (get @(:seen runner) ws) (> pos))))]
                                              (when pos (swap! (:seen runner) update ws (fnil max pos) pos))
+                                             (swap! (:states runner) assoc ws state)
                                              (try (converge! runner ws state)
                                                   (catch Throwable e (report! (str "converging " ws) e))))
                                            (recur)))))
