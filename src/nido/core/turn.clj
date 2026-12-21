@@ -425,6 +425,19 @@
     (when (and (get-in old [k :thread]) (not (get-in old [k :ended-by])))
       (.interrupt ^Thread (get-in old [k :thread])))))
 
+(defn- ^{:malli/schema [:=> [:cat :string] :boolean]} group-gone?
+  "Whether process group `group` (\"-<pgid>\") is gone, asked with `kill -0` in the C locale: true
+   only on ESRCH (\"No such process\"), false when the group answers. Any other answer — EPERM,
+   which exits nonzero while the group lives, a timeout, a call that did not start — throws, so
+   whoever asked leaves the group's Attempt for the next pass rather than reading it gone."
+  [group]
+  (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000 :env {"LC_ALL" "C"}})]
+    (cond (or (:timed-out r) (:not-started r))
+          (throw (ex-info "could not ask whether its group lives" r))
+          (= 0 (:exit r)) false
+          (re-find #"(?i)no such process" (str (:err r) (:out r))) true
+          :else (throw (ex-info "could not tell whether its group lives" r)))))
+
 (defn- retire-legacy!
   "End Attempt `n` of Job `t` of stream `ws`, which a core before the factory design started from
    run directory `rdir` and which no Launcher awaits: its process group — the wrapper took a
@@ -452,17 +465,7 @@
                           (some-> (slurp (io/file rdir "pid")) str/trim parse-long))
                         (throw (ex-info "its pid cannot be read" {:rdir (str rdir)})))
                   group (str "-" pid)
-                  gone? (fn []
-                          (let [r (launch/call! ["kill" "-0" "--" group]
-                                                 ;; the C locale, so ESRCH reads as its own words
-                                                 {:timeout-ms 5000 :env {"LC_ALL" "C"}})]
-                            (cond (or (:timed-out r) (:not-started r))
-                                  (throw (ex-info "could not ask whether its group lives" r))
-                                  (= 0 (:exit r)) false
-                                  ;; only ESRCH proves it gone: EPERM, say, exits nonzero while the
-                                  ;; group lives, and is no answer
-                                  (re-find #"(?i)no such process" (str (:err r) (:out r))) true
-                                  :else (throw (ex-info "could not tell whether its group lives" r)))))]
+                  gone? #(group-gone? group)]
               (or (gone?)
                   (let [r (launch/call! ["kill" "-KILL" "--" group] {:timeout-ms 5000})]
                     (when (or (:timed-out r) (:not-started r))

@@ -176,6 +176,17 @@
     (is (= [["kill" "-0" "--" "-4242"]] @calls)
         "a probe that cannot answer ends the pass: it is not read as the group gone")))
 
+(deftest a-group-is-gone-only-on-esrch
+  ;; [start-is-recovery-ends-running-turns]: the probe's own rule, alone
+  (let [answer (fn [r] (with-redefs [launch/call! (fn [_ _] r)] (#'turn/group-gone? "-4242")))]
+    (is (true? (answer {:exit 1 :out "" :err "kill: (-4242) - No such process"})))
+    (is (false? (answer {:exit 0 :out "" :err ""})) "a group that answers lives")
+    (is (thrown? Exception (answer {:exit 1 :out "" :err "kill: (-4242) - Operation not permitted"}))
+        "EPERM is no answer")
+    (is (thrown? Exception (answer {:timed-out true})))
+    (is (thrown? Exception (answer {:not-started true :message "x"})))
+    (is (true? (#'turn/group-gone? "-99999999")) "a real probe of a group long gone")))
+
 (deftest a-legacy-attempt-not-yet-ended-is-tried-again-with-no-commit-to-bring-it
   ;; [start-is-recovery-ends-running-turns]: a pass that could not end it leaves the Job running,
   ;; and the executor's own next pass ends it, whether or not another change reaches the stream
