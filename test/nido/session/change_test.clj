@@ -720,6 +720,13 @@
         (is (:failed (change/abandon-rebase! :nido "s"))
             "and it leaves no record of a rebase to undo")))))
 
+(deftest a-conflicted-path-holding-a-space-is-named-whole
+  (with-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "my notes.txt")) "mine\n")
+      (let [m (move-main! wt "my notes.txt" "main's\n")]
+        (is (= {:conflicts ["my notes.txt"]} (change/rebase-onto! :nido "s" m)))))))
+
 (deftest a-rebase-answers-the-conflicts-of-every-commit-of-the-arc
   (with-wt [wt]
     (with-home [_]

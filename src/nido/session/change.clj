@@ -107,8 +107,10 @@
   (->> (str/split-lines (jj! dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
                             "-T" "commit_id ++ \"\\n\""))
        (remove str/blank?)
-       (mapcat #(str/split-lines (jj! dir "resolve" "--list" "-r" %)))
-       (keep #(some-> (re-find #"^(\S+)" (str/trim %)) second))
+       ;; one path a line, whole — a path holding a space included, which `jj resolve --list`
+       ;; pads into the column beside it
+       (mapcat #(str/split-lines (jj! dir "file" "list" "-r" % "-T" "if(conflict, path ++ \"\\n\")")))
+       (remove str/blank?)
        distinct
        vec))
 
