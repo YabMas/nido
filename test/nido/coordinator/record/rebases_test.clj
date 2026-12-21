@@ -49,3 +49,12 @@
         at       (fn [t] (map :observed-at (:recorded (#'sut/facts observed {:ws "nido/w" :at t :events [{:event :rebase-recorded :unit "u" :onto "c1"}] :state state}))))]
     (is (= [300] (at 350)) "the rebase answers the move back")
     (is (= [100] (at 150)) "another stream's later note of one move is that move")))
+
+(deftest an-agent-s-job-started-as-the-owed-rebase-is-handed-to-one
+  ;; [figures-give-the-share-an-agent-was-needed-for]: history from before the core handed rebases over
+  (let [state {:mains {"nido" {:commit "c2" :observed-at 3}} :units {"u" {:id "u" :project "nido" :status :open :base "c1"}}}
+        job   (fn [spec] {:event :job-started :job "j" :unit "u" :spec spec})]
+    (is (= [{:unit "u" :onto "c2"}] (:handed (facts [(job {:executor :claude :rebase-onto "c2"})] state))))
+    (is (= [] (:handed (facts [(job {:executor :claude})] state))) "a turn that is no rebase is none")
+    (is (= [] (:handed (facts [(job {:executor :command :job-type :core-rebase :rebase-onto "c2"})] state)))
+        "the core's own rebase was handed to no agent")))

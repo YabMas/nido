@@ -87,6 +87,13 @@
                                :how  (if made? :rebased :failed)
                                :by   (if (and made? (by-core? events unit)) :core :agent)}
                         (int? observed-at) (assoc :observed-at observed-at))))
+     ;; an agent's Job started as the rebase its unit owed: handed to an agent, whether or not the
+     ;; state says so — history from before the core handed rebases over never did
+     :handed   (vec (for [{:keys [event unit spec rebase-onto] :as e} events
+                          :let [onto (or rebase-onto (:rebase-onto spec))]
+                          :when (and (= :job-started event) unit (string? onto)
+                                     (not (d/core-rebase? {:unit unit :spec spec})))]
+                      {:unit unit :onto onto}))
      :owed     (mapv #(select-keys % [:unit :onto :by]) (d/rebases-owed state))
      :mains    (into {} (for [unit (keys (:units state))] [unit (:commit (main unit))]))})))
 
@@ -99,6 +106,7 @@
       :recorded    [{:unit :onto :how :by [:observed-at]}], the rebases it recorded — :how :rebased
                    or :failed, :by :core or :agent, :observed-at when the main it was onto was seen
                    to move there
+      :handed      [{:unit :onto}], the rebases an agent's Job was started as
       :owed        [{:unit :onto :by}], the rebases owed after it
       :mains       {unit commit}, each unit's project's newest noted main after it}"
   [project f init]

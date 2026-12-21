@@ -30,7 +30,7 @@
   "`acc` with what transaction `tx` did to the rebases owed: :owed holds each by [ws unit main], :live
    what each stream owes now. One counts in the window its owing began in, a delay in the window its
    rebase was recorded in."
-  [acc {:keys [ws at recorded owed mains]}]
+  [acc {:keys [ws at recorded handed owed mains]}]
   (let [now  (into {} (for [{:keys [unit onto by]} owed] [[ws unit onto] by]))
         acc  (reduce #(ended %1 ws at %2) acc recorded)
         ;; what this stream owed before and owes no more, with no entry saying how it ended
@@ -41,13 +41,20 @@
                            (assoc-in [:owed k :end] (if (and newest (not= onto newest)) :overtaken :dropped)))))
                      acc
                      (remove #(contains? now %) (get-in acc [:live ws])))]
-    (reduce-kv (fn [a k by]
-                 (-> a
-                     (update-in [:live ws] (fnil conj #{}) k)
-                     ;; owed again — its change left the landing queue, say — it is the same rebase
-                     (update-in [:owed k] #(cond-> (dissoc (or % {:at at}) :end)
-                                             (= :agent by) (assoc :agent? true)))))
-               acc now)))
+    (as-> (reduce-kv (fn [a k by]
+                       (-> a
+                           (update-in [:live ws] (fnil conj #{}) k)
+                           ;; owed again — its change left the landing queue, say — it is the same rebase
+                           (update-in [:owed k] #(cond-> (dissoc (or % {:at at}) :end)
+                                                   (= :agent by) (assoc :agent? true)))))
+                     acc now) a
+      ;; an agent's Job started as it: handed to one, whether or not an owed reading said so —
+      ;; history from before the core handed rebases over never did, and an agent's rebase still
+      ;; open, or overtaken, records no entry saying who made it
+      (reduce (fn [a {:keys [unit onto]}]
+                (let [k [ws unit onto]]
+                  (cond-> a (get-in a [:owed k]) (assoc-in [:owed k :agent?] true))))
+              a handed))))
 
 (defn- turns
   "`acc` with the conductor turns transaction `tx` started."

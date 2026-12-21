@@ -37,6 +37,15 @@
     (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
                              (tx 150 (rebased "u" "c100" :agent) (st "c100" {"u" "c100"}))])]
       (is (= [1 1.0] [(get-in f [:owed :agent]) (get-in f [:owed :agent-share])]))))
+  (testing "history from before the core handed rebases over: an agent's Job started as it, still open"
+    (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
+                             (assoc (tx 150 [] (st "c100" {"u" "c0"})) :handed [{:unit "u" :onto "c100"}])])]
+      (is (= [1 1 1.0] [(get-in f [:owed :open]) (get-in f [:owed :agent]) (get-in f [:owed :agent-share])]))))
+  (testing "and one overtaken before it recorded anything"
+    (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
+                             (assoc (tx 150 [] (st "c100" {"u" "c0"})) :handed [{:unit "u" :onto "c100"}])
+                             (tx 200 [] (st "c200" {"u" "c0"}))])]
+      (is (= [1 1 (double 1/2)] [(get-in f [:owed :overtaken]) (get-in f [:owed :agent]) (get-in f [:owed :agent-share])]))))
   (testing "and one an agent failed was handed to one too"
     (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
                              (tx 150 [{:unit "u" :onto "c100" :how :failed :by :agent}] {:owed [] :mains {"u" "c100"}})])]
