@@ -1384,7 +1384,7 @@
                  (and (< (:seq %) r) (landing-kinds (:kind %))))
             entries)))
 
-(declare fresh-gate error pause-of)
+(declare fresh-gate pause-of)
 
 (defn- arc-at
   "The arc of stages `entries` travelled, read at `position`: the stage the work is in marked
@@ -1669,9 +1669,6 @@
         ;; leaves the pane without a card — the rail badge says the project was not read —
         ;; rather than failing the whole pane.
         :gate         (try (fresh-gate project ws-id row) (catch Exception _ nil))
-        ;; Its card on the Errors list, when its machine stopped on a failure: what failed, and
-        ;; the recovery. Read as the gate is.
-        :error        (try (error project ws-id) (catch Exception _ nil))
         ;; A phased workstream's plan, phase by phase — nil for an unphased one.
         :plan         (plan project ws-id w)
         :holds        (holds project ws-id)

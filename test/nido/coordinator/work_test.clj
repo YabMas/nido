@@ -844,7 +844,8 @@
       (with-redefs [nido.platform.project/list-projects
                     (constantly {"brian" {:directory "/tmp/brian"}})]
         (let [a (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :title "Fix the thing"}]})
-              b (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-10" :title "Ask me"}]})]
+              b (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-10" :title "Ask me"}]})
+              c (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-11" :title "Idle"}]})]
           (stop-conductor! (:id a))
           (raise-person-ask! (:id b) "ask-b" "Ship it?")
           (let [{:keys [gates] :as reading} (work/read-gates)
@@ -863,7 +864,11 @@
                 "and what the run said on its way down")
             (is (= [:wake] (map :id (:actions e))) "its one action is the recovery")
             (is (nil? (:ask e)) "and it asks no question")
-            (is (= e (work/gate :brian (:id a))) "the pane's card is the list's"))
+            (is (= e (work/gate :brian (:id a))) "the pane's card is the list's")
+            (let [pane (work/workstream :brian (:id a))]
+              (is (= e (:gate pane)) "the pane carries its system-error card as its gate")
+              (is (not (contains? pane :error)) "and no second key for it"))
+            (is (nil? (:gate (work/workstream :brian (:id c)))) "an idle workstream's pane holds no card"))
           (testing "waking it answers the stop and takes it off Needs you"
             (is (= {:decision :woken} (work/resolve-gate! :brian (:id a) :wake)))
             (is (= [(:id b)] (map :ws-id (work/all-gates))))
