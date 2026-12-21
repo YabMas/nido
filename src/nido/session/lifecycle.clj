@@ -1100,8 +1100,12 @@
          (keeping-failure :down other
                           ;; the member it restarts for is restored as itself: none of the
                           ;; departing session's own options (its worktree, branch, profile) is kept
-                          ;; for it [failed-start-kept]
-                          (select-keys opts [:project :origin])
+                          ;; for it, and the profile the member was brought up with is, so a restore
+                          ;; does not start every service for it [failed-start-kept]
+                          (let [kept (select-keys opts [:project :origin])]
+                            (if-let [p (engine/read-profile-for-session (:project-name ctx) other)]
+                              (assoc kept :profile p)
+                              kept))
                           ctx true #(engine/stop-session! wt-path))
          (engine/stop-session! wt-path))))))
 
