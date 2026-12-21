@@ -649,6 +649,19 @@
         (is (= before (git wt "rev-parse" "HEAD")))
         (is (= "a\n" (slurp (str (fs/path wt "a.txt")))))))))
 
+(deftest a-git-conflict-is-named-by-its-path-on-disk
+  ;; git quotes a path holding a quote, a tab or a non-ASCII byte in its line output; the answer
+  ;; names the file itself [rebase-answers-its-own-conflicts]
+  (with-git-wt [wt]
+    (with-home [_]
+      (let [path "é \"q\"\tx.txt"]
+        (spit (str (fs/path wt path)) "ours\n")
+        (git wt "add" ".")
+        (git wt "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "-m" "Write the odd path")
+        (let [m (git-move-main! wt path "theirs\n")]
+          (is (= {:conflicts [path]} (change/rebase-onto! :nido "s" m)))
+          (change/abandon-rebase! :nido "s"))))))
+
 (deftest an-abandoned-git-rebase-keeps-the-uncommitted-edits
   (with-git-wt [wt]
     (doseq [[label path] [["a clean rebase" "m.txt"] ["a conflicted rebase" "a.txt"]]]

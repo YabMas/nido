@@ -349,8 +349,16 @@
   (fs/create-dirs (fs/parent rec))
   (spit (str rec) (pr-str (assoc (rebase-record rec) :tried commit))))
 
-(defn- git-conflicts [dir]
-  (vec (remove str/blank? (str/split-lines (git! dir "diff" "--name-only" "--diff-filter=U")))))
+(defn- git-conflicts
+  "The paths git holds unmerged in the worktree at `dir`, each whole and as it is on disk: read
+   NUL-separated, so git neither quotes nor escapes one, and none is trimmed."
+  [dir]
+  (let [args ["diff" "--name-only" "-z" "--diff-filter=U"]
+        {:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "git" args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "git " (str/join " " args) " failed: " (str/trim (str err)))
+                      {:exit exit :err err})))
+    (vec (distinct (remove empty? (str/split (str out) #"\u0000"))))))
 
 (defn- git-rebasing? [dir]
   (some #(fs/exists? (git! dir "rev-parse" "--path-format=absolute" "--git-path" %))
@@ -492,14 +500,19 @@
                                 (seq marks)   (assoc :bookmarks marks)
                                 (seq changes) (assoc :changes changes))))
       (if jj?
-        (do (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
-                 (catch Exception e (cut-off! e)))
-            (carried!)
-            (conflicts dir (own (arc-over commit))))
+        (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
+             ;; what the rewrite carried along, and what it left conflicted, are read inside the
+             ;; undo's reach: a read that fails after the rewrite is a rebase cut off part-way
+             (carried!)
+             (conflicts dir (own (arc-over commit)))
+             (catch Exception e (cut-off! e)))
         (let [{:keys [exit err timed-out]} (try (launch/sh! {:dir dir :timeout-ms vcs-ms}
                                                             "git" "rebase" "--autostash" commit)
                                                 (catch Exception e (cut-off! e)))
-              left (git-conflicts dir)]
+              ;; read inside the undo's reach: git may hold the tracked edits aside until the
+              ;; rebase ends, so a read that fails here is a rebase cut off part-way
+              ;; [failed-rebase-loses-no-work]
+              left (try (git-conflicts dir) (catch Exception e (cut-off! e)))]
           (cond
             timed-out
             (cut-off! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
@@ -514,7 +527,7 @@
                                ;; reached `failed` only once the undo succeeded: the arc is back
                                {:commit commit :conflicts left :put-back (vec left)}))
             (seq left)          left
-            (git-rebasing? dir)
+            (try (git-rebasing? dir) (catch Exception e (cut-off! e)))
             (cut-off! (ex-info (str "git rebase onto " commit " stopped with no conflict") {:commit commit :exit exit}))
             :else (cut-off! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
