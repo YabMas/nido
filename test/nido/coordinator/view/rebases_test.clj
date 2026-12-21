@@ -36,7 +36,11 @@
   (testing "history from before the core handed rebases over: owed as the core's, made by an agent"
     (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
                              (tx 150 (rebased "u" "c100" :agent) (st "c100" {"u" "c100"}))])]
-      (is (= [1 1.0] [(get-in f [:owed :agent]) (get-in f [:owed :agent-share])])))))
+      (is (= [1 1.0] [(get-in f [:owed :agent]) (get-in f [:owed :agent-share])]))))
+  (testing "and one an agent failed was handed to one too"
+    (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
+                             (tx 150 [{:unit "u" :onto "c100" :how :failed :by :agent}] {:owed [] :mains {"u" "c100"}})])]
+      (is (= [1 1 1.0] [(get-in f [:owed :failed]) (get-in f [:owed :agent]) (get-in f [:owed :agent-share])])))))
 
 (deftest a-window-counts-what-began-in-it-and-nothing-after-it
   (is (= {:all 2 :rebased 1 :overtaken 1 :open 0} (select-keys (:owed (figures 200 400 moves)) [:all :rebased :overtaken :open])))
