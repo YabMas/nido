@@ -597,7 +597,11 @@
    :no-session, :unknown, :asking, :turn — an admitted Job of it has not ended — or :turn-ending
    when all that has not ended is cancelled Jobs whose processes are being ended."
   [state u]
-  (let [unended (unended-jobs state (:id u))]
+  ;; The core's rebase of the unit, waiting to be admitted again (its admission withdrawn before
+  ;; its Attempt began, `:job-unadmitted`), runs nothing: it bars no rebase, so the state its
+  ;; re-admission commits on still names the unit due [core-rebase-admitted-only-when-due].
+  (let [unended (remove #(and (core-rebase? %) (#{:pending :starved} (get-in % [:machine :state])))
+                        (unended-jobs state (:id u)))]
     (cond
       (:held? u)                                   :held
       (not= :ready (get-in u [:session :status]))  :no-session
@@ -2548,6 +2552,9 @@
       (cond
         (nil? now)                               (refuse :rebase-needs-a-clock)
         (nil? due)                               (refuse :no-rebase-due :unit unit)
+        ;; one rebase of the core's per unit: one waiting to be admitted again is still its try
+        (some core-rebase? (session-jobs state unit))
+        (refuse :unit-is-rebasing :unit unit)
         (not= (:onto due) (:rebase-onto spec))   (refuse :not-the-noted-main :onto (:rebase-onto spec) :noted (:onto due))
         :else (apply accept (opened state {:event :job-started :job job :unit unit
                                            :spec (assoc (select-keys spec [:executor :job-type :argv :rebase-onto])
@@ -2787,11 +2794,10 @@
           (admission-bar state (get-in state [:jobs job]) now)
           (refuse (admission-bar state (get-in state [:jobs job]) now) :job job)
           ;; the core's rebase is admitted again only while it is still due, onto the main it was
-          ;; opened onto, in the state this commits on — itself aside, since it is what would run
-          ;; [core-rebase-admitted-only-when-due]
+          ;; opened onto, in the state this commits on [core-rebase-admitted-only-when-due]
           (core-rebase? (get-in state [:jobs job]))
           (let [t   (get-in state [:jobs job])
-                due (first (filter #(= (:unit t) (:unit %)) (core-rebases-due (update state :jobs dissoc job) now)))]
+                due (first (filter #(= (:unit t) (:unit %)) (core-rebases-due state now)))]
             (cond (nil? due)                                   (refuse :no-rebase-due :job job :unit (:unit t))
                   (not= (:onto due) (get-in t [:spec :rebase-onto])) (refuse :not-the-noted-main :job job :noted (:onto due))
                   :else (accept {:event :job-admitted :job job :at now})))

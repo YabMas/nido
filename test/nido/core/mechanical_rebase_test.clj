@@ -334,7 +334,13 @@
   ;; [core-rebase-admitted-only-when-due]
   (let [[s job] (started (moved) 100)
         s       (step! s {:command :unadmit-job :job job :now 101})]
+    (is (due? s 102) "the rebase given back is due in the state its re-admission commits on")
     (is (nil? (refusal s {:command :admit-job :job job :now 102})) "still due: admitted again")
+    (is (empty? (rebases s 102 2)) "and no second rebase of the core's is opened beside it")
+    (is (= :unit-is-rebasing
+           (refusal s {:command :start-job :job "u rebase 2" :unit "u" :now 102
+                       :spec {:executor d/command-executor :job-type d/core-rebase
+                              :argv (argv "nido/ws" "u" "c1") :rebase-onto "c1" :cwd "/w"}})))
     (is (= :no-rebase-due (refusal (steps s {:command :hold-unit :unit "u"}) {:command :admit-job :job job :now 102}))
         "no longer due once held")
     (is (some? (refusal (steps s (note "c2" 20)) {:command :admit-job :job job :now 102}))
