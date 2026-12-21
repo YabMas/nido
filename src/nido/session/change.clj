@@ -286,6 +286,21 @@
           {:holds? (boolean (and (known? dir commit) (contains-commit? dir commit)))})
         (catch Exception e (failed e)))))
 
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
+                        [:maybe :string]]}
+  fork-point
+  "The newest commit both `session`'s working copy and `commit` hold — the base the working copy
+   sits on, read before it is brought onto `commit` — or nil when it cannot be read; never a throw.
+   Fetches `commit` when the repository does not know it, and changes nothing else."
+  [project session commit]
+  (try (let [dir (worktree project session)]
+         (fetch-unknown! dir commit)
+         (if (jj-dir? dir)
+           (one-commit dir (str "heads(::@ & ::" commit ")"))
+           (let [base (git! dir "merge-base" "HEAD" commit)]
+             (when-not (str/blank? base) base))))
+       (catch Exception _ nil)))
+
 (defn- other-workspaces
   "Every other workspace of `dir`'s repository, each name to its working-copy commit."
   [dir]

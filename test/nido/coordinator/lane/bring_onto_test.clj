@@ -94,6 +94,17 @@
                    (is (:holds? (change/holds? :nido (:session unit) main)))
                    (is (= {:outcome :rebased :onto main :from "c0"} (bring! unit main)) "held already: done")))))))
 
+(deftest a-rebase-names-the-base-it-moved-from-where-none-was-recorded
+  ;; [moved-base-is-told-to-the-next-turn]: the next turn is told the commit its base was
+  (doseq [kind [:jj :git]]
+    (testing kind
+      (in-repo kind
+               (fn [{:keys [root wt unit]}]
+                 (let [before (sh! (fs/path root "seed") "git" "rev-parse" "HEAD")
+                       main   (move-main! root "m.txt" "m\n")]
+                   (is (= {:outcome :rebased :onto main :from before}
+                          (bring! (dissoc unit :base) main)))))))))
+
 (deftest a-conflict-is-put-back-and-its-paths-named
   (doseq [kind [:jj :git]]
     (testing kind

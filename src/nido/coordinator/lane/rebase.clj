@@ -108,7 +108,11 @@
   "`bring-onto!`'s work, in a session nobody is in."
   [project {:keys [session base own-pids]} commit]
   (let [failed  (fn [& words] {:outcome :failed :onto commit :words (apply str words)})
-        done    #(cond-> {:outcome :rebased :onto commit} base (assoc :from base))
+        ;; the base it moved from: the one recorded, else the one the working copy sat on before the
+        ;; rebase — so a moved base is never one nobody can name [moved-base-is-told-to-the-next-turn]
+        done    (fn [& [before]]
+                  (let [from (or base before)]
+                    (cond-> {:outcome :rebased :onto commit} from (assoc :from from))))
         marker  (marker-path project (:path session))
         back    (fn [paths]
                   ;; the marker goes only with the rebase it marks: one that could not be put back
@@ -119,22 +123,23 @@
                       (failed "the rebase left conflicts in " (str/join ", " paths)
                               " and could not be put back: " why))))
         rebase! (fn []
-                  (fs/create-dirs (fs/parent marker))
-                  (spit (str marker) (pr-str {:onto commit}))
-                  (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit)]
-                    (cond
-                      ;; a git rebase that stopped on a conflict while it held the working copy's
-                      ;; edits aside is undone by rebase-onto! itself: a conflict, put back
-                      (seq put-back)  (do (fs/delete-if-exists marker)
-                                          {:outcome :conflicted :onto commit :paths (vec put-back)})
-                      why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
-                                            (fs/delete-if-exists marker))
-                                          (failed why))
-                      (seq conflicts) (or (back conflicts)
-                                          {:outcome :conflicted :onto commit :paths (vec conflicts)})
-                      ;; a rebase that answered no conflict holds the commit: it rebased onto it
-                      :else           (do (fs/delete-if-exists marker)
-                                          (done)))))
+                  (let [before (when-not base (change/fork-point project session commit))]
+                    (fs/create-dirs (fs/parent marker))
+                    (spit (str marker) (pr-str {:onto commit}))
+                    (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit)]
+                      (cond
+                        ;; a git rebase that stopped on a conflict while it held the working copy's
+                        ;; edits aside is undone by rebase-onto! itself: a conflict, put back
+                        (seq put-back)  (do (fs/delete-if-exists marker)
+                                            {:outcome :conflicted :onto commit :paths (vec put-back)})
+                        why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
+                                              (fs/delete-if-exists marker))
+                                            (failed why))
+                        (seq conflicts) (or (back conflicts)
+                                            {:outcome :conflicted :onto commit :paths (vec conflicts)})
+                        ;; a rebase that answered no conflict holds the commit: it rebased onto it
+                        :else           (do (fs/delete-if-exists marker)
+                                            (done before))))))
         carried #(carried-bar project session commit own-pids)]
     (or (carried)
         (when-let [onto (stranded project session marker)]
