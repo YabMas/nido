@@ -34,3 +34,18 @@
       (#'turn/await! runner {:outcome (fn [_] {:outcome :completed :summary "ok"})} "p/w" "j1" 1 "/tmp/x" "enc-1" ::s)
       (deref done 5000 nil)
       (is (= [:record-outcome] (mapv #(get-in % [:command :command]) @sent))))))
+
+(deftest a-record-refused-under-an-unknown-is-asked-again-once-it-settles
+  ;; A record refused while an unknown held the unit is cached under its key by the writer: the
+  ;; record asked for after the unknown settled must go under a new key, or the Job would never
+  ;; start [effects-recorded-before-attempted-conductor-settles].
+  (let [keys-sent (atom [])
+        runner    {:submit (fn [c] (swap! keys-sent conj (:key c))
+                             (doto (promise) (deliver {:refused {:reason :unit-has-unknowns}})))}
+        record!   (fn [settled] ((:attempt (#'turn/recorder runner "p/w" "j1" 1 settled nil))
+                                 {:enclosure "enc" :bound {:session "s"}}))]
+    (is (= {:recorded :refused :reason :unit-has-unknowns} (record! 0)))
+    (record! 1)
+    (record! 2)
+    (is (= ["attempt/p/w/j1/1" "attempt/p/w/j1/1/u1" "attempt/p/w/j1/1/u2"] @keys-sent)
+        "the first key unchanged; each settlement since asks under its own")))

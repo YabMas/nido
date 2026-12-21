@@ -178,6 +178,11 @@
    frozen — is a renewal owed, sent at once: no renewal was answered across it. Answers the thread."
   [k run-id {:keys [lapsed on-lapse cause]} stop?]
   (let [lease *lease-ms* renew *renew-ms* tick (min 1000 renew)
+        pause-ms (max renew (* 10 tick))
+        ;; The tick the next one is measured from, after a renewal sent at tick `t`: the clock
+        ;; read now — unless the renewal, whose answer is awaited at most `renew`, spanned a pause
+        ;; itself, which is then measured from `t` as any other pause is, not lost behind it.
+        after-renewal (fn [t] (let [now (now-ms)] (if (> (- now t) (+ renew pause-ms)) t now)))
         seen  (atom {:sent 0})
         lapse! (fn [why]
                  (when-not @lapsed
@@ -196,7 +201,7 @@
                  (Thread/sleep (long tick))
                  (let [t     (now-ms)
                        gap   (- t last-tick)
-                       pause (> gap (max renew (* 10 tick)))
+                       pause (> gap pause-ms)
                        unanswered-since (if pause (or unanswered-since last-tick) unanswered-since)]
                    (when (and pause (> gap (or (:pause @seen) 0)))
                      (swap! seen assoc :pause gap :pause-from last-tick))
@@ -211,7 +216,7 @@
                        (when-not (realized? call) (future-cancel call))
                        (cond
                          (:events o)
-                         (do (reset! seen {:sent 0}) (recur t (now-ms) nil))
+                         (do (reset! seen {:sent 0}) (recur t (after-renewal t) nil))
 
                          (:refused o)
                          (do (when-not @stop?
@@ -222,11 +227,11 @@
                                             (when-let [h (get-in o [:refused :holder :loop])]
                                               (str " (" h " holds it)"))
                                             (observed @seen unanswered-since))))
-                             (recur t (now-ms) unanswered-since))
+                             (recur t (after-renewal t) unanswered-since))
 
                          :else
                          (do (when-let [e (:error o)] (swap! seen assoc :error e))
-                             (recur t (now-ms) (or unanswered-since t)))))
+                             (recur t (after-renewal t) (or unanswered-since t)))))
                      (recur last-try t unanswered-since)))))
              ;; Interrupted by the release that ends it.
              (catch InterruptedException _ nil))))

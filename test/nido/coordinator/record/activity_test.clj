@@ -17,7 +17,7 @@
       (try
         (with-redefs [core/nido-root (constantly tmp)]
           ;; The claim is the core's; every workstream these take it on is one the core holds.
-          (doseq [w ["ws-1" "ws-2" "ws-3" "ws-4" "ws-5" "ws-6" "ws-7" "ws-8"]]
+          (doseq [w ["ws-1" "ws-2" "ws-3" "ws-4" "ws-5" "ws-6" "ws-7" "ws-8" "ws-9"]]
             (client/command! (client/ws-key :nido w) (str "create/" w)
                              {:command :create-workstream :identity {:project :nido :created-at "t"}}))
           (f))
@@ -301,6 +301,38 @@
               ;; plus however late the next tick ran, which a loaded host can push past 2.5 s.
               (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); the holder did not run for \d+s from \d{4}-\S+ \(host suspended or frozen\); 1 renewal sent since the last grant; the core went unanswered from"
                            (activity/lapse-cause))))))))))
+
+(deftest a-pause-that-falls-in-a-renewal-is-still-a-pause
+  ;; The host suspends while a renewal is in flight: the core grants it, and the clock read after
+  ;; that answer is the first after the pause. The pause is measured from the tick that sent the
+  ;; renewal, not lost behind it, so a refusal on waking says the holder slept.
+  (let [stopped  (promise)
+        armed    (atom false)
+        held     (atom nil)
+        real-now @#'activity/now-ms
+        real     client/command!]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (with-redefs-fn
+        {#'activity/now-ms (fn [] (some-> @held deref) (real-now))
+         #'client/command!
+         (fn [k key command]
+           (let [o (real k key command)]
+             (when (and (= :renew-review-claim (:command command)) (compare-and-set! armed true false))
+               ;; the suspend begins before this answer reaches the heartbeat
+               (let [p (promise)]
+                 (reset! held p)
+                 (future (Thread/sleep 1500) (reset! held nil) (deliver p true))))
+             o))}
+        (fn []
+          (activity/with-claim :nido "ws-9" base
+            (fn []
+              (activity/on-lapse! #(deliver stopped :ended))
+              (Thread/sleep 300)
+              (reset! armed true)
+              @(future (Thread/sleep 1000) (control-lapses! "ws-9") (held-elsewhere! "ws-9" "other"))
+              (is (= :ended (deref stopped 5000 :still-running)))
+              (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); the holder did not run for \d+s from \d{4}-\S+ \(host suspended or frozen\); 1 renewal sent since the last grant; the core went unanswered from"
+                           (str (activity/lapse-cause)))))))))))
 
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
   (let [k (client/ws-key :nido "ws-5")]

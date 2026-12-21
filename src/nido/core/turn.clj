@@ -210,10 +210,15 @@
    through the core's writer, with `executor-state`; it answers :committed with the commit's time,
    :refused with the core's reason, or :unreachable; its :began says on the gate that the
    Attempt's top process was started in its Enclosure, so its Job's lease holds from then on only
-   while that process or the Enclosure lives (`admission/began!`)."
-  [{:keys [submit]} ws job n executor-state]
+   while that process or the Enclosure lives (`admission/began!`). Its key names how many unknowns
+   the Job's unit has had settled, `settled`, so a record refused while an unknown held the unit
+   is asked for again once it settles, never answered by that cached refusal
+   [effects-recorded-before-attempted-conductor-settles]."
+  [{:keys [submit]} ws job n settled executor-state]
   {:attempt (fn [{:keys [enclosure bound]}]
-              (let [o (deref (submit {:key (str "attempt/" ws "/" job "/" n) :ws ws
+              (let [o (deref (submit {:key (cond-> (str "attempt/" ws "/" job "/" n)
+                                                     (pos? settled) (str "/u" settled))
+                                      :ws ws
                                       :command (cond-> {:command :record-attempt :job job :attempt n
                                                         :enclosure enclosure :bound bound}
                                                  executor-state (assoc :executor-state executor-state))})
@@ -376,7 +381,7 @@
                                   "NIDO_CORE_DEADLINE" (str (+ (System/currentTimeMillis) deadline-ms))}
                            (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
               refusal (volatile! nil)
-              started (binding [launch/*recorder* (noting-refusal (recorder runner ws job n executor-state) refusal)]
+              started (binding [launch/*recorder* (noting-refusal (recorder runner ws job n (or (:unknowns-settled t) 0) executor-state) refusal)]
                         (launch/start-attempt! {:id (launch-key ws job) :attempt n :argv (vec argv)
                                                 :dir (str (or (:cwd spec) dir))
                                                 :env (update-keys env str)
@@ -492,7 +497,9 @@
           ;; its conductor settles it, the commit that says so starts it
           ;; [effects-recorded-before-attempted-conductor-settles]
           (empty? (get-in state [:units (:unit t) :unknowns]))
-          (launch! runner ws (cond-> t (:unit-of-work state) (assoc :unit-of-work true)))))
+          (launch! runner ws (cond-> (assoc t :unknowns-settled
+                                            (or (get-in state [:units (:unit t) :unknowns-settled]) 0))
+                               (:unit-of-work state) (assoc :unit-of-work true)))))
 
       (and (= :cancelled (:status t)) (:ended-by t) (contains? @live k))
       (end! runner k (:ended-by t)))))
