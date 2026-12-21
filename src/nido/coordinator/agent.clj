@@ -331,6 +331,21 @@
           (= :cancelled (:status t))                  :cancelled
           :else                                       nil)))
 
+(defn- as-committed
+  "JobAnswer `answer` for client Job `job` of stream `k`, whose Attempt ended as `outcome`, read
+   against the state the core committed once nido recorded its end: the Job's word wins where the
+   core ended it otherwise first — a completion is no success where it was already cancelled,
+   aborted or failed, and an end nido read as failed is the core's :aborted or :cancelled where the
+   core so ended it."
+  [k job answer outcome]
+  (let [st (committed-end k job)]
+    (cond
+      (nil? st) answer
+      (= :succeeded (:answer answer)) {:answer :ended :job job :state st :outcome outcome}
+      (and (= :ended (:answer answer)) (#{:aborted :cancelled} st) (not= st (:state answer)))
+      (assoc answer :state st)
+      :else answer)))
+
 (defn- launch-key [k job] (str k "/" job))
 
 (defn- prepare!
@@ -627,6 +642,9 @@
                         ;; what the adapter read of the Attempt, once it has: a throw after it
                         ;; still meters the tokens and conversation it named
                         readv (volatile! nil)
+                        ;; how the Attempt ended, once it has: a throw after it still answers
+                        ;; the Job's terminal state and that Outcome, never that nothing ran
+                        ranv  (volatile! nil)
                         end!  (fn [outcome launched output & [m]]
                                 (vreset! ended true)
                                 (end-job! stream @jobv outcome launched output m))
@@ -726,6 +744,8 @@
                                         outcome    (if (and @aborted (not= :clock (:ended outcome)))
                                                      {:ended :clock :clock :start-to-close}
                                                      outcome)
+                                        _          (vreset! ranv {:outcome outcome :cancelled? @cancelled
+                                                                  :degenerate? (some? @degenerate)})
                                         _          (flush!)
                                         kept       (launch/kept-record lkey 1)
                                         ;; stderr to its own file where the call names one, else
@@ -769,23 +789,29 @@
                                     ;; a completion is no success where the Job had already ended —
                                     ;; cancelled or aborted — before it was recorded: its committed
                                     ;; state is the Job's word
-                                    (if-let [st (when (= :succeeded (:answer answer))
-                                                  (committed-end stream job))]
-                                      {:answer :ended :job job :state st :outcome outcome}
-                                      answer))))))))
+                                    (as-committed stream job answer outcome))))))))
                       ;; Whatever throws once the Job is open — a spec platform-launch could not
                       ;; write, a log it could not read — ends the Job and is said as a value.
                       (catch Throwable e
                         ;; an Attempt that ran before the throw is metered all the same: its
                         ;; tokens and its Enclosure's usage, as the launcher kept them
                         ;; [every-attempt-is-metered]
-                        (when-not @ended
-                          (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
-                                          (catch Throwable _ nil))]
-                            ;; always measured — empty where nothing is known — never unmetered
-                            (end! :failed nil nil (measured (or @readv {}) kept))))
-                        {:answer :not-started :job @jobv :refused :host-refused
-                         :because (str "the call threw: " (or (ex-message e) (str e)))})
+                        (let [ran @ranv
+                              state (when ran (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran)))]
+                          (when-not @ended
+                            (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
+                                            (catch Throwable _ nil))]
+                              ;; always measured — empty where nothing is known — never unmetered
+                              (try (end! (if (= :cancelled state) :cancelled :failed)
+                                         (:outcome ran) nil (measured (or @readv {}) kept))
+                                   (catch Throwable _ nil))))
+                          (if ran
+                            ;; the Attempt ran: its Job ended, with the Outcome it ended with
+                            (as-committed stream @jobv {:answer :ended :job @jobv :state state
+                                                        :outcome (:outcome ran)}
+                                          (:outcome ran))
+                            {:answer :not-started :job @jobv :refused :host-refused
+                             :because (str "the call threw: " (or (ex-message e) (str e)))})))
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
                         ;; left Pending in the dispatcher's queue for an opener that has gone.

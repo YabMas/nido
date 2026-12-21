@@ -173,6 +173,28 @@
           (is (= :cancelled (:state r)) "the Job's committed end, not :succeeded")
           (is (= (:id t) (:job r))))))))
 
+(deftest a-failed-call-whose-job-ended-first-answers-the-job-s-end
+  ;; [one-shot-call-seam] the call failed, but its owner's end cancelled the Job before nido
+  ;; recorded the failure: the answer is the Job's committed end, not nido's reading of it
+  (with-home [tmp "r1"]
+    (is (:events (client/command! stream "open/parent"
+                                  {:command :open-job :job "review-1" :type :review :owner owner
+                                   :budget-ms 600000 :spec {}})))
+    (let [real @#'agent/end-job!]
+      (with-redefs [agent/end-job! (fn [k job outcome launched output & [m]]
+                                     (when (= :failed outcome)
+                                       (client/command! stream "outcome/parent"
+                                                        {:command :record-outcome :job "review-1"
+                                                         :attempt 1 :outcome :failed}))
+                                     (real k job outcome launched output m))]
+        (let [r (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
+                                     :job-type :review-judge :env {"FAKE_CLAUDE_EXIT_CODE" "7"}))
+              t (job stream "review-judge-")]
+          (is (= :cancelled (:status t)) "the owner's end committed first")
+          (is (= :ended (:answer r)))
+          (is (= :cancelled (:state r)) "the Job's committed end, not :failed")
+          (is (= {:ended :exited :exit 7} (:outcome r))))))))
+
 (deftest a-call-under-an-owner-that-ended-is-refused
   (with-home [tmp "r1"]
     (client/command! stream "open/parent" {:command :open-job :job "review-1" :type :review
@@ -437,6 +459,24 @@
                                        (real k job outcome launched output m))]
           (agent/launch! (call tmp "r1" :out-file (str tmp "/l2.log")))
           (is (= [[:failed {:tokens {}}]] (take 1 @ends))))))))
+
+(deftest a-throw-after-the-attempt-ran-answers-how-it-ended
+  ;; [one-shot-call-seam] the Attempt ran out its clock and a later step threw: the call answers
+  ;; the Job's end with the Outcome its Attempt ended with, never that nothing ran
+  (with-home [tmp "r1"]
+    (let [ends (atom [])
+          real @#'agent/end-job!
+          clock {:ended :clock :clock :start-to-close}]
+      (with-redefs [nido.platform.launch/await-outcome! (fn [& _] clock)
+                    nido.platform.launch/kept-record    (fn [& _] (throw (ex-info "unreadable" {})))
+                    agent/end-job! (fn [k job outcome launched output & [m]]
+                                     (swap! ends conj [outcome launched])
+                                     (real k job outcome launched output m))]
+        (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+          (is (= :ended (:answer r)))
+          (is (= :aborted (:state r)))
+          (is (= clock (:outcome r)))
+          (is (= [:failed clock] (first @ends)) "ended with the Attempt's Outcome as launched"))))))
 
 (deftest a-core-client-interrupted-while-opening-the-job-is-said-not-thrown
   ;; [one-shot-call-seam] the client waits out a core restart in a sleep an interrupt ends
