@@ -65,6 +65,16 @@
   "The deadline of one jj or git command over a session's change: a read, a rebase, a restore."
   600000)
 
+(defn- jj-out!
+  "jj `args` in `dir`, its output as jj wrote it — untrimmed, which platform-jj's wrapper is not;
+   throws on a non-zero exit."
+  [dir & args]
+  (let [{:keys [exit out err]} (apply launch/sh! {:dir dir :timeout-ms vcs-ms} "jj" args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "jj " (str/join " " args) " failed: " (str/trim (str err)))
+                      {:exit exit :err err})))
+    (str out)))
+
 (defn- jj!
   "jj `args` in `dir` through platform-jj's one wrapper, its trimmed output; throws on a non-zero
    exit."
@@ -108,9 +118,10 @@
                             "-T" "commit_id ++ \"\\n\""))
        (remove str/blank?)
        ;; one path a line, whole — a path holding a space included, which `jj resolve --list`
-       ;; pads into the column beside it
-       (mapcat #(str/split-lines (jj! dir "file" "list" "-r" % "-T" "if(conflict, path ++ \"\\n\")")))
-       (remove str/blank?)
+       ;; pads into the column beside it — and read untrimmed, so a path that begins or ends
+       ;; with whitespace is answered as it is
+       (mapcat #(str/split-lines (jj-out! dir "file" "list" "-r" % "-T" "if(conflict, path ++ \"\\n\")")))
+       (remove empty?)
        distinct
        vec))
 
@@ -728,9 +739,13 @@
         (throw (ex-info (str "the arc of " session " lacks " (str/join ", " hidden)
                              " after the undo, of the commits it had before the rebase")
                         {:session session :before before :hidden (vec hidden)}))))
-    ;; what is kept is only the commit the abandoned rebase was made onto, and the one the last
-    ;; attempt tried, for a failure recorded after it
-    (spit (str rec) (pr-str {:onto onto :tried (or (:tried kept) onto)}))
+    ;; what is kept is the commit the abandoned rebase was made onto, the one the last attempt
+    ;; tried, for a failure recorded after it, and the commit holding the uncommitted edits the
+    ;; working copy had before that rebase — so an abandon called again, which fails, still names
+    ;; where they are [failed-undo-loses-no-work]
+    (spit (str rec) (pr-str (cond-> {:onto onto :tried (or (:tried kept) onto)}
+                              (if (= :jj vcs) before (:uncommitted kept))
+                              (assoc :uncommitted (if (= :jj vcs) before (:uncommitted kept))))))
     onto))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]

@@ -740,6 +740,13 @@
       (let [m (move-main! wt "my notes.txt" "main's\n")]
         (is (= {:conflicts ["my notes.txt"]} (change/rebase-onto! :nido "s" m)))))))
 
+(deftest a-conflicted-path-beginning-with-a-space-is-named-as-it-is
+  (with-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt " lead.txt")) "mine\n")
+      (let [m (move-main! wt " lead.txt" "main's\n")]
+        (is (= {:conflicts [" lead.txt"]} (change/rebase-onto! :nido "s" m)))))))
+
 (deftest a-rebase-answers-the-conflicts-of-every-commit-of-the-arc
   (with-wt [wt]
     (with-home [_]
@@ -988,6 +995,19 @@
                                      (apply sh! opts argv)))]
           (is (re-find #"uncommitted edits are in commit" (:failed (change/rebase-onto! :nido "s" m))))
           (is (:failed (change/abandon-rebase! :nido "s"))))
+        (let [held (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
+          (is (= ["edited" "untracked"] [(git wt "show" (str held ":base.txt")) (git wt "show" (str held ":new.txt"))])))))))
+
+(deftest an-abandon-again-that-fails-still-names-the-commit-holding-the-edits
+  ;; [failed-undo-loses-no-work]: the record a successful undo leaves names where the edits were
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (spit (str (fs/path wt "new.txt")) "untracked\n")
+      (let [m (git-move-main! wt "m.txt" "by main\n")]
+        (is (= {:conflicts []} (change/rebase-onto! :nido "s" m)))
+        (is (= {:restored m} (change/abandon-rebase! :nido "s")))
+        (is (:failed (change/abandon-rebase! :nido "s")) "abandoned already")
         (let [held (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
           (is (= ["edited" "untracked"] [(git wt "show" (str held ":base.txt")) (git wt "show" (str held ":new.txt"))])))))))
 
