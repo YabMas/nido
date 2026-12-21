@@ -97,8 +97,20 @@
   "decide admits no agent Job of a unit while a rebase Job of the core's for that unit runs or core-rebases-due names the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
-(Claim unit-job-starts-only-when-nothing-holds-the-unit
-  "decide starts or resumes an agent Job of a unit only while the unit is not held, its session is ready, nothing is unknown about its last Job and no open question to the person concerns it."
+(Claim unit-job-not-started-while-held
+  "decide starts or resumes no agent Job of a unit while the unit is held."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
+(Claim unit-job-not-started-without-a-ready-session
+  "decide starts or resumes no agent Job of a unit while its session is not ready."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
+(Claim unit-job-not-started-with-unknowns
+  "decide starts or resumes no agent Job of a unit while anything is unknown about its last Job."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
+(Claim unit-job-not-started-while-a-question-concerns-it
+  "decide starts or resumes no agent Job of a unit while an open question to the person concerns it."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim waiting-turn-bars-no-core-rebase
