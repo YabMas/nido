@@ -24,7 +24,7 @@
   {:evidence "round" :owner core-release :reads [canvas.core.release/run! core-release] :kind "guarantee" :source "judged"})
 
 (Claim start-is-recovery-ends-running-turns
-  "At the core's start no turn the last core launched is taken back: its Launcher was that core, so the reaper ends the Job's Enclosure and records its Attempt failed with its launcher gone (classified on what its run directory kept, as its executor would have), and that outcome reaches the turn's conductor, which decides what follows; an Attempt a core before the factory design launched is ended the same way the first time its Job is seen."
+  "At the core's start no turn the last core launched is taken back: its Launcher was that core, so the reaper ends the Job's Enclosure and records its Attempt failed with its launcher gone (classified on what its run directory kept, as its executor would have), and that outcome reaches the turn's conductor, which decides what follows; an Attempt a core before the factory design launched is ended the same way the first time its Job is seen — its process group, named by its run directory's pid file, killed and confirmed gone before its failure is recorded, so one whose pid cannot be read or whose kill fails is left for the next pass."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-is-a-gated-restart

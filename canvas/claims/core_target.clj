@@ -45,7 +45,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call
-  "Every operator ask binds at least one pending call — a unit turn's, or a conductor turn's own [conductor-asks-go-to-the-person] — and is open exactly while every call it binds is pending, but one: the :conductor-stopped ask a rule raises on a stopped conductor binds no call, and closes when the person answers it. Whatever closes one of the calls an ask binds closes the ask and all its calls in one commit, each call in exactly one way: as taken over, where a hold on its unit took it [attach-is-a-hold], or with a resolution — the person's answer, or, where the ask is withdrawn on a premise change or because a hold took another of its calls, a refusal and its reason."
+  "Every operator ask binds at least one pending call — a unit turn's, or a conductor turn's own [conductor-asks-go-to-the-person] — and is open exactly while every call it binds is pending, but one: the :conductor-stopped ask a rule raises on a stopped conductor binds no call, and closes when the person answers it. Whatever closes one of the calls an ask binds closes the ask and all its calls in one commit, each call in exactly one way: as taken over, where a hold on its unit took it [attach-is-a-hold] — the call refused with the reply :taken-over, and its Job then cancelled with the hold — or with a resolution — the person's answer, or, where the ask is withdrawn on a premise change or because a hold took another of its calls, a refusal and its reason."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call-resumed-after-commit
@@ -105,7 +105,7 @@
   {:evidence "round" :owner core-feed :reads [core-feed canvas.core.feed/subscribe! canvas.core.feed/take!] :kind "guarantee" :source "judged"})
 
 (Claim conductor-asks-go-to-the-person
-  "An ask a conductor turn raises is never answered or returned for exploration by a conductor: core-buffer raises it as an operator ask bound to that turn's own pending call, and withdrawing that operator ask when its premise changes [operator-ask-lives-with-its-call] answers and returns nothing."
+  "An ask a conductor turn raises is never answered or returned for exploration by a conductor: core-buffer raises it as an operator ask bound to that turn's own pending call, and withdrawing that operator ask when its premise changes [operator-ask-lives-with-its-call] answers nothing the person said: it resolves the turn's call with the refusal and its reason, and the conductor turn resumes with that resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/call-tool] :kind "guarantee" :source "judged"})
 
 (Claim operator-asks-are-decision-ready
@@ -125,7 +125,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim unknowns-settled-admit-again
-  "core-domain refuses a Job's admission while its unit has an unknown, and core-buffer's dispatcher asks for no admission on such a unit; once the unit's unknowns settle, it asks for a Job's admission under a key that counts the unknowns settled on the unit, so an admission refused under an unknown recorded after the dispatcher asked never answers that Job again, and an otherwise admissible Job is admitted."
+  "core-domain refuses a Job's admission, and the record of an admitted Job's Attempt, while its unit has an unknown, and core-buffer's dispatcher asks for no admission on such a unit; once the unit's unknowns settle, the dispatcher asks for a Job's admission, and core-turn's recorder for its Attempt's record, under a key that counts the unknowns settled on the unit, so neither refused under an unknown recorded after it was asked for answers that Job again, and an otherwise runnable Job is admitted and started."
   {:evidence "test" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim events-are-inputs

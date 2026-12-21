@@ -13,7 +13,7 @@
             [canvas.tasks.nido-workstream :refer [blocker-answer*]]))
 
 (Claim blocker-answer-wakes
-  "decide decides an :append-entry of a :blocker-answered row to events that put exactly one item, naming the entry's seq, in the conductor's inbox, :blocker-answered being one of person-input-kinds, so an answer recorded through that command wakes a conductor that is open, not stopped, not backing off a host's refusal of resources [nothing-wakes-a-backing-off-conductor] and running no turn, with or without a live session; one backing off is woken by it once its retry time comes."
+  "decide decides an :append-entry of a :blocker-answered row to events that put exactly one item, naming the entry's seq, in the conductor's inbox, :blocker-answered being one of person-input-kinds, so an answer recorded through that command wakes a conductor that is open, not stopped, with fewer than :max-failures of its turns failed in a row, not backing off a host's refusal of resources [nothing-wakes-a-backing-off-conductor] and running no turn nor holding one resolved to resume [handover-wakes-are-capped], with or without a live session; one backing off is woken by it once its retry time comes."
   {:evidence "test" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim recorded-events-fold-as-before
