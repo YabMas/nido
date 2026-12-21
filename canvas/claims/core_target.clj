@@ -81,7 +81,7 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold-cancels-after-commit
-  "core-turn ends a held unit's turn process only after the hold's commit — through platform-launch, by interrupting the thread that awaits the Attempt, which ends its process tree and its Enclosure, no provider named [turn-knows-no-provider] — and discards whatever that turn reports afterwards. A held unit's turn is never a command Job, the one kind whose output a cancellation keeps: command Jobs run only in a UnitOfWork, which admits no hold."
+  "core-turn ends a held unit's turn process only after the hold's commit — through platform-launch, by interrupting the thread that awaits the Attempt, which ends its process tree and its Enclosure, no provider named [turn-knows-no-provider] — and discards whatever that turn reports afterwards. A held unit's turn is never a command Job, the one kind whose output a cancellation keeps: command Jobs run only in a UnitOfWork, which admits no hold, or as the core's own rebase of a unit, which a hold leaves running [hold-leaves-a-running-core-rebase]."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/stop!] :kind "guarantee" :source "judged"})
 
 (Claim workstream-composes-units

@@ -2533,8 +2533,10 @@
     (refuse :job-needs-instructions)
     ;; A command Job runs only in a UnitOfWork, which admits no hold: a workstream's unit does, and
     ;; the report a cancelled command Job's Attempt carries is kept, where a held unit's turn
-    ;; reports nothing that is kept [attach-is-a-hold-cancels-after-commit].
-    (and (command-spec? spec) (not (:unit-of-work state)))
+    ;; reports nothing that is kept [attach-is-a-hold-cancels-after-commit]. The core's own rebase
+    ;; is the exception: a hold leaves it running [hold-leaves-a-running-core-rebase], so no hold
+    ;; cancels it.
+    (and (command-spec? spec) (not (core-rebase-spec? spec)) (not (:unit-of-work state)))
     (refuse :command-job-needs-a-unit-of-work)
     (nil? unit)
     (cond
