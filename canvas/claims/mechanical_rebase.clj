@@ -97,6 +97,10 @@
   "decide admits no agent Job of a unit while a rebase Job of the core's for that unit runs or core-rebases-due names the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
+(Claim unit-job-starts-only-when-nothing-holds-the-unit
+  "decide starts or resumes an agent Job of a unit only while the unit is not held, its session is ready, nothing is unknown about its last Job and no open question to the person concerns it."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
 (Claim waiting-turn-bars-no-core-rebase
   "An agent Job of a unit that was never admitted does not keep core-rebases-due from naming the unit."
   {:evidence "round" :owner domain/core-rebases-due :reads [domain/core-rebases-due] :kind "guarantee" :source "judged"})

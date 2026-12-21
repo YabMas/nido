@@ -2570,6 +2570,7 @@
     :else
     (if-let [why (or (unit-blocker state unit (when (and rebase? (owes-rebase? state unit))
                                                 (waiting-first-job state unit)))
+                     ;; [unit-job-starts-only-when-nothing-holds-the-unit]
                      (when-not (= :ready (get-in state [:units unit :session :status])) :session-not-ready))]
       (refuse why :unit unit)
       ;; A unit job works in its unit's session, whatever the command said — and changes no code
@@ -2761,6 +2762,7 @@
       (get-in state [:units (:unit t) :held?])        (refuse :unit-held :unit (:unit t))
       (concerns-open-ask? state (:unit t))            (refuse :unit-has-open-operator-ask :unit (:unit t))
       (seq (get-in state [:units (:unit t) :unknowns])) (refuse :unit-has-unknowns :unit (:unit t))
+      ;; [unit-job-starts-only-when-nothing-holds-the-unit]
       ;; A unit job works in its unit's session, as `:start-job` requires: a session lost while the
       ;; job waited on its ask (a host boot) is brought up again first, and the resume offered
       ;; again then.
