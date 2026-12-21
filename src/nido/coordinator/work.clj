@@ -4848,19 +4848,21 @@
    project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
    it is one, and one whose Session has a service Job running. THE liveness oracle of the surfaces: the TUI, the
    board's held rows and winding-down band, the pane's machine facts and bring-down! read this one
-   fn; the session band's own mechanics read the registry. Read through the replica, so a render reading it is told when a Session moves.
+   fn; the session band's own mechanics read the registry. Read through the replica's copy of the
+   project's Session streams (`session:<project>/…`, their own project as the store keys them), so a
+   render reading it is told when a Session moves, and a sweep inside a feed-backed view that is
+   current reads nothing of the core for it [records-read-from-core-sweep].
 
    A runtime brought up before its services ran as Jobs (2026-12-08) opened none, so the core
    cannot say whether it runs: its serving members are probed on their ports as before, until it
    is brought up again. Look back: none should remain past 2026-12-25."
   [project]
-  (let [prefix (str "session:" (name project) "/")]
-    (into #{}
-          (mapcat (fn [[_ st]]
-                    (domain/session-members-up
-                     st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
-                                               [(:app-port m) (:nrepl-port m)]))))))
-          (replica/derived prefix #(core-client/value! (core-client/states prefix) :states)))))
+  (into #{}
+        (mapcat (fn [[_ st]]
+                  (domain/session-members-up
+                   st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
+                                             [(:app-port m) (:nrepl-port m)]))))))
+        (:states (replica/project (str "session:" (name project)) []))))
 
 (defn- person-session
   "The session of workstream `ws-id` a person works in, as the core holds its units: of the open
