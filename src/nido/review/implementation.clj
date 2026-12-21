@@ -891,15 +891,36 @@
        (every? #(re-matches #"[0-9a-f]{40,}" (str %)) [(:base o) (:tip o)])
        (sequential? (:files o))))
 
+(defn- content-key
+  "The digest of the files `chg` touches as they are in `worktree`, which holds its tip: each path,
+   and what is there — a symlink's target, a file's executable bit, size and bytes, or nothing. An
+   outcome written before outcomes named their commits names its change by this digest as `:key`."
+  [worktree chg]
+  (let [md  (java.security.MessageDigest/getInstance "SHA-256")
+        put #(.update md (.getBytes (str %) "UTF-8"))]
+    (doseq [p (sort (:files chg))]
+      (put (str p "\u0000"))
+      (let [f (fs/path worktree p)]
+        (cond
+          (fs/sym-link? f)                         (put (str "L" (fs/read-link f) "\u0000"))
+          (fs/regular-file? f {:nofollow-links true}) (do (put (if (fs/executable? f) "x" "+"))
+                                                        (put (str (fs/size f) "\u0000"))
+                                                        (.update md (fs/read-all-bytes f)))
+          :else                                    (put "-"))))
+    (.formatHex (java.util.HexFormat/of) (.digest md))))
+
 (defn- standing
   "What the outcome `o` is to the change `chg` at `worktree`: `:stands` when its commits, replayed
    onto the change's base, meet no conflict at the tip and give the change's own tree; `:unknown`
    when that cannot be told and it may be the change's; nil when it is of another change.
 
    A replay touches no path its commits do not, so one whose commits leave a path of the change
-   alone is another's without asking jj."
-  [worktree chg o]
+   alone is another's without asking jj. An outcome that names no commits but the `content-key` of
+   its change (`key`, a delay of this change's) is another's when the two differ, since then its
+   files are not this change's files as they are; when they agree it may be this change's, unknown."
+  [worktree chg key o]
   (cond
+    (and (not (names-its-commits? o)) (map? o) (string? (:key o)) (not= (:key o) @key)) nil
     (not (names-its-commits? o))                   :unknown
     (not-every? (set (:files o)) (:files chg))     nil
     :else (try (let [{:keys [tip op conflict?]} (replay worktree o (:base chg))]
@@ -916,11 +937,13 @@
 
    An outcome that may be a newer review of this very change is never skipped for an older one:
    where one no older than the newest that stands cannot be read, does not say which commits its
-   review read, or names commits jj cannot replay while touching every path the change does, the
+   review read (save one whose `:key` shows its files were not this change's — written before
+   outcomes named their commits), or names commits jj cannot replay while touching every path the change does, the
    answer is `{:status :unreadable :unreadable [path …]}`, naming the newest such — no lens, no
    verdict — which the landing refuses. A review run since writes a newer outcome and settles it."
   [project worktree chg]
-  (let [d (fs/path (rf/project-fabric-dir project) "review")]
+  (let [d   (fs/path (rf/project-fabric-dir project) "review")
+        key (delay (content-key worktree chg))]
     (when (fs/directory? d)
       (->> (for [p (fs/glob d "*/outcome.edn")]
              (let [o (try (edn/read-string (slurp (str p))) (catch Exception _ nil))]
@@ -929,7 +952,7 @@
            (sort-by :at >)
            (partition-by :at)
            (some (fn [as-old]
-                   (let [by (group-by #(standing worktree chg (:o %)) as-old)]
+                   (let [by (group-by #(standing worktree chg key (:o %)) as-old)]
                      (if-let [unknown (seq (:unknown by))]
                        {:status :unreadable :unreadable (vec (sort (map :path unknown)))
                         :lens nil :gaps [] :raised []}

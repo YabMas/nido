@@ -258,10 +258,13 @@
         _      (review! wt "r1")
         mine   (stands wt)
         later  (+ 60000 (System/currentTimeMillis))
+        own    (#'impl/content-key wt (impl/change wt))
         drop!  #(fs/delete-tree (fs/path *root* "fabric" "review" %))]
     (doseq [[what o blocks?]
             [["torn" "{:base \"b\" :gaps [{:statement" true]
-             ["recorded under a digest, naming no commits" {:key "k" :lens :answered :gaps [] :at later} true]
+             ["recorded under the change's own digest, naming no commits" {:key own :lens :answered :gaps [] :at later} true]
+             ["recorded under another change's digest, naming no commits" {:key "k" :lens :answered :gaps [] :at later} false]
+             ["naming neither commits nor a digest" {:lens :answered :gaps [] :at later} true]
              ["of commits jj no longer holds" (assoc mine :run "r2" :tip absent :at later) true]
              ["of such commits, touching more than the change" (-> mine (assoc :tip absent :at later) (update :files conj "z")) true]
              ["of such commits, leaving a path of the change alone" (assoc mine :tip absent :at later :files ["run.sh"]) false]
@@ -277,7 +280,7 @@
           (drop! "r2"))))
     (testing "with none that stands, an older one still blocks"
       (drop! "r1")
-      (outcome! "r0" {:key "k" :lens :answered :gaps [] :at 1})
+      (outcome! "r0" {:key own :lens :answered :gaps [] :at 1})
       (is (= :unreadable (:status (stands wt))))
       (testing "until the change is reviewed"
         (review! wt "r3")
