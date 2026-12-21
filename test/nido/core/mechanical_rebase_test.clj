@@ -70,7 +70,10 @@
   (let [s (steps (ws) (note "c1" 10 "u" "nobody"))]
     (is (= "c1" (get-in s [:units "u" :base])))
     (is (nil? (get-in s [:units "nobody"])) "a unit the stream has not is not made up")
-    (is (empty? (d/rebases-owed s)))))
+    (is (empty? (d/rebases-owed s))))
+  (let [s (steps (ws) {:command :open-unit :unit "q-unit" :project "q" :goal "g" :session-cwd "/q"}
+                 (note "c1" 10 "q-unit"))]
+    (is (= "c1" (get-in s [:units "q-unit" :base])) "a named unit of another project is on it too")))
 
 (deftest a-clean-rebase-is-the-cores-and-wakes-nobody
   (let [s (moved)]
