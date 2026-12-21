@@ -451,7 +451,9 @@
                         (throw (ex-info "its pid cannot be read" {:rdir (str rdir)})))
                   group (str "-" pid)
                   gone? (fn []
-                          (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000})]
+                          (let [r (launch/call! ["kill" "-0" "--" group]
+                                                 ;; the C locale, so ESRCH reads as its own words
+                                                 {:timeout-ms 5000 :env {"LC_ALL" "C"}})]
                             (cond (or (:timed-out r) (:not-started r))
                                   (throw (ex-info "could not ask whether its group lives" r))
                                   (= 0 (:exit r)) false
