@@ -1219,10 +1219,13 @@
       (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
       (if-not old
         (do (swap! failed conj "there is no previous release for the core to serve as")
-            (step! "unlinking the failed release" #(do (relink! (:current ps) nil) (relink! (:dashboard ps) old-dashboard)))
+            ;; each link its own step, so one that throws leaves the other still put back
+            (step! "unlinking the failed release" #(relink! (:current ps) nil))
+            (step! "relinking the dashboard's previous release" #(relink! (:dashboard ps) old-dashboard))
             (when put-back-core! (step! "putting back the core's definition" put-back-core!)))
         (do
-          (step! "relinking the previous release" #(do (relink! (:current ps) old) (relink! (:dashboard ps) (or old-dashboard old))))
+          (step! "relinking the previous release" #(relink! (:current ps) old))
+          (step! "relinking the dashboard's previous release" #(relink! (:dashboard ps) (or old-dashboard old)))
           (if-not decoded?
             (do (swap! failed conj "the previous core was not started, since its store could not be converted back")
                 (when put-back-core! (step! "putting back the core's definition" put-back-core!)))

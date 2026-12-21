@@ -559,6 +559,12 @@
           (map? budget) {:answer :budget-refused :refused (:refused budget)}
           (map? idle)   {:answer :budget-refused :refused (:refused idle)}
           (activity/lapsed?) {:answer :core-refused :reason :review-claim-lapsed}
+          ;; A caller's mistake is said as a value too, before anything is opened: an agent nobody
+          ;; installed, or no log to read the report from.
+          (and (nil? (:argv call)) (nil? (registry/caller agent)))
+          {:answer :core-refused :reason :unknown-agent}
+          (and (nil? (:argv call)) (nil? (:out-file call)) (nil? (:run-id call)))
+          {:answer :core-refused :reason :no-log}
           :else
           (if-let [{:keys [owner stream]} (opener call)]
             (let [_        (when (= :operator (:kind owner)) (client/open-operator!))
@@ -735,6 +741,12 @@
                                                                        :num-turns :usage])
                                           (measured reading kept))
                                     answer)))))))
+                      ;; Whatever throws once the Job is open — a spec platform-launch could not
+                      ;; write, a log it could not read — ends the Job and is said as a value.
+                      (catch Throwable e
+                        (when-not @ended (end! :failed nil nil))
+                        {:answer :not-started :job @jobv :refused :host-refused
+                         :because (str "the call threw: " (or (ex-message e) (str e)))})
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
                         ;; left Pending in the dispatcher's queue for an opener that has gone.

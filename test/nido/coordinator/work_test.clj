@@ -834,9 +834,9 @@
                       "conductor-3" {:id "conductor-3" :status :cancelled :ended-by :takeover}}}]
     (is (= [{:turn "conductor-2" :attempt 2 :outcome :failed :why "it never started"}
             {:turn "conductor-2" :attempt 3 :outcome :failed
-             :why "its agent exited without reporting an outcome" :stderr "boom"}
-            {:turn "conductor-3" :outcome :cancelled :why "cancelled: takeover"}]
-           (work/conductor-failures state)))))
+             :why "its agent exited without reporting an outcome" :stderr "boom"}]
+           (work/conductor-failures state))
+        "a cancelled turn counts toward no stop, so it is not said as what stopped it")))
 
 (deftest a-stopped-conductor-is-a-system-error-on-needs-you
   (with-tmp

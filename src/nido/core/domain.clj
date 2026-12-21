@@ -120,7 +120,7 @@
                         ; naming them when it starts, which takes them out; one that fails or is
                         ; cancelled puts them back, because it did not dispose of them.
    :inbox-seq     0     ; how many items the inbox has ever held, which numbers the next one
-   :conductor-failures 0 ; conductor jobs failed or cancelled since one last completed or asked,
+   :conductor-failures 0 ; conductor jobs failed since one last completed or asked,
                         ; not counting an Attempt the host refused resources to (`exhausted?`)
    :conductor-exhaustions 0 ; conductor jobs the host refused resources to, since one last
                         ; completed or asked; each defers the next wake (`:conductor-retry-at`)
@@ -1154,7 +1154,9 @@
       ;; A client Job is heard by nobody here: its opener awaits it.
       (and (conductor-job? t) disposed?)       conductor-settled
       (and (conductor-job? t) (not disposed?)) (heard-again hears)
-      (and (conductor-job? t) (not disposed?)) (update :conductor-failures inc))))
+      ;; Only a failed turn counts toward its stop: a cancelled one was ended from outside, and
+      ;; says nothing about whether the conductor can run [handover-wakes-are-capped].
+      (and (conductor-job? t) (= :failed outcome)) (update :conductor-failures inc))))
 
 (defmethod evolve :job-exhausted [state {:keys [job detail at]}]
   ;; A Dispose Job's Attempt the host refused resources to: that Attempt ends and the Job stays

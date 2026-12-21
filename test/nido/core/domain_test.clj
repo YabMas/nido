@@ -351,6 +351,10 @@
         (let [[s3] (d/step s2 {:command :record-outcome :job "k1" :outcome :failed})]
           (is (contains? (:inbox s3) item))
           (is (= 1 (:conductor-failures s3)))))
+      (testing "a cancelled one puts it back too, and counts toward no stop"
+        (let [[s3] (d/step s2 {:command :record-outcome :job "k1" :outcome :cancelled})]
+          (is (contains? (:inbox s3) item))
+          (is (zero? (:conductor-failures s3)))))
       (testing "one that completes has disposed of it"
         (let [[s3] (d/step s2 {:command :record-outcome :job "k1" :outcome :completed})]
           (is (empty? (:inbox s3)))

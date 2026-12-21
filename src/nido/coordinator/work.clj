@@ -1944,8 +1944,9 @@
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]}
   conductor-failures
-  "The Attempts of the conductor turns of core state `state` that failed or were cancelled since
-   one last completed, asked or ran, oldest first — what stopped its conductor — each as
+  "The Attempts of the conductor turns of core state `state` that failed since one last completed,
+   asked or ran, oldest first — what stopped its conductor, a cancelled turn among them counting
+   toward no stop [handover-wakes-are-capped] — each as
    {:turn :attempt :outcome :why :stderr?}: every Attempt of such a turn that failed since one of
    its Attempts last did not, as its Job's machine recorded it, :why saying its recorded reason in
    words and :stderr the last its run wrote there when the core kept it. A turn whose machine
@@ -1957,6 +1958,7 @@
        reverse
        (take-while #(#{:failed :cancelled} (:status %)))
        reverse
+       (filter #(= :failed (:status %)))
        (into [] (mapcat
                  (fn [{:keys [id status detail ended-by] :as t}]
                    (let [as (->> (get-in t [:machine :attempts]) reverse

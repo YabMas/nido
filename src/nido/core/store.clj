@@ -410,13 +410,11 @@
             {:keys [leases sources changed?]} (kept-control conn db log)
             ;; the sources stream, which the log holds nothing of, is what control keeps of it
             db (cond-> db sources (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set sources))))]
-        (when (and changed? (not read-only?))
-          (in-control! conn (fn [c]
-                              (jdbc/execute! c ["DELETE FROM leases"])
-                              (doseq [[ws l] leases] (lease! c ws l))
-                              (when sources (sources! c sources))
-                              (jdbc/execute! c ["DROP TABLE IF EXISTS overlay"]))))
+        ;; What control keeps is derived again here, and served from memory; rows that disagree
+        ;; are rewritten by the writer, ahead of its first commit (`repair-control!`), so the open
+        ;; writes nothing of control itself [one-writer].
         (assoc store :db (atom (assoc db :leases leases))
+               :control-repair (atom (when (and changed? (not read-only?)) {:leases leases :sources sources}))
                :summaries (atom {})))
       (catch Throwable t
         (try (some-> conn .close) (catch Throwable c (.addSuppressed t c)))
@@ -482,7 +480,8 @@
 (defn- commit-one!
   ;; A command is given the position of its transaction of the log; a lease that transaction
   ;; takes or ends is written to control once it is in the log, and
-  ;; one a crash left unwritten is made again when the store opens (`kept-control`). What changes
+  ;; one a crash left unwritten is derived again when the store opens (`kept-control`) and
+  ;; written by the writer's next commit (`repair-control!`). What changes
   ;; only what control keeps — a renewal, the running sources — is written in one control
   ;; transaction with its answer. The in-memory store moves only once everything is durable.
   [{:keys [home blobs log ^Connection control db] :as store} {:keys [key ws events outcome state]}]
@@ -539,6 +538,20 @@
             (publish! (flush-accounting! store db'))
             tx))))))
 
+(defn- repair-control!
+  "Write control as the open derived it (`kept-control`) — a lease for every held claim and none
+   for another, the running sources, and the old overlay dropped — when its rows disagreed: once,
+   by the writer, ahead of its first commit. Until then the store serves the derived values, and an
+   open that comes first derives them again."
+  [{:keys [^Connection control control-repair]}]
+  (when-let [{:keys [leases sources]} (some-> control-repair deref)]
+    (in-control! control (fn [c]
+                           (jdbc/execute! c ["DELETE FROM leases"])
+                           (doseq [[ws l] leases] (lease! c ws l))
+                           (when sources (sources! c sources))
+                           (jdbc/execute! c ["DROP TABLE IF EXISTS overlay"])))
+    (reset! control-repair nil)))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:vector [:maybe :int]]]} commit!
   "Make `batch` durable, entry by entry, and answer each entry's position, its transaction of the
    log (nil for one that wrote none: a refusal, no events, or a change only control keeps).
@@ -552,6 +565,7 @@
    and the entries before it stay committed."
   [store batch]
   (locking (:lock store)
+    (repair-control! store)
     (mapv #(commit-one! store %) batch)))
 
 ;; ── provision attempts, control's ──────────────────────────────────────────

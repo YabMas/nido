@@ -466,6 +466,9 @@
       (try
         (is (= {"p/w" {:loop "r" :until 5000} "p/v" {:loop "q" :until 4000}} (store/leases s)) "the overlay's leases")
         (is (= #{"a" "b"} (:running-sources (store/state s d/sources-stream))) "and its running sources")
+        (is (contains? (tables s) "overlay") "the open itself writes nothing of control [one-writer]")
+        ;; the writer's first commit — here one answered refused — writes control as derived
+        (store/commit! s [{:key "first" :ws "p/w" :events [] :outcome {:refused {:reason :test}}}])
         (is (not (contains? (tables s) "overlay")) "and the overlay table is gone")
         (finally (store/close s))))
     (let [s (store/open (db-of home))]

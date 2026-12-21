@@ -18,6 +18,7 @@
    [nido.core.client :as client]
    [nido.core.domain :as domain]
    [nido.executor.registry :as registry]
+   [nido.platform.launch]
    [nido.review.launch :as launch]))
 
 (use-fixtures :each
@@ -278,10 +279,10 @@
 
 (deftest a-call-outside-any-run-names-its-log
   (with-home [tmp "r1"]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
-                                 :owner owner}))
-        "no run and no log: nowhere to read its report from")
+    (is (= {:answer :core-refused :reason :no-log}
+           (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
+                           :owner owner}))
+        "no run and no log: nowhere to read its report from, said as a value")
     (let [log (str (fs/path tmp "judge.log"))
           r   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
                               :out-file log :owner owner})]
@@ -382,10 +383,18 @@
       (is (= :failed (:state r)))
       (is (str/includes? (slurp log) "No such file") "the wrapper's exec fails and says so in the log"))))
 
+(deftest a-launch-that-throws-is-said-not-thrown
+  (with-home [tmp "r1"]
+    (with-redefs [nido.platform.launch/start-attempt! (fn [& _] (throw (ex-info "disk full" {})))]
+      (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+        (is (= :not-started (:answer r)))
+        (is (str/includes? (:because r) "disk full"))))))
+
 (deftest an-unknown-agent-is-refused
   (with-home [tmp "r1"]
-    (is (= :unknown-agent (:reason (ex-data (try (agent/launch! (call tmp "r1" :agent :nobody)) nil
-                                                 (catch clojure.lang.ExceptionInfo e e))))))))
+    (is (= {:answer :core-refused :reason :unknown-agent}
+           (agent/launch! (call tmp "r1" :agent :nobody)))
+        "a value, never thrown")))
 
 ;; ── a degenerate stream ─────────────────────────────────────────────────────
 

@@ -91,7 +91,7 @@
 
 (defn- stop-content [n]
   {:question "This workstream's conductor has stopped. Wake it again?"
-   :explored (str "Its last " n " conductor jobs failed or were cancelled, so nothing wakes it; "
+   :explored (str "Its last " n " conductor jobs failed, so nothing wakes it; "
                   "what it had yet to hear is still in its inbox.")
    :options [{:option "Wake it" :consequence "Its next job hears the whole inbox."}]
    :recommendation "Read why the jobs failed first, then answer to wake it."})
