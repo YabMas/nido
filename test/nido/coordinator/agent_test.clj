@@ -151,6 +151,28 @@
       (is (< (- (System/currentTimeMillis) t0) 45000) "and its Attempt was ended, not awaited out")
       (is (= {:reason :owner-ended} (:detail (job stream "review-judge-")))))))
 
+(deftest a-call-whose-job-ended-before-its-completion-answers-the-job-s-end
+  ;; [one-shot-call-seam] the call answered, but its owner's end cancelled the Job before nido
+  ;; recorded the completion: the core refuses it, and the answer is the Job's end, not :succeeded
+  (with-home [tmp "r1"]
+    (is (:events (client/command! stream "open/parent"
+                                  {:command :open-job :job "review-1" :type :review :owner owner
+                                   :budget-ms 600000 :spec {}})))
+    (let [real @#'agent/end-job!]
+      (with-redefs [agent/end-job! (fn [k job outcome launched output & [m]]
+                                     (when (= :completed outcome)
+                                       (client/command! stream "outcome/parent"
+                                                        {:command :record-outcome :job "review-1"
+                                                         :attempt 1 :outcome :failed}))
+                                     (real k job outcome launched output m))]
+        (let [r (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
+                                     :job-type :review-judge))
+              t (job stream "review-judge-")]
+          (is (= :cancelled (:status t)) "the owner's end committed first")
+          (is (= :ended (:answer r)))
+          (is (= :cancelled (:state r)) "the Job's committed end, not :succeeded")
+          (is (= (:id t) (:job r))))))))
+
 (deftest a-call-under-an-owner-that-ended-is-refused
   (with-home [tmp "r1"]
     (client/command! stream "open/parent" {:command :open-job :job "review-1" :type :review

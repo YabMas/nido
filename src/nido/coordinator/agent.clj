@@ -317,6 +317,20 @@
         (and (= :on-request ended) (not degenerate?)) :cancelled
         :else                                        :failed))
 
+(defn- committed-end
+  "The JobState client Job `job` of stream `k` was committed ended in other than completed, read
+   back once nido recorded its completion: :aborted or :failed where its record says so,
+   :cancelled for a Job its owner's end cancelled — the core then records the completion as the
+   Attempt's exit alone, or refuses it. nil where the Job reads completed, or cannot be read."
+  [k job]
+  (let [t (try (job-of k job) (catch Throwable _ nil))]
+    (cond (not (map? t))                              nil
+          (= :completed (:status t))                  nil
+          (= :aborted (get-in t [:machine :state]))   :aborted
+          (= :failed (:status t))                     :failed
+          (= :cancelled (:status t))                  :cancelled
+          :else                                       nil)))
+
 (defn- launch-key [k job] (str k "/" job))
 
 (defn- prepare!
@@ -752,7 +766,13 @@
                                           outcome (select-keys report [:status :agent :session-id :exit-code
                                                                        :num-turns :usage])
                                           (measured reading kept))
-                                    answer)))))))
+                                    ;; a completion is no success where the Job had already ended —
+                                    ;; cancelled or aborted — before it was recorded: its committed
+                                    ;; state is the Job's word
+                                    (if-let [st (when (= :succeeded (:answer answer))
+                                                  (committed-end stream job))]
+                                      {:answer :ended :job job :state st :outcome outcome}
+                                      answer))))))))
                       ;; Whatever throws once the Job is open — a spec platform-launch could not
                       ;; write, a log it could not read — ends the Job and is said as a value.
                       (catch Throwable e
