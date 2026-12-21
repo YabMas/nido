@@ -18,7 +18,7 @@
    states it as a rely on that neighbour, discharged by the neighbour's own guarantee, so a change
    to the neighbour reaches the requirement through the rely."
   (:require [fukan.common.vocab.grouping :refer [Grouping]]
-            [fukan.fabric.claim :refer [Requirement Assumption Rely]]
+            [fukan.fabric.claim :refer [Requirement Assumption]]
             [fukan.fabric.realizes :refer [Realizes Obligation]]
             [fukan.fabric.justification :refer [Justification]]
             [fukan.fabric.decision :refer [Decision Declined]]
@@ -131,85 +131,46 @@
 
 ;; ── relies: what platform-admission needs of its neighbours ──────────────────
 
-(Rely launch-paths-are-declared
-  "Every operation that reaches the process-starting primitive is declared either a launcher or a
-   tool call."
-  {:owner admission/platform-admission :reads [launch/platform-launch] :source "judged"})
-
 (Justification discharge-launch-paths-are-declared
   "platform-launch declares every operation that reaches its process-starting primitive a
    launcher or a tool call, so every launch path is declared."
-  {:owner admission/platform-admission :form "discharge" :target launch-paths-are-declared
+  {:owner admission/platform-admission :form "discharge" :target admission/launch-paths-are-declared
    :premises [ha/bypass-is-closed-undeclared-launch-refused]})
-
-(Rely launchers-take-leases
-  "Every fukan process the design check or the design explorer starts, every fukan process and
-   session sample the cost bench starts, every start of a session's services or JVM a
-   session-lifecycle verb makes, and every Postgres cluster start runs under a lease of its kind
-   and does not begin before admission."
-  {:owner admission/platform-admission
-   :reads [check/design-check explorer/design-explorer misc/bench-memory lifecycle/session-lifecycle
-           postgres/services-postgresql]
-   :source "judged"})
 
 (Justification discharge-launchers-take-leases
   "The design check, the design explorer, the cost bench, the session-lifecycle verbs and
    services-postgresql each start their heavy processes under a lease of its kind and not before
    admission, so every one of those launches runs under a lease."
-  {:owner admission/platform-admission :form "discharge" :target launchers-take-leases
+  {:owner admission/platform-admission :form "discharge" :target admission/launchers-take-leases
    :premises [a/fukan-and-bringup-take-leases a/fukan-and-bringup-take-leases-explorer
               a/fukan-and-bringup-take-leases-bench a/fukan-and-bringup-take-leases-lifecycle
               a/fukan-and-bringup-take-leases-postgres]})
-
-(Rely core-dispatches-only-admitted-jobs
-  "The core asks the machine's gate for every Job it dispatches, and a Job whose lease the gate
-   no longer holds before its Attempt is recorded asks the gate again, never starting unadmitted."
-  {:owner admission/platform-admission :reads [buffer/core-buffer] :source "judged"})
 
 (Justification discharge-core-dispatches-only-admitted-jobs
   "The core's dispatcher asks the gate for each Job it dispatches as one more start, and asks
    again for a Job whose lease the gate no longer holds before its Attempt is recorded, so the
    core starts no Job unadmitted."
-  {:owner admission/platform-admission :form "discharge" :target core-dispatches-only-admitted-jobs
+  {:owner admission/platform-admission :form "discharge" :target admission/core-dispatches-only-admitted-jobs
    :premises [ha/core-keeps-no-admission-state]})
-
-(Rely core-keeps-no-decision
-  "The core keeps no admission decision of its own: stopping, killing or restarting it changes no
-   decision of the gate, and a core that starts again reads its leases back off the gate by their
-   keys."
-  {:owner admission/platform-admission :reads [buffer/core-buffer] :source "judged"})
 
 (Justification discharge-core-keeps-no-decision
   "The core keeps the leases it took only in memory and records only each Job's own state, reading
    its leases back off the gate by their keys when it starts again, so its restart loses no
    decision of the gate."
-  {:owner admission/platform-admission :form "discharge" :target core-keeps-no-decision
+  {:owner admission/platform-admission :form "discharge" :target admission/core-keeps-no-decision
    :premises [ha/core-keeps-no-admission-state]})
-
-(Rely core-states-each-jobs-class
-  "Every Job the core asks the machine's gate to admit is asked for in the admission class its
-   committed state gives it."
-  {:owner admission/platform-admission :reads [buffer/core-buffer] :source "judged"})
 
 (Justification discharge-core-states-each-jobs-class
   "The core's dispatcher stamps each Job's admission class from its stream's committed state when
    it asks the gate for it, so every Job the core asks for carries that class."
-  {:owner admission/platform-admission :form "discharge" :target core-states-each-jobs-class
+  {:owner admission/platform-admission :form "discharge" :target admission/core-states-each-jobs-class
    :premises [ha/order-is-class-then-arrival-core-stamps-class]})
-
-(Rely deadlines-count-from-admission
-  "Every deadline the core arms over a turn's start, the budget launch! arms over an agent call
-   and the deadline a fukan check arms count from that start's admission, so a start held longer
-   than its deadline still runs its full deadline once admitted; while a core turn waits for
-   admission, its run reads as waiting for memory, not working."
-  {:owner admission/platform-admission :reads [turn/core-turn agent/launch! check/check]
-   :source "judged"})
 
 (Justification discharge-deadlines-count-from-admission
   "The core counts a turn's deadline from after its admission and reads a waiting turn as waiting
    for memory, launch! counts an agent call's budget from its admission, and a fukan check counts
    its deadline from its admission, so every one of those deadlines counts from admission."
-  {:owner admission/platform-admission :form "discharge" :target deadlines-count-from-admission
+  {:owner admission/platform-admission :form "discharge" :target admission/deadlines-count-from-admission
    :premises [ha/waiting-spends-no-wall-clock-turn ha/waiting-spends-no-wall-clock-agent
               ha/waiting-spends-no-wall-clock-fukan]})
 
@@ -251,14 +212,14 @@
    :target (Obligation {:link admission-brings-about-heavy-starts :claim no-start-around-the-gate})
    :premises [admission/bypass-is-closed admission/admission-is-host-wide admission/admission-at-process-entry
               admission/nested-work-runs-on-its-allocation admission/bypass-is-closed-unadmitted-reading
-              launchers-take-leases core-dispatches-only-admitted-jobs launch-paths-are-declared]})
+              admission/launchers-take-leases admission/core-dispatches-only-admitted-jobs admission/launch-paths-are-declared]})
 
 (Justification fulfil-waiting-is-ordered
   "Waiters go nested first, then by class, then by arrival — each of the core's Jobs in the class
    its committed state gives it — and none passes one ahead of it, so waiting is ordered."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-ordered})
-   :premises [admission/order-is-class-then-arrival core-states-each-jobs-class]})
+   :premises [admission/order-is-class-then-arrival admission/core-states-each-jobs-class]})
 
 (Justification fulfil-waiting-is-not-work
   "A wrapper makes its admission visible the moment it happens, and the deadlines the core, launch!
@@ -267,7 +228,7 @@
    never reads as working."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-not-work})
-   :premises [admission/waiting-spends-no-wall-clock deadlines-count-from-admission]})
+   :premises [admission/waiting-spends-no-wall-clock admission/deadlines-count-from-admission]})
 
 (Justification fulfil-restarts-lose-no-decision
   "What a start holds is read off the kernel, its description is parsed in one place, and the core
@@ -275,7 +236,7 @@
    lose."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim restarts-lose-no-decision})
-   :premises [admission/held-is-read-off-the-kernel admission/one-description-parse core-keeps-no-decision]})
+   :premises [admission/held-is-read-off-the-kernel admission/one-description-parse admission/core-keeps-no-decision]})
 
 ;; ── decisions: the choices that shaped the gate ──────────────────────────────
 

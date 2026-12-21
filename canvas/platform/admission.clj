@@ -8,7 +8,17 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
-            [canvas.vocab.claim :refer [Claim]]))
+            [canvas.vocab.claim :refer [Claim]]
+            [fukan.fabric.claim :refer [Rely]]
+            [canvas.coordinator.agent :as agent]
+            [canvas.core.buffer :as buffer]
+            [canvas.core.turn :as turn]
+            [canvas.design.check :as check]
+            [canvas.design.explorer :as explorer]
+            [canvas.platform.launch :as launch]
+            [canvas.session.lifecycle :as lifecycle]
+            [canvas.session.misc :as misc]
+            [canvas.session.postgres :as postgres]))
 
 (Kind JobCost
   "A job kind's expected peak bytes and the measurement it came from: when, on which host, how
@@ -341,4 +351,36 @@
     {:evidence "round" :reads [wrap-command platform-admission] :kind "guarantee" :source "judged"})
   (Claim macos-cpu-busy-is-measured
     "On macOS the CPU busy the gate reads is measured, never the load average: iostat's idle share over one second, of every core, folded into a minute's decaying average (each measurement weighted 1 − e^(−Δt/60s)) that every process on the host shares from the gate's directory and measures again only once it is a few seconds old; the shared reading is never taken for a lease record. Where the measurement fails, the gate reads the load average instead; off macOS it reads the load average as before."
-    {:evidence "round" :reads [darwin-cpu-busy measured-cpu-busy platform-admission] :kind "guarantee" :source "judged"}))
+    {:evidence "round" :reads [darwin-cpu-busy measured-cpu-busy platform-admission] :kind "guarantee" :source "judged"})
+  (Rely launch-paths-are-declared
+    "Every operation that reaches the process-starting primitive is declared either a launcher or a
+   tool call."
+    {:reads [launch/platform-launch] :source "judged"})
+  (Rely launchers-take-leases
+    "Every fukan process the design check or the design explorer starts, every fukan process and
+   session sample the cost bench starts, every start of a session's services or JVM a
+   session-lifecycle verb makes, and every Postgres cluster start runs under a lease of its kind
+   and does not begin before admission."
+    {:reads [check/design-check explorer/design-explorer misc/bench-memory lifecycle/session-lifecycle
+             postgres/services-postgresql]
+     :source "judged"})
+  (Rely core-dispatches-only-admitted-jobs
+    "The core asks the machine's gate for every Job it dispatches, and a Job whose lease the gate
+   no longer holds before its Attempt is recorded asks the gate again, never starting unadmitted."
+    {:reads [buffer/core-buffer] :source "judged"})
+  (Rely core-keeps-no-decision
+    "The core keeps no admission decision of its own: stopping, killing or restarting it changes no
+   decision of the gate, and a core that starts again reads its leases back off the gate by their
+   keys."
+    {:reads [buffer/core-buffer] :source "judged"})
+  (Rely core-states-each-jobs-class
+    "Every Job the core asks the machine's gate to admit is asked for in the admission class its
+   committed state gives it."
+    {:reads [buffer/core-buffer] :source "judged"})
+  (Rely deadlines-count-from-admission
+    "Every deadline the core arms over a turn's start, the budget launch! arms over an agent call
+   and the deadline a fukan check arms count from that start's admission, so a start held longer
+   than its deadline still runs its full deadline once admitted; while a core turn waits for
+   admission, its run reads as waiting for memory, not working."
+    {:reads [turn/core-turn agent/launch! check/check]
+     :source "judged"}))
