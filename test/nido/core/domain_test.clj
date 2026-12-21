@@ -2104,3 +2104,16 @@
   (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])]
     (is (= :command-job-needs-a-unit-of-work
            (refusal s {:command :start-job :job "t" :unit "u" :spec command-spec :now 1000})))))
+
+(deftest one-active-job-per-unit-excepts-only-a-job-waiting-beside-a-rebase
+  (let [core-rb {:id "rb" :unit "u" :status :running :machine {:state :running :admissions [1]}
+                 :spec {:executor :command :job-type :core-rebase :rebase-onto "c1"}}
+        waiting (fn [id] {:id id :unit "u" :status :running :machine {:state :pending :admissions []} :spec spec})
+        running (fn [id] {:id id :unit "u" :status :running :machine {:state :running :admissions [1]} :spec spec})
+        two?    (fn [& ts] (boolean (some #(= :unit-has-two-active-jobs (:violation %))
+                                          (d/violations {:units {"u" {:id "u" :first-job {:spec spec}}}
+                                                         :jobs (into {} (map (juxt :id identity)) ts)}))))]
+    (is (not (two? core-rb (waiting "t"))) "a job never admitted waits beside the core's rebase")
+    (is (two? core-rb (running "t")) "a job admitted beside the core's rebase is a second")
+    (is (two? (waiting "u first") (running "t")) "beside no rebase the waiting first job counts")
+    (is (two? core-rb (waiting "t") (waiting "t2")) "one waits beside it, not two")))

@@ -3722,6 +3722,16 @@
 
 ;; ── the invariants, as data ──────────────────────────────────────────────────
 
+(defn- waits-beside-rebase?
+  "Whether active Job `waiting`, never admitted, may wait beside active Job `rebase` of its unit:
+   any such Job beside the core's rebase, and the unit's first beside the Job started as the
+   rebase its unit owes (`:rebase-onto`)."
+  [state rebase waiting]
+  (and (never-admitted? waiting)
+       (or (core-rebase? rebase)
+           (and (some? (get-in rebase [:spec :rebase-onto]))
+                (first-job? state (:unit waiting) (:id waiting))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} violations
   "Every invariant `state` breaks, as data; empty when the state is legal. These are the rules the
    design states of every committed state (asks-equal-asked-jobs, operator-ask-lives-with-its-call,
@@ -3741,11 +3751,15 @@
                                    (terminal-machine? t)))]
        {:violation :status-disagrees-with-machine :job (:id t)
         :status (:status t) :machine (get-in t [:machine :state])})
-     ;; the first Job, waiting out the rebase its unit owes, may wait beside the rebase's own
-     (for [[u ts] (group-by :unit (filter #(and (active-statuses (:status %)) (not (core-rebase? %))
-                                                (not (and (first-job? state (:unit %) (:id %)) (never-admitted? %))))
-                                          jobs))
-           :when (and u (> (count ts) 1))]
+     ;; One active Job per unit. The one exception is a pair: a rebase of it, and one Job never
+     ;; admitted that waits beside it — any such Job beside the core's rebase, the unit's first
+     ;; beside the rebase its agent makes. Beside no rebase a waiting Job counts like any other,
+     ;; and a Job admitted beside the rebase is a second [exclusive-not-capacity-store-uniqueness].
+     (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) jobs))
+           :when (and u (> (count ts) 1)
+                      (not (and (= 2 (count ts))
+                                (let [[a b] ts]
+                                  (or (waits-beside-rebase? state a b) (waits-beside-rebase? state b a))))))]
        {:violation :unit-has-two-active-jobs :unit u})
      (when (> (count (filter #(and (conductor-job? %) (= :running (:status %))) jobs)) 1)
        [{:violation :conductor-has-two-running-jobs}])
