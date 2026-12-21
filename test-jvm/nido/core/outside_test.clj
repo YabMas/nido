@@ -375,6 +375,30 @@
       (is (= {:reason :launcher-gone :legacy true} (:detail (turn-of s "ws" "t"))))
       (is (nil? (:started-ms (launch/kept-record "ws/t" 1))) "and nothing is started in its place"))))
 
+(deftest a-legacy-attempt-whose-group-cannot-be-probed-is-left-for-the-next-pass
+  (with-core [{:keys [s cmd! root]} {}]
+    (let [legacy (#'turn/legacy-run-dir (#'turn/job-dir root "ws" "t") 1)
+          call!  launch/call!
+          kills  (atom [])]
+      (open! cmd!)
+      (.mkdirs (io/file legacy))
+      (spit (io/file legacy "launched") "1")
+      (spit (io/file legacy "pid") "4242")
+      ;; a probe the host refuses (EPERM) exits nonzero while the group may live: it proves
+      ;; nothing gone, so the Attempt is neither killed-and-assumed nor recorded failed
+      (with-redefs [launch/call! (fn [argv opts]
+                                   (if (= "kill" (first argv))
+                                     (do (swap! kills conj argv)
+                                         {:exit 1 :out "" :err "kill: -4242: Operation not permitted"})
+                                     (call! argv opts)))]
+        (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
+        (is (await-until #(seq @kills) 10000) "its group was probed")
+        (Thread/sleep 500)
+        (is (not= :failed (:status (turn-of s "ws" "t")))
+            "an unanswered probe leaves the Attempt running, for the next pass")
+        (is (not-any? #(= "-KILL" (second %)) @kills)
+            "a probe that answered nothing is no reason to read the group gone")))))
+
 ;; ── a Session's service Jobs ────────────────────────────────────────────────
 
 (def ^:private session-k "session:p/inst")
