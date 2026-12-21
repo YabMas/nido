@@ -28,9 +28,15 @@
    (tx 500 [] (st "c500" {"u" "c300"}))])                               ; handed over, then overtaken
 
 (deftest each-owed-rebase-is-counted-once-with-how-it-ended
-  (is (= {:all 5 :rebased 2 :failed 0 :overtaken 2 :dropped 0 :open 1 :answered 3 :agent 1 :agent-share (double 1/5)}
+  (is (= {:all 5 :rebased 2 :failed 0 :overtaken 2 :dropped 0 :open 1 :answered 3 :agent 2 :agent-share (double 2/5)}
          (:owed (figures 0 1000 moves))))
   (is (= {:rebases 2 :median-ms 10 :p90-ms 50} (:delay (figures 0 1000 moves)))))
+
+(deftest a-rebase-an-agent-recorded-was-handed-to-one
+  (testing "history from before the core handed rebases over: owed as the core's, made by an agent"
+    (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
+                             (tx 150 (rebased "u" "c100" :agent) (st "c100" {"u" "c100"}))])]
+      (is (= [1 1.0] [(get-in f [:owed :agent]) (get-in f [:owed :agent-share])])))))
 
 (deftest a-window-counts-what-began-in-it-and-nothing-after-it
   (is (= {:all 2 :rebased 1 :overtaken 1 :open 0} (select-keys (:owed (figures 200 400 moves)) [:all :rebased :overtaken :open])))

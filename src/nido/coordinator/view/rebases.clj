@@ -14,11 +14,15 @@
 
 (defn- ended
   "`acc` with rebase `r` of stream `ws` recorded at `at`."
-  [{:keys [from] :as acc} ws at {:keys [unit onto how observed-at]}]
+  [{:keys [from] :as acc} ws at {:keys [unit onto how by observed-at]}]
   (let [k [ws unit onto]]
     (cond-> acc
       (get-in acc [:owed k])
       (update-in [:owed k] assoc :end how)
+      ;; an agent made it: it was handed to one, whether or not an owed reading said so — history
+      ;; from before the core handed rebases over never did
+      (and (get-in acc [:owed k]) (= :rebased how) (= :agent by))
+      (assoc-in [:owed k :agent?] true)
       (and (= :rebased how) (>= at from) observed-at)
       (update :delays conj (- at observed-at)))))
 
