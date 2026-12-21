@@ -962,7 +962,30 @@
       (is (= {"canvas.claims.a/moves" "canvas.platform.m/moves"}
              (design/claim-renames (str base) (str tip) ["canvas"]))
           "only the claim written elsewhere, under its name")
-      (is (= {"stays" "canvas.claims.a/stays" "moves" "canvas.platform.m/moves"}
+      (is (= {"stays" #{"canvas.claims.a/stays"} "moves" #{"canvas.platform.m/moves"}}
              (design/claim-ids (str tip) ["canvas"]))
           "a claim in an element's form is read at any depth")
+      (put! tip "requirements/r.clj" "(ns canvas.requirements.r)\n(Requirement moves \"R.\" {})\n")
+      (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))
+          "a name two statements hold at the tip infers no move")
+      (finally (fs/delete-tree base) (fs/delete-tree tip)))))
+
+(deftest a-name-several-statements-hold-infers-no-move
+  (let [base (fs/create-temp-dir)
+        tip  (fs/create-temp-dir)
+        put! (fn [root rel text] (let [f (fs/path root "canvas" rel)] (fs/create-dirs (fs/parent f)) (spit (str f) text)))]
+    (try
+      (testing "two statements in one namespace are two holders, though they share one id"
+        (put! base "old.clj" (str "(ns canvas.old)\n(Claim shared \"A.\" {:owner m})\n"
+                                  "(Guarantee shared \"B.\" {})\n"))
+        (put! tip "new.clj" "(ns canvas.new)\n(Claim shared \"A.\" {:owner m})\n")
+        (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
+      (fs/delete-tree (fs/path base "canvas")) (fs/delete-tree (fs/path tip "canvas"))
+      (testing "a statement written through an alias is a holder"
+        (put! base "a.clj" "(ns canvas.a)\n(Rely x \"X.\" {})\n")
+        (put! base "b.clj" "(ns canvas.b (:require [fabric.core :as fc]))\n(fc/Rely x \"Y.\" {})\n")
+        (put! tip "c.clj" "(ns canvas.c)\n(Rely x \"X.\" {})\n")
+        (put! tip "b.clj" "(ns canvas.b (:require [fabric.core :as fc]))\n(fc/Rely x \"Y.\" {})\n")
+        (is (= #{"canvas.b/x" "canvas.c/x"} (get (design/claim-ids (str tip) ["canvas"]) "x")))
+        (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
       (finally (fs/delete-tree base) (fs/delete-tree tip)))))

@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.project :as project :refer []]
             [fukan.common.typing.malli]))
 
@@ -301,16 +302,22 @@
      namespace loaded."
     {:signature [:=> [:catn [:forms [:sequential :any]]] [:sequential [:tuple :any [:maybe :string]]]]})
   (Operation claim-ids
-    "The id of every claim a tree's canvas declares, by its name — its namespace and its name — read
-     from the files' text."
-    {:signature [:=> [:catn [:dir :string] [:spec-dirs [:sequential :string]]] [:map-of :string :string]]
+    "The ids of every claim a tree's canvas declares, by its name — each its namespace and its name —
+     read from the files' text."
+    {:signature [:=> [:catn [:dir :string] [:spec-dirs [:sequential :string]]] [:map-of :string [:set :string]]]
      :delegates [canvas-statements]})
   (Operation claim-renames
     "The claims a tree declares under another id than a base tree does, by name: moved, old id to
      new — into their owner's form, say."
     {:signature [:=> [:catn [:base-dir :string] [:worktree :string] [:spec-dirs [:sequential :string]]]
                  [:map-of :string :string]]
-     :delegates [claim-ids]})
+     :delegates [claim-ids]}
+    (Claim rename-needs-one-holder
+      "claim-renames pairs an old id with a new one only where exactly one statement holds the
+       claim's name in the base tree's canvas and exactly one in the worktree's; a name several
+       statements share at either tree infers no move, so retrace never carries one claim's records
+       onto another."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation retrace
     "fukan's retrace over ledger files for a tree's canvas: a copy of every record a set of renames
      touches, naming the new ids and the digests now of the nodes relating to what moved — or why

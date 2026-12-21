@@ -1015,6 +1015,11 @@
   "The forms that declare a claim in a canvas: nido's Claim and the fabric's statement types."
   '#{Claim Guarantee Rely Assumption Requirement})
 
+(def ^:private claim-sorts
+  "The sorts, by name, whose instances are claims (`statement-heads`). A form's head is matched by
+   its name, so a statement written through an alias (`fc/Rely`) is one too."
+  (into #{} (map str) statement-heads))
+
 (defn- instance-form?
   "Whether `form` is a named instance form, `(Sort name …)`."
   [form]
@@ -1030,7 +1035,7 @@
   (letfn [(walk [enclosing form]
             (when (instance-form? form)
               (let [[head nm & body] form
-                    here (when (statement-heads head)
+                    here (when (claim-sorts (name head))
                            [[form (or enclosing (some-> (some #(when (map? %) %) body) :owner str))]])]
                 (concat here (mapcat #(walk (str nm) %) (filter seq? body))))))]
     (mapcat #(walk nil %) forms)))
@@ -1043,42 +1048,53 @@
   [s]
   (str/trim (str/replace (str s) #"\s+" " ")))
 
-(def ^:private claim-sorts
-  "The sorts, by name, whose instances are claims (`statement-heads`)."
-  (into #{} (map str) statement-heads))
+(defn- statement-ids
+  "`[name id]` of every claim statement the canvas under `dir`'s `spec-dirs` declares, one per
+   statement — two statements sharing a name and a namespace are two entries."
+  [dir spec-dirs]
+  (for [d     spec-dirs
+        :let  [root (fs/path dir d)]
+        :when (fs/directory? root)
+        f     (fs/glob root "**.clj")
+        :let  [forms (try (with-open [r (java.io.PushbackReader. (io/reader (fs/file f)))]
+                            (binding [*read-eval* false]
+                              (doall (take-while #(not= ::eof %)
+                                                 (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
+                          (catch Exception _ nil))
+               ns    (some #(when (and (seq? %) (= 'ns (first %))) (second %)) forms)]
+        :when ns
+        [[_ nm] _] (canvas-statements forms)]
+    [(str nm) (str ns "/" nm)]))
 
-(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string :string]]}
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string [:set :string]]]}
   claim-ids
-  "`{name id}` of every claim the canvas under `dir`'s `spec-dirs` declares — at top level or in an
-   element's form — read from the files' text: a claim's id is its namespace and its name. A file
+  "`{name #{id}}` of every claim the canvas under `dir`'s `spec-dirs` declares — at top level or in
+   an element's form — read from the files' text: a claim's id is its namespace and its name, and a
+   name statements of different sorts share in different namespaces holds each of their ids. A file
    that does not read declares none."
   [dir spec-dirs]
-  (into {}
-        (for [d     spec-dirs
-              :let  [root (fs/path dir d)]
-              :when (fs/directory? root)
-              f     (fs/glob root "**.clj")
-              :let  [forms (try (with-open [r (java.io.PushbackReader. (io/reader (fs/file f)))]
-                                  (binding [*read-eval* false]
-                                    (doall (take-while #(not= ::eof %)
-                                                       (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
-                                (catch Exception _ nil))
-                     ns    (some #(when (and (seq? %) (= 'ns (first %))) (second %)) forms)]
-              :when ns
-              [[_ nm] _] (canvas-statements forms)]
-          [(str nm) (str ns "/" nm)])))
+  (reduce (fn [m [nm id]] (update m nm (fnil conj #{}) id))
+          {}
+          (statement-ids dir spec-dirs)))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:sequential :string]] [:map-of :string :string]]}
   claim-renames
   "`{old-id new-id}` of every claim the canvas at `worktree` declares under another id than the one
    at `base-dir` — the same name, written in another namespace: moved, into its owner's form say.
-   A claim's name is unique across a declaration (nido's Claim law), so its name is what follows it."
+   A name is what follows a claim only where one statement holds it at both trees: a name several
+   statements share at either (nido's name-once law covers its Claim alone, not the fabric's other
+   statement sorts) infers no move."
   [base-dir worktree spec-dirs]
-  (let [was (claim-ids base-dir spec-dirs)
-        now (claim-ids worktree spec-dirs)]
-    (into (sorted-map) (for [[nm old] was
-                             :let [new (get now nm)]
-                             :when (and new (not= old new))]
+  (let [was     (claim-ids base-dir spec-dirs)
+        now     (claim-ids worktree spec-dirs)
+        holders (fn [dir] (frequencies (map first (statement-ids dir spec-dirs))))
+        held    [(holders base-dir) (holders worktree)]]
+    ;; counted by statement, not by id: two statements sharing a name in one namespace are one id
+    (into (sorted-map) (for [[nm olds] was
+                             :let [news (get now nm)]
+                             :when (every? #(= 1 (get % nm)) held)
+                             :let [old (first olds) new (first news)]
+                             :when (not= old new)]
                          [old new]))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string [:sequential :string] [:map-of :string :string]] :map]}
