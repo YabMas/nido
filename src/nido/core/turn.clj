@@ -427,13 +427,22 @@
    launcher gone, classified on the stderr and the refused forks that run directory kept, as the
    reaper classifies any other [start-is-recovery-ends-running-turns]."
   [runner ws t rdir]
-  (let [kept   (fn [n] (let [f (io/file rdir n)] (when (.exists f) (slurp f))))
-        number (fn [n] (some-> (kept n) str/trim parse-long))]
+  (let [kept   (fn [n] (try (let [f (io/file rdir n)] (when (.exists f) (slurp f)))
+                            (catch Throwable _ nil)))
+        number (fn [n] (try (some-> (kept n) str/trim parse-long) (catch Throwable _ nil)))
+        ;; the forks refused it, counted as kept-record counts them: its own cgroup's, plus the
+        ;; rise at the launcher's cgroups from its launch to its end
+        own    (number "pid-refusals")
+        before (number "pid-refusals-before")
+        after  (number "pid-refusals-after")
+        shared (when (and before after (> after before)) (- after before))
+        refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))]
     (when-let [pid (number "pid")]
-      (launch/call! ["kill" "-KILL" "--" (str "-" pid)] {:timeout-ms 5000}))
+      (try (launch/call! ["kill" "-KILL" "--" (str "-" pid)] {:timeout-ms 5000})
+           (catch Throwable e (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e))))
     (submit-outcome! runner ws (:id t) (:attempt t)
                      (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
-                                          (kept "err") (number "pid-refusals") (System/currentTimeMillis)))))
+                                          (kept "err") refused (System/currentTimeMillis)))))
 
 (defn- converge!
   "Start or end what stream `ws`'s committed `state` says, that this executor has not."
