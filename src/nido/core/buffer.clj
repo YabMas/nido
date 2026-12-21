@@ -409,8 +409,11 @@
                                 [resource (- cap (get held resource 0))]))
                ;; an admission given back is asked for again as a new command, never answered by
                ;; the one that admitted it before
+               settled (or (get-in state [:units (:unit t) :unknowns-settled]) 0)
+               ;; …and so is one a unit's unknown refused, once the unit's unknowns settled
                k     (cond-> (str (:id t) "/" (:attempt t))
-                       (pos? (given-back t)) (str "/g" (given-back t)))]
+                       (pos? (given-back t)) (str "/g" (given-back t))
+                       (pos? settled)        (str "/u" settled))]
            ;; The machine's memory and CPU are asked last, once every count fits, so no lease is
            ;; taken for a Job that would starve on a count anyway.
            (let [count-in #(reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) % reqs)

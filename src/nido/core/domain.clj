@@ -1312,7 +1312,11 @@
       (hear-later {:kind :unknown :unit unit :key key})))
 
 (defmethod evolve :unknown-settled [state {:keys [unit key]}]
-  (update-in state [:units unit :unknowns] disj key))
+  ;; Counted, so an admission refused while the unknown stood is asked for again under a new key
+  ;; once it settles, never answered by that refusal [unknowns-settled-admit-again].
+  (-> state
+      (update-in [:units unit :unknowns] disj key)
+      (update-in [:units unit :unknowns-settled] (fnil inc 0))))
 
 (defmethod evolve :landing-order-set [state {:keys [pairs]}]
   (assoc state :landing-order (set pairs)))

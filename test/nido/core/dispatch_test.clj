@@ -992,3 +992,21 @@
       (let [rec (step! s1 {:command :record-attempt :job j :attempt 1 :enclosure "e" :bound {:session "s"} :now 120})
             [_ _ r] (d/step rec {:command :unadmit-job :job j :now 130})]
         (is (= :attempt-already-recorded (:reason r)))))))
+
+(deftest an-admission-refused-under-an-unknown-is-asked-for-again-once-it-settles
+  ;; [unknowns-settled-admit-again] an unknown recorded after the dispatcher asked commits a
+  ;; refusal under the admission's key; once it settles, the admission is asked for under a new key
+  (let [ws     "p/w"
+        st     (reduce step! d/empty-state
+                       (sessions/expand [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                                         {:command :start-job :job "t" :unit "u" :spec spec :now 100}]))
+        states {ws {:state st}}
+        [d1]   (remove nil? (#'b/dispatch states 200 (constantly true)))
+        s1     (update-in states [ws :state] step! {:command :record-unknown :unit "u" :key "lost"})
+        [_ _ refused] (d/step (get-in s1 [ws :state]) (assoc (:command d1) :now 200))
+        s2     (update-in s1 [ws :state] step! {:command :settle-unknown :unit "u" :key "lost" :how :observed})
+        [d2]   (remove nil? (#'b/dispatch s2 300 (constantly true)))]
+    (is (= :admit-job (get-in d1 [:command :command])))
+    (is (= :unit-has-unknowns (:reason refused)) "refused while the unknown stood")
+    (is (= :admit-job (get-in d2 [:command :command])) "asked for again once it settled")
+    (is (not= (:key d1) (:key d2)) "under a key the refusal does not answer")))

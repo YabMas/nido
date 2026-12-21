@@ -89,7 +89,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-every-outcome
-  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once: a conductor turn that failed or was cancelled gives back the items it heard, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
+  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once — an event a newer one of the same kind supersedes before it is heard (an older main's move, beside a newer move of the same project's main) is replaced by it, and an identical failure repeated is heard once: a conductor turn that failed or was cancelled gives back the items it heard, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background
@@ -121,8 +121,12 @@
   {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/unknown?] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles
-  "core-buffer has the workstream's conductor settle each unknown attempt or turn action before anything on that unit proceeds — an attempt by carrying it out again where its receiver deduplicates on its key, otherwise by observing the outside world, or, where that cannot settle it, by an operator ask its conductor turn raises as its own [conductor-asks-go-to-the-person] — so no effect takes place twice for one recorded command, and none is lost without an operator ask saying so."
+  "core-buffer has the workstream's conductor settle each unknown attempt or turn action before anything on that unit proceeds — an attempt by carrying it out again where its receiver deduplicates on its key, otherwise by observing the outside world, or, where that cannot settle it, by an operator ask its conductor turn raises as its own [conductor-asks-go-to-the-person] — so no effect takes place twice for one recorded command, and none is lost without an operator ask saying so. Nothing is admitted on a unit while an unknown on it stands [unknowns-settled-admit-again]."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
+
+(Claim unknowns-settled-admit-again
+  "core-domain refuses a Job's admission while its unit has an unknown, and core-buffer's dispatcher asks for no admission on such a unit; once the unit's unknowns settle, it asks for a Job's admission under a key that counts the unknowns settled on the unit, so an admission refused under an unknown recorded after the dispatcher asked never answers that Job again, and an otherwise admissible Job is admitted."
+  {:evidence "test" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim events-are-inputs
   "Every event core-domain yields records an input nido cannot recompute: a person's command, a turn's outcome, a conductor's judgement — every decision core-buffer makes, whether by rule or by a turn of its own — or a point-in-time fact about the outside world such as a merge. Nothing core-domain's fold of earlier events yields is committed as such an event, and no current condition that can be observed again, such as a process being alive, is ever one."

@@ -25,7 +25,7 @@
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/batch!] :kind "guarantee" :source "judged"})
 
 (Claim step-cost-bounded-by-change
-  "step! does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(c log c) per touched group for the c rows that changed — the changed operations put in the fold's order, then the :add and :retract of each, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch — save one case: history admitted late, behind what an ordered fold was already handed, recomputes and diffs that fold's whole group, as folding the log restricted to the keys read would; and a group function runs only over slices declared bounded or derived by a fold."
+  "step! does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(c log c) per touched group for the c rows that changed — the changed operations put in the fold's order, then the :add and :retract of each, or O(log n) per changed row, added or retracted, with :needs-rows, and the extraction and diff of only the output keys those rows touch — save one case: history admitted late, behind what an ordered fold was already handed, recomputes and diffs that fold's whole group, as folding the log restricted to the keys read would; and a group function runs only over slices declared bounded or derived by a fold."
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/murmur-engine] :kind "guarantee" :source "judged"})
 
 (Claim fold-output-by-touched-keys
@@ -61,7 +61,7 @@
   {:evidence "round" :owner lib/murmur-store :reads [lib/rebuild! lib/cold-start] :kind "guarantee" :source "judged"})
 
 (Claim traces-are-group-level
-  "Each derived group keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; explain answers why a row of a group holds by re-running that group's derivation with read-recording on, returning the rows of each slice it read. A pass-through union — a union of base relations keyed as they are — holds no group and keeps no trace, and explain does not answer for a row read through it: it answers that re-running does not reproduce the row (:explain-diverged), never rows it did not read."
+  "Each derived group keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; explain answers why a row of a group holds by re-running that group's derivation with read-recording on, returning the rows of each slice it read. Traces are kept in memory: a store started cold restores each maintained group's changed-at alone, so a restored group reads stale until it is derived again. A pass-through union — a union of base relations keyed as they are — holds no group and keeps no trace, and explain does not answer for a row read through it: it answers that re-running does not reproduce the row (:explain-diverged), never rows it did not read."
   {:evidence "round" :owner lib/murmur-trace :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
 
 (Claim cold-groups-skip-broadcasts

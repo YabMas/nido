@@ -256,7 +256,7 @@
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-exit-is-every-jobs
-  "Running nido's own full suite, bb nido:test exits 0 exactly when every Job it opened for the suite exited 0 and its report was written; a report it could not write, after its retries, makes it exit 2 whatever the Jobs exited."
+  "Running nido's own full suite, bb nido:test exits 0 exactly when every Job it opened for the suite exited 0 and, where a report was asked for (:report), that report was written; a report asked for that it could not write, after its retries, makes it exit 2 whatever the Jobs exited."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-holds-the-slot
