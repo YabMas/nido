@@ -909,7 +909,11 @@
            (refusal s {:command :start-job :job "j" :unit nil :spec command-spec})))
     (is (= :command-job-needs-a-unit-of-work
            (refusal d/empty-state {:command :open-unit :unit "u" :project "nido" :goal "g"
-                                   :first-job {:job "u first" :spec command-spec}})))))
+                                   :first-job {:job "u first" :spec command-spec}}))))
+  (testing "and a UnitOfWork admits no hold"
+    (let [s (steps d/empty-state [{:command :start-unit-of-work
+                                   :unit-of-work {:id "w" :project "nido" :goal "g"} :spec command-spec}])]
+      (is (= :not-a-unit-of-work-command (refusal s {:command :hold-unit :unit "w"}))))))
 
 (deftest a-command-jobs-report-is-kept-whatever-it-ended-as
   (doseq [[outcome status] [[:completed :done] [:failed :failed]]]
