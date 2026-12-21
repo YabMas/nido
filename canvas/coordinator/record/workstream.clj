@@ -191,11 +191,6 @@
      the append lock."
     {:signature [:=> [:catn [:project :project/id] [:f fn?]] :any]
      :delegates [project-records replica/within]})
-  (Operation ledger-stamps
-    "A stamp for every workstream of a project, read off its summaries in one request: a value
-     that moves whenever its ledger, identity or coordination does."
-    {:signature [:=> [:catn [:project :project/id]] [:vector [:tuple :workstream/id :any]]]
-     :delegates [client/summaries]})
   (Operation record-of-state
     "The workstream record a committed core state holds for an id — what read-ws answers for it —
      or nil, for a reader the core handed states in bulk."

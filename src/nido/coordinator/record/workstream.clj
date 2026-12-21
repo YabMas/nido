@@ -2819,19 +2819,6 @@
   [project f]
   (replica/within #(f (project-records project))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id] [:vector [:tuple :workstream/id :any]]]}
-  ledger-stamps
-  "[[ws-id stamp] …] in id order for every workstream of `project` the core holds, read off its
-   summaries in one request: a value that moves whenever its ledger, identity or coordination
-   does — its newest seq, and the rest of its summary. For a cache keyed on what changed over a
-   whole project."
-  [project]
-  (let [prefix (client/ws-key project "")]
-    (->> (client/value! (client/summaries project) :summaries)
-         (remove (fn [[_ sm]] (:discarded? sm)))
-         (sort-by key)
-         (mapv (fn [[k sm]] [(subs k (count prefix)) [(:last-seq sm) (hash (dissoc sm :last-seq :last-at))]])))))
-
 (defn- published-design
   "The design the work a PR publishes was done under: what the publisher names,
    else what an implementation record listing this PR among its :artifacts names.
