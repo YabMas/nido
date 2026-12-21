@@ -2360,6 +2360,10 @@
       (not (attempt-awaited? t))            (refuse :job-not-admitted :job job)
       (not= attempt (:attempt t))           (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
       (attempt-recorded? t)                 (refuse :attempt-recorded :job job :attempt attempt)
+      ;; An unknown recorded on its unit since it was admitted holds it as one would have held its
+      ;; admission: nothing on the unit starts until its conductor settles it
+      ;; [effects-recorded-before-attempted-conductor-settles].
+      (seq (get-in state [:units (:unit t) :unknowns])) (refuse :unit-has-unknowns :unit (:unit t))
       (not (and (string? enclosure) (seq enclosure)))   (refuse :attempt-needs-an-enclosure)
       (not (or (map? (:launcher bound)) (string? (:session bound)))) (refuse :attempt-needs-a-binding)
       :else (accept (cond-> {:event :attempt-recorded :job job :attempt attempt :enclosure enclosure

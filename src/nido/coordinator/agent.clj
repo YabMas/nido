@@ -555,6 +555,10 @@
         budget  (parse-budget-ms (:budget call))
         idle    (some-> (:idle call) parse-budget-ms)
         answer
+        ;; Whatever throws before the Job's own try is reached — the core client interrupted while
+        ;; it waits out a restart, an Owner that could not be recorded — is said as a value too,
+        ;; the Job it may have opened ended.
+        (try
         (cond
           (map? budget) {:answer :budget-refused :refused (:refused budget)}
           (map? idle)   {:answer :budget-refused :refused (:refused idle)}
@@ -596,7 +600,11 @@
                                               ;; holds no measurement of [request-is-the-kinds-peak]
                                               (pos-int? (get-in call [:caps :memory]))
                                               (assoc :memory-cap (get-in call [:caps :memory])))))
-                  opened   (open! job)]
+                  opened   (try (open! job)
+                                    (catch Throwable e
+                                      ;; it may have committed before the client gave up on it
+                                      (try (end-job! stream job :cancelled nil nil) (catch Throwable _ nil))
+                                      (throw e)))]
               (or (not-reached opened)
                   (let [ended (volatile! false)
                         ;; the call's current Job: a fresh one replaces a Job the host's gate did
@@ -751,7 +759,10 @@
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
                         ;; left Pending in the dispatcher's queue for an opener that has gone.
                         (when-not @ended (end-job! stream @jobv :cancelled nil nil)))))))
-            {:answer :core-refused :reason :no-owner}))]
+            {:answer :core-refused :reason :no-owner}))
+        (catch Throwable e
+          (when (instance? InterruptedException e) (.interrupt (Thread/currentThread)))
+          {:answer :unreachable :cause (str "the call threw before its Job ran: " (or (ex-message e) (str e)))}))]
     (when loop-launch
       (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))
     answer))

@@ -64,6 +64,11 @@
 ;; `core.db` — an upgrade onto it from a release before is refused, and made by hand.
 (def format-version 2)
 
+;; Whether this release can convert its store back to the format of the release before it — read
+;; from the source by `nido.core.release`, which refuses an upgrade onto a later format before
+;; anything stops unless the new release declares this true. Nothing converts the Murmur log back.
+(def converts-back? false)
+
 ;; ── where it lies ────────────────────────────────────────────────────────────
 
 (defn- dir-of

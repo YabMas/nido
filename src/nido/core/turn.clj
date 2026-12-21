@@ -437,12 +437,33 @@
         after  (number "pid-refusals-after")
         shared (when (and before after (> after before)) (- after before))
         refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))]
-    (when-let [pid (number "pid")]
-      (try (launch/call! ["kill" "-KILL" "--" (str "-" pid)] {:timeout-ms 5000})
-           (catch Throwable e (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e))))
-    (submit-outcome! runner ws (:id t) (:attempt t)
-                     (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
-                                          (kept "err") refused (System/currentTimeMillis)))))
+    ;; Its outcome is recorded only once it is known to have ended: a pid file kept but not read,
+    ;; or a group the kill did not end, leaves the Job running, reported, for the next pass to end
+    ;; again — never failed while what it started still runs.
+    (when (try
+            (if-not (.exists (io/file rdir "pid"))
+              true
+              (let [pid (or (some-> (slurp (io/file rdir "pid")) str/trim parse-long)
+                            (throw (ex-info "its pid file names no pid" {:rdir (str rdir)})))
+                    group (str "-" pid)
+                    gone? (fn []
+                            (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000})]
+                              (cond (or (:timed-out r) (:not-started r))
+                                    (throw (ex-info "could not ask whether its group lives" r))
+                                    :else (not= 0 (:exit r)))))]
+                (or (gone?)
+                    (let [r (launch/call! ["kill" "-KILL" "--" group] {:timeout-ms 5000})]
+                      (when (or (:timed-out r) (:not-started r))
+                        (throw (ex-info "could not end its group" r)))
+                      ;; what the kill ended is reaped by whoever holds it now, which takes a moment
+                      (or (some (fn [_] (or (gone?) (do (Thread/sleep 100) false))) (range 20))
+                          (throw (ex-info "its group outlived the kill" {:pid pid})))))))
+            (catch Throwable e
+              (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e)
+              false))
+      (submit-outcome! runner ws (:id t) (:attempt t)
+                       (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
+                                            (kept "err") refused (System/currentTimeMillis))))))
 
 (defn- converge!
   "Start or end what stream `ws`'s committed `state` says, that this executor has not."
@@ -463,8 +484,14 @@
       (and (= :running (:status t)) (nil? (:owner t)) (d/attempt-awaited? t) (not (d/attempt-recorded? t))
            (not (contains? @live k)))
       (let [rdir (legacy-run-dir (job-dir root ws job) n)]
-        (if (.exists (io/file rdir "launched"))
+        (cond
+          (.exists (io/file rdir "launched"))
           (retire-legacy! runner ws t rdir)
+
+          ;; none starts on a unit an unknown holds, whose record the core would refuse: once
+          ;; its conductor settles it, the commit that says so starts it
+          ;; [effects-recorded-before-attempted-conductor-settles]
+          (empty? (get-in state [:units (:unit t) :unknowns]))
           (launch! runner ws (cond-> t (:unit-of-work state) (assoc :unit-of-work true)))))
 
       (and (= :cancelled (:status t)) (:ended-by t) (contains? @live k))

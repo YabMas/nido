@@ -1406,6 +1406,12 @@
                                      (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
                                                            (catch Throwable e (log! ws e) nil))]
                                        (submit envelope)))
+                                   ;; The wakes owed, in the order they became owed: each batch
+                                   ;; is one pass of the rules, so the workstreams it leaves owing
+                                   ;; that owed nothing before join the order after every earlier
+                                   ;; one, those of the same pass by workstream name.
+                                   (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
+                                     (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
                                    ;; Every watch that fires now, over the states as committed —
                                    ;; on every commit, the one that set it too, so one set while
                                    ;; its condition already holds fires at once and one whose
@@ -1422,8 +1428,6 @@
                                                                                 #(ended-since? q %1 %2)))
                                                        (catch Throwable e (log! "dispatch" e) nil))]
                                    (submit envelope))
-                                 (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
-                                   (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
                                  (let [ws (try (wakes (assoc opts :now now) @states @owed-order)
                                                (catch Throwable e (log! "wakes" e) nil))]
                                    (doseq [envelope (remove :withheld? ws)]

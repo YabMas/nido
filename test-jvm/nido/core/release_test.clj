@@ -104,11 +104,13 @@
       (is (nil? (store/attempt s "ws" "u1")) "a failed up keeps nothing in control: the conductor retries it")
       (finally (writer/stop! w) (store/close s)))))
 
-(defn- checkout [dir domain & [store-format]]
+(defn- checkout [dir domain & [store-format converts-back?]]
   (io/make-parents (io/file dir "src/nido/core/domain.clj"))
   (spit (io/file dir "src/nido/core/domain.clj") domain)
   (when store-format
-    (spit (io/file dir "src/nido/core/store.clj") (str "(ns nido.core.store)\n\n(def format-version " store-format ")\n")))
+    (spit (io/file dir "src/nido/core/store.clj")
+          (str "(ns nido.core.store)\n\n(def format-version " store-format ")\n"
+               (when converts-back? "\n(def converts-back? true)\n"))))
   (spit (io/file dir "deps.edn") "{}")
   dir)
 
@@ -165,13 +167,20 @@
     (with-redefs [release/serving? (fn [_ _] (ok))]
       (is (= {:live "r1"} (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "r1"))))
       (testing "a release that does not serve on a later format is undone through the conversion, as itself"
-        (let [r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad"
+        (let [r (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad"
                                          :decode-store! #(swap! decoded conj (.getName (io/file %)))))]
           (is (= "r1" (:restored r)))
           (is (= ["bad"] @decoded))))
       (testing "and without a way to convert it, the upgrade is refused before anything stops"
         (is (re-find #":decode-store!"
-                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad2"))))))
+                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad2"))))))
+      (testing "and a release that converts no store back is refused before anything stops, a decoder given or not"
+        (reset! decoded [])
+        (is (re-find #"converts no store back"
+                     (:refused (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 1) :rev "bad4"
+                                                        :decode-store! #(swap! decoded conj %))))))
+        (is (empty? @decoded))
+        (is (ok) "the release that ran is still current"))
       (testing "a release on the same format converts nothing"
         (reset! decoded [])
         (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1") :rev "bad3"
@@ -237,7 +246,7 @@
     (with-redefs [release/serving? (fn [{:keys [rev]} _] (= "r1" rev))]
       (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1") :rev "r1"))
       (reset! starts [])
-      (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1" 1) :rev "bad"
+      (let [r (release/upgrade! (assoc base :from-dir (checkout (tmp) "fold 1" 1 true) :rev "bad"
                                        :decode-store! (fn [_] (throw (ex-info "decode broke" {})))))]
         (is (= "r1" (:unrestored r)) (pr-str r))
         (is (= ["bad"] @starts) "the new release started; the previous one did not")

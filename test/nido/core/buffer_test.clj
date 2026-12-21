@@ -712,3 +712,26 @@
     (is (str/includes? review "nido:review:loop") "a review that owes the agent is settled, then run again")
     (is (str/includes? review "missing claim"))
     (is (not (str/includes? review ":findings-resolved")))))
+
+(deftest wakes-are-issued-in-the-order-they-became-owed-across-the-batches-of-a-pass
+  ;; [handover-wakes-are-capped] z became owed a commit before a, so under a cap of one z is
+  ;; woken, though both reach the rules in one pass and a sorts first by name
+  (let [handed  (state-after [{:command :hand-over :summary "x"}])
+        entered (promise) gate (promise) sent (atom [])
+        submit  (fn [e]
+                  (when (= "x" (:ws e)) (deliver entered true) (deref gate 5000 nil))
+                  (swap! sent conj e))
+        buf     (b/start (assoc opts :submit submit :wake-cap 1))]
+    (try
+      (b/changed! buf [{:ws "x" :state handed :pos 1}])
+      (is (deref entered 5000 false) "x's wake is being issued")
+      ;; both land while the pass that woke x still runs, so the next pass reads them together
+      (b/changed! buf [{:ws "x" :state d/empty-state :pos 2} {:ws "z" :state handed :pos 1}])
+      (b/changed! buf [{:ws "a" :state handed :pos 1}])
+      (deliver gate true)
+      (let [end (+ (System/currentTimeMillis) 5000)]
+        (while (and (not-any? #(#{"z" "a"} (:ws %)) @sent) (< (System/currentTimeMillis) end))
+          (Thread/sleep 20)))
+      (Thread/sleep 100)
+      (is (= ["z"] (distinct (keep #(#{"z" "a"} (:ws %)) @sent))))
+      (finally (b/stop! buf)))))

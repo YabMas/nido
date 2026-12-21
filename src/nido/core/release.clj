@@ -1147,6 +1147,15 @@
           (some->> (slurp f) (re-find #"(?m)^\(def format-version (\d+)\)") second parse-long))
         0)))
 
+(defn- converts-back?
+  "Whether release `dir` can convert the store it writes back to the format of the release before
+   it: its store declares `converts-back?` true (`nido.core.store/converts-back?`). A release that
+   declares nothing converts nothing back."
+  [dir]
+  (let [f (some-> dir (io/file "src/nido/core/store.clj"))]
+    (boolean (when (and f (.exists f))
+               (re-find #"(?m)^\(def converts-back\? true\)" (slurp f))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :int] :boolean]} serving?
   "Whether the daemon answers on the socket within `timeout-ms`, as release `rev` when given. Any
    reply is an answer: a core from before `:position` refuses it as an unknown op, and still serves."
@@ -1188,6 +1197,10 @@
           (and decode? (pos? (store-format old)))
           {:refused (str "release " rev " writes store format " (store-format new) " over format "
                          (store-format old) ", and no conversion back to it exists: only to format 0")}
+
+          (and decode? (not (converts-back? new)))
+          {:refused (str "release " rev " writes store format " (store-format new) " over format "
+                         (store-format old) ", and converts no store back to it")}
 
           (and decode? (not (fn? decode-store!)))
           {:refused (str "release " rev " writes a later store format than the one that runs: "

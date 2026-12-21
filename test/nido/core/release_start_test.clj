@@ -150,4 +150,6 @@
         "its stderr shows the host refused it")
     (is (= {:reason :resource-exhausted :was gone :pid-refusals 3}
            (select-keys (:detail (retired {"pid-refusals" "3"})) [:reason :was :pid-refusals]))
-        "so do the forks refused it")))
+        "so do the forks refused it")
+    (is (nil? (retired {"pid" "not a pid"}))
+        "a pid file it cannot read records nothing: the Attempt may still run, so the next pass ends it")))

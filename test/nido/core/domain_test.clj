@@ -1904,3 +1904,15 @@
     (is (= :unit-has-unknowns (refusal s {:command :admit-job :job "t" :now 1100})))
     (let [s2 (steps s [{:command :settle-unknown :unit "u" :key "lost" :how :observed}])]
       (is (nil? (refusal s2 {:command :admit-job :job "t" :now 1200}))))))
+
+(deftest a-unit-with-an-unknown-records-no-attempt-of-a-job-admitted-before-it
+  ;; [effects-recorded-before-attempted-conductor-settles] a Job admitted before an unknown was
+  ;; recorded on its unit starts no Attempt until the unknown is settled
+  (let [rec {:command :record-attempt :job "t" :attempt 1 :enclosure "e" :now 1200 :bound {:launcher {:pid 1}}}
+        [s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                  {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                  {:command :admit-job :job "t" :now 1100}
+                  {:command :record-unknown :unit "u" :key "lost"}])]
+    (is (= :unit-has-unknowns (refusal s rec)))
+    (let [s2 (steps s [{:command :settle-unknown :unit "u" :key "lost" :how :observed}])]
+      (is (nil? (refusal s2 rec))))))

@@ -390,6 +390,16 @@
         (is (= :not-started (:answer r)))
         (is (str/includes? (:because r) "disk full"))))))
 
+(deftest a-core-client-interrupted-while-opening-the-job-is-said-not-thrown
+  ;; [one-shot-call-seam] the client waits out a core restart in a sleep an interrupt ends
+  (with-home [tmp "r1"]
+    (with-redefs [nido.core.client/command! (fn [& _] (throw (InterruptedException. "sleep interrupted")))]
+      (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))
+            interrupted? (Thread/interrupted)]
+        (is (= :unreachable (:answer r)))
+        (is (str/includes? (:cause r) "sleep interrupted"))
+        (is interrupted? "the interrupt is kept for the caller")))))
+
 (deftest an-unknown-agent-is-refused
   (with-home [tmp "r1"]
     (is (= {:answer :core-refused :reason :unknown-agent}
