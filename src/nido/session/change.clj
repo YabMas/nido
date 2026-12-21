@@ -452,14 +452,29 @@
                      ;; it tried included, noted before it began
                      (if prior (spit (str rec) prior) (fs/delete-if-exists rec))
                      (throw e))
+          ;; each other workspace whose working copy the rewrite made a new commit of: its name,
+          ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
+          ;; [undo-returns-carried-workspaces]
+          carried! (fn []
+                     (let [now   (other-workspaces dir)
+                           moved (vec (for [[w was] wcs
+                                            :let [is (get now w)]
+                                            :when (and is (not= is was))]
+                                        [w was is]))]
+                       (when (seq moved)
+                         (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved))))))
           cut-off! (fn [e]
                      ;; a rebase cut off part-way — refused, its command killed or past its deadline —
                      ;; is undone before it is answered as failed [failed-rebase-loses-no-work]; one
-                     ;; that cannot be undone keeps its record and names where the edits are
+                     ;; that cannot be undone keeps its record and names where the edits are. A jj
+                     ;; rewrite that took effect before its command was cut off may have carried
+                     ;; other workspaces along: they are recorded first, so the undo puts them back
                      (try
                        (when (or (not jj?)
                                  (do (fresh! dir)
-                                     (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))))
+                                     (when (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))
+                                       (carried!)
+                                       true)))
                          (abandon-rebase* project asked))
                        (catch Exception undo
                          (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
@@ -477,15 +492,7 @@
       (if jj?
         (do (try (jj! dir "rebase" "-b" "@" "-d" commit "--skip-emptied")
                  (catch Exception e (cut-off! e)))
-            ;; each other workspace whose working copy this rewrite made a new commit of: its name,
-            ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
-            (let [now   (other-workspaces dir)
-                  moved (vec (for [[w was] wcs
-                                   :let [is (get now w)]
-                                   :when (and is (not= is was))]
-                               [w was is]))]
-              (when (seq moved)
-                (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
+            (carried!)
             (conflicts dir (own (arc-over commit))))
         (let [{:keys [exit err timed-out]} (try (launch/sh! {:dir dir :timeout-ms vcs-ms}
                                                             "git" "rebase" "--autostash" commit)

@@ -986,6 +986,24 @@
         (is (= before (rev wt "@")) "a rebase that had taken effect is undone")
         (is (= ["a\n" "never committed\n"] [(file wt "a.txt") (file wt "new.txt")]))))))
 
+(deftest a-jj-rebase-cut-off-after-it-took-effect-puts-carried-workspaces-back
+  (with-wt [wt]
+    (with-home [_]
+      (let [on-arc (str (fs/path (fs/parent wt) "on-arc"))]
+        (jj wt "workspace" "add" "--name" "on-arc" "-r" "@" on-arc)
+        (let [was    (rev wt "on-arc@")
+              before (rev wt "@")
+              m      (move-main! wt "m.txt" "m\n")
+              sh!    launch/sh!]
+          ;; jj commits the rewrite, then the command is cut off before it answers
+          (with-redefs [launch/sh! (fn [opts & argv]
+                                     (let [r (apply sh! opts argv)]
+                                       (if (= ["jj" "rebase"] (take 2 (flatten argv)))
+                                         {:exit 124 :out "" :err "did not end" :timed-out true} r)))]
+            (is (:failed (change/rebase-onto! :nido "s" m))))
+          (is (= before (rev wt "@")) "the session is undone")
+          (is (= was (rev wt "on-arc@")) "and the workspace it carried along is back on the commit it had"))))))
+
 (deftest no-rebase-or-undo-pushes
   (let [pushed (atom []) sh! launch/sh!
         spy (fn [opts & argv] (when (some #{"push"} (flatten argv)) (swap! pushed conj argv)) (apply sh! opts argv))]
