@@ -188,8 +188,11 @@
      another name: the commit it is handed is the one it rebases onto, and it is kept as the one
      the session's last attempt tried however the attempt ends, a failed fetch included. A git
      rebase that stops on a conflict while git holds the working copy's edits aside is undone and
-     answers {:failed reason :put-back paths}, the conflicted paths, once the arc is back."
-    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
+     answers {:failed reason :put-back paths}, the conflicted paths, once the arc is back. Handed
+     {:token t}, the record of the rebase it makes keeps t, which rebase-standing answers while that
+     rebase stands, so a caller tells the rebase it made from a later one onto the same commit."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]
+                      [:opts [:? [:maybe [:map [:token {:optional true} :string]]]]]]
                  [:or [:map [:conflicts [:vector :string]]]
                       [:map [:failed :string] [:put-back {:optional true} [:vector :string]]]]]})
   (Operation abandon-rebase!
@@ -202,13 +205,15 @@
                  [:or [:map [:restored :string]] [:map [:failed :string]]]]})
   (Operation rebase-standing
     "What is kept of the session's rebases — {:onto commit :tried commit} — :onto the commit its
-     last rebase that changed the arc was made onto while it is not abandoned, else nil; :tried the
+     last rebase that changed the arc was made onto while it is not abandoned, else nil, with :token
+     the token its rebase-onto! was handed, where it was handed one; :tried the
      commit its last rebase-onto! tried, however that attempt ended — rebased, refused before it
      changed anything, failed while fetching, or abandoned since — nil when none was; :under-way true
      while that rebase is a git one git has not finished; or {:failed
      reason} when that could not be read, never a throw. Changes nothing."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
-                 [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]})
+                 [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:token {:optional true} :string]
+                       [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})

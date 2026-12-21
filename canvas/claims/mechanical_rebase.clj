@@ -79,6 +79,10 @@
   "Once a newer main is noted for a unit's project, the core's rebase Job of that unit onto an older main that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended, and bars neither the rebase onto the newer main nor any Job of the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
+(Claim agent-share-printed-over-all-owed
+  "The rebase figures print the owed rebases an agent was needed for as a fraction and a percentage of the same rebases: every one owed in the window."
+  {:evidence "round" :owner tasks/figures-cmd :reads [tasks/figures-cmd] :kind "guarantee" :source "judged"})
+
 (Claim rebase-step-reports-what-bring-onto-answered
   "The rebase step reports to the core the outcome bring-onto! answered, unchanged."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
@@ -110,7 +114,7 @@
   {:evidence "round" :owner fleet/occupancy :reads [fleet/occupancy] :kind "assumption" :source "judged"})
 
 (Claim nidos-own-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a session's chat, of the clutch's operator and of another Job still running."
+  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running. Another clutch's chats and Jobs are not told apart: every project belongs to one clutch, so they work in other projects' repositories, never on this unit's arc."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim carried-names-every-workspace-the-rebase-moves
@@ -160,7 +164,7 @@
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim clean-rebase-answers-rebased
-  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes leaves no conflict."
+  "bring-onto! answers :rebased whenever the session is vacant and the rebase it makes completes with no conflict; a rebase whose rewrite took effect but whose reads after it — the workspaces it carried, the conflicts it left — could not be made is cut off part-way, undone, and answers :failed."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-answers-conflicted
@@ -192,11 +196,15 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim conflicting-rebase-is-always-put-back
-  "bring-onto! has the arc restored whenever the rebase it makes leaves a conflict — by abandon-rebase!, or by rebase-onto! undoing a git rebase stopped while it held the working copy's edits aside — and answers :failed when the restoring could not be made."
+  "bring-onto! has the arc restored whenever the rebase it makes leaves a conflict — by abandon-rebase!, or by rebase-onto! undoing a rebase cut off part-way after its rewrite, a git rebase stopped while it held the working copy's edits aside included — and answers :failed when the restoring could not be made."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-is-put-back
   "bring-onto! answers :conflicted only once the arc is restored to the commits it had."
+  {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
+
+(Claim stranded-is-the-core-try-s-own
+  "bring-onto! puts back as an earlier try's only the very rebase that try made, told by a token the try handed rebase-onto! and kept beside it; a later rebase onto the same commit — an agent's, made after the try's was abandoned — is never put back."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim stranded-rebase-is-put-back-first

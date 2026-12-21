@@ -118,7 +118,8 @@
            (str "conductor turns woken by a moved main alone: " (:moved-main-alone turns) " of " (:all turns))
            (str "delay from a main move to its rebase: median " (minutes (:median-ms delay))
                 ", p90 " (minutes (:p90-ms delay)) ", over " (:rebases delay) " rebases")
-           (str "owed rebases an agent was needed for: " (:agent owed) " of " (:answered owed) " made, failed or handed over"
+           ;; the fraction and its percentage over the same rebases: every one owed [agent-share-printed-over-all-owed]
+           (str "owed rebases an agent was needed for: " (:agent owed) " of " (:all owed) " owed"
                 (when-let [s (:agent-share owed)] (str " (" (Math/round (* 100.0 s)) "%)")))
            (str "owed rebases: " (:all owed) " · rebased " (:rebased owed) " · failed " (:failed owed)
                 " · overtaken by a newer main " (:overtaken owed) " · dropped " (:dropped owed) " · still owed " (:open owed))]

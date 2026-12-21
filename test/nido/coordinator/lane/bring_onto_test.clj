@@ -257,3 +257,23 @@
           (is (= :vacant (ask #{(.pid ^Process (:proc there))})) "what nido itself runs is nobody")
           (finally (p/destroy there))))
       (finally (p/destroy beside) (fs/delete-tree dir) (fs/delete-tree sibling)))))
+
+(deftest an-agent-s-rebase-onto-the-commit-a-cut-off-try-tried-is-never-put-back
+  ;; [stranded-is-the-core-try-s-own]: the cut-off try's marker outlives its rebase, which the agent
+  ;; abandons before making its own onto the same commit; the next try leaves the agent's standing
+  (doseq [kind [:jj :git]]
+    (testing kind
+      (in-repo kind
+               (fn [{:keys [root wt unit]}]
+                 (let [m1 (move-main! root "a.txt" "a, by main\n")]
+                   (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "cut off"})]
+                     (is (= :failed (:outcome (bring! unit m1)))))
+                   (is (:restored (change/abandon-rebase! :nido (:session unit))) "the agent puts the try's back")
+                   ;; an agent rebases later than the try: the same rewrite at the same instant is the
+                   ;; very commit the undo abandoned, which jj refuses to create again
+                   (Thread/sleep 1100)
+                   (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido (:session unit) m1)) "and makes its own")
+                   (let [left (tip kind wt)
+                         m2   (move-main! root "m.txt" "m\n")]
+                     (is (= :failed (:outcome (bring! unit m2))))
+                     (is (= left (tip kind wt)) "the agent's rebase stands as it left it"))))))))

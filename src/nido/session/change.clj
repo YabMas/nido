@@ -395,7 +395,7 @@
 
 (defn- rebase-onto*
   "`rebase-onto!`'s work: the conflicted paths, or a throw naming why it could not."
-  [project session commit]
+  [project session commit {:keys [token]}]
   (let [dir     (worktree project session)
         asked   session
         session (session-name session)]
@@ -494,6 +494,7 @@
                      (refused! e))]
       (fs/create-dirs (fs/parent rec))
       (spit (str rec) (pr-str (cond-> {:before before :onto commit :tried commit :vcs (if jj? :jj :git)}
+                                token         (assoc :token token)
                                 stash         (assoc :stash stash)
                                 edits         (assoc :uncommitted edits)
                                 (seq heads)   (assoc :heads heads)
@@ -591,7 +592,8 @@
                                (root w)))})))
        (catch Exception e (failed e))))
 
-(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string
+                              [:? [:maybe [:map [:token {:optional true} :string]]]]]
                         [:or [:map [:conflicts [:vector :string]]]
                              [:map [:failed :string] [:put-back {:optional true} [:vector :string]]]]]}
   rebase-onto!
@@ -612,10 +614,13 @@
    stops with no conflict, or on one while git holds the working copy's tracked edits aside, is
    undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names;
    one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
-   back on the commits it had."
-  [project session commit]
-  (try {:conflicts (vec (rebase-onto* project session commit))}
-       (catch Exception e (failed e))))
+   back on the commits it had. With {:token t}, the record of the rebase it makes keeps `t`, which
+   `rebase-standing` answers while that rebase stands — so a caller can tell the rebase it made from
+   a later one onto the same commit."
+  ([project session commit] (rebase-onto! project session commit nil))
+  ([project session commit opts]
+   (try {:conflicts (vec (rebase-onto* project session commit opts))}
+        (catch Exception e (failed e)))))
 
 (defn- abandon-rebase*
   "`abandon-rebase!`'s work: the commit the abandoned rebase tried, or a throw naming why not.
@@ -741,18 +746,21 @@
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
-                        [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]}
+                        [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]] [:token {:optional true} :string]
+                              [:under-way {:optional true} :boolean]] [:map [:failed :string]]]]}
   rebase-standing
   "What is kept of `session`'s rebases — {:onto commit :tried commit} — :onto the commit its last
-   rebase that changed the arc was made onto, while that rebase is not abandoned, else nil; :tried
+   rebase that changed the arc was made onto, while that rebase is not abandoned, else nil, with
+   :token the token its `rebase-onto!` was handed, where it was handed one; :tried
    the commit its last `rebase-onto!` tried, whether that attempt rebased, was refused before it
    changed anything, failed while fetching, or was abandoned since; nil when none was tried; and
    :under-way true while that rebase is a git one git has not finished. Or
    {:failed reason} when that could not be read; never a throw. Changes nothing."
   [project session]
   (try (let [dir (worktree project session)
-             {:keys [before onto tried]} (rebase-record (rebase-record-path project dir))]
+             {:keys [before onto tried token]} (rebase-record (rebase-record-path project dir))]
          (cond-> {:onto (when before onto) :tried (or tried onto)}
+           (and before token) (assoc :token token)
            (and before (not (jj-dir? dir)) (git-rebasing? dir)) (assoc :under-way true)))
        (catch Exception e (failed e))))
 

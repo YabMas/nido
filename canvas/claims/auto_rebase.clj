@@ -66,7 +66,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim main-move-note-refused-only-when
-  "decide refuses :note-main-moved only on a closed workstream, on a run, journal or loop, when its project is no string or its commit no non-blank string, when its :observed-at is missing or no integer, and when its :observed-at is not later than that of the project's noted main."
+  "decide refuses :note-main-moved only on a closed workstream, on any stream that is not a workstream's, when its project is no string or its commit no non-blank string, when its :observed-at is missing or no integer, and when its :observed-at is not later than that of the project's noted main."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim main-move-note-takes-named-bases

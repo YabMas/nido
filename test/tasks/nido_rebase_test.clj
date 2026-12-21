@@ -74,8 +74,8 @@
                                    :turns {:all 773 :moved-main-alone 408}
                                    :delay {:rebases 104 :median-ms 1500000 :p90-ms 6000000}
                                    :owed {:all 439 :rebased 104 :failed 2 :overtaken 322 :dropped 1 :open 10
-                                          :answered 106 :agent 53 :agent-share 0.5}})]
+                                          :answered 106 :agent 53 :agent-share (/ 53 439.0)}})]
     (is (some #(str/includes? % "408 of 773") lines))
     (is (some #(str/includes? % "median 25 min, p90 100 min, over 104") lines))
-    (is (some #(str/includes? % "53 of 106") lines))
+    (is (some #(str/includes? % "53 of 439 owed (12%)") lines) "the fraction and its percentage over all owed")
     (is (str/includes? (last lines) "nothing before it is counted"))))

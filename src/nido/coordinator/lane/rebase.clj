@@ -67,12 +67,13 @@
 
 (defn- stranded
   "The commit an earlier try of the core's left a rebase onto unfinished — with conflicts in the arc,
-   or under way in git — or nil. Only while that rebase is the session's last and not abandoned:
-   the rebase an agent made is never one."
+   or under way in git — or nil. Only while that rebase is the session's last and not abandoned,
+   told by the token the try handed it, kept in its marker: the rebase an agent made is never one,
+   even onto the same commit after that try's was abandoned [stranded-is-the-core-try-s-own]."
   [project session marker]
-  (when-let [onto (when (fs/exists? marker) (:onto (edn/read-string (slurp (str marker)))))]
+  (when-let [{:keys [onto token]} (when (fs/exists? marker) (edn/read-string (slurp (str marker))))]
     (let [standing (change/rebase-standing project session)]
-      (when (and (= onto (:onto standing))
+      (when (and onto token (= onto (:onto standing)) (= token (:token standing))
                  (or (:under-way standing)
                      ;; a rebase onto a commit the copy holds only reads the conflicts left
                      (and (:holds? (change/holds? project session onto {:fetch? false}))
@@ -135,10 +136,11 @@
                       (failed "the rebase left conflicts in " (str/join ", " paths)
                               " and could not be put back: " why))))
         rebase! (fn []
-                  (let [before (when-not base (change/fork-point project session commit))]
+                  (let [before (when-not base (change/fork-point project session commit))
+                        token  (str (java.util.UUID/randomUUID))]
                     (fs/create-dirs (fs/parent marker))
-                    (spit (str marker) (pr-str {:onto commit}))
-                    (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit)]
+                    (spit (str marker) (pr-str {:onto commit :token token}))
+                    (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit {:token token})]
                       (cond
                         ;; a git rebase that stopped on a conflict while it held the working copy's
                         ;; edits aside is undone by rebase-onto! itself: a conflict, put back
