@@ -156,7 +156,15 @@
       (let [s (-> (moved) (tried 100 {:outcome :rebased :onto "c1" :from "c0"} 1)
                   (steps (note "c2" 200)) (tried 300 {:outcome :rebased :onto "c2" :from "c1"} 2)
                   (turn-started "t" 400) (turn-admitted "t" 401))]
-        (is (str/includes? (get-in s [:jobs "t" :spec :instructions]) "its base was c0 and is now c2"))))))
+        (is (str/includes? (get-in s [:jobs "t" :spec :instructions]) "its base was c0 and is now c2"))))
+    (testing "a :rebased naming no base it moved from, of a unit whose base nido does not know, is a failed try"
+      (let [s (tried (update-in (moved) [:units "u"] dissoc :base) 100 {:outcome :rebased :onto "c1"})]
+        (is (nil? (get-in s [:units "u" :base])))
+        (is (nil? (get-in s [:units "u" :moved])))
+        (is (seq (d/rebases-owed s)) "the rebase is still owed")))
+    (testing "of a unit whose base nido knows, it is the move from that base"
+      (let [s (tried (moved) 100 {:outcome :rebased :onto "c1"})]
+        (is (= {:from "c0"} (get-in s [:units "u" :moved])))))))
 
 (deftest a-conflict-wakes-the-conductor-once-for-that-main
   (let [s (tried (moved) 100 {:outcome :conflicted :onto "c1" :paths ["a.clj" "b.clj"]})]

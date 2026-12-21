@@ -1308,14 +1308,20 @@
   (without-moot-hand-overs (update state :inbox merge hears)))
 
 (defn- rebase-outcome
-  "What core rebase Job `t` ended with: the RebaseOutcome `output` is, for the main the Job was
-   opened onto, or :failed where it reported none [try-without-an-outcome-is-a-failed-one]."
-  [t output detail]
+  "What core rebase Job `t` of `state` ended with: the RebaseOutcome `output` is, for the main the
+   Job was opened onto, or :failed where it reported none [try-without-an-outcome-is-a-failed-one].
+   A :rebased that names no commit it moved from, of a unit whose base nido does not know, is a
+   :failed one: the move it made could be told to nobody [moved-base-is-told-to-the-next-turn]."
+  [state t output detail]
   (let [onto (get-in t [:spec :rebase-onto])
+        base (get-in state [:units (:unit t) :base])
         {:keys [outcome paths words from]} output]
     (cond
-      (and (= onto (:onto output)) (= :rebased outcome))
+      (and (= onto (:onto output)) (= :rebased outcome) (or (string? from) base))
       (cond-> {:outcome :rebased :onto onto} (string? from) (assoc :from from))
+      (and (= onto (:onto output)) (= :rebased outcome))
+      {:outcome :failed :onto onto
+       :words "the rebase step said it rebased but named no commit the unit's base was before it"}
       (and (= onto (:onto output)) (= :conflicted outcome) (sequential? paths))
       {:outcome :conflicted :onto onto :paths (mapv str paths)}
       (and (= onto (:onto output)) (#{:occupied :failed} outcome) (string? words))
@@ -1373,7 +1379,7 @@
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
                 (under-merge job outcome))
-      (core-rebase? t) (rebase-tried t (rebase-outcome t (:output e) detail) at)
+      (core-rebase? t) (rebase-tried t (rebase-outcome state t (:output e) detail) at)
 
       (and actions-unknown? unit)
       (update-in [:units unit :unknowns] conj (attempt-unknown-key job attempt))
@@ -2623,7 +2629,7 @@
   (let [t     (get-in state [:jobs job])
         ended (first (filter #(= :job-ended (:event %)) (:events decision)))
         {:keys [outcome onto from]} (when (and ended (core-rebase? t))
-                                      (rebase-outcome t (:output ended) (:detail ended)))
+                                      (rebase-outcome state t (:output ended) (:detail ended)))
         from  (or (get-in state [:units (:unit t) :base]) from)]
     (cond-> decision
       (= :rebased outcome)
