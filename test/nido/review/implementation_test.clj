@@ -425,6 +425,15 @@
                      [["colours" "c1"] ["design:board" "e1"]])]
         (is (empty? (:judge r)))
         (is (= ["colours"] (map :id (:fixer r))))))
+    (testing "evidence traced at an element's digest with its docstring — what fukan digested before
+              docstrings left digests — is current while the reading names that digest for it"
+      (let [old-trace [["colours" "c1"] ["design:board" "e1-with-doc"]]
+            with-doc  (assoc rd :digests-with-doc {"design:board" "e1-with-doc"})]
+        (is (= ["colours"] (:judge (impl/route with-doc {:claims ["colours"] :redefined ["colours"] :unaccounted []}
+                                               {:records [(verdict old-trace) rb]})))
+            "current, and blind to the code: the judge's")
+        (is (empty? (:judge (route {:claims ["colours"] :redefined ["colours"] :unaccounted []} old-trace)))
+            "a reading naming no such digest reads it stale")))
     (testing "evidence no longer current is not what fails it, and decides nothing here"
       (let [r (route {:claims ["colours"] :redefined ["colours"] :unaccounted []}
                      [["colours" "c0"] ["design:board" "e1"]])]

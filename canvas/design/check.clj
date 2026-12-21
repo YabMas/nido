@@ -120,7 +120,9 @@
   "The fabric's liveness reading: per claim, live, due or moot and why, what it serves and what it
    reads; the justifications; the flags; the counts; the elements each piece of code realizes; and
    the current digest of every node a ledger record can name, so a record written from this reading
-   traces what it read. `:undecidable` when fukan did not answer, never an empty reading. The
+   traces what it read — and, for a node whose digest with its docstring differs, that digest too,
+   at which a record traced before docstrings left digests is current all the same.
+   `:undecidable` when fukan did not answer, never an empty reading. The
    Design stage adds the design's `:home`, and the review stages `:unruled`: the claims whose truth
    stands on a judgement given with a finding open and not traced at the judge's rule, each with
    the findings that were open then. `:laws` are the fabric's laws the model breaks, or could not
@@ -135,6 +137,7 @@
         [:counts {:optional true} :map]
         [:code? {:optional true} :boolean]
         [:digests {:optional true} [:map-of :string :string]]
+        [:digests-with-doc {:optional true} [:map-of :string :string]]
         [:realized {:optional true} [:map-of :string [:vector :string]]]
         [:home {:optional true} [:enum :canvas :facts]]
         [:unruled {:optional true} [:map-of :string [:vector :string]]]
@@ -236,6 +239,10 @@
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
      :delegates [design-of fukan-argv fukan-revision]})
+  (Operation trace-current?
+    "Whether a pair of a record's trace is current in a reading: at the digest it names for the
+     node, or at the node's digest with its docstring where that differs — as the fabric reads it."
+    {:signature [:=> [:catn [:reading :map]] fn?]})
   (Operation liveness
     "The fabric's liveness reading of the declaration, the code, and a workstream's ledger and
      facts — or why there is none."

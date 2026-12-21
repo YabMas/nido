@@ -366,8 +366,7 @@
    regression."
   [reading agenda records]
   (let [code     (set (keys (:realized reading)))
-        dg       (:digests reading)
-        current? (fn [[id d]] (and (some? d) (= d (get dg id))))
+        current? (design/trace-current? reading)
         own      (set (:redefined agenda))
         fails    (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %)))
                                                   (= :fails (keyword (:verdict %))))

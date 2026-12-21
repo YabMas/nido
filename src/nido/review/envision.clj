@@ -275,8 +275,7 @@
    telling; one given before judgements were (`records`) read the rule all the same, and nothing
    says under which words, so it does not stand: it is asked again, shown what it was shown."
   [reading records]
-  (let [dg       (:digests reading)
-        current? (fn [[id d]] (and (some? d) (= d (get dg id))))
+  (let [current? (design/trace-current? reading)
         valid?   #(and (seq (:trace %)) (every? current? (:trace %)))
         raised   (group-by :aim (filter #(and (:aim %) (= :truth (keyword (:against %)))) records))
         on       (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %))) (valid? %)) records))

@@ -1308,6 +1308,18 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; The fabric's liveness reading — what the Design stage asks of fukan each round.
 
+(defn ^{:malli/schema [:=> [:cat :map] fn?]}
+  trace-current?
+  "Whether one `[id digest]` pair of a record's trace is current in `reading`: the digest the
+   reading names for the node, or — where the reading says the node's digest with its docstring
+   differs (`:digests-with-doc`, which a fukan from before docstrings left digests does not print)
+   — that one, at which a record traced before docstrings left digests read exactly what the node
+   holds now. The fabric reads a trace so; a reader comparing traces itself must too."
+  [reading]
+  (let [dg  (:digests reading)
+        dgw (:digests-with-doc reading {})]
+    (fn [[id d]] (and (some? d) (or (= d (get dg id)) (= d (get dgw id)))))))
+
 (def ^:private liveness-timeout-ms
   "How long one liveness reading may take. A reading builds the declared design, the code it is
    given and the workstream's facts and ledger, then runs the calculus — about twenty seconds warm
@@ -1321,7 +1333,8 @@
    `(:ledger inputs)` and the facts files `(:facts inputs)` (`{plane [path …]}`):
 
      {:status :read :nodes [...] :flags {...} :counts {...}
-      :digests {id digest} :fukan <revision>}                the reading
+      :digests {id digest} :digests-with-doc {id digest}
+      :fukan <revision>}                                      the reading
      {:status :undecidable :cause c :error \"…\"}             fukan did not answer
 
    A project with no canvas is read all the same, its design being facts nido holds; there is no

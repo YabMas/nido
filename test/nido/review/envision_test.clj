@@ -280,6 +280,18 @@
         (is (= {} (:unruled rd)))
         (is (nil? (ev/claim-actor (first (:nodes rd)) false)))))))
 
+(deftest a-judgement-traced-with-an-elements-docstring-is-current
+  ;; fukan once counted an element's docstring in its digest; a record traced then is current while
+  ;; the reading names that digest as the element's digest with its docstring
+  (let [rb  (rec-at 100 {:id "rb-1" :aim "design:board-lists" :against :truth :by "reviewer" :text "Skips archived runs."})
+        old (rec-at 200 {:id "ev-1" :subject "design:board-lists" :aspect :truth :verdict :holds :by "judge"
+                         :trace [["design:board-lists" "d1"] ["sim.board/render" "d3-with-doc"]]})
+        rd  (assoc (reading (assoc claim :status :live :why [])) :digests-with-doc {"sim.board/render" "d3-with-doc"})]
+    (is (= {"design:board-lists" ["rb-1"]} (:unruled (ev/with-unruled rd [rb old])))
+        "the old judgement decides, and was given with the finding open")
+    (is (= {} (:unruled (ev/with-unruled (dissoc rd :digests-with-doc) [rb old])))
+        "without it, the judgement is stale and decides nothing")))
+
 (deftest a-judgement-recorded-before-the-rule-was-traced-does-not-stand-when-something-was-raised
   (let [routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
         rb     (rec-at 100 {:id "rb-1" :aim "design:board-lists" :against :truth :by "reviewer" :text "Skips archived runs."})

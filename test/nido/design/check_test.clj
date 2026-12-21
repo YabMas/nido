@@ -989,3 +989,13 @@
         (is (= #{"canvas.b/x" "canvas.c/x"} (get (design/claim-ids (str tip) ["canvas"]) "x")))
         (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
       (finally (fs/delete-tree base) (fs/delete-tree tip)))))
+
+(deftest a-trace-is-current-at-the-digest-or-the-digest-with-the-docstring
+  (let [current? (design/trace-current? {:digests {"a" "d" "b" "e"} :digests-with-doc {"a" "d-doc"}})]
+    (is (current? ["a" "d"]))
+    (is (current? ["a" "d-doc"]) "the digest with the docstring, where the reading names one")
+    (is (not (current? ["b" "e-doc"])) "and only there")
+    (is (not (current? ["c" "d"])) "a node the reading names no digest for")
+    (is (not (current? ["a" nil]))))
+  (is ((design/trace-current? {:digests {"a" "d"}}) ["a" "d"])
+      "a reading from a fukan that prints no :digests-with-doc reads as before"))
