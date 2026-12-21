@@ -315,7 +315,9 @@
                                                                                     (merge (design-of tip-st)
                                                                                            (when (seq keeps) (change-facts worktree keeps))))
                                                                   (ev/probe-facts (ev/probed-nss worktree probe))))})))
-        k      [(:base chg) bsrc]
+        ;; a base read by another fukan than the tip's computes other digests for what neither
+        ;; moved: a run the pin moves under reads its base again
+        k      [(:base chg) bsrc (some-> (design/design-of project worktree) (design/fukan-revision worktree))]
         base   (or (get (some-> bases deref) k)
                    (let [r (ev/read-base! project worktree (:base chg) bsrc changed (str label ".base"))]
                      (when (and bases (= :read (:status r))) (swap! bases assoc k r))

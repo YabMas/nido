@@ -437,6 +437,13 @@
         "a claim written elsewhere under its name, its digest the base's, is the base's claim moved")
     (is (= ["canvas.platform.a/reworded"] (ev/own-claims base tip))
         "a claim only moved is not the change's own; one moved and reworded is"))
+  (let [base {:nodes [{:node "canvas.claims.a/x" :kind :claim}] :digests {"canvas.claims.a/x" "x"}}
+        tip  {:nodes [{:node "canvas.platform.b/x" :kind :claim} {:node "canvas.platform.c/x" :kind :claim}]
+              :digests {"canvas.platform.b/x" "x" "canvas.platform.c/x" "x"}}]
+    (is (= {} (ev/moved-claims base tip))
+        "a name two tip statements hold exempts neither")
+    (is (= ["canvas.platform.b/x" "canvas.platform.c/x"] (ev/own-claims base tip))
+        "both are the change's own"))
   (is (= ["sim.board/altered" "sim.board/new" "sim.board/unlinked" "sim.board/unread"]
          (ev/unaccounted-of-change
           {:flags {:unaccounted ["sim.board/old"]}

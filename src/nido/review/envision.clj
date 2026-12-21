@@ -653,16 +653,18 @@
   "`{tip-id base-id}` for each claim the change MOVED without changing it: written elsewhere — into
    its owner's form, say (fukan's clauses on elements) — so the `tip` reading holds it under another
    id, its name the same and its own digest the base's. A tip claim the base does not hold, whose
-   name names exactly one base claim the tip does not hold, at the same digest. A claim's name is
-   unique across a declaration (nido's Claim law), so the name is what says it is the same claim;
-   the digest, that nothing about it changed."
+   name exactly one statement holds at the base and exactly one at the tip, the base's one the tip
+   does not hold, at the same digest. nido's Claim law keeps a Claim's name unique, but the fabric's
+   other statement sorts have no such law, so a name several statements hold at either end says
+   nothing about which claim is which and exempts none; the digest says nothing about it changed."
   [base tip]
   (let [bd   (:digests base) td (:digests tip)
         bc   (claim-ids base) tc (claim-ids tip)
-        gone (group-by id-name (remove tc bc))]
+        at-b (group-by id-name bc) at-t (group-by id-name tc)]
     (into {} (for [id (remove bc tc)
-                   :let [[was & more] (some->> (id-name id) (get gone))]
-                   :when (and was (empty? more) (some? (get td id)) (= (get bd was) (get td id)))]
+                   :let [nm (id-name id) [was & more] (get at-b nm)]
+                   :when (and was (empty? more) (= 1 (count (get at-t nm))) (not (tc was))
+                              (some? (get td id)) (= (get bd was) (get td id)))]
                [id was]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
