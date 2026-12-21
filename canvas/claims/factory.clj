@@ -117,17 +117,9 @@
   "Every Request machine-scope? does not name is admitted against what the dispatcher counts held of its resource over every stream as last committed."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
-(Claim whole-request-admission-one-machine-start
-  "A Job's memory and CPU Requests are asked of the machine's gate as one start and decided at once."
-  {:evidence "round" :owner admission/try-admit! :reads [admission/try-admit!] :kind "guarantee" :source "judged"})
-
 (Claim measured-admission-costs
   "measured-request answers a JobType's memory Request as the 95th-percentile peak its AccountingRows measured over the last fourteen days once at least five rows measured one, and the static cost table's figure before that; the dispatcher does not ask it yet — every agent Job requests memory-request, the memory gate's static figure for its kind, a seam spun out as FU-1022. cpu-request answers a JobType's CPU Request as its static figure raised to the 95th-percentile CPU peak its rows measured over the last fourteen days once at least five measured one, never lowered by them, except an agent's or a review fixer's, which stays its static figure whatever its rows measured; every Job the machine's gate admits — every Job but a Session's service Job, which requests nothing — requests its JobType's static figure, or the figure its opener declared, and the core's machine port raises an undeclared one to the measured figure, read at most once every ten minutes, as it asks the gate."
   {:evidence "round" :owner job/core-job :reads [job/measured-request job/cpu-request job/Request] :kind "guarantee" :source "judged"})
-
-(Claim cpu-admission
-  "The machine's gate holds a start's CPU request, in centicores, together with its memory: a start not nested in a live lease is admitted only while the larger of what the live leases reserve and the host's CPU busy — its 1-minute load average, or on macOS what its processors measured [macos-cpu-busy-is-measured] — plus its request clamped to the capacity — the host's cores less one — fits that capacity, or while no live lease reserves CPU; a start nested in a live lease draws on its parent's unspent CPU first, and what it asks beyond that is admitted at once when it is nothing, else while the load — and the excesses admitted in the last minute — leave room for it, never judged on reservations, or while no lease admitted with an excess is live; once admitted, it reserves like any lease; a start requesting no CPU is never held on it."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/try-admit! admission/GateCpu admission/Lease] :kind "guarantee" :source "judged"})
 
 (Claim cpu-admission-every-job-requests-cpu
   "Every Job requests CPU in centicores, held on the machine's gate with its memory, but a Session's service Jobs, which request nothing at the gate: a session's services are admitted when the session is, not per Job."
@@ -136,10 +128,6 @@
 (Claim cpu-admission-one-refusal-per-pass
   "Inside one clutch, once the machine's gate refused a Job requesting CPU in a dispatch pass, no younger Job requesting CPU that is not nested is asked of the gate in that pass."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
-
-(Claim cpu-admission-macos-nice
-  "On macOS a Job's process placed in a :job Enclosure runs under `nice -n 10`, never macOS's background policy. A session's service Jobs, placed in :session Enclosures, are not niced: they serve a person interactively — the app and REPL a person works against — and a lowered priority would slow what the person is waiting on."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/wrap-command admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim tokens-metered-only
   "Tokens are recorded on every AccountingRow and never requested: no admission, dispatch or abort decision reads a token count."

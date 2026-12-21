@@ -25,10 +25,6 @@
   "The change lands with tests that drive the gate with stubbed readings — a start held while MemAvailable less outstanding amounts is below its cost and admitted once enough is released, and a start held while pressure is above the threshold and admitted once it falls back, no running process signalled — and with the on-host record docs/records/2026-11-28-admission-on-host.*: two fukan checks, the second waiting until the first ended, with no OOM kill. That record's shortage was simulated, by raising the gate's headroom to 44.6 GiB for its two processes, and it is no evidence about swap growth, because swap was already full when it ran."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
 
-(Claim admission-is-host-wide
-  "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted against one host-wide set of leases (the starts a `bb nido:test` run's children make are admitted against that run's own gate instead, `NIDO_ADMISSION_ROOT`, so a test's stand-in starts neither wait behind nor hold up a real one); an Attempt the core records for a Job whose lease no longer holds — one a core before it took and lost before naming its Enclosure — is admitted before its record is committed, so it never starts unadmitted; where the gate does not admit it at once, its record is refused with nothing committed and whoever starts it starts it again later — nothing waits once its Attempt's clock runs [waiting-spends-no-wall-clock-turn]. A caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/wrap-command admission/Lease] :kind "guarantee" :source "judged"})
-
 (Claim admission-is-host-wide-preview-exempt
   "session-preview's dashboard process is the one heavy start declared outside the admission gate: it takes no lease."
   {:evidence "round" :owner chat/session-preview :reads [chat/session-preview chat/refresh!] :kind "guarantee" :source "judged"})
@@ -65,10 +61,3 @@
   "A session-fleet stop candidate is only offered: nido never stops a session itself for being one."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
-(Claim pressure-pauses-never-kills
-  "While memory pressure (/proc/pressure/memory 'some' avg10) is above a declared threshold, nothing new is admitted; admission never stops, signals or throttles a running process to make room for memory — a stop its wrapper passes on to the job it runs is its caller's."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
-
-(Claim unreadable-admits-and-says-so
-  "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-on-observed-headroom] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/status admission/GateStatus] :kind "guarantee" :source "judged"})

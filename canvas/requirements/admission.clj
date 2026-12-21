@@ -5,8 +5,8 @@
 
      intent   HeavyStart          Host               Person
                  ▲ admission-brings-about-heavy-starts (formal)
-     design   platform-admission, and the guarantees canvas.claims.admission and
-              canvas.claims.host-admission state
+     design   platform-admission, and the guarantees written in its form
+              (canvas/platform/admission.clj)
 
    Unlike a workstream's intent, these stand for as long as the area does, so they live in the
    canvas rather than in a workstream's record. The world elements are fukan's `Grouping`, the
@@ -229,8 +229,8 @@
    predicts its next."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim starts-only-when-it-fits})
-   :premises [ha/admit-on-observed-headroom ha/request-is-the-kinds-peak a/unreadable-admits-and-says-so
-              ha/held-is-read-off-the-kernel ha/one-decision-lock
+   :premises [admission/admit-on-observed-headroom admission/request-is-the-kinds-peak admission/unreadable-admits-and-says-so
+              admission/held-is-read-off-the-kernel admission/one-decision-lock
               memavailable-estimates-room pressure-rises-first peak-predicts-peak]})
 
 (Justification fulfil-room-never-destroys-work
@@ -239,7 +239,7 @@
    room and pressure rises before memory runs out."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim room-never-destroys-work})
-   :premises [ha/never-kills-to-make-room a/pressure-pauses-never-kills
+   :premises [admission/never-kills-to-make-room admission/pressure-pauses-never-kills
               memavailable-estimates-room pressure-rises-first]})
 
 (Justification fulfil-no-start-around-the-gate
@@ -249,8 +249,8 @@
    counted, so no heavy start gets around it."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim no-start-around-the-gate})
-   :premises [ha/bypass-is-closed a/admission-is-host-wide ha/admission-at-process-entry
-              ha/nested-work-runs-on-its-allocation ha/bypass-is-closed-unadmitted-reading
+   :premises [admission/bypass-is-closed admission/admission-is-host-wide admission/admission-at-process-entry
+              admission/nested-work-runs-on-its-allocation admission/bypass-is-closed-unadmitted-reading
               launchers-take-leases core-dispatches-only-admitted-jobs launch-paths-are-declared]})
 
 (Justification fulfil-waiting-is-ordered
@@ -258,7 +258,7 @@
    its committed state gives it — and none passes one ahead of it, so waiting is ordered."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-ordered})
-   :premises [ha/order-is-class-then-arrival core-states-each-jobs-class]})
+   :premises [admission/order-is-class-then-arrival core-states-each-jobs-class]})
 
 (Justification fulfil-waiting-is-not-work
   "A wrapper makes its admission visible the moment it happens, and the deadlines the core, launch!
@@ -267,7 +267,7 @@
    never reads as working."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-not-work})
-   :premises [ha/waiting-spends-no-wall-clock deadlines-count-from-admission]})
+   :premises [admission/waiting-spends-no-wall-clock deadlines-count-from-admission]})
 
 (Justification fulfil-restarts-lose-no-decision
   "What a start holds is read off the kernel, its description is parsed in one place, and the core
@@ -275,7 +275,7 @@
    lose."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim restarts-lose-no-decision})
-   :premises [ha/held-is-read-off-the-kernel ha/one-description-parse core-keeps-no-decision]})
+   :premises [admission/held-is-read-off-the-kernel admission/one-description-parse core-keeps-no-decision]})
 
 ;; ── decisions: the choices that shaped the gate ──────────────────────────────
 
@@ -290,7 +290,7 @@
               (Declined {:option "nested, then class, then arrival, with aging, so no waiter starves"
                          :why "Not weighed when the recut chose: strict class order lets a steady stream of :person starts hold a :background waiter back indefinitely. Owed: whether a waiter must be guaranteed admission."})]
    :criteria [waiting-is-ordered]
-   :introduces [ha/order-is-class-then-arrival ha/order-is-class-then-arrival-core-stamps-class]})
+   :introduces [admission/order-is-class-then-arrival ha/order-is-class-then-arrival-core-stamps-class]})
 
 (Decision unmeasured-request
   "A kind with no measured cost requests its allocation's memory cap."
@@ -302,7 +302,7 @@
                          :why "A new kind would never run until someone benched it."})]
    :criteria [starts-only-when-it-fits]
    :bets [peak-predicts-peak]
-   :introduces [ha/request-is-the-kinds-peak]})
+   :introduces [admission/request-is-the-kinds-peak]})
 
 (Decision who-decides
   "Each waiting process decides its own admission under one host-wide lock, and the core's
@@ -312,7 +312,7 @@
    :declined [(Declined {:option "a scheduler daemon"
                          :why "One more process whose stop or restart stalls or loses every decision; processes sharing one OS lock need none, as make's jobserver shows."})]
    :criteria [starts-only-when-it-fits restarts-lose-no-decision]
-   :introduces [ha/one-decision-lock]})
+   :introduces [admission/one-decision-lock]})
 
 (Decision preview-exempt
   "session-preview's dashboard takes no lease."
