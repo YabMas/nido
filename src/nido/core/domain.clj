@@ -1499,6 +1499,8 @@
     (or (nil? project) (nil? goal))        (refuse :unit-needs-project-and-goal)
     (and first-job (not (spec-admitted? (:spec first-job))))
     (refuse :job-needs-instructions)
+    ;; a workstream's unit admits a hold, so its first Job is never a command Job
+    (and first-job (command-spec? (:spec first-job))) (refuse :command-job-needs-a-unit-of-work)
     (limits-problem limits)                (refuse (limits-problem limits))
     :else (accept (cond-> {:event :unit-opened :unit unit :project project :goal goal}
                     trigger     (assoc :trigger trigger)
@@ -2215,6 +2217,11 @@
     job-recorded?                          (refuse :job-exists :job job)
     (not (spec-admitted? spec))
     (refuse :job-needs-instructions)
+    ;; A command Job runs only in a UnitOfWork, which admits no hold: a workstream's unit does, and
+    ;; the report a cancelled command Job's Attempt carries is kept, where a held unit's turn
+    ;; reports nothing that is kept [attach-is-a-hold-cancels-after-commit].
+    (and (command-spec? spec) (not (:unit-of-work state)))
+    (refuse :command-job-needs-a-unit-of-work)
     (nil? unit)
     (cond
       (some #(= :running (:status %)) (active-jobs state nil)) (refuse :conductor-job-running)

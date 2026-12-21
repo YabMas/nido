@@ -900,6 +900,17 @@
                (dissoc command-spec :cwd)]]
     (is (= :job-needs-instructions (refusal d/empty-state (assoc a-command-run :spec bad))) (pr-str bad))))
 
+(deftest a-command-job-runs-only-in-a-unit-of-work
+  ;; a workstream's unit admits a hold, and a held unit's turn reports nothing that is kept
+  (let [[s] (run two-units)]
+    (is (= :command-job-needs-a-unit-of-work
+           (refusal s {:command :start-job :job "j" :unit "brian" :spec (assoc command-spec :cwd "/w")})))
+    (is (= :command-job-needs-a-unit-of-work
+           (refusal s {:command :start-job :job "j" :unit nil :spec command-spec})))
+    (is (= :command-job-needs-a-unit-of-work
+           (refusal d/empty-state {:command :open-unit :unit "u" :project "nido" :goal "g"
+                                   :first-job {:job "u first" :spec command-spec}})))))
+
 (deftest a-command-jobs-report-is-kept-whatever-it-ended-as
   (doseq [[outcome status] [[:completed :done] [:failed :failed]]]
     (let [report {:subject "abc123" :summary "s"}
