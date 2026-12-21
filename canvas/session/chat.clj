@@ -171,6 +171,13 @@
      worktree and when no rebase is recorded. Or {:failed reason}, never a throw. Changes nothing."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
                  [:or [:map [:carried [:vector [:map [:name :string] [:path [:maybe :string]]]]]] [:map [:failed :string]]]]})
+  (Operation fork-point
+    "The newest commit both the session's working copy and the named commit hold — the base the
+     working copy sits on, read before it is brought onto that commit — or nil when it cannot be
+     read; never a throw. Fetches the commit when the repository does not know it, and changes
+     nothing else."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
+                 [:maybe :string]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
      worktree — answering {:conflicts paths}, the paths left conflicted in its own commits, empty
