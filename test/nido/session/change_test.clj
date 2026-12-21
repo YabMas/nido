@@ -993,10 +993,13 @@
                                    (if (= ["git" "stash" "apply"] (take 3 (flatten argv)))
                                      {:exit 1 :out "" :err "no space left"}
                                      (apply sh! opts argv)))]
-          (is (re-find #"uncommitted edits are in commit" (:failed (change/rebase-onto! :nido "s" m))))
-          (is (:failed (change/abandon-rebase! :nido "s"))))
-        (let [held (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
-          (is (= ["edited" "untracked"] [(git wt "show" (str held ":base.txt")) (git wt "show" (str held ":new.txt"))])))))))
+          ;; [uncommitted-work-survives-the-rebase]: the commit the failure names holds every edit
+          (let [named (second (re-find #"uncommitted edits are in commit (\S+)" (:failed (change/rebase-onto! :nido "s" m))))
+                held  (:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
+            (is (some? named) "the failure names the commit holding the edits")
+            (is (= held named) "the one the session's rebase record names")
+            (is (= ["edited" "untracked"] [(git wt "show" (str named ":base.txt")) (git wt "show" (str named ":new.txt"))])))
+          (is (:failed (change/abandon-rebase! :nido "s"))))))))
 
 (deftest an-abandon-again-that-fails-still-names-the-commit-holding-the-edits
   ;; [failed-undo-loses-no-work]: the record a successful undo leaves names where the edits were

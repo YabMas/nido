@@ -623,7 +623,8 @@
    conflicts in the arc's own commits, when a git rebase stopped part-way is resolved and not
    continued, and when the rebase is refused rather than stopped on a conflict. A git rebase that
    stops with no conflict, or on one while git holds the working copy's tracked edits aside, is
-   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names;
+   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names —
+   or, when that undo itself fails, the commit its failure names;
    one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
    back on the commits it had. With {:token t}, the record of the rebase it makes keeps `t`, which
    `rebase-standing` answers while that rebase stands — so a caller can tell the rebase it made from

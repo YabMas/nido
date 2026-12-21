@@ -134,7 +134,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim uncommitted-work-survives-the-rebase
-  "Once rebase-onto! has answered, every uncommitted edit the working copy held is in the working copy or in a path it names conflicted."
+  "Once rebase-onto! has answered, every uncommitted edit the working copy held is in the working copy, in a path it names conflicted, or — when undoing the rebase itself failed — in the commit its failure names."
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim uncommitted-work-survives-the-undo
