@@ -1,7 +1,8 @@
 (ns nido.core.release-start-test
   (:require [clojure.test :refer [deftest is]]
             [nido.core.release :as release]
-            [nido.core.turn :as turn]))
+            [nido.core.turn :as turn]
+            [nido.platform.launch :as launch]))
 
 (deftest a-start-hands-the-executor-a-job-running-on-a-closed-workstream
   ;; A landing job's own land:record closes its workstream while the job still runs; a start
@@ -157,6 +158,23 @@
         "a pid file it cannot read records nothing: the Attempt may still run, so the next pass ends it")
     (is (nil? (retired {"err" ""}))
         "nor does a missing one")))
+
+(deftest a-legacy-attempt-whose-probe-is-refused-is-not-recorded
+  ;; [start-is-recovery-ends-running-turns]: only "no such process" proves its group gone — a
+  ;; probe refused (EPERM) exits nonzero while the group lives, so it is neither taken as gone nor
+  ;; recorded failed, and the next pass tries again
+  (let [dir   (.toFile (java.nio.file.Files/createTempDirectory
+                        "nido-legacy-eperm-" (make-array java.nio.file.attribute.FileAttribute 0)))
+        sent  (atom nil)
+        calls (atom [])]
+    (spit (java.io.File. dir "pid") "4242")
+    (with-redefs [launch/call! (fn [argv _]
+                                 (swap! calls conj argv)
+                                 {:exit 1 :out "" :err "kill: (-4242) - Operation not permitted"})]
+      (is (false? (#'turn/retire-legacy! {:submit #(reset! sent %)} "p/w" {:id "j" :attempt 1} dir))))
+    (is (nil? @sent) "nothing is recorded while its group may still run")
+    (is (= [["kill" "-0" "--" "-4242"]] @calls)
+        "a probe that cannot answer ends the pass: it is not read as the group gone")))
 
 (deftest a-legacy-attempt-not-yet-ended-is-tried-again-with-no-commit-to-bring-it
   ;; [start-is-recovery-ends-running-turns]: a pass that could not end it leaves the Job running,
