@@ -447,7 +447,9 @@
                                      (swap! ends conj [outcome m])
                                      (real k job outcome launched output m))]
         (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
-          (is (= :not-started (:answer r)))
+          ;; [one-shot-call-seam] it started, so it ran: never answered as nothing having run
+          (is (= :ended (:answer r)))
+          (is (= :failed (:state r)))
           (is (= [[:failed {:tokens {} :usage usage}]] (take 1 @ends))))))
     (testing "and with nothing kept, it is still measured — empty, never unmetered"
       (let [ends (atom [])
@@ -477,6 +479,19 @@
           (is (= :aborted (:state r)))
           (is (= clock (:outcome r)))
           (is (= [:failed clock] (first @ends)) "ended with the Attempt's Outcome as launched"))))))
+
+(deftest an-on-start-that-throws-ends-the-attempt-it-started
+  ;; [one-shot-call-seam] the Attempt started, then the caller's :on-start threw: the Attempt is
+  ;; ended with its tree and the call answers how it ended, never that nothing ran
+  (with-home [tmp "r1"]
+    (let [t0 (System/currentTimeMillis)
+          r  (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")
+                                  :env {"FAKE_CLAUDE_HANG_MS" "90000"}
+                                  :on-start (fn [_] (throw (ex-info "caller broke" {})))))]
+      (is (= :ended (:answer r)))
+      (is (= :failed (:state r)))
+      (is (some? (:outcome r)))
+      (is (< (- (System/currentTimeMillis) t0) 45000) "ended, not run out"))))
 
 (deftest a-core-client-interrupted-while-opening-the-job-is-said-not-thrown
   ;; [one-shot-call-seam] the client waits out a core restart in a sleep an interrupt ends

@@ -645,6 +645,9 @@
                         ;; how the Attempt ended, once it has: a throw after it still answers
                         ;; the Job's terminal state and that Outcome, never that nothing ran
                         ranv  (volatile! nil)
+                        ;; the Attempt's Started, once it started: a throw after it — its
+                        ;; :on-start, its awaiting — ends that Attempt and answers how it ended
+                        stv   (volatile! nil)
                         end!  (fn [outcome launched output & [m]]
                                 (vreset! ended true)
                                 (end-job! stream @jobv outcome launched output m))
@@ -712,7 +715,8 @@
                                       {:answer :not-started :job job :refused (:refused st)
                                        :because (:because st)})
                                  :else
-                                  (let [_          (when-let [f (:on-start call)] (f st))
+                                  (let [_          (vreset! stv st)
+                                        _          (when-let [f (:on-start call)] (f st))
                                         degenerate (atom nil)
                                         cancelled  (atom false)
                                         aborted    (atom false)
@@ -796,8 +800,21 @@
                         ;; an Attempt that ran before the throw is metered all the same: its
                         ;; tokens and its Enclosure's usage, as the launcher kept them
                         ;; [every-attempt-is-metered]
-                        (let [ran @ranv
-                              state (when ran (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran)))]
+                        (let [ran (or @ranv
+                                      ;; started, but the throw came before its end was read: it
+                                      ;; is ended here with its tree, and how it ended answered
+                                      (when-let [st @stv]
+                                        (let [o (try (.interrupt (Thread/currentThread))
+                                                     (launch/await-outcome! st)
+                                                     (catch Throwable _ {:ended :on-request})
+                                                     (finally (Thread/interrupted)))]
+                                          {:outcome o
+                                           ;; ended at nido's request because the call threw
+                                           :state (if (= :on-request (:ended o))
+                                                    :failed
+                                                    (ended-state o false false))})))
+                              state (when ran (or (:state ran)
+                                                  (ended-state (:outcome ran) (:cancelled? ran) (:degenerate? ran))))]
                           (when-not @ended
                             (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
                                             (catch Throwable _ nil))]
