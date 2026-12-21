@@ -390,6 +390,32 @@
         (is (= :not-started (:answer r)))
         (is (str/includes? (:because r) "disk full"))))))
 
+(deftest an-attempt-that-ran-before-a-throw-is-still-metered
+  ;; [every-attempt-is-metered] a throw after the Attempt ran — its output's last flush, say — ends
+  ;; the Job with the usage its launcher kept, not with none
+  (with-home [tmp "r1"]
+    (let [ends  (atom [])
+          usage {:cpu-ms 7 :mem-peak-bytes 1024}
+          real  @#'agent/end-job!]
+      (with-redefs [nido.platform.launch/await-outcome! (fn [& _] (throw (ex-info "flush failed" {})))
+                    nido.platform.launch/kept-record    (fn [& _] {:usage usage})
+                    agent/end-job! (fn [k job outcome launched output & [m]]
+                                     (swap! ends conj [outcome m])
+                                     (real k job outcome launched output m))]
+        (let [r (agent/launch! (call tmp "r1" :out-file (str tmp "/l.log")))]
+          (is (= :not-started (:answer r)))
+          (is (= [[:failed {:tokens {} :usage usage}]] (take 1 @ends))))))
+    (testing "and with nothing kept, it is still measured — empty, never unmetered"
+      (let [ends (atom [])
+            real @#'agent/end-job!]
+        (with-redefs [nido.platform.launch/await-outcome! (fn [& _] (throw (ex-info "flush failed" {})))
+                      nido.platform.launch/kept-record    (fn [& _] nil)
+                      agent/end-job! (fn [k job outcome launched output & [m]]
+                                       (swap! ends conj [outcome m])
+                                       (real k job outcome launched output m))]
+          (agent/launch! (call tmp "r1" :out-file (str tmp "/l2.log")))
+          (is (= [[:failed {:tokens {}}]] (take 1 @ends))))))))
+
 (deftest a-core-client-interrupted-while-opening-the-job-is-said-not-thrown
   ;; [one-shot-call-seam] the client waits out a core restart in a sleep an interrupt ends
   (with-home [tmp "r1"]

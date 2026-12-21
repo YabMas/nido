@@ -430,7 +430,9 @@
    run directory `rdir` and which no Launcher awaits: its process group — the wrapper took a
    session of its own, so its pid names it — ended through a bounded call, and the Job failed, its
    launcher gone, classified on the stderr and the refused forks that run directory kept, as the
-   reaper classifies any other [start-is-recovery-ends-running-turns]."
+   reaper classifies any other [start-is-recovery-ends-running-turns]. A group is gone only on
+   ESRCH; any other answer — EPERM, a timeout, a call that did not start — leaves the Attempt for
+   the next pass."
   [runner ws t rdir]
   (let [kept   (fn [n] (try (let [f (io/file rdir n)] (when (.exists f) (slurp f)))
                             (catch Throwable _ nil)))

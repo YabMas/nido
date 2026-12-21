@@ -610,6 +610,9 @@
                         ;; the call's current Job: a fresh one replaces a Job the host's gate did
                         ;; not admit at its start (`start-admitted!`)
                         jobv  (volatile! job)
+                        ;; what the adapter read of the Attempt, once it has: a throw after it
+                        ;; still meters the tokens and conversation it named
+                        readv (volatile! nil)
                         end!  (fn [outcome launched output & [m]]
                                 (vreset! ended true)
                                 (end-job! stream @jobv outcome launched output m))
@@ -727,6 +730,7 @@
                                                             {:status :failed
                                                              :result-text (str "could not read " (name agent)
                                                                                "'s output: " (ex-message e))})))
+                                        _          (vreset! readv reading)
                                         report     (settle reading
                                                            {:exit exit :agent agent :schema (:schema call)
                                                             :session-id (:session-id call) :log-path log-path
@@ -752,7 +756,14 @@
                       ;; Whatever throws once the Job is open — a spec platform-launch could not
                       ;; write, a log it could not read — ends the Job and is said as a value.
                       (catch Throwable e
-                        (when-not @ended (end! :failed nil nil))
+                        ;; an Attempt that ran before the throw is metered all the same: its
+                        ;; tokens and its Enclosure's usage, as the launcher kept them
+                        ;; [every-attempt-is-metered]
+                        (when-not @ended
+                          (let [kept (try (launch/kept-record (launch-key stream @jobv) 1)
+                                          (catch Throwable _ nil))]
+                            ;; always measured — empty where nothing is known — never unmetered
+                            (end! :failed nil nil (measured (or @readv {}) kept))))
                         {:answer :not-started :job @jobv :refused :host-refused
                          :because (str "the call threw: " (or (ex-message e) (str e)))})
                       (finally
