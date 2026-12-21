@@ -383,4 +383,8 @@
    than its deadline still runs its full deadline once admitted; while a core turn waits for
    admission, its run reads as waiting for memory, not working."
     {:reads [turn/core-turn agent/launch! check/check]
-     :source "judged"}))
+     :source "judged"})
+  (Claim agent-launches-take-leases
+    "Every agent session nido starts or reopens is admitted as a start of the agent-run kind before it runs: one the core runs as a Job — a turn, a judge, a review or design run's agent, the cost bench's agent sample — is admitted by the core's dispatcher on the agent-run Request every agent Job makes, and one started outside the core — a session's chat adapter, a `nido work` session, whether nido spawns the process, execs into it or hands its command to a person's terminal tab — runs inside a command launched through wrap-command with the agent-run kind. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
+    {:evidence "round" :reads [platform-admission wrap-command turn/core-turn buffer/core-buffer]
+     :kind "guarantee" :source "judged"}))

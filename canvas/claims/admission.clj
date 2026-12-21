@@ -21,17 +21,9 @@
 
 
 
-(Claim admission-demonstrated
-  "The change lands with tests that drive the gate with stubbed readings — a start held while MemAvailable less outstanding amounts is below its cost and admitted once enough is released, and a start held while pressure is above the threshold and admitted once it falls back, no running process signalled — and with the on-host record docs/records/2026-11-28-admission-on-host.*: two fukan checks, the second waiting until the first ended, with no OOM kill. That record's shortage was simulated, by raising the gate's headroom to 44.6 GiB for its two processes, and it is no evidence about swap growth, because swap was already full when it ran."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
-
 (Claim admission-is-host-wide-preview-exempt
   "session-preview's dashboard process is the one heavy start declared outside the admission gate: it takes no lease."
   {:evidence "round" :owner chat/session-preview :reads [chat/session-preview chat/refresh!] :kind "guarantee" :source "judged"})
-
-(Claim agent-launches-take-leases
-  "Every agent session nido starts or reopens — claude, codex or an ACP adapter, whether nido spawns the process, execs into it, or hands its command to a person's terminal tab, the cost bench's agent sample among them — runs inside a command launched through wrap-command with the agent-run kind, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
-  {:evidence "round" :reads [admission/platform-admission turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases
   "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and once a process runs in the Job's Enclosure it names that Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
