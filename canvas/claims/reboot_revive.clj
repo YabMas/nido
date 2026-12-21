@@ -40,7 +40,7 @@
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim conversation-reopened-where-it-ran
-  "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs `claude --resume <id> --dangerously-skip-permissions` from that recorded cwd as a typed command in a Warp tab; outside Warp it opens nothing and prints the command with its directory. A row with no such conversation opens no tab and says so."
+  "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs nido's `bb nido:work :resume <id>` against the session's clutch — which records the conversation on the Session and starts it in the Session's chat Enclosure — from that recorded cwd as a typed command in a Warp tab; outside Warp it opens nothing and prints the command with its directory. A row with no such conversation, or whose conversation is already running, opens no tab and says so."
   {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim revive-owed-per-workstream

@@ -63,7 +63,7 @@
   {:evidence "round" :owner coordinator-record-seats/record-seats :reads [coordinator-record-seats/record-seats] :kind "guarantee" :source "judged"})
 
 (Claim tension-state-derived
-  "A :tension names the seat raising it, the seat or the conductor it is addressed to, and the element or claim ids at issue, whom it is addressed to and which addressees are accepted being [conductor-addressed-by-role]'s; tensions derives it open until an :accord from the addressee that reading gives it, or a :withdrawal from its raiser, cites it, never storing whether it is open, and the writer of a :tension, :accord or :withdrawal is stamped, not stated — the occupancy lane's record! taking it from the session it runs in, a seat's occupant as its seat and the conductor as the conductor."
+  "A :tension names the seat raising it, the seat or the conductor it is addressed to, and the element or claim ids at issue, whom it is addressed to and which addressees are accepted being [conductor-addressed-by-role]'s; tensions derives it open until an :accord from the addressee that reading gives it, or a :withdrawal from its raiser, cites it, never storing whether it is open, and the writer of a :tension, :accord or :withdrawal is stamped, not stated — its caller stamping it through append-stamped! or appending!, a seat's occupant as its seat and the conductor as the conductor, never read from the entry's own content."
   {:evidence "round" :owner coordinator-record-seats/record-seats :reads [coordinator-record-seats/tensions coordinator-record-seats/SeatId] :kind "guarantee" :source "judged"})
 
 (Claim recut-proposed-by-anyone
@@ -95,7 +95,7 @@
   {:evidence "round" :owner briefing/session-launcher :reads [briefing/session-launcher] :kind "guarantee" :source "judged"})
 
 (Claim test-db-own-on-shared-runtime
-  "A session on a runtime that runs out of a worktree other than its own is handed, in the config files the runtime's services render into its worktree, a test database of its own keyed by the session — never the runtime's or another session's — and what its worktree held before is restored when it leaves the runtime; the runtime's own test database is the one rendered where the runtime runs out of."
+  "A session on a runtime that runs out of a worktree other than its own is handed, in the config files the runtime's services render into its worktree, a test database of its own keyed by the session — never the runtime's or another session's — and what its worktree held before is restored when it leaves the runtime, for every rendered file the project keeps a backup of (one declared :backup? false keeps none, and is left as rendered); the runtime's own test database is the one rendered where the runtime runs out of."
   {:evidence "round" :owner test-pg/session-test-pg :reads [test-pg/member-context test-pg/ensure-session-db!] :kind "guarantee" :source "judged"})
 
 (Claim test-db-own-on-shared-runtime-destroy-drops

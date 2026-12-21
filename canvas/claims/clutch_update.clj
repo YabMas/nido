@@ -16,7 +16,7 @@
             [canvas.platform.core :as core]))
 
 (Claim release-knows-its-base
-  "A release installed from a jj checkout records, at install, the newest commit of origin's main its tree contains, as the checkout then knew main@origin; release-base answers that commit, and nil for a release that recorded none."
+  "A release installed from a jj checkout by bb — where every verb that installs one runs — records, at install, the newest commit of origin's main its tree contains, as the checkout then knew main@origin; release-base answers that commit, and nil for a release that recorded none."
   {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-base] :kind "guarantee" :source "judged"})
 
 (Claim standing-is-derived
@@ -113,5 +113,5 @@
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/service-path nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-refuses-an-unreachable-gate
-  "Before it stops anything, nido:core:upgrade asks the gate's probes — the check of each provider that runs Turns, as the core's start asks them, and the session verb — as processes with the PATH the services will be installed with, and refuses the upgrade, as a failure before the stop, naming each probe whose command is not on that PATH or does not answer; nido:core:install installs nothing on the same answer."
+  "Before it stops anything, nido:core:upgrade of the core and its services asks the gate's probes — the check of each provider that runs Turns, as the core's start asks them, and the session verb — as processes with the PATH the services will be installed with, and refuses the upgrade, as a failure before the stop, naming each probe whose command is not on that PATH or does not answer; nido:core:install installs nothing on the same answer. An upgrade of the dashboard alone (:only dashboard), which stops neither the core nor a Turn, asks none."
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})

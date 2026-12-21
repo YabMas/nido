@@ -89,13 +89,17 @@
    at the deadline or after `held-poll-ms`, whichever comes first, so the timeout fires on time."
   [pr timeout-ms held?]
   (loop [deadline (+ (System/currentTimeMillis) timeout-ms)]
-    (let [resp (deref pr (max 1 (min held-poll-ms (- deadline (System/currentTimeMillis)))) ::timeout)
-          now  (System/currentTimeMillis)]
-      (cond
-        (not= ::timeout resp) resp
-        (held?)               (recur (+ now timeout-ms))
-        (>= now deadline)     ::timeout
-        :else                 (recur deadline)))))
+    (let [resp (deref pr (max 1 (min held-poll-ms (- deadline (System/currentTimeMillis)))) ::timeout)]
+      (if (not= ::timeout resp)
+        resp
+        ;; The clock is read once held? has answered, so a slow reading that ends past the
+        ;; deadline times out at once rather than waiting and reading held? again.
+        (let [held (held?)
+              now  (System/currentTimeMillis)]
+          (cond
+            held              (recur (+ now timeout-ms))
+            (>= now deadline) ::timeout
+            :else             (recur deadline)))))))
 
 (defn- request
   "Send a request and wait for its answer, up to `timeout-ms` (nil waits for as long as it takes)

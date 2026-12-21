@@ -83,6 +83,6 @@
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim brief-states-the-mode
-  "The coordinator brief states the drain's mode. Supervised, it says landing a slice and closing the drain are the person's; autonomous on its claim, it says a recipe change the person signs off keeps it so, and a slice it clears that passes its checks is landed by nido and that the drain closes itself once its exit holds. In either it says approving or rejecting a recipe is the person's, and that what it escalates reaches the person. The slice brief says landing is never the slice's to start."
+  "The coordinator brief states the drain's mode. Supervised, it says landing a slice and closing the drain are the person's; autonomous on its claim, it says a recipe change the person signs off keeps it so, and a slice it clears that passes its checks is landed by nido and that the drain closes itself once its exit holds, stating the exit as record-drain's exit-holds? reads it — its newest census under the current recipe reading zero and naming no instance unbound. In either it says approving or rejecting a recipe is the person's, and that what it escalates reaches the person. The slice brief says landing is never the slice's to start."
   {:evidence "round" :owner lane-drain :reads [coordinator-brief lane-drain] :kind "guarantee" :source "judged"})
 

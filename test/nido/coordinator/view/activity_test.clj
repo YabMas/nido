@@ -221,9 +221,10 @@
         held?      [false true]
         movable?   (if held? [false true] [false])
         claim      [nil claim]
-        waits-on   [nil :person-act :open-slice :watch]]
+        waits-on   [nil :person-act :open-slice :landing-under-way :drain-pass :watch]
+        at         [nil :establish-proposed]]
     {:closed? closed? :activated? activated? :landing? landing? :failure failure :paused? paused?
-     :owed-by owed-by :core core :held? held?
+     :owed-by owed-by :core core :held? held? :at at
      :band band :movable? movable? :claim claim :waits-on waits-on}))
 
 (def ^:private activity? (m/validator act/Activity))
@@ -264,8 +265,9 @@
                                            (nil? (:waits-on obs))
                                            (#{:agent :machine} (:owed-by obs))
                                            (or (:movable? obs) (and (:held? obs) (:activated? obs)))))))]
-   ["nothing not activated needs the person but the core: an ask, a failed start or a stall"
+   ["nothing not activated needs the person but the core — an ask, a failed start or a stall — or an Establish proposal awaiting their decision"
     (fn [obs a] (or (:activated? obs) (not (:needs-you a)) (= :asking (:kind (:core obs)))
+                    (= :establish-proposed (:at obs))
                     (= :start-failed (:failure obs)) (:stalled a)))]
    ["settled is settled"
     (fn [obs a] (or (not (:closed? obs)) (and (not (:needs-you a)) (not (:stalled a)) (nil? (:doing a))
@@ -284,7 +286,7 @@
   ;; how many observations violate it and the first of them with its activity — a message built
   ;; only when there is a violation, so the product costs the checks and nothing more.
   (is (= 17 (count invariants)) "the seventeen invariants, none dropped")
-  (is (= 69120 (count observations)) "the whole product, no observation skipped")
+  (is (= 207360 (count observations)) "the whole product, no observation skipped")
   (let [pairs      (mapv (fn [obs] [obs (act/of obs)]) observations)
         violations (reduce (fn [acc [obs a]]
                              (reduce (fn [acc [what holds?]]

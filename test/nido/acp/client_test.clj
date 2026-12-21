@@ -135,6 +135,16 @@
     ;; host, so a 200ms wait can end some 150ms late — later still where the host's slack measures more.
     (is (<= 200 ms (max 700 (+ 300 slack))) (str "a 200ms wait timed out after " ms "ms (host timer slack " slack "ms)"))))
 
+(deftest a-slow-held-reading-past-the-deadline-times-out-at-once
+  ;; [await-answer-on-time]: the clock is read after held? answers, so a reading that ends past
+  ;; the deadline is the last one — held? is not read again.
+  (let [await-answer #'acp/await-answer
+        reads        (atom 0)
+        held?        (fn [] (swap! reads inc) (Thread/sleep 300) false)
+        r            (await-answer (promise) 100 held?)]
+    (is (= ::acp/timeout r))
+    (is (= 1 @reads) "one reading of held?, at the deadline")))
+
 (deftest a-request-times-out-on-time
   (let [{:keys [streams]} (fake-agent (constantly nil))]
     (with-redefs [acp/request-timeout-ms 200

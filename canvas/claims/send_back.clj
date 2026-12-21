@@ -70,7 +70,7 @@
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/unspent-grants workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-follow-the-position
-  "of has no branch on a :sent-back and reads the state a send-back's commit leaves by its unchanged rule: the position the restart places — off the landing rungs [candidate-again-only-after-new-review], at a move next-by-position gives an agent — and the operator asks it was not handed [send-back-withdraws-the-asks], so that state with none of those asks open and no failure standing is not :needs-you, an ask the send-back left open keeps it :needs-you, and whatever a later record or ask makes of the workstream is read by the same rule."
+  "of has no branch on a :sent-back and reads the state a send-back's commit leaves by its unchanged rule: the position the restart places — off the landing rungs [candidate-again-only-after-new-review], at a move next-by-position gives an agent — and the operator asks it was not handed [send-back-withdraws-the-asks], so that state with none of those asks open and no failure standing is not :needs-you while the agent's move is being made or a deliberate wait stands — with the core idle and no such wait it is a stall, needing the person as a :system-error, as any agent-owed move nothing makes — an ask the send-back left open keeps it :needs-you, and whatever a later record or ask makes of the workstream is read by the same rule."
   {:evidence "round" :owner activity/view-activity :reads [activity/of activity/view-activity] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-follow-the-position-state-marks

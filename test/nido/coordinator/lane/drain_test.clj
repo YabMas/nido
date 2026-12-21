@@ -894,6 +894,8 @@
           (is (str/includes? b "Mode: autonomous on its claim"))
           (is (str/includes? b "is landed by nido"))
           (is (str/includes? b "closes itself"))
+          (is (str/includes? b "names no instance UNBOUND") "the exit is stated as exit-holds? reads it")
+          (is (not (str/includes? b "residue item")))
           (is (not (str/includes? b "Landing a slice and closing the drain are the person's"))))
         (let [census (:seq (drain/newest-census (ws/read-ws p d)))
               plan   (in-turn c #(lane/plan! p d {:instances ["g@z"] :rests-on [] :census census}))

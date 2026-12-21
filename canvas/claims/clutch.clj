@@ -138,7 +138,7 @@
   {:evidence "round" :owner restore/lane-restore :reads [restore/phone-home! restore/lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim recovery-in-every-clutch-hand-off-again
-  "hand-off-phoned-home!, which the clutch's intake host runs on each pass it is not halted, hands send! again, under its recorded id, every defect a :session-phoned-home names under the release the clutch runs, so a defect whose send a crash cut off after its record was written is still handed off, under its one id, which send! hands off once."
+  "hand-off-phoned-home!, which the clutch's intake host runs on its passes while it is not halted, at most once a minute (:phoned-home-interval-ms), hands send! again, under its recorded id, every defect a :session-phoned-home names under the release the clutch runs, so a defect whose send a crash cut off after its record was written is still handed off, under its one id, which send! hands off once."
   {:evidence "round" :owner restore/lane-restore :reads [restore/hand-off-phoned-home! restore/lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim recovery-in-every-clutch-held-until-other-code

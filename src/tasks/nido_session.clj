@@ -270,13 +270,25 @@
   (let [p (str (fs/normalize path)) d (str (fs/normalize dir))]
     (or (= p d) (str/starts-with? p (str d "/")))))
 
+(defn- last-event-ms
+  "When `conversation`'s last recorded event was recorded, whether or not that event carried a
+   cwd — the time of its last cwd-carrying event when its log cannot be read."
+  [{:keys [id last-at-ms]}]
+  (let [times (try (keep #(try (.toEpochMilli (java.time.Instant/parse (str (:at %))))
+                               (catch Exception _ nil))
+                         (:events (session-events/events-since id nil)))
+                   (catch Exception _ nil))]
+    (if (seq times) (apply max times) last-at-ms)))
+
 (defn- newest-conversation
-  "The conversation whose last recorded event is newest among those recorded in the session's
-   home or within its worktree."
+  "The conversation whose last recorded event is newest among those whose recorded cwd is the
+   session's home itself or lies within its worktree."
   [conversations {:keys [project worktree]} session]
-  (let [home (when session (state/session-home-dir project session))]
+  (let [home (when session (str (fs/normalize (state/session-home-dir project session))))]
     (->> conversations
-         (filter #(or (within? (:cwd %) worktree) (and home (within? (:cwd %) home))))
+         (filter #(or (within? (:cwd %) worktree)
+                      (and home (= home (str (fs/normalize (:cwd %)))))))
+         (map #(assoc % :last-at-ms (last-event-ms %)))
          (sort-by :last-at-ms >)
          first)))
 
@@ -329,6 +341,13 @@
                   [(:sessionId r) r]))
        (catch Exception _ {})))
 
+(defn- in-warp?
+  "Whether this terminal is Warp — the one where a revive opens a tab. Read from the terminal
+   itself, not from where the person's desk is: a desk elsewhere opens tabs for the person, but a
+   revive run outside Warp prints its commands instead."
+  []
+  (= "WarpTerminal" (System/getenv "TERM_PROGRAM")))
+
 (defn- reopen!
   "Open `conversation` of runtime `instance-id` of `project`'s Session where it ran: a typed
    command in a Warp tab at its recorded cwd, or — outside Warp — the command and its directory
@@ -342,7 +361,7 @@
     (println (str "    " session ": conversation already running in " (:cwd (running (:id conversation)))
                   " — reach it with `claude agents`"))
 
-    (lifecycle/warp?)
+    (in-warp?)
     (do (lifecycle/spawn-tab! session {:dir (:cwd conversation)
                                      :command (resume-command project instance-id (:id conversation))})
         (println (str "    " session ": reopened in a new tab")))
@@ -375,7 +394,9 @@
       (empty? casualties)
       (println "Nothing to revive — no workstream a person works in that died with the host is still down.")
 
-      (names :dismiss)
+      ;; A dry run changes nothing, a dismissal included: it falls through to the plan
+      ;; [dry-run-changes-nothing].
+      (and (names :dismiss) (not (:dry-run opts)))
       (let [hit (pick (names :dismiss))]
         (if (and (seq hit) (casualties/settle! (mapv first hit)))
           (println (str "Dismissed " (str/join ", " (map #(or (second %) (:instance-id (first %))) hit))))

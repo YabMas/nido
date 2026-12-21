@@ -1,7 +1,7 @@
 (ns tasks.nido-session-test
   (:require
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [babashka.fs :as fs]
    [nido.coordinator.record.workstream]
    [nido.coordinator.work :as work]
@@ -219,7 +219,8 @@
                     nido.platform.launch/sh!     (fn [opts & cmd]
                                                    {:exit 0 :err "" :out (if (str/ends-with? (str (:dir opts)) "conflicted") "xyz" "")})
                     fs/exists?                   (fn [p & _] (or (str/ends-with? (str p) ".jj") (.exists (java.io.File. (str p)))))]
-        (with-redefs-fn {#'task/running-conversations (constantly {"c-quiz" {:cwd "/running"}})} f))
+        (with-redefs-fn {#'task/running-conversations (constantly {"c-quiz" {:cwd "/running"}})
+                         #'task/in-warp?              (constantly true)} f))
       (finally (fs/delete-tree tmp)))))
 
 (deftest revive-dry-run-changes-nothing
@@ -227,7 +228,12 @@
         out   (revive-world calls #(with-out-str (task/revive ":dry-run" "true")))]
     (is (= [] @calls) "no start, no tab, no settle")
     (is (str/includes? out "revive"))
-    (is (str/includes? out "worktree has unresolved conflicts"))))
+    (is (str/includes? out "worktree has unresolved conflicts"))
+    (testing "a dismissal under a dry run settles nothing and prints the plan"
+      (let [calls (atom [])
+            out   (revive-world calls #(with-out-str (task/revive ":dry-run" "true" ":dismiss" "[quiz]")))]
+        (is (= [] @calls))
+        (is (str/includes? out "Revive plan"))))))
 
 (deftest revive-starts-what-it-may-and-reopens-only-what-is-not-running
   (let [calls (atom [])
@@ -245,6 +251,17 @@
     (is (str/includes? out "already running in /running"))
     (is (= #{["brian--quiz"] ["brian--conflicted"]}
            (set (map second (filter #(= :settle (first %)) @calls)))))))
+
+(deftest revive-outside-warp-prints-the-command-and-opens-nothing
+  (let [calls (atom [])
+        out   (revive-world calls
+                            #(with-redefs-fn {#'task/in-warp? (constantly false)
+                                              #'lifecycle/warp? (constantly true)}
+                               (fn [] (with-out-str (task/revive)))))]
+    (is (empty? (filter #(= :tab (first %)) @calls))
+        "no tab, even where the person's desk would open one")
+    (is (str/includes? out "conflicted: cd "))
+    (is (str/includes? out "'nido:work' ':resume' 'c-conf'"))))
 
 (deftest revive-brings-a-held-session-back-on-its-workstream
   (let [calls (atom [])
@@ -268,3 +285,19 @@
         (is (= "ws-7" (:runtime-key @seen)) (str v " starts it on its workstream's runtime"))
         (verb ":project" "brian" "loose")
         (is (nil? (:runtime-key @seen)) (str v " leaves a session no workstream holds on its own"))))))
+
+(deftest revive-takes-the-conversation-whose-last-event-is-newest-in-the-home-or-worktree
+  (let [newest #'task/newest-conversation
+        c      {:project "brian" :worktree "/wt/quiz"}
+        events {"c-late" [{:at "2026-10-24T12:00:00Z" :cwd "/wt/quiz"}
+                          {:at "2026-10-24T15:00:00Z"}]}]
+    (with-redefs [state/session-home-dir      (fn [_ s] (str "/homes/" s))
+                  session-events/events-since (fn [id _] {:events (get events id []) :cursor 0})]
+      (testing "a later event without a cwd counts toward a conversation's last event"
+        (is (= "c-late"
+               (:id (newest [{:id "c-late" :cwd "/wt/quiz" :last-at-ms 1}
+                             {:id "c-mid" :cwd "/wt/quiz/src" :last-at-ms 2}]
+                            c "quiz")))))
+      (testing "the session's home itself qualifies; a directory below the home does not"
+        (is (= "c-home" (:id (newest [{:id "c-home" :cwd "/homes/quiz" :last-at-ms 1}] c "quiz"))))
+        (is (nil? (newest [{:id "c-below" :cwd "/homes/quiz/worktree" :last-at-ms 5}] c "quiz")))))))

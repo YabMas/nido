@@ -23,7 +23,7 @@
   {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim shard-plan-longest-first
-  "shard-plan weighs each namespace by its recorded time, or, with none, by the median of the recorded times of the others, or by 1 when no namespace has a recorded time; it places the namespaces in descending order of weight, ties broken by namespace name, each onto the shard whose total weight is then least, ties to the lowest-numbered such shard; it answers no more shards than namespaces and no empty shard, so the same namespaces, timings and shard count always give the same plan."
+  "shard-plan weighs each namespace by its recorded time, or, with none, by the median of the recorded times of the others, or by 1 when no namespace has a recorded time — every weight at least 1; it places the namespaces in descending order of weight, ties broken by namespace name, each onto the shard whose total weight is then least, ties to the lowest-numbered such shard; it answers no more shards than namespaces and no empty shard, so the same namespaces, timings and shard count always give the same plan."
   {:evidence "test" :owner shard-plan :reads [shard-plan] :kind "guarantee" :source "judged"})
 
 (Claim timings-recorded
@@ -35,11 +35,11 @@
   {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim facet-invariants-intact
-  "nido.coordinator.view.activity-test/the-facets-cannot-disagree applies `of` to every observation of the same cartesian product as before (51,840 observations) and checks every one of its seventeen invariants against every one of them; Activity and Observation are validated by validators compiled once; a violated invariant fails the test naming that invariant and printing at least one violating observation with its activity, and no message is built for an observation that violates nothing."
+  "nido.coordinator.view.activity-test/the-facets-cannot-disagree applies `of` to every observation of the cartesian product of the Observation's facets — every deliberate wait and the :establish-proposed position among them — and checks every one of its seventeen invariants against every one of them; Activity and Observation are validated by validators compiled once; a violated invariant fails the test naming that invariant and printing at least one violating observation with its activity, and no message is built for an observation that violates nothing."
   {:evidence "round" :owner view-activity :reads [of Observation Activity] :kind "guarantee" :source "judged"})
 
 (Claim acp-timeout-on-time
-  "A request with a timeout that gets no answer, while held? says nothing is still starting, throws its timeout no sooner than its timeout and at most 100ms after it — a 200ms request throws by 300ms."
+  "A request with a timeout that gets no answer, while held? says nothing is still starting, throws its timeout no sooner than its timeout, its wait ended by that deadline rather than by a later poll — late only by what the host's timers add, which a detached process's coalesced timers can make some hundreds of milliseconds, and by the one reading of held? at the deadline, which decides whether a process still starting extends it."
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged
@@ -63,7 +63,7 @@
   {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})
 
 (Claim await-answer-on-time
-  "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout and at most 100ms after it — given 200ms, by 300ms."
+  "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout, its wait ended by that deadline rather than by a later poll — late only by what the host's timers add and by the one reading of held? at the deadline, which decides whether a process still starting extends it."
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
 
 (Claim home-refusal-cases-tested
