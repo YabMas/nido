@@ -128,6 +128,10 @@
   "core-domain refuses a Job's admission, and the record of an admitted Job's Attempt, while its unit has an unknown, and core-buffer's dispatcher asks for no admission on such a unit; once the unit's unknowns settle, the dispatcher asks for a Job's admission, and core-turn's recorder for its Attempt's record, under a key that counts the unknowns settled on the unit, so neither refused under an unknown recorded after it was asked for answers that Job again, and an otherwise runnable Job is admitted and started."
   {:evidence "test" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
+(Claim a-retry-converges-on-the-newest-state
+  "A convergence core-turn schedules again — for a legacy Attempt not yet ended — carries no state of its own: when it runs, core-turn converges the stream on the newest committed state it holds, so a retry never acts on a state a later commit it already consumed replaced."
+  {:evidence "test" :owner core-turn :reads [core-turn] :kind "guarantee" :source "judged"})
+
 (Claim events-are-inputs
   "Every event core-domain yields records an input nido cannot recompute: a person's command, a turn's outcome, a conductor's judgement — every decision core-buffer makes, whether by rule or by a turn of its own — or a point-in-time fact about the outside world such as a merge. Nothing core-domain's fold of earlier events yields is committed as such an event, and no current condition that can be observed again, such as a process being alive, is ever one."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/fold] :kind "guarantee" :source "judged"})

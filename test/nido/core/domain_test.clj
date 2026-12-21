@@ -1931,3 +1931,10 @@
     (is (= :unit-has-unknowns (refusal s rec)))
     (let [s2 (steps s [{:command :settle-unknown :unit "u" :key "lost" :how :observed}])]
       (is (nil? (refusal s2 rec))))))
+
+(deftest a-holdable-unit-runs-no-command-job
+  ;; [attach-is-a-hold-cancels-after-commit] a command Job, the one kind whose report a cancellation
+  ;; keeps, runs only in a UnitOfWork, which admits no hold: a workstream's unit refuses one
+  (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])]
+    (is (= :command-job-needs-a-unit-of-work
+           (refusal s {:command :start-job :job "t" :unit "u" :spec command-spec :now 1000})))))

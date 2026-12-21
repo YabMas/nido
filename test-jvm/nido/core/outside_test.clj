@@ -368,6 +368,8 @@
       ;; What the old runner left: its run directory, launched, with no Launcher awaiting it.
       (.mkdirs (io/file legacy))
       (spit (io/file legacy "launched") "1")
+      ;; …and its pid, naming a process group long gone: only one shown gone is recorded failed
+      (spit (io/file legacy "pid") "99999999")
       (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
       (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
       (is (= {:reason :launcher-gone :legacy true} (:detail (turn-of s "ws" "t"))))

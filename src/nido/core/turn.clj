@@ -454,7 +454,11 @@
                           (let [r (launch/call! ["kill" "-0" "--" group] {:timeout-ms 5000})]
                             (cond (or (:timed-out r) (:not-started r))
                                   (throw (ex-info "could not ask whether its group lives" r))
-                                  :else (not= 0 (:exit r)))))]
+                                  (= 0 (:exit r)) false
+                                  ;; only ESRCH proves it gone: EPERM, say, exits nonzero while the
+                                  ;; group lives, and is no answer
+                                  (re-find #"(?i)no such process" (str (:err r) (:out r))) true
+                                  :else (throw (ex-info "could not tell whether its group lives" r)))))]
               (or (gone?)
                   (let [r (launch/call! ["kill" "-KILL" "--" group] {:timeout-ms 5000})]
                     (when (or (:timed-out r) (:not-started r))
@@ -474,15 +478,17 @@
 (defn- retry-converge!
   "Converge stream `ws` again on the newest state handed for it, after `check-ms`: the next pass
    for a legacy Attempt not yet ended, which no commit need come to bring. One pending per stream."
-  [{:keys [timer states retrying check-ms] :as runner} ws]
+  [{:keys [timer retrying check-ms] :as runner} ws]
   (let [[old _] (swap-vals! retrying conj ws)]
     (when-not (contains? old ws)
       (try
         (.schedule ^ScheduledExecutorService timer
                    ^Runnable (fn []
                                (swap! retrying disj ws)
-                               (when-let [state (get @states ws)]
-                                 (.put ^LinkedBlockingQueue (:queue runner) [{:ws ws :state state}])))
+                               ;; no state is captured: the executor converges on the newest it
+                               ;; holds when it takes this, never on one a later commit replaced
+                               ;; [a-retry-converges-on-the-newest-state]
+                               (.put ^LinkedBlockingQueue (:queue runner) [{:ws ws ::retry true}]))
                    (long check-ms) TimeUnit/MILLISECONDS)
         (catch Exception _
           ;; stopped: the next core's start is its next pass
@@ -577,12 +583,16 @@
                                      (loop []
                                        (let [x (.take ^LinkedBlockingQueue (:queue runner))]
                                          (when-not (= ::stop x)
-                                           (doseq [{:keys [ws state pos]} x
+                                           (doseq [{:keys [ws state pos] :as c} x
                                                    ;; Never converged on a snapshot older than
-                                                   ;; one it already converged on.
-                                                   :when (not (and pos (some-> (get @(:seen runner) ws) (> pos))))]
+                                                   ;; one it already converged on; a retry, on the
+                                                   ;; newest it holds.
+                                                   :let [retry? (::retry c)
+                                                         state (if retry? (get @(:states runner) ws) state)]
+                                                   :when (and (some? state)
+                                                              (not (and pos (some-> (get @(:seen runner) ws) (> pos)))))]
                                              (when pos (swap! (:seen runner) update ws (fnil max pos) pos))
-                                             (swap! (:states runner) assoc ws state)
+                                             (when-not retry? (swap! (:states runner) assoc ws state))
                                              (try (converge! runner ws state)
                                                   (catch Throwable e (report! (str "converging " ws) e))))
                                            (recur)))))

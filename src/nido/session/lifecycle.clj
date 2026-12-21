@@ -1097,7 +1097,12 @@
        (if-let [other (when (engine/departure-restarts? wt-path)
                         (some-> (engine/resolve-instance-id wt-path) state/read-session state/members
                                 (dissoc (str wt-path)) first val))]
-         (keeping-failure :down other opts ctx true #(engine/stop-session! wt-path))
+         (keeping-failure :down other
+                          ;; the member it restarts for is restored as itself: none of the
+                          ;; departing session's own options (its worktree, branch, profile) is kept
+                          ;; for it [failed-start-kept]
+                          (select-keys opts [:project :origin])
+                          ctx true #(engine/stop-session! wt-path))
          (engine/stop-session! wt-path))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :Path]]}
