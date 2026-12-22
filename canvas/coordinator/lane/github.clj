@@ -12,10 +12,10 @@
    its ticket.
 
    It keeps no rule of its own against a repeat of a merge: the same event dispatched again is
-   answered by dispatch's guard and its keyed writes ([applied-once-per-identity]), and a pull
+   answered by dispatch's guard and its keyed writes, and a pull
    request merges once, so there is nothing older to order against. A merge-queue step is matched
    by GitHub's id for it against the ledger as well, since main's merge poller recorded steps
-   before any envelope carried them ([landing-steps-observed])."
+   before any envelope carried them."
   (Operation on-merged! "Consume one pr-merged event of a project."
     {:signature [:=> [:catn [:project :project/id] [:cfg :map] [:pr :map] [:core [:? [:maybe :map]]]] :any]
      :delegates [workstream/append-entry!]})
@@ -31,6 +31,6 @@
      landings submitted that PR — whether or not a later phase opened or it was reopened since — append :landing :queued for an add and :ejected for a removal whose reason
      is not the PR's merge, at most once per GitHub event id; an :ejected recorded on a workstream
      whose core holds the :merge grant also posts a notice keyed by that event id to the
-     workstream's core ([refusal-heard-by-the-conductor])."
+     workstream's core."
     {:signature [:=> [:catn [:project :project/id] [:step :map] [:core [:? [:maybe :map]]]] :any]
      :delegates [workstream/append-entry-once!]}))

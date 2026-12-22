@@ -24,7 +24,7 @@
   (Operation origin
     "The clutch a message sent from this process names as its origin: the current clutch's name,
      or legacy on a machine not yet adopted. A defect's id is derived with it, so one defect from
-     two clutches is two messages [recovery-in-every-clutch]."
+     two clutches is two messages."
     {:signature [:=> [:catn] :string]
      :delegates [clutch/current]})
   (Operation pending

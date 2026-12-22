@@ -44,7 +44,7 @@
      defect with the id it is sent under — derived from the cause, the release's source
      (start-failures' release-source) and the clutch phoning it home, so a retry, or a reinstall of
      the same code, names the same message and writes no second record, while the same defect
-     from another clutch reaches the mothership as a message of its own [recovery-in-every-clutch] — and only once that is written hand it to
+     from another clutch reaches the mothership as a message of its own — and only once that is written hand it to
      phonehome's send! under that id. Refuses in a process running in no turn, for a run that is
      not a recovery, one not diagnosed a nido defect, a cause that owes nothing, and a clutch that
      runs no release."

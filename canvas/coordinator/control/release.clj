@@ -38,7 +38,7 @@
    started; :unknown with why, when the file cannot be read, the run's process ended without an
    exit line, or the run exited after its upgrade started without any of the upgrade's verdict lines — never read as
    upgraded. A :restored or :unrestored outcome also says, as :checkout-back, whether the update
-   put its checkout back where it stood before [update-puts-its-checkout-back]; a :refused one says
+   put its checkout back where it stood before; a :refused one says
    as :checkout-back whether the checkout is where it stood — false only when its rebase failed and
    could not be undone."
   [:or

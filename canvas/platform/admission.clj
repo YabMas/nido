@@ -24,7 +24,7 @@
   "A job kind's expected peak bytes and the measurement it came from: when, on which host, how
    many samples, and the bench that produced it. One entry of the single checked-in cost table,
    written only by the cost bench. A kind without one requests its allocation's memory cap; no
-   start is refused for want of a measurement [request-is-the-kinds-peak].
+   start is refused for want of a measurement.
 
    HIDES nothing — a value."
   [:map [:kind :keyword] [:peak-bytes :int]
@@ -44,7 +44,7 @@
 (Kind Lease
   "One admitted start: its kind and cost — its kind's measured cost, or, for a kind with none,
    its allocation's memory cap — the process that took it, the container its work lives in where
-   one is named [held-is-read-off-the-kernel], and the lease it is nested in when it was started
+   one is named, and the lease it is nested in when it was started
    from inside one. What a lease still owes is derived from these and what its container uses now,
    never stored. It may carry :cpu, the centicores it requested (none: it reserves no CPU), a
    nested one :excess, what of that it took beyond its parent's unspent CPU when it was admitted,
@@ -59,7 +59,7 @@
   "One start waiting to be admitted: its kind, admission class, arrival, the process waiting, the
    lease it is nested in when it was started from inside one, and the CPU it requests where it
    requests any. Its place in line is nested before not nested, then class (:person, :unit,
-   :background), then arrival [order-is-class-then-arrival].
+   :background), then arrival.
 
    HIDES nothing — a value."
   [:map [:kind :keyword] [:class [:enum :person :unit :background]] [:arrival :int] [:holder :int]
@@ -77,7 +77,7 @@
   "The gate now: measured, carrying every reading, or unmeasured, naming exactly the readings it
    could not take (:memory, :pressure, :load) — each named reading nil, each reading taken present;
    with its CPU, its live leases and its waiters in the order they will be admitted, and the names
-   of the description files that do not parse, where there are any [one-description-parse].
+   of the description files that do not parse, where there are any.
 
    HIDES nothing — a value."
   [:map [:measured? :boolean]
@@ -90,7 +90,7 @@
   "Decides whether a start may take the machine's memory and the CPU it requests now, and nothing
    else: clutch-scope
    capacity, and so whether a Job is dispatched, is the core's dispatcher's, which asks try-admit!
-   for a Job's machine-scope memory and CPU Requests as one start [whole-request-admission]. Every separately admitted
+   for a Job's machine-scope memory and CPU Requests as one start. Every separately admitted
    start — a Job's Attempt, or a start a verb asks admission for — runs as an allocation: on a
    host that places (Linux), a cgroup of its own whose first process is the start's wrapper,
    holding capacity exactly while that cgroup holds a process; where nothing places (macOS), while
@@ -106,18 +106,18 @@
    its parent's unspent CPU first and its excess is judged on the load alone — with the excesses
    admitted in the last minute, which the load cannot show yet — and admitted whatever the load
    while no allocation admitted with an excess is live, so neither kind of start can wait on the
-   other forever [cpu-admission]. A start requesting no CPU is never held on it.
+   other forever. A start requesting no CPU is never held on it.
    Waiters go strictly by class (person, unit, background), then arrival. A helper process started
    inside an allocation — a bounded call, or any process of its tree that is no Job — is never
    admitted again: it runs in that allocation. A Job opened from inside an allocation is no
    helper: its Attempt is an allocation of its own in an Enclosure of its own, nested in its
-   owning Job's lease where a Job opened it [nested-work-runs-on-its-allocation]. Admission happens
+   owning Job's lease where a Job opened it. Admission happens
    only where a process begins outside any allocation, before its first lock. It never stops,
    signals or throttles running work to make room; where no kernel enforces an allocation's cap,
-   it ends that allocation's helpers once they exceed it [never-kills-to-make-room]. Beside the
+   it ends that allocation's helpers once they exceed it. Beside the
    gate, a census counts what runs around it — the processes in the jobs slice no allocation
    holds, and those of a named kind nido's long-running services started outside every allocation
-   — for the throughput reading alone [bypass-is-closed-unadmitted-reading].
+   — for the throughput reading alone.
 
    HIDES how a waiting start and an allocation describe themselves across processes (a
    description per start, meaningful only while its cgroup or wrapper lives, parsed at one
@@ -153,8 +153,7 @@
   (Operation admit!
     "Wait until a start of `kind` is admitted, then return its lease. Its cost is its kind's
      measured cost, or for a kind with none `:cap-bytes`, the memory cap of the allocation it
-     will run in, else the Job Enclosure's cap; no start is refused for want of a measurement
-     [request-is-the-kinds-peak]."
+     will run in, else the Job Enclosure's cap; no start is refused for want of a measurement."
     {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                                    [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
@@ -162,8 +161,8 @@
   (Operation try-admit!
     "A start of `kind` admitted now or not at all: its lease when the gate admits it at once, else
      that it is starved and why, nothing of it left behind — what the core's dispatcher asks for a
-     Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather than waiting
-     [whole-request-admission]."
+     Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather
+     than waiting."
     {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                                    [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
@@ -178,23 +177,21 @@
     "The admission class the starts this process makes are stated in when they state none, or
      nothing where nothing states one: the class its caller binds around the work, else the one
      the environment names — what a wrapper hands the command it runs — else :person where the
-     process has a terminal, a verb a person runs [order-is-class-then-arrival]."
+     process has a terminal, a verb a person runs."
     {:signature [:=> [:catn] [:maybe [:enum :person :unit :background]]]})
   (Operation own-class
-    "The admission class of a start that states none: the stated class, else :background
-     [order-is-class-then-arrival]."
+    "The admission class of a start that states none: the stated class, else :background."
     {:signature [:=> [:catn] [:enum :person :unit :background]]})
   (Operation contain!
     "Name the container a lease's work lives in — the Enclosure a dispatcher's Job runs in, once a
      process runs in it: the lease then holds exactly while that container has a process, whatever
      becomes of the process that took it, and what the container uses is netted off what it still
-     owes [held-is-read-off-the-kernel]."
+     owes."
     {:signature [:=> [:catn [:lease Lease] [:container Container]] Lease]})
   (Operation began!
     "Say that an Attempt's top process was started in the Enclosure a lease awaits: from then on the
      lease holds only while that process or the Enclosure lives, never for its taker's sake, so
-     work that ran and ended before the Enclosure was named its container holds nothing
-     [held-is-read-off-the-kernel]."
+     work that ran and ended before the Enclosure was named its container holds nothing."
     {:signature [:=> [:catn [:enclosure-id :string] [:process [:map [:pid :int] [:start {:optional true} :int]]]] :nil]})
   (Operation keyed
     "The admitted start a dispatcher took under a key, read off the gate, or nil where none holds:
@@ -203,8 +200,7 @@
   (Operation release!
     "Withdraw a lease that names no container: its description is deleted. One naming a container —
      a cgroup, an Enclosure or a wrapper process — is left to the kernel: it holds while its
-     container has a process, so admission writes no end of a start the kernel holds
-     [held-is-read-off-the-kernel]."
+     container has a process, so admission writes no end of a start the kernel holds."
     {:signature [:=> [:catn [:lease Lease]] :nil]})
   (Operation job-cap-bytes
     "The memory cap this host puts a :job allocation under, everything it starts included — what an
@@ -217,7 +213,7 @@
      launched process. A start built inside a lease is nested in it, unless `:nest? false`: an
      argv run somewhere else, as a command typed into a person's terminal is, is inside none of
      the building process's leases. `:class` is the admission class it waits in, else the
-     building process's own (`own-class`) [order-is-class-then-arrival]. With `:end-grace-ms` — from 0 to
+     building process's own (`own-class`). With `:end-grace-ms` — from 0 to
      `wrapper-end-grace-ms`, never longer, so `wrapper-stop-ms` still covers it — the wrapper gives
      the command that long, once asked to stop, before it kills what lives on of it, instead of
      `wrapper-end-grace-ms`."
@@ -229,15 +225,15 @@
                                [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]]
                   [:vector :string]]]})
   (Operation enter!
-    "Enter admission as this process starts, as a start of `kind`, before it takes any lock
-     [admission-at-process-entry]: :inside at once where the process already runs inside an
-     allocation, never admitted again [nested-work-runs-on-its-allocation]; else the process first
+    "Enter admission as this process starts, as a start of `kind`, before it takes any lock: :inside
+     at once where the process already runs inside an
+     allocation, never admitted again; else the process first
      becomes an allocation of its own — on a host that places, moved into a :job Enclosure of its
      own for `:owner`; elsewhere, the process itself — its description naming that container, and
      waits there until admitted, answering :admitted. Everything it starts from then on is inside
      it, and it holds while its container lives. Otherwise it fails before admitting anything,
      naming why — the process could not become an allocation, its description could not be
-     written or the gate's lock taken [one-description-parse]."
+     written or the gate's lock taken."
     {:signature [:=> [:catn [:kind :keyword]
                       [:opts [:map [:owner [:map [:kind :keyword] [:id :string]]]
                               [:class {:optional true} [:enum :person :unit :background]]
@@ -247,7 +243,7 @@
   (Operation enter-verb!
     "Enter admission as nido verb `task` starts — what bb.edn's :enter runs for every task it does
      not declare light — as the kind it declares, else :nido-verb, admitted all the same since
-     nobody classified it [admission-at-process-entry]; a verb that cannot enter ends before it
+     nobody classified it; a verb that cannot enter ends before it
      does anything, naming why."
     {:signature [:=> [:catn [:task :string] [:declared :any]] [:enum :admitted :inside]]})
   (Operation allocation
@@ -260,9 +256,9 @@
      made before it waits: itself where it was placed in a Job's allocation cgroup no live start
      names yet — that Job's capped Enclosure; where it was started inside a :session Enclosure — a
      Session's chat — where it runs now, neither moved nor re-tagged and uncapped as that Enclosure
-     is [session-enclosure]; else a Job allocation of its own, capped at its class's memory cap or
+     is; else a Job allocation of its own, capped at its class's memory cap or
      held to it by a watchdog where the driver adopts no running process, so the helpers inside it
-     run under that cap [nested-work-runs-on-its-allocation]. Throws, naming why, where the
+     run under that cap. Throws, naming why, where the
      allocation cannot be made."
     {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:id :string]]]] :any]})
   (Operation covered?
@@ -293,8 +289,7 @@
      start's allocation holds, and every process of a named kind (an agent's CLI, a fukan reading,
      a nido verb not declared light) one of nido's long-running services started outside every
      allocation and outside every Session's Enclosure — and append it to the census beside the
-     admission log; nil where the processes could not be read. It admits, orders and ends nothing
-     [bypass-is-closed-unadmitted-reading]."
+     admission log; nil where the processes could not be read. It admits, orders and ends nothing."
     {:signature [:=> [:catn [:now :int]] [:maybe :map]]})
   (Operation censuses
     "The census lines over a window, oldest first; a line that does not parse is left out."

@@ -89,18 +89,18 @@
      :delegates [triggers/placeholder-keys]})
   (Operation held-fires
     "Every fire a breaker held back that awaits a person's decision or its release, each with
-     whether its trigger's breaker is open now ([held-fire-decided])."
+     whether its trigger's breaker is open now."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [brakes/awaiting brakes/tripped?]})
   (Operation fire-held!
     "A person's Fire on one held fire: refused, writing nothing, while its trigger's breaker is
      open, when the trigger is no longer configured, or on a record not :held; else :firing, for
-     the intake host to release ([held-fire-decided])."
+     the intake host to release."
     {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:identity :string]] :map]
      :delegates [brakes/decide! brakes/tripped? triggers/load-for-project]})
   (Operation discard-held!
     "A person's Discard on one held fire: :discarded, never dispatched; refused only on a record
-     not :held ([held-fire-decided])."
+     not :held."
     {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:identity :string]] :map]
      :delegates [brakes/decide!]})
   (Operation fire!

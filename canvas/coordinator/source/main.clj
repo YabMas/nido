@@ -13,7 +13,7 @@
   "The `:main` source: one instance per project the clutch holds with a checkout directory, needing
    no forge configuration and no landing declaration. It delivers one event per pass that reads
    origin's main naming a commit other than its cursor, identified by project, commit and the time
-   of that pass [main-move-observed].
+   of that pass.
 
    HIDES how the remote main is read — a read-only listing of the ref against the checkout's
    origin, whatever the VCS or forge, changing nothing in the checkout — the cadence, and the

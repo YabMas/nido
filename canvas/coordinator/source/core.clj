@@ -48,7 +48,7 @@
   "What the `:github` source delivers, tagged by :kind. A merge carries its PR's merge time; an
    assignment change carries the issue's update time as GitHub reported it — for an issue GitHub
    no longer shows, the one its last complete listing reported — which issue intake orders by,
-   an unassignment after an assignment of the same time ([lane-settles-by-version]). A merge-queue
+   an unassignment after an assignment of the same time. A merge-queue
    step carries GitHub's id and time for it, and a removal the reason GitHub gives."
   [:or [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
              [:number :int] [:url :string] [:title :string] [:merged-at Instant]
@@ -65,10 +65,10 @@
    normalised page — its own fields, then each property promoted to the top level beside
    :properties for trigger filters; a promoted property never replaces one of the payload's own
    fields. A linked page whose status changed carries the page's edit time, which notion-sync
-   orders by ([lane-settles-by-version]), and the same sync facts a :notion-pages report of that
+   orders by, and the same sync facts a :notion-pages report of that
    edit carries — its status and its ball holders — so whichever of the two is recorded first
    decides the same sync action; it is for the Lane alone (:lane-only?), which resolves the page's
-   workstream itself, since no payload carries nido's own state ([one-event-shape])."
+   workstream itself, since no payload carries nido's own state."
   [:or [:map [:kind [:= "page-entered"]] [:page-id :string] [:url :string]
              [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
              [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
@@ -141,7 +141,7 @@
    that registered its payload union — and within that by its payload's :kind. This is the whole
    payload union: every event deliver! admits is one of these alternatives, and deliver! refuses
    (:rejected, quarantined) any value that is none of them. deliver! is the only place an event
-   is parsed ([event-parsed-once]): everything after it — the queue, the drain, routing, trigger
+   is parsed: everything after it — the queue, the drain, routing, trigger
    filters and templates, the Lane consumers, the retry rule — reads the admitted payload's
    fields as this schema states them and checks none of them again. Malli maps are open, so a
    variant's extra keys pass; only those named here are promised. A direct-target envelope
@@ -166,12 +166,11 @@
    daemon is down is picked up on the next drain rather than lost. HIDES where envelopes, claims,
    taken identities and quarantined events are kept, and how a claimed envelope's thrown
    dispatches are kept — how often, the last refusal and when — until it retires, for intake
-   status to list ([refused-dispatch-shown]). A keyed envelope — every broadcast, and a
+   status to list. A keyed envelope — every broadcast, and a
    direct-target one queued under a key — is admitted once per key: the key stays taken while it
    waits, while it is claimed and once it is retired, and where a key's envelope stands is read
    by prefix, and what waits is read without claiming it. An envelope is retired only once its
-   dispatch returned; until then every dispatch pass takes it back, as [dispatch-at-least-once]
-   states."
+   dispatch returned; until then every dispatch pass takes it back."
   {:child [Envelope]}
   (Operation admit!
     "Queue an envelope under a key unless the key is taken — waiting, claimed or retired.
@@ -186,7 +185,7 @@
   (Operation drain!
     "Claim every pending envelope and return them; a claimed one stays claimed, its key taken,
      until it is retired. It reads back what admit! wrote and checks no event against a schema
-     again ([event-parsed-once]); a file that does not read at all is quarantined."
+     again; a file that does not read at all is quarantined."
     {:signature [:=> [:catn] [:vector Envelope]] :delegates [cstate/queue-dir quarantine-dir]})
   (Operation claimed
     "The envelopes claimed and not retired, by this host or one before it — taken back by every
@@ -194,11 +193,11 @@
     {:signature [:=> [:catn] [:vector Envelope]] :delegates [quarantine-dir]})
   (Operation dispatch-threw!
     "Record that a claimed envelope's dispatch threw, with the refusal and when, durably beside its
-     claim — counted once per thrown dispatch ([refused-dispatch-shown])."
+     claim — counted once per thrown dispatch."
     {:signature [:=> [:catn [:envelope :map] [:refusal :string]] :any]})
   (Operation refused
     "Each claimed envelope whose dispatch has thrown, with how often, the last refusal and when —
-     read by intake status whether or not the intake host runs ([refused-dispatch-shown])."
+     read by intake status whether or not the intake host runs."
     {:signature [:=> [:catn] [:vector [:map [:envelope Envelope] [:count :int] [:refusal :string] [:at :string]]]]})
   (Operation waiting
     "Every envelope pending or claimed, each with its identity, read without claiming or moving
@@ -272,7 +271,7 @@
     "Deliver an event and advance the running pass's persisted state with it once deliver!
      answered other than :failed, the event and its advance persisted as pending before the
      delivery — so the state an adapter compares its next observation with is never behind an
-     event the queue holds, as [catch-up-or-say-so] needs of every poller cursor. Each path it
+     event the queue holds, which every poller cursor needs. Each path it
      advances is the poller helper's for the rest of the pass, as poll-pass! states."
     {:signature [:=> [:catn [:deliver :any] [:event :map] [:advance :any]] [:enum :delivered :duplicate :rejected :failed]]})
   (Operation poll-pass!
@@ -285,7 +284,7 @@
      owns every path a pass advanced through advance! or deliver-advancing!: what the pass answers
      is merged over its persisted state and those advances are applied again, in order, over the
      merge — so no adapter fallback, whatever state it rebuilds from, can move a delivered cursor
-     back ([catch-up-or-say-so]). An adapter moves such a path again only by another advance!.
+     back. An adapter moves such a path again only by another advance!.
      One pass at a time runs on a state-key, from its read to its write: a replacement instance's
      pass waits for a stopped instance's pass still in flight, and reads what it wrote."
     {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
@@ -296,11 +295,11 @@
     {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
      :delegates [poll-pass! duration-ms adopt-state!]})
   (Operation emit-broadcast!
-    "deliver!, the function every adapter is handed and the only place an event is parsed
-     ([event-parsed-once]): parse one untrusted value against [Event] — a registered :type, a
+    "deliver!, the function every adapter is handed and the only place an event is parsed: parse one
+     untrusted value against [Event] — a registered :type, a
      :source-config map, a non-blank string :event-id, and a :payload its plugin's :events union
      accepts — then admit the parsed event once per (source-config, event id). Answers, never
-     throwing, as [deliver-parses-and-answers] states."
+     throwing."
     {:signature [:=> [:catn [:event :map]] [:enum :delivered :duplicate :rejected :failed]]
      :delegates [lookup admission-key admit! quarantine!]}))
 

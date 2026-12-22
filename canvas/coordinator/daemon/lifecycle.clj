@@ -132,18 +132,16 @@
   (Operation definition
     "The service's installed definition as the manager keeps it — its unit file or LaunchAgent
      plist — or nil when none is installed: what an upgrade reads before it installs the service
-     anew, so a rollback can give it back [services-run-a-release]."
+     anew, so a rollback can give it back."
     {:signature [:=> [:catn] [:maybe :string]]})
   (Operation write-definition!
     "Install a definition `definition` answered, as it was, without starting it — what a refused
-     upgrade gives back to a core it does not start again; given nil, remove the service
-     [restore-puts-back-every-definition]."
+     upgrade gives back to a core it does not start again; given nil, remove the service."
     {:signature [:=> [:catn [:definition [:maybe :string]]] :map]
      :delegates [manager uninstall!]})
   (Operation path-env-of
     "The PATH a definition `definition` answered gives its service, or nil when it sets none or
-     there is none: what an install or upgrade keeps of what the services ran with
-     [service-path-never-narrows]."
+     there is none: what an install or upgrade keeps of what the services ran with."
     {:signature [:=> [:catn [:text [:maybe :string]]] [:maybe :string]]
      :delegates [manager]})
   (Operation put-definition!

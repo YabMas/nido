@@ -46,21 +46,21 @@
      matches it, for its project's Lane consumers. An event whose payload is marked :lane-only?
      (the :notion-view source's page-status) goes to its project's Lane consumers alone, never to
      trigger matching. A fire whose identity already holds a held record starts nothing and
-     stores nothing ([breaker-holds-first-fire]); only held-pass! releases one."
+     stores nothing; only held-pass! releases one."
     {:signature [:=> [:catn [:envelope :map] [:triggers-by-project :map]] :any]})
   (Operation dispatch-claims!
     "One dispatch pass: claim what the queue holds and dispatch, whole and independently, every
      envelope claimed and not retired — those claimed in this pass and earlier — retiring each
      only once its dispatch returned; one that throws stays claimed and stops no other. No order
-     is promised ([dispatch-at-least-once]). A Lane consumer is run through the applied store's
-     guard ([applied-once-per-identity])."
+     is promised. A Lane consumer is run through the applied store's
+     guard."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any] :delegates [dispatch! apply-once! queue/drain! queue/claimed queue/retire! queue/dispatch-threw!]})
   (Operation apply-once!
     "Run one project's Lane consumer on one event once: not at all when the applied store holds
      its mark; else under its write key (record-workstream's with-write-key) — the project, the
      consumer and the event id without its source-config — the mark committed once it returns. One that throws, or is cut
      off, is run again whole by the next dispatch, its committed writes answered by the core with
-     what they recorded ([applied-once-per-identity])."
+     what they recorded."
     {:signature [:=> [:catn [:project :project/id] [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
   (Operation retry-pass!
     "One pass of the retry rule beside dispatch: count each attempt a stop cut off after its
@@ -73,14 +73,14 @@
     "One pass releasing what a person chose to fire: each :firing held record whose trigger's
      breaker is closed is dispatched as a first fire under its original identity, past the
      held-record check that answers a re-dispatched envelope — the one fire that passes it — and made :fired
-     once that dispatch returned without the breaker holding it again ([held-fire-decided]).
+     once that dispatch returned without the breaker holding it again.
      Nothing :held is dispatched."
     {:signature [:=> [:catn [:triggers-by-project :map]] :any]
      :delegates [brakes/awaiting brakes/fired!]})
   (Operation tick!
     "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt holds back all three — no envelope
      is dispatched and no retry attempt is made — and starts and hands off nothing; the host calls
-     into no adapter to make it observe anything ([contract-is-push]). Any other pass starts the
+     into no adapter to make it observe anything. Any other pass starts the
      sources of the merged enabled triggers — a Slack source only once clutch's claim-source! has
      made it the current clutch's, and never one it refuses — and hands phonehome again every
      defect lane-restore's hand-off-phoned-home! finds recorded under the release the clutch runs."

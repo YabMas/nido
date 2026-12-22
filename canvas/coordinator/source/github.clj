@@ -24,7 +24,7 @@
    or not, until its steps are delivered. It reaches neither the core nor the ledger for which PRs
    are landing, and reads the queue of no PR the reading has never named."
   (Operation pass
-    "One pass over the instance's prior state, as [catch-up-or-say-so] states: merges paged back
+    "One pass over the instance's prior state: merges paged back
      to the cursor; assignments diffed between a complete listing, read page by page, and the
      last complete listing it delivered from, a departed issue read by viewing it, and one GitHub
      no longer shows versioned by the update time its last complete listing reported. Answers

@@ -19,7 +19,7 @@
 
   {:child [Session]}
   (Operation person-prompt?
-    "Whether a recorded prompt was typed by a person: it carries neither nido's [nido-send] tag nor
+    "Whether a recorded prompt was typed by a person: it carries neither nido's nido-send tag nor
      a wrapper the harness puts round what another agent delivers."
     {:signature [:=> [:catn [:p :map]] :boolean]})
   (Operation prompted-sessions

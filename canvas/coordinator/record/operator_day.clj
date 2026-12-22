@@ -7,7 +7,7 @@
 
 (Module record-operator-day
   "Which UTC days of this clutch's operator Enclosure have an AccountingRow, and committing the
-   row of one that has none [operator-day-row].
+   row of one that has none.
 
    HIDES that the operator is a stream of the core's — opened here if it never was — and that a
    day's row is one keyed command, so a day committed twice keeps one row."

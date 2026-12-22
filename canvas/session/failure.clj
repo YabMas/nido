@@ -43,7 +43,7 @@
     {:signature [:=> [:catn [:id :string]] [:maybe :int]]})
   (Operation failure
     "One kept failure by id, or nil, the paths under its home it names resolved under the home
-     that reads it [records-name-their-home-relatively]."
+     that reads it."
     {:signature [:=> [:catn [:id :string]] [:maybe :map]]
      :delegates [clutch/resolve-home-refs]})
   (Operation failures "Every kept failure, oldest first. Reads every record."
@@ -54,7 +54,7 @@
   (Operation of-cause?
     "Whether a failure is of a cause — a key cause answers, or the key an earlier release gave it,
      which a recovery fired then carries in its payload. The one test a persisted cause is matched
-     by [recovery-in-every-clutch]."
+     by."
     {:signature [:=> [:catn [:c [:maybe :string]] [:failure :map]] :boolean]})
   (Operation current-cause
     "A cause under the key cause answers now: itself, or, for a key an earlier release gave, the

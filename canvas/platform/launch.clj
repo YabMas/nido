@@ -88,7 +88,7 @@
 (Kind CallResult
   "What a bounded call answers: its exit and output, that its deadline ended it, or that it could
    not be started and why — refused as :unenclosed where its caller runs in no Enclosure and is not
-   the desk on a machine that holds no clutch [bounded-call-in-caller-enclosure]."
+   the desk on a machine that holds no clutch."
   [:or
    [:map {:closed true} [:exit :int] [:out :string] [:err :string]]
    [:map {:closed true} [:timed-out [:= true]]]
@@ -187,7 +187,7 @@
     "Run a short command to its end or its deadline in no Enclosure — the host probe's alone, which decides how any Enclosure is made, so precedes the first; handed to platform-enclosure as its bounded call, and called by nothing else."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
   (Operation desk-unenclosed!
-    "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone [desk-owned-by-its-lifetime]; offered to the desk alone."
+    "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone; offered to the desk alone."
     {:signature [:=> [:catn] :nil]})
   (Operation sh!
     "A bounded call answered as an exit and its output whatever became of it, for a caller that reads nothing else: a deadline that ended it reads exit 124, a start the host refused exit 127, each with why on its stderr; asked to check, any exit but 0 throws."

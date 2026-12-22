@@ -8,7 +8,7 @@
 
 (Module lane-notion-sync
   "Keep each Notion-linked workstream in step with its ticket, from the Notion adapters' page
-   events: it orders and records each report as [lane-settles-by-version] states, and acts on it.
+   events: it orders and records each report, and acts on it.
 
    `sync-action` is PURE and separate from the event, which is what makes the decision — status,
    ball holder, whether it is mine — testable without a Notion."
@@ -36,8 +36,7 @@
      :delegates [notion-page-id workstream/project-records]})
   (Operation newer-report?
     "Whether a report is admitted: its edit time later than the newest recorded by another
-     event — its own event id's earlier record never counted against it — as
-     [lane-settles-by-version] states."
+     event — its own event id's earlier record never counted against it."
     {:signature [:=> [:catn [:ws Workstream] [:event :map]] :boolean]})
   (Operation record-status!
     "Append a :notion-status carrying the report's status, event id and edit time to a
@@ -49,15 +48,14 @@
     "Consume a Notion view's page-status event of a project — a linked page's report of its
      status and ball holders at an edit, the same sync facts the :notion-pages report of that
      edit carries: for a report newer-report? admits, record it and, sync being on, apply
-     `sync-action` to its status and ball holders — on a replay of its own recorded report too,
-     as [lane-settles-by-version] states. So whichever watcher's report of an edit is recorded
+     `sync-action` to its status and ball holders — on a replay of its own recorded report too. So
+     whichever watcher's report of an edit is recorded
      first, the edit's sync action is the one both reports call for, and it is applied."
     {:signature [:=> [:catn [:project :project/id] [:event :map] [:cfg [:maybe :map]] [:core [:? [:maybe :map]]]] :any]
      :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/advance-stage!]})
   (Operation on-page-changed!
     "Consume a linked page's status-or-ball-holder change, which the :notion-pages adapter
      delivers: for a report newer-report? admits, record it and, sync being on, apply
-     `sync-action` — on a replay of its own recorded report too, as [lane-settles-by-version]
-     states."
+     `sync-action` — on a replay of its own recorded report too."
     {:signature [:=> [:catn [:project :project/id] [:event :map] [:cfg [:maybe :map]] [:core [:? [:maybe :map]]]] :any]
      :delegates [open-notion-workstreams record-status! sync-action page-ballholder-ids page-ballholder-name workstream/advance-stage!]}))

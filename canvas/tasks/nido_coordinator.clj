@@ -16,8 +16,8 @@
   (Operation status
     "The `status` entry point. Among the sources it lists every claimed envelope whose dispatch
      has thrown — its source type and source-config, its identity, the last refusal, how often and
-     when last — as [refused-dispatch-shown] states; it asks nobody about one. It lists every fire
-     a breaker held back that awaits a person's decision, as [held-fire-decided] states."
+     when last; it asks nobody about one. It lists every fire
+     a breaker held back that awaits a person's decision."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [queue/refused brakes/awaiting]})
   (Operation halt
     "bb nido:halt [:note '...'] — pauses coordinator; existing Runs get SIGTERM."

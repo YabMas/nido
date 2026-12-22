@@ -106,13 +106,13 @@
     {:signature [:=> [:catn [:role :keyword]] [:map [:unit :string] [:label :string]]]
      :delegates [current]})
   (Operation rehomer
-    "A function rebasing a value written before records named their home's files home-relatively
-     [records-name-their-home-relatively] — a string that is wholly a path under a home the
+    "A function rebasing a value written before records named their home's files home-relatively — a
+     string that is wholly a path under a home the
      current clutch's records can have been carried from: the machine directory, the legacy home
      adopt moved, or a clutch registered before the current one, which split may have moved them
      out of — onto the current clutch's home. Only a whole value is rebased: a path inside a longer
      text, a diagnosis or a prompt, is kept as written, and a path under any other home, another
-     clutch's evidence, is answered as it is [clutch-registry] [across-clutches-by-owner]. Reads
+     clutch's evidence, is answered as it is. Reads
      only the machine's list, once, when made; it rebases nothing before adoption or for a process
      acting for no clutch."
     {:signature [:=> [:catn] fn?]
@@ -124,8 +124,8 @@
   (Operation home-refs
     "A value with every string in it that is wholly a path under `home` replaced by
      {:home-relative <path under home>} — how a record a clutch keeps names its own home's files,
-     so adopt or split can carry it whole into another home and it names them there
-     [records-name-their-home-relatively]. A string that is wholly EDN data exactly as nido writes
+     so adopt or split can carry it whole into another home and it names them there. A string that is
+     wholly EDN data exactly as nido writes
      data as text (pr-str or pprint) — a typed ledger entry's body — is a value too: encoded within
      and written again in the same form only where something in it changed, so resolving it gives
      back the text that was written. A string inside prose is kept as written."

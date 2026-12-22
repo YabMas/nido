@@ -172,7 +172,7 @@
      a port, with server settings that override its postgresql.conf, pg_ctl started through
      platform-launch's start-owned! in a :session Enclosure of its own owned by its clutch's
      :operator Owner, so its postmaster sits there, uncapped and ranked as a session, whoever
-     started it [session-services-placed-on-their-own]."
+     started it."
     {:signature [:=> [:catn [:bin-dir Path] [:data-dir Path] [:pg-port :int] [:log-path Path]
                             [:socket-dir [:? :any]] [:server-settings [:? [:map-of :string :any]]]] :any]
      :delegates [pg-cmd run-in-enclosure! enclosure/make launch/operator-enclosure]})

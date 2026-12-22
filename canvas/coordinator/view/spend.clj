@@ -120,7 +120,7 @@
 
 (Kind SpendModel
   "What the model answers for a window, every figure summed from the AccountingRows that ended in
-   it [accounting-is-the-read]: tokens by kind and model per conversation a row names, per role,
+   it: tokens by kind and model per conversation a row names, per role,
    stage and workstream, with the clutch-wide operator total, each trigger run's total under its
    project, and the unattributed total; each workstream's wall clock; its repeated or wasted
    spend; daily totals per project; a comparison when two subjects were asked for; the rows'

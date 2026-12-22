@@ -27,6 +27,6 @@
      :delegates [pass source/poller]})
   (Operation register!
     "Register this plugin with the source registry, at load time — given the linked-pages
-     reading, `(fn [project])` answering [{:br :page-id}], which boot hands in."
+     reading, a function of the project answering [{:br :page-id}], which boot hands in."
     {:signature [:function [:=> [:catn] :any] [:=> [:catn [:opts [:map [:linked {:optional true} :any]]]] :any]]
      :delegates [source/register-source! start-instance!]}))

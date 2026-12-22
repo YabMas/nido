@@ -132,11 +132,11 @@
 
 (Kind MachineModel
   "The machine as nido's work used it over one window — or why it could not be read. Every
-   figure in it is a Figure ([figures-say-what-they-lack]); its other numbers — times, the
+   figure in it is a Figure; its other numbers — times, the
    values a trend plots and a spike carries, counts of units and of live scopes, and the gate's
    status — are each read or counted from what gather read, and none stands for a missing
    source. What the Jobs and Session downs of the window used is read from their AccountingRows,
-   per Pipeline and per owner [accounting-is-the-read]."
+   per Pipeline and per owner."
   [:or Unreadable
    [:map
     [:at :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]

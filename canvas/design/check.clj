@@ -194,12 +194,12 @@
    nido.design.check that its requirers in src/ use.
 
    Every fukan verb runs as a Job — a :job Enclosure of its own, capped at 8G — wherever it is
-   called from; the placement is the Enclosure driver's [placement-is-platforms], and a verb the
+   called from; the placement is the Enclosure driver's, and a verb the
    cap kills reads as undecidable.
 
    Every fukan verb's Job is admitted on a lease of the fukan kind from platform-admission, held
    for its process's life; the wait for that lease is the Job's queue wait, and spends none of its
-   budget [budget-counts-admitted-time]."
+   budget."
   {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements
            LivenessInputs ReadingScope LivenessReading DomainReadings]}
   (Operation design-of
@@ -213,8 +213,7 @@
      :delegates [project/get-project]})
   (Operation fukan-argv
     "The argv that runs one fukan verb through the configured command. Every fukan verb nido starts
-     starts through it, the explorer's included, in a :job Enclosure capped at 8G its starter names
-     [fukan-runs-as-a-capped-job]."
+     starts through it, the explorer's included, in a :job Enclosure capped at 8G its starter names."
     {:signature [:=> [:catn [:cmd [:sequential :string]] [:worktree :string] [:verb :string]
                             [:flags [:sequential :string]]]
                  [:sequential :string]]})

@@ -24,7 +24,7 @@
    Session's: its agent runs in the Enclosure its Session records for its chat, which the
    Session's down ends, and each conversation it starts or resumes is recorded on the Session; a
    chat with :dir runs in its clutch's operator Enclosure, its conversation recorded on the
-   operator [session-enclosure] [session-row]. nido never stores the agent's own
+   operator. nido never stores the agent's own
    transcript: a conversation whose process is gone is loaded again by id, and its history
    replays through the same fold. A chat given a :history-file keeps the history it shows there. Its ACP session id is kept in the file the chat's :id-file names when it has
    one, so a caller can keep a conversation's id beside what else it keeps for it, and otherwise
@@ -109,7 +109,7 @@
    HIDES the revsets that say what a session has not landed and what it is landing, how a change
    is sealed (the working copy moves to a new change above it), how the worktree is brought onto
    main (a rebase that drops what main's content empties) or onto a named commit, and how such a
-   rebase is undone [rebase-is-undoable], how a revert is made, that publishing is the landing
+   rebase is undone, how a revert is made, that publishing is the landing
    verb, told the sealed revision and started through platform-kept-run under the label publish,
    and where publish output is kept and which of it is kept. How the process is detached and its
    exit line written are platform-kept-run's."

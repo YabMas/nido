@@ -24,12 +24,11 @@
     "bb nido:trigger:disable :project <p> <trigger-name> [:note <str>]"
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation held
-    "bb nido:trigger:held — every fire a breaker held back that awaits a person's decision
-     ([held-fire-decided])."
+    "bb nido:trigger:held — every fire a breaker held back that awaits a person's decision."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation held-fire
     "bb nido:trigger:held:fire :project <p> <trigger-name> :identity <id> — a person's Fire on one
-     held fire; refused, saying why, as [held-fire-decided] states."
+     held fire; refused, saying why."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation held-discard
     "bb nido:trigger:held:discard :project <p> <trigger-name> :identity <id> — a person's Discard

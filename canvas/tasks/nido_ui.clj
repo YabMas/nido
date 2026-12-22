@@ -14,7 +14,7 @@
 (Module nido-ui
   "CLI entry point for the nido dashboard."
   (Operation start
-    "Start the current clutch's dashboard on its band's first port [disjoint-port-bands]. Usage:
+    "Start the current clutch's dashboard on its band's first port. Usage:
      bb nido:ui. A process platform-clutch's current refuses starts no dashboard. Only on a machine
      not yet adopted, where current answers the legacy home, does it bind 8800. It takes no :port:
      one given is refused, but for a session's preview, started with :port and :owner, which binds

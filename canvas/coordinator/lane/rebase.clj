@@ -10,7 +10,7 @@
 
 (Module lane-rebase
   "Tell every open workstream with a unit in a project that the project's main moved, so the core
-   brings the unit onto it [every-open-workstream-noted], and bring one unit's working copy onto a
+   brings the unit onto it, and bring one unit's working copy onto a
    commit when the core's rebase Job asks for it.
 
    HIDES which workstreams a main move concerns, how a unit already on the new main is

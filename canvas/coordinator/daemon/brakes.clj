@@ -147,11 +147,10 @@
 (Module daemon-held-fires
   "What an open breaker held back, waiting for a person: one record per (project, trigger,
    envelope identity) under the coordinator's home, apart from the source queue, the retry store
-   and every adapter's state ([breaker-holds-first-fire]).
+   and every adapter's state.
 
    Nothing here fires anything. A person's Fire marks a record :firing, and the intake host
-   releases it ([held-fire-decided]); a newer identity for the same item supersedes it
-   ([held-fire-superseded])."
+   releases it; a newer identity for the same item supersedes it."
   {:child [HeldFire]}
   (Operation hold!
     "Store a fire the breaker held back. Answers :held, or :repeat — writing nothing — when its
