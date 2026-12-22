@@ -421,6 +421,17 @@
           (is (= [["spike-thing" {:project "brian" :wait false}]] @ups))
           (is (empty? (workstream/project-records :brian)) "no workstream is minted for it"))))))
 
+(deftest start!-brings-a-held-session-up-on-its-workstreams-runtime
+  (with-tmp
+    (fn [_]
+      (let [ups (atom [])]
+        (with-redefs [nido.session.lifecycle/up! (fn [n opts] (swap! ups conj [n (:runtime-key opts)]) nil)
+                      workstream/of-session      (fn [_ n] (when (= "held" n) "ws-1"))]
+          (work/start! :brian "held" {:wait false})
+          (work/start! :brian "own" {:wait false})
+          (work/start! :brian "held" {:runtime-key "ws-2"})
+          (is (= [["held" "ws-1"] ["own" nil] ["held" "ws-2"]] @ups)))))))
+
 (deftest open-target-prefers-a-ready-session
   (with-tmp
     (fn [_]

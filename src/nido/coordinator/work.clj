@@ -4820,12 +4820,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :session/name :map] :any]}
   start!
-  "Bring a person's own session `session-name` up: no workstream's, and recorded as no work — a
-   workstream's session is the core's to provision. Heavy and slow: surfaces wrap it in their own
+  "Bring session `session-name` up for a person, recorded as no work — a workstream's session is
+   the core's to provision. One a workstream's unit already holds comes up on that workstream's
+   runtime, unless `opts` name a :runtime-key; any other on its own. Heavy and slow: surfaces wrap it in their own
    progress UI. Idempotent on a live session. `project` may be a keyword or string; `opts` are
    lifecycle/up!'s."
   [project session-name opts]
-  (lifecycle/up! session-name (assoc opts :project (name project))))
+  (lifecycle/up! session-name
+                 (let [held-by (when-not (:runtime-key opts)
+                                 (cws/of-session (keyword (name project)) session-name))]
+                   (cond-> (assoc opts :project (name project))
+                     held-by (assoc :runtime-key held-by)))))
 
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
