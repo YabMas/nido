@@ -158,8 +158,9 @@
    resolves it from the BR. Compared with the cursor alone, never with a ledger: ordering a report against what a
    workstream already recorded is the Lane's notion-sync, which these events reach and no trigger
    does (:lane-only?). This adapter writes no work record. The event id names the page, the edit
-   it was observed at and its status — the external change alone, since an edit Notion stamps
-   anew whatever it changed."
+   it was observed at, its status and its ball holders — the external change alone. Notion stamps
+   edits to the minute, so the edit time by itself would give two changes within one minute one
+   identity, and the later would be taken for a duplicate."
   [_project pages prior]
   (into []
         (keep (fn [[page-id {:keys [status br linked? edited-time ballholders] :as facts}]]
@@ -169,7 +170,9 @@
                   (when (and br linked?
                              (or (not= status (:status seen))
                                  (and seen (not= (ball-ids facts) (ball-ids seen)))))
-                    {:event-id (str "page-status:" page-id "@" edited-time "|" status)
+                    {:event-id (str "page-status:" page-id "@" edited-time "|" status
+                                    (when-let [ids (seq (sort (map :id ballholders)))]
+                                      (str "|" (str/join "," ids))))
                      :payload  {:kind "page-status" :lane-only? true
                                 :page-id page-id :br br :status status
                                 :edited-time (str edited-time) :ballholders (vec ballholders)}}))))

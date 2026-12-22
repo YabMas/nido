@@ -120,3 +120,12 @@
         (is (= :failed (sources/emit-broadcast! (event "p1")))))
       (is (empty? (queue/drain!)) "nothing durable was written")
       (is (= :delivered (sources/emit-broadcast! (event "p1"))) "so its identity is still free"))))
+
+(deftest two-ball-holder-changes-stamped-alike-are-two-events
+  ;; Notion stamps edits to the minute: a second change in one minute is still its own change.
+  (let [page  (fn [holder] {"p1" {:status "Review" :br "BR-1" :linked? true
+                                  :edited-time "2026-11-26T12:00:00.000Z"
+                                  :ball-ids #{holder} :ballholders [{:id holder}]}})
+        id    (fn [now seen] (:event-id (first (notion/status-events :brian (page now) (page seen)))))]
+    (is (not= (id "b" "a") (id "c" "b")) "each change has an identity of its own")
+    (is (= (id "b" "a") (id "b" "c")) "one page state at one edit is one identity, whatever was seen before")))
