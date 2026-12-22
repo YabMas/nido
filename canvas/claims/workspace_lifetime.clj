@@ -8,7 +8,7 @@
             [canvas.session.misc :refer [session-reclaim forget-dangling-workspaces!]]))
 
 (Claim live-run-tree-is-kept
-  "reap-ended! leaves the tree of a run whose report says running, or that has no readable report, registered and on disk."
+  "reap-ended! leaves registered and on disk the tree of every run it cannot show is over: one whose loop the core does not hold as ended, one whose review claim still stands, and every one when the core cannot answer."
   {:evidence "round" :owner reap-ended! :reads [reap-ended!] :kind "guarantee" :source "judged"})
 
 (Claim forgetting-keeps-what-was-written

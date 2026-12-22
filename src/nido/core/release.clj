@@ -278,10 +278,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :int]] :any]} sweep!
   "Take what a stop left in the core's unit — the current clutch's core service
-   (`nido.platform.clutch/service-name`), nido-core.service for the legacy home: once the start has read which runs its store records
-   running and taken them back, end every process in the core's cgroup other than this JVM that
-   neither a running run under `(:turns ps)` (`run-pids`, its wrapper with its descendants) nor a
-   live session (`session-claimed-pids`) claims, judged now — a SIGTERM, then a kill five seconds
+   (`nido.platform.clutch/service-name`), nido-core.service for the legacy home: end every process in the core's cgroup other than this
+   JVM that neither a run in `run-pids` (its wrapper with its descendants; the start names none,
+   since it takes no run back) nor a live session (`session-claimed-pids`) claims, judged now — a SIGTERM, then a kill five seconds
    on. The unit keeps KillMode=process, so its stop only ever kills the JVM; whatever any stop left
    goes here. Only the unit's own main process sweeps — systemd names it in SYSTEMD_EXEC_PID,
    which its children inherit but whose value is not theirs — and only in that unit: run

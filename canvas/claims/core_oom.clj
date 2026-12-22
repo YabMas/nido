@@ -26,7 +26,7 @@
   {:evidence "test" :owner systemd/render-unit :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
 
 (Claim core-stop-takes-its-leftovers
-  "The core removes its own leftovers: each time it starts, once it has read which Attempts its store records live, it kills every process in nido-core.service other than its own JVM that is neither a live Attempt's process (the launcher's wrapper with its descendants) nor a live session's (a service its record names, with its descendants), judged at that moment, so the leftovers of any stop — an upgrade, a crash, an OOM kill — go at the core's next start, and a core that is stopped and not started again leaves them until it is."
+  "The core removes its own leftovers: each time it starts it kills every process in nido-core.service other than its own JVM and what that JVM has started since, sparing only a live session's (a service its record names, with its descendants), judged at that moment. No Attempt is spared, for none a stopped core launched is taken back [start-is-recovery-ends-running-turns]. So the leftovers of any stop — an upgrade, a crash, an OOM kill — go at the core's next start, and a core that is stopped and not started again leaves them until it is."
   {:evidence "test" :owner release/core-release :reads [release/sweep! release/leftovers release/session-claimed-pids] :kind "guarantee" :source "judged"})
 
 (Claim core-stop-takes-its-leftovers-kill-mode
@@ -34,7 +34,7 @@
   {:evidence "test" :owner systemd/render-unit :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-adopts-live-sessions-first
-  "Before an upgrade stops the core, it tries to adopt every process a live session's record names as a service, with its descendants at that moment, that is in nido-core.service, the dashboard's or intake's unit, or a Job's Enclosure, into a :session Enclosure of its own through the Enclosure port's adopt!; a process it could not adopt — every one, under a driver that adopts none — stays where it was: in nido-core.service its session's record still claims it, so the start's sweep spares it, and in the dashboard's or intake's unit that unit's restart ends it. The upgrade's output names each process it could not adopt, and each one a restart then ended."
+  "Before an upgrade stops the core, it tries to adopt every process a live session's record names as a service, with its descendants at that moment, that is in nido-core.service, the dashboard's or intake's unit, or a Job's Enclosure, into a :session Enclosure of its own through the Enclosure port's adopt!; a process it could not adopt — every one, under a driver that adopts none — stays where it was: in nido-core.service its session's record still claims it, so the start's sweep spares it, and in the dashboard's or intake's unit that unit's restart ends it. The upgrade's output names each process it could not adopt and, however the upgrade ended once it had stopped a service, each one that restart then ended."
   {:evidence "test" :owner lifecycle/daemon-supervisor :reads [lifecycle/daemon-supervisor lifecycle/restart!] :kind "guarantee" :source "judged"})
 
 (Claim units-rewritten-on-upgrade
@@ -42,7 +42,7 @@
   {:evidence "test" :owner lifecycle/daemon-supervisor :reads [lifecycle/daemon-supervisor lifecycle/install!] :kind "guarantee" :source "judged"})
 
 (Claim a-run-is-memory-capped-and-ranked-first
-  "Where the systemd driver encloses (a systemd user manager that starts nido's scopes), the Enclosure of each Attempt the core executes sits in nido-jobs.slice and carries MemoryMax=12G, MemorySwapMax=0 and OOMPolicy=kill beside TasksMax, the driver's probe starting its scope with the same properties, and the argv the driver's wrap builds sets oom_score_adj 900 on the process it starts, the launcher's wrapper, before the wrapper forks the Attempt's process, so every process of the Attempt that does not set its own has 900; under the darwin driver the cap is its watchdog's [darwin-is-honest] and no rank is set."
+  "Where the systemd driver encloses (a systemd user manager that starts nido's scopes), the Enclosure of each Attempt the core executes sits in nido-jobs.slice and carries MemoryMax=12G, MemorySwapMax=0 and OOMPolicy=kill beside TasksMax, the driver's probe starting its scope with every one of those properties, at a memory cap of its own, and the argv the driver's wrap builds sets oom_score_adj 900 on the process it starts, the launcher's wrapper, before the wrapper forks the Attempt's process, so every process of the Attempt that does not set its own has 900; under the darwin driver the cap is its watchdog's [darwin-is-honest] and no rank is set."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim jobs-share-a-capped-slice
@@ -70,7 +70,7 @@
   {:evidence "test" :owner check/design-check :reads [check/check check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-jvm-sizes-to-its-cap
-  "A command started in a capped :job Enclosure runs with JAVA_TOOL_OPTIONS carrying -XX:MaxRAMPercentage=75 (appended to any it already has), so a JVM it starts with no explicit -Xmx sizes its heap to three quarters of the Enclosure's cap rather than the JVM's default quarter; an explicit -Xmx wins."
+  "Where the systemd driver encloses, a command started in a capped :job Enclosure runs with JAVA_TOOL_OPTIONS carrying -XX:MaxRAMPercentage=75 (appended to any it already has), so a JVM it starts with no explicit -Xmx sizes its heap to three quarters of the Enclosure's cap rather than the JVM's default quarter; an explicit -Xmx wins."
   {:evidence "test" :owner enclosure/platform-enclosure :reads [enclosure/make enclosure/wrap] :kind "guarantee" :source "judged"})
 
 (Claim placement-is-platforms

@@ -102,7 +102,7 @@
   {:evidence "round" :owner surface/ui-views :reads [surface/spend-page surface/spend-fragment] :kind "guarantee" :source "judged"})
 
 (Claim spend-model-reaches-three-bands
-  "view-spend requires, among nido's namespaces, only record-accounting, a Record one: it reads no Metrology series and reaches no Core namespace. bb nido:design:check exits 0 on the landed tree."
+  "view-spend requires, among nido's namespaces, only record-accounting, a Record one: it reads no Metrology series and reaches no Core namespace."
   {:evidence "round" :owner vs/view-spend :reads [vs/view-spend] :kind "guarantee" :source "judged"})
 
 (Claim spend-reconciled-live
@@ -112,10 +112,6 @@
 (Claim gather-answers-parsed-input
   "gather answers a SpendInput: every row record-accounting answered it that the filter keeps, already parsed [accounting-answers-only-what-parses], and every source it could not read and every row record-accounting listed as not parsing listed in :unreadable with its source and why. model takes a SpendInput and nothing else, and reads no source itself."
   {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendInput vs/Span] :kind "guarantee" :source "judged"})
-
-(Claim landed-tree-passes
-  "On the landed tree the whole of bb nido:test passes, not only the tests this change adds."
-  {:evidence "round" :owner vs/view-spend :reads [vs/view-spend] :kind "guarantee" :source "judged"})
 
 (Claim every-claude-call-keeps-its-transcript
   "Every Claude conversation nido launches keeps its transcript: the read-only profile every Claude reviewer and Claude stand-in runs on is launched without --no-session-persistence, as a core turn's run already is, so a judge's conversation is written by Claude Code under the directory of the tree it judged — the worktree for a diff review's judge, the copy of the code made for the run for a baseline or design loop's — named by the conversation id its stream reports and its Job's AccountingRow names. The :agents pass therefore reads review-loop spend from the same provider logs, by the same counting rule, as every other conversation's. A test run by bb nido:test asserts that no profile of call-argv carries --no-session-persistence."

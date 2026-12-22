@@ -16,7 +16,7 @@
   {:evidence "round" :owner canvas.core.executor-claude/call-argv :reads [canvas.core.executor-claude/call-argv] :kind "guarantee" :source "judged"})
 
 (Claim budget-is-the-only-clock-budget-only-limit
-  "The budget coordinator-agent's launch! runs a claude one-shot call under is the only limit on how long the process runs."
+  "Two clocks alone end a claude one-shot call coordinator-agent's launch! runs: the budget it runs under and, where its caller sets one, a limit on how long it may stay silent. Apart from them the process ends by itself, or because the work it does was cancelled."
   {:evidence "round" :owner executor-claude :reads [canvas.core.executor-claude/call-argv executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim interactive-sessions-keep-claudes-defaults

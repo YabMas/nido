@@ -32,7 +32,7 @@
   {:evidence "round" :owner canvas.session.state/session-state :reads [RegistryEntry entry-phase upsert-registry!] :kind "guarantee" :source "judged"})
 
 (Claim starting-is-derived-from-the-placeholder
-  "A session reads :starting in every process while its registry entry names a live boot pid and its app port does not answer; once the boot ends it reads running or down from the same probe as before."
+  "A session whose app port answers reads :running in every process. While it does not answer, a process with an action of its own pending or failed on the session shows that action's state until it clears, and any other reads the session :starting while its registry entry names a live boot pid, and down once the boot has ended."
   {:evidence "round" :owner ui-dev :reads [dev-state-for ui-dev] :kind "guarantee" :source "judged"})
 
 (Claim briefing-never-claims-unstarted-services

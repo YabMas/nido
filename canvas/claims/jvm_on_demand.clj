@@ -22,7 +22,7 @@
   {:evidence "round" :owner session-state :reads [canvas.session.state/RegistryEntry canvas.session.state/session-live?] :kind "guarantee" :source "judged"})
 
 (Claim front-ports-are-the-sessions-briefing
-  "For an on-demand runtime, the session context and the briefing name the front's nREPL and app ports, and never the JVM's own nREPL port or the app's bound port, which are inner ports named to no agent."
+  "For an on-demand runtime, what an agent is told of its session — the briefing and the live-services prompt — names the front's nREPL and app ports, and never the JVM's own nREPL port or the app's bound port. Those inner ports are the runtime's own, kept in its context for its services' configuration."
   {:evidence "round" :owner session-launcher :reads [canvas.session.briefing/session-briefing canvas.session.briefing/live-services-prompt] :kind "guarantee" :source "judged"})
 
 (Claim first-call-waits-and-runs

@@ -30,11 +30,11 @@
   {:evidence "round" :owner lane-restore :reads [lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim restore-starts-the-session-itself
-  "A restore brings a failed start back up in the process running the restore, never the daemon, and only a person's start in a session someone typed into shortly before it failed; a start kept for a run or a reply's turn it withdraws, since the core already ended that turn. It hands the daemon nothing to continue."
+  "A restore brings a failed start back up in the process running the restore, never the daemon, and only a person's start in a session someone typed into shortly before it failed; a start kept for a run or a reply's turn it withdraws, since the core already ended that turn. A person's start is brought up again under the options it was kept with, so nothing is left for the daemon to continue."
   {:evidence "round" :owner lane-restore :reads [lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim restore-says-what-happened
-  "A restore covers every failure of its run's cause still owed when it runs and records on that run one :session-restored giving each exactly one outcome — restored once its start returned, withdrawn, or not-restored saying why — and records nothing when nothing was owed."
+  "A restore covers every failure of its run's cause still owed when it runs, save those held as a nido defect until another release runs, which it gives no outcome and leaves owed. It records on that run one :session-restored giving each it covers exactly one outcome — restored once its start returned, withdrawn, or not-restored saying why. It records nothing when nothing was owed, and refuses when all that is owed is held."
   {:evidence "round" :owner lane-restore :reads [lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim recovery-waits-on-what-it-cannot-tell
