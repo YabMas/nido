@@ -19,7 +19,7 @@
   {:evidence "test" :owner coordinator-report :reads [triage-questions parse-event] :kind "guarantee" :source "judged"})
 
 (Claim blocker-parts-required
-  "The write contract refuses a new :blocker whose :needs is not one line of at most 240 characters ending in '?', whose :summary is blank or the escalation headline, or which has no :after; :recommendation is optional. The refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump."
+  "The write contract refuses a new :blocker that asks in :needs when that is not one line of at most 240 characters ending in '?', one that asks in :questions when any of them is not, and either when its :summary is blank or the escalation headline, or when it has no :after; :recommendation is optional. For a blocker that otherwise fits the schema the refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump; one that does not fit it, such as one with no :summary at all, is refused as any other record is."
   {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-blocker-is-body-text
@@ -27,7 +27,7 @@
   {:evidence "test" :owner blocker-parts :reads [blocker-parts] :kind "guarantee" :source "judged"})
 
 (Claim ask-is-typed
-  "An Ask is {:kind :question :questions :answer-does} plus optional :submit, :goal and :note. :question is its one-line headline. Each question is {:question :context [strings] :options} with an optional :recommendation and :after. Each option is letter, label, summary, an optional consequence and recommended?, and an optional :action. An Ask answers in one mode: without :submit, every option carries an :action and answers by itself; with :submit, no option carries one, there is at least one option, and :submit names the gate action that sends the choices. `ask` constructs no other Ask, and none whose :action or :submit names an action the gate does not offer."
+  "An Ask is {:kind :question :questions :answer-does} plus optional :submit, :goal and :note. :question is its one-line headline. Each question is {:question :context [strings] :options} with an optional :recommendation and :after. Each option is letter, label, summary, an optional consequence and recommended?, and an optional :action. An Ask answers in one mode: without :submit, every option it has carries an :action and answers by itself; with :submit, no option carries one, and :submit names the gate action that sends the choices — a question without options is then answered in words. `ask` constructs no other Ask, and none whose :action or :submit names an action the gate does not offer."
   {:evidence "test" :owner report-ask :reads [Ask ask] :kind "guarantee" :source "judged"})
 
 (Claim answer-is-its-button
@@ -51,11 +51,11 @@
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim ask-carries-questions
-  "The accept-triage Ask is read from the newer of a triage report and a Slack proposal. Over a triage report it carries one question per question of the report, in order; a report with no questions is asked as its own acceptance — one question, the headline's, over its determination and summary, with no options. Each has its words ('Which fix should be built?' where a legacy question has none), its context, recommendation and after, and its directions as options with no :action, label, summary and the effort as consequence. :submit is :apply when the report asks a question; a report with none has no :submit, its Apply answering as its own button. The headline asks to accept the triage. Over a Slack proposal it asks to file it as a ticket, as one option-less question over the proposal's sections, answered by Apply with no :submit. An answer-blocker Ask carries one question from report/blocker-parts, whose options carry their :option-<letter> actions. Every other kind yields one question from its own record."
+  "The accept-triage Ask is read from the newer of a triage report and a Slack proposal. Over a triage report it carries one question per question of the report, in order; a report with no questions is asked as its own acceptance — one question, the headline's, over its determination and summary, with no options. Each has its words ('Which fix should be built?' where a legacy question has none), its context, recommendation and after, and its directions as options with no :action, label, summary and the effort as consequence. :submit is :apply when the report asks a question; a report with none has no :submit, its Apply answering as its own button. The headline asks to accept the triage. Over a Slack proposal it asks to file it as a ticket, as one option-less question over the proposal's sections, answered by Apply with no :submit. An answer-blocker Ask carries one question per question of the blocker (report/blocker-questions): a blocker asking one has options carrying their :option-<letter> actions and no :submit, and one asking several has options with no action and :submit :answer-questions. Every other kind yields one question from its own record."
   {:evidence "test" :owner report-ask :reads [report-ask] :kind "guarantee" :source "judged"})
 
 (Claim no-letter-actions
-  "A triage gate with at least one question offers Accept (:apply, the one primary), Defer decision (:defer) and Dismiss, plus Reply when parked. With none it offers Apply and Dismiss. No gate offers a :direction-<letter> action, and resolve-gate! knows none."
+  "A triage gate whose report asks at least one question, each with no more directions than there are letters to answer by (report/answerable?), offers Accept (:apply, the one primary), Defer decision (:defer) and Dismiss, plus Reply when parked. With no question, or with a stored one whose directions outrun the letters, it offers Apply and Dismiss. No gate offers a :direction-<letter> action, and resolve-gate! knows none."
   {:evidence "test" :owner coordinator-work :reads [gate-actions resolve-gate!] :kind "guarantee" :source "judged"})
 
 (Claim accept-once-checked
@@ -83,7 +83,7 @@
   {:evidence "test" :owner apply! :reads [apply!] :kind "guarantee" :source "judged"})
 
 (Claim card-is-self-contained
-  "nido.ui.components.ask/card is a block registration rendered over props {:project :ws-id :ask :actions :pending? :error-msg :session}, the context and the page's router. It renders every control the Ask's gate offers — the questions with their choices, Previous/Next, and each action the gate offers beside the Ask's :does for it — and reads nothing but its props, context and router: no orientation band, no :holding, no position or doing line. Every POST it renders goes to the path the router builds; the card adds only the reading position, as ?entry=<seq>, for an action descriptor that carries :seq."
+  "nido.ui.components.ask/card is a block registration rendered over props {:project :ws-id :ask :actions :pending? :error-msg :session}, the context and the page's router. It renders every control the Ask's gate offers — the questions with their choices, Previous/Next, and each action the gate offers beside the Ask's :does for it — and reads nothing but its props, context and router: no orientation band, no :holding, no position or doing line. Every POST it renders goes to the path the router builds; the card adds only what the click answers, as an action's descriptor carries it: the ledger record's position as ?entry=<seq>, the core's ask as ?ask=<id>."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim stepper-card
@@ -95,7 +95,7 @@
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card
-  "workstream-pane over a map whose :gate carries an :ask renders the card registration over that gate's :ask, :actions and :session, routed to pane-route, after its status section — the status heading, the plan, the stage list, holds and denials — and before History, passing it the pane's :error-msg and, as :pending?, the reading work/screen gives a needs gate (the gate's :working?, or a gate action on the workstream still resolving), and then renders no error line of its own and no pane-action-bar, the card's step and choices surviving the pane's refresh; a pane over a map whose :gate carries no :ask, or that carries no :gate, renders pane-action-bar without the actions that answer an Ask's questions (an action with :answers :questions, and :defer), none of its actions a link to another page."
+  "workstream-pane over a map whose :gate carries an :ask renders the card registration over that gate's :ask, :actions and :session, routed to pane-route, after its status section — the status heading, the plan, the stage list, holds and denials — and before History, passing it the pane's :error-msg and, as :pending?, the reading work/screen gives a needs gate (the gate's :working?, or a gate action on the workstream still resolving), and then renders no error line of its own and no pane-action-bar, the card's step and choices surviving the pane's refresh. Over a map whose :gate carries no :ask it renders pane-action-bar, or, while that gate is working or pending, a line saying so in its place; over one with no :gate it renders pane-action-bar while the workstream's latest entry is what the pane acts on, and no bar otherwise. That bar never holds the actions that answer an Ask's questions (an action with :answers :questions, and :defer), and none of its actions is a link to another page."
   {:evidence "test" :owner workstream-pane :reads [workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-only-pane-with-ask
@@ -103,7 +103,7 @@
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-gate-fresh
-  "The workstream map carries :gate exactly when the workstream owes a card, and it is the card gates lists for it once its held row catches up: computed afresh from the row the pane read (fresh-gate, by the rule the held rows use), so the pane's card never lags what gates holds."
+  "The workstream map carries :gate exactly when the workstream owes a card, computed afresh from the row the pane read (fresh-gate, by the rule the held rows use), so the pane never shows a question or offers an answer that gates has already let go of, nor waits on gates to catch up. It asks the same question and offers the same actions as the card gates lists once its held row catches up; the board stage the two name may differ, since a core ask's fresh card is placed at the gate itself."
   {:evidence "test" :owner coordinator-work :reads [workstream gates] :kind "guarantee" :source "judged"})
 
 (Claim skill-splits-defects
