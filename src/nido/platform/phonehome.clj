@@ -32,7 +32,7 @@
   "Kinds of message no release sends any more, which a clutch still running an older release may
    phone home: a :daily-report, which carried review-loop analyses to an improvement sweep that is
    retired. `pending` acknowledges each as it finds it and answers none, so such a message is
-   dropped — never emitted, never rejected as malformed, and fetched from a remote outbox once."
+   dropped — never emitted and never rejected as malformed."
   #{:daily-report})
 
 (defn- inbox [home] (str (fs/path home "phonehome" "inbox")))

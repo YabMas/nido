@@ -1126,10 +1126,14 @@
 
 (defn- not-upgradable
   "nil when the mothership's core can be put onto a landing from `checkout`, else why not as
-   {:skipped :way-out}: the registry names no checkout, or the core is not installed under a
-   supervisor."
+   {:skipped :way-out}: this process acts for another clutch, whose services a landing never
+   touches, the registry names no checkout, or the core is not installed under a supervisor."
   [checkout]
   (cond
+    (not-the-mothership)
+    {:skipped (str (:refused (not-the-mothership)) ", so nothing was upgraded")
+     :way-out "bb nido:core:upgrade in this clutch puts its own services onto a new release"}
+
     (nil? checkout)
     {:skipped "the mothership's registry names no checkout for the nido project, so nothing was upgraded"
      :way-out "bb nido:project:add nido <checkout> in the mothership"}
@@ -1161,8 +1165,8 @@
    each with the way out when there is one.
 
    A rebase that fails, conflicts or leaves the checkout without the landing is undone (or said not
-   to be) and upgrades nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
-   runs survives the upgrade: the new release takes it back at start.
+   to be) and upgrades nothing — a release copied from a conflicted tree carries conflict markers. The restart ends every turn the
+   core runs: the new release records each one's outcome at start.
 
    It holds the clutch's upgrade lock from before the rebase through the upgrade, which runs under
    the hold handed down to it; while another process holds the lock — a person's update, a

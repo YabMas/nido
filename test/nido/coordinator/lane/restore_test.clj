@@ -279,6 +279,8 @@
             (is (str/starts-with? body "boom"))
             (is (str/includes? body "r1") "the body names the release")
             (is (str/includes? body (:id f)) "and the failures held in the origin clutch")
+            (is (every? #(str/includes? body %) [(str "Cause " (failure/cause f)) "release r1" (:id f)])
+                "the body alone names the cause, the release and the failures held")
             (is (= [{:kind :defect :body body :id id}] @sent))
             (reset! sent [])
             (is (= [id] (restore/hand-off-phoned-home!))

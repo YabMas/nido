@@ -495,6 +495,22 @@
         "the upgrade child acts for the mothership, with the machine directory registering it,
          whatever this process's environment holds")))
 
+;; What follows a push refuses for another clutch itself, whatever the gate before it answered.
+(deftest no-other-clutch-s-services-are-upgraded-by-a-landing
+  (let [calls (atom [])]
+    (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "brian" :mothership? false
+                                                                     :home "/m/homes/brian" :machine "/m"}])
+                  land/mothership-checkout (constantly "/root")
+                  nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
+                  nido.core.release/with-upgrade-lock (fn [_ f] (f))
+                  jj/jj! (fn [_ & args] (swap! calls conj (vec args)) {:exit 0 :out "" :err ""})
+                  nido.platform.launch/sh! (fn [& _] (swap! calls conj :upgrade) {:exit 0 :out "" :err ""})]
+      (doseq [step [#'land/restart-daemon! #'land/move-dashboard!]]
+        (let [r (step "tip")]
+          (is (re-find #"this is clutch brian" (str (:skipped r))))
+          (is (:way-out r))))
+      (is (empty? @calls) "nothing is rebased and nothing upgraded"))))
+
 (deftest gate-refuses-outside-the-mothership
   (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "brian" :mothership? false}])]
     (let [r (land/gate! "/nowhere")]
