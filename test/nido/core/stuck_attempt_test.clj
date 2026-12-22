@@ -35,6 +35,31 @@
       (deref done 5000 nil)
       (is (= [:record-outcome] (mapv #(get-in % [:command :command]) @sent))))))
 
+(deftest an-attempt-that-asked-leaves-nothing-running
+  ;; [ask-ends-the-turn] it exited having asked, and something it started lives on: the ask is
+  ;; recorded only once its Enclosure is confirmed empty, so nothing of it acts while it waits
+  (let [sent (atom []) tries (atom 0) done (promise)
+        runner {:live (atom {}) :submit (fn [c] (swap! sent conj c)
+                                          (when (= :record-outcome (get-in c [:command :command])) (deliver done true))
+                                          (doto (promise) (deliver {:events []})))}]
+    (with-redefs-fn {#'launch/await-outcome! (fn [_] {:ended :exited :exit 0})
+                     #'launch/kept-record    (fn [_ _] {:stdout "x"})
+                     #'policy/of             (let [real policy/of] (fn [k] (if (= k [:reaper :retry-ms]) 10 (real k))))
+                     #'turn/enclosure-ended? (fn [_] (> (swap! tries inc) 2))}
+      (fn []
+        (#'turn/await! runner {:outcome (fn [_] {:outcome :asked :call {:id "c1" :content {:question "Which?" :explored "e"}}})}
+                       "p/w" "j1" 1 "/tmp/x" "enc-1" ::s)
+        (is (true? (deref done 5000 false)))
+        (is (= [[:record-stuck nil] [:record-outcome :asked]]
+               (mapv (juxt #(get-in % [:command :command]) #(get-in % [:command :outcome])) @sent)))
+        (is (= 3 @tries))))))
+
+(deftest an-attempt-its-clock-ended-keeps-its-last-words
+  ;; [an-error-says-what-failed-stderr-kept]
+  (is (= {:reason :deadline :stderr "Bun has crashed"}
+         (:detail (#'turn/recorded-outcome {:outcome (fn [_] nil)} "/tmp/x" {:stderr "Bun has crashed\n"}
+                                           {:ended :clock :clock :start-to-close})))))
+
 (deftest a-record-refused-under-an-unknown-is-asked-again-once-it-settles
   ;; A record refused while an unknown held the unit is cached under its key by the writer: the
   ;; record asked for after the unknown settled must go under a new key, or the Job would never

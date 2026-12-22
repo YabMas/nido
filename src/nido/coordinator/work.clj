@@ -1925,9 +1925,10 @@
    :deadline              "it ran past its deadline"})
 
 (defn- turn-pos
-  "Where conductor turn `t` falls among its workstream's: the position its id ends in."
+  "Where conductor turn `t` falls among its workstream's: the ordinal the core gave it when it
+   opened — among those opened before Jobs carried one, the position its id ends in."
   [t]
-  (or (some-> (re-find #"(\d+)$" (str (:id t))) second parse-long) 0))
+  [(or (:started t) 0) (or (some-> (re-find #"(\d+)$" (str (:id t))) second parse-long) 0)])
 
 (defn- why-of
   "Recorded reason `detail` of a turn that ended `status` (`ended-by` naming who cancelled it), in

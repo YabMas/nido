@@ -195,9 +195,12 @@
   [executor dir kept ended]
   (if (= :clock (:ended ended))
     ;; the output its executor reads off what it wrote before the clock ran out is kept: a command
-    ;; that printed its report and then overran still says what it was about
-    (let [output (:output (output-outcome executor dir kept ended))]
-      (cond-> {:outcome :cancelled :detail {:reason (if (= :heartbeat (:clock ended)) :heartbeat :deadline)}
+    ;; that printed its report and then overran still says what it was about; and so is the last it
+    ;; wrote to stderr where it carried no outcome [an-error-says-what-failed-stderr-kept]
+    (let [{:keys [output detail]} (output-outcome executor dir kept ended)]
+      (cond-> {:outcome :cancelled
+               :detail (cond-> {:reason (if (= :heartbeat (:clock ended)) :heartbeat :deadline)}
+                         (:stderr detail) (assoc :stderr (:stderr detail)))
                :launched ended}
         (map? output) (assoc :output output)))
     (classify-exhaustion (output-outcome executor dir kept ended) (:stderr kept) (:forks-refused kept)
@@ -270,7 +273,8 @@
   "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `job`
    of stream `ws` and report its outcome. One that was ended — by a clock, or because its Job was
    cancelled or it settled — has its Enclosure ended too: the launcher ends only the members it
-   could read. When the first try does not confirm that Enclosure holds no process, the Attempt is
+   could read; so has one that exited having asked, whose call then waits with nothing of it
+   running [ask-ends-the-turn]. When the first try does not confirm that Enclosure holds no process, the Attempt is
    reported stuck (`:record-stuck`, once) and the end is tried again every reaper :retry-ms until
    it is confirmed; only then is its outcome recorded, which clears the stuck report
    [a-run-that-will-not-end-reads-stuck]."
@@ -281,7 +285,14 @@
                      (try
                        (let [ended (launch/await-outcome! started)
                              _     (Thread/interrupted)
-                             left? (and (not= :exited (:ended ended)) (not (enclosure-ended? enc-id)))]
+                             read  (fn [] (let [kept (launch/kept-record (launch-key ws job) n)]
+                                            (assoc (recorded-outcome executor dir kept ended)
+                                                   :measured (measured executor kept))))
+                             exited (when (= :exited (:ended ended)) (read))
+                             ;; What it left running when it exited on its own stays, but for a turn
+                             ;; that asked: nothing of it runs on while its call waits [ask-ends-the-turn].
+                             left? (and (or (nil? exited) (= :asked (:outcome exited)))
+                                        (not (enclosure-ended? enc-id)))]
                          (when left?
                            (submit-stuck! runner ws job n)
                            ;; an end asked for meanwhile (a settle reading, a cancel) interrupts a
@@ -290,13 +301,11 @@
                              (try (Thread/sleep (long (policy/of [:reaper :retry-ms])))
                                   (catch InterruptedException _ nil))
                              (when-not (enclosure-ended? enc-id) (recur))))
-                         (let [kept (launch/kept-record (launch-key ws job) n)]
+                         (let [outcome (or exited (read))]
                            (swap! live dissoc k)
                            ;; an end asked for during the tries has nothing left to interrupt
                            (Thread/interrupted)
-                           (submit-outcome! runner ws job n
-                                            (assoc (recorded-outcome executor dir kept ended)
-                                                   :measured (measured executor kept)))))
+                           (submit-outcome! runner ws job n outcome)))
                        (catch Throwable e (report! (str "awaiting " k) e))))
                    (str "nido-attempt-" job "-" n))]
     (.setDaemon t true)
@@ -477,7 +486,8 @@
             (report! (str "ending legacy Attempt " ws "/" (:id t) "/" (:attempt t)) e)
             false))
       (do (submit-outcome! runner ws (:id t) (:attempt t)
-                           (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}}
+                           (classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone :legacy true}
+                                                 :actions-unknown? true}
                                                 (kept "err") refused (System/currentTimeMillis)))
           true)
       false)))

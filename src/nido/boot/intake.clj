@@ -650,7 +650,7 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
       (once :github-merge-queue #(github-merge/on-queue-step! project payload queue-core))
 
       ([:github "issue-assigned"] [:github "issue-unassigned"])
-      (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid)))
+      (once :github-issue-intake #(github-issue-intake/on-assignment! project (assoc payload :event-id eid) core-settlement))
 
       [:main "main-moved"]
       (once :rebase #(lane-rebase/on-main-moved! project payload rebase-core))

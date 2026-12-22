@@ -42,16 +42,16 @@
 (deftest a-conductor-s-ask-goes-to-the-person-and-its-answer-resumes-it
   (let [s (state-after [{:command :start-job :job "k" :unit nil :spec spec}
                         {:command :record-outcome :job "k" :outcome :asked
-                         :call {:id "c" :question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}])
+                         :call {:id "c" :question "open unit b?" :explored "x" :options [{:option "yes" :consequence "That is what happens."} {:option "no" :consequence "That is what happens."}] :recommendation "yes"}}])
         [raise] (b/decisions opts "ws" s 3)]
     (is (= {:command :raise-operator-ask :ask "ask k c" :binds ["k"] :concerns nil
-            :content {:question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}
+            :content {:question "open unit b?" :explored "x" :options [{:option "yes" :consequence "That is what happens."} {:option "no" :consequence "That is what happens."}] :recommendation "yes"}}
            (:command raise)))
     (let [s2 (state-after-from s [(:command raise) {:command :answer-operator-ask :ask "ask k c" :answer "yes"}])]
       (is (= [{:command :resume-job :job "k"}] (map :command (b/decisions opts "ws" s2 5)))))))
 
 (deftest a-conductor-s-several-questions-reach-the-person-as-written
-  (let [qs [{:question "a?" :options [{:option "x" :recommended true}]} {:question "b?" :options [{:option "y"}]}]
+  (let [qs [{:question "a?" :options [{:option "x" :consequence "That is what happens." :recommended true}]} {:question "b?" :options [{:option "y" :consequence "That is what happens."}]}]
         s  (state-after [{:command :start-job :job "k" :unit nil :spec spec}
                          {:command :record-outcome :job "k" :outcome :asked
                           :call {:id "c" :question "Two decisions?" :explored "x" :questions qs :recommendation "x"}}])
@@ -386,7 +386,7 @@
 (deftest the-conductor-hears-what-the-person-answered
   (let [s  (state-after [{:command :start-job :job "k" :unit nil :spec spec}
                          {:command :record-outcome :job "k" :outcome :asked
-                          :call {:id "c" :question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}])
+                          :call {:id "c" :question "open unit b?" :explored "x" :options [{:option "yes" :consequence "That is what happens."} {:option "no" :consequence "That is what happens."}] :recommendation "yes"}}])
         [raise] (b/decisions opts "ws" s 3)
         answer "1. open unit b? — yes\n   The person's comment on question 1: only after a's tests pass"
         s2 (state-after-from s [(:command raise)

@@ -258,8 +258,10 @@
      :delegates [request!]})
   (Operation command!
     "Send a keyed command and answer its committed outcome; a lost reply is asked for again under
-     the same key, which answers what was committed rather than deciding twice."
-    {:signature [:=> [:catn [:k :string] [:key :string] [:command :map]] CommandOutcome]
+     the same key, which answers what was committed rather than deciding twice. One marked a
+     person's input is taken ahead of background commands."
+    {:signature [:=> [:catn [:k :string] [:key :string] [:command :map]
+                       [:opts [:? [:map [:input? {:optional true} :boolean]]]]] CommandOutcome]
      :delegates [request!]})
   (Operation awaiting-restart
     "Call a function with every request made inside it waiting out a core restart: one that finds

@@ -801,7 +801,7 @@
 
 (def ^:private stop-content
   {:question "This workstream's conductor has stopped. Wake it again?" :explored "e"
-   :recommendation "r" :options [{:option "Wake it"}]})
+   :recommendation "r" :options [{:option "Wake it" :consequence "That is what happens."}]})
 
 (defn- raise-person-ask!
   "Raise ask `ask` on workstream `ws-id` the way a conductor turn's ask reaches the person: the
@@ -815,7 +815,7 @@
                                  :call {:id (str "call-" ask) :question question}}
                                 {:command :raise-operator-ask :ask ask :binds #{t}
                                  :content {:question question :explored "e" :recommendation "r"
-                                           :options ["yes" "no"]}}])]
+                                           :options [{:option "yes" :consequence "That is what happens."} {:option "no" :consequence "That is what happens."}]}}])]
       (is (:events (client/command! k (str ws-id "/" ask "/" i) c))))))
 
 (defn- stop-conductor!
@@ -849,6 +849,15 @@
              :why "its agent exited without reporting an outcome" :stderr "boom"}]
            (work/conductor-failures state))
         "a cancelled turn counts toward no stop, so it is not said as what stopped it")))
+
+(deftest conductor-turns-are-read-in-the-order-they-started
+  ;; Nothing makes a turn's id sort by when it started: the core's ordinal says.
+  (let [t (fn [id started status] [id {:id id :started started :status status :detail {:reason :deadline}}])]
+    (is (= ["conductor-9" "conductor-4"]
+           (map :turn (work/conductor-failures
+                       {:jobs (into {} [(t "conductor-12" 1 :completed)
+                                        (t "conductor-9" 2 :failed)
+                                        (t "conductor-4" 3 :failed)])}))))))
 
 (deftest a-stopped-conductor-is-a-system-error-on-needs-you
   (with-tmp

@@ -46,12 +46,14 @@
   {:evidence "round" :owner core-ask-tool :reads [core-ask-tool] :kind "guarantee" :source "judged"})
 
 (Claim core-ask-form-checked
-  "ask-problems yields, for an ask's content, one instruction per question-form violation, each
+  "ask-problems yields, for an ask's content, one instruction per violation of its form, each
    naming its field: the headline question or an entry of questions that is not one line of at most
-   240 characters ending in '?'. decide ends a turn reporting an ask with any such problem :failed,
-   with them in its detail; and it refuses :raise-operator-ask and :raise-conductor-stop whose
-   content has any such problem, or is missing explored, or has neither options nor questions,
-   naming each under :problems."
+   240 characters ending in '?', and an option, the ask's own or an entry's, that says no
+   consequence. decide ends a turn reporting an ask with any such problem :failed, with them in its
+   detail; and it refuses :raise-operator-ask and :raise-conductor-stop whose content has any such
+   problem, or is missing explored, or has neither options nor questions, naming each under
+   :problems — but a conductor's own call, judged when its turn reported it, is raised as recorded
+   whatever its options say."
   {:evidence "round" :owner core-domain :reads [ask-problems decide] :kind "guarantee" :source "judged"})
 
 (Claim hook-denies-malformed

@@ -2,7 +2,9 @@
   "The reaper (nido.core.reconcile/reap!): it commits nothing resting on an Enclosure until its
    reading has answered and its end is confirmed [reap-converges], and every outcome it commits
    carries the Enclosure's meter [every-attempt-is-metered]."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.core.buffer :as buffer]
             [nido.core.domain :as d]
             [nido.core.reconcile :as reconcile]))
 
@@ -113,7 +115,60 @@
       (reconcile/reap! {:states (constantly {"p/ws" (launched)}) :submit #(swap! submitted conj %)
                         :alive? (constantly false) :live (constantly {:live #{}})
                         :kept (fn [_ _] {:usage {}}) :retry-ms 1})
-      (is (= {:reason :launcher-gone} (get-in (first @submitted) [:command :detail]))))))
+      (is (= {:reason :launcher-gone} (get-in (first @submitted) [:command :detail])))
+      (is (true? (get-in (first @submitted) [:command :actions-unknown?]))
+          "nothing watched it to its end, so what it did is unknown"))))
+
+(deftest a-unit-turn-whose-launcher-died-leaves-an-unknown
+  ;; [effects-recorded-before-attempted-unknown-on-recovery] and nothing starts on its unit until
+  ;; that unknown settles
+  (let [submitted (atom [])
+        st (assoc-in (launched) [:jobs "j" :unit] "u1")
+        st (assoc-in st [:units "u1"] {:id "u1" :project "p" :status :open :unknowns #{}})]
+    (reconcile/reap! {:states (constantly {"p/ws" st}) :submit #(swap! submitted conj %)
+                      :alive? (constantly false) :live (constantly {:live #{}})
+                      :kept (fn [_ _] nil) :retry-ms 1})
+    (let [[s' _ refused] (d/step st (assoc (:command (first @submitted)) :now 5000))]
+      (is (nil? refused))
+      (is (= 1 (count (get-in s' [:units "u1" :unknowns])))))))
+
+(deftest a-unit-turn-the-core-s-restart-cut-off-is-settled-by-its-conductor-not-the-person
+  ;; [effects-recorded-before-attempted-conductor-settles] every landing restarts the core, so the
+  ;; conductor has to be woken for the cut-off turn, told what to settle and with what, and able to
+  (let [submitted (atom [])
+        ws  "p/ws"
+        st  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                (step! {:command :open-unit :unit "u1" :project "p" :goal "g"})
+                (update-in [:units "u1" :session] merge {:status :ready :cwd "/w/u1"})
+                (step! {:command :start-job :job "j" :unit "u1" :spec {:instructions "build it"}})
+                (step! {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"
+                        :bound {:launcher launcher} :now 120}))
+        _   (reconcile/reap! {:states (constantly {ws st}) :submit #(swap! submitted conj %)
+                              :alive? (constantly false) :live (constantly {:live #{}})
+                              :kept (fn [_ _] nil) :retry-ms 1})
+        [cut _ refused] (d/step st (assoc (:command (first @submitted)) :now 5000))
+        key "job j attempt 1"
+        opts {:max-failures 3 :spec-fn (fn [w _job s items] {:instructions (buffer/brief w s items)})}
+        [wake :as due] (buffer/decisions opts ws cut 7)
+        told (get-in wake [:command :spec :instructions])]
+    (is (nil? refused))
+    (testing "the conductor alone is woken for it, by the rule that wakes it for any ended turn"
+      (is (= [:start-job] (map (comp :command :command) due)))
+      (is (nil? (get-in wake [:command :unit])))
+      (is (empty? (:operator-asks cut)) "no question is put to the person"))
+    (testing "it is told what to settle, with the key its tool takes, and where to look"
+      (is (str/includes? told (str "settle it (settle_unknown, key " (pr-str key) ")")))
+      (is (str/includes? told (str "UNKNOWN, to settle: " (pr-str key) "; its worktree is /w/u1"))))
+    (testing "its tool settles it with that key, and the unit's next turn starts"
+      (let [start {:command :start-job :job "j2" :unit "u1" :spec {:instructions "go on"}}
+            cmd   ((get-in @#'buffer/tools ["settle_unknown" :command])
+                   {:unit "u1" :key key :how "read its log"})
+            [settled _ no] (d/step cut cmd)]
+        (is (= :unit-has-unknowns (:reason (nth (d/step cut start) 2))))
+        (is (nil? no))
+        (is (nil? (nth (d/step settled start) 2)))))
+    (testing "a conductor that heard it and settled nothing is told again whenever it is next woken"
+      (is (str/includes? (buffer/brief ws cut []) (pr-str key))))))
 
 (def ^:private session-k "session:nido/inst-1")
 

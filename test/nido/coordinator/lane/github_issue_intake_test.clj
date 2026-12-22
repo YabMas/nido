@@ -7,9 +7,14 @@
    [nido.test.units :as units]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work.core :as wcore]
    [nido.github.client :as gh]))
 
 (def ^:private !listed (atom nil))
+
+(def ^:private core
+  "The core's reading of whether a workstream is open, as the intake host hands it."
+  {:open? (fn [project id] (not (:closed? (wcore/state project id))))})
 
 (defn- poll-and-reconcile!
   "What the :github adapter and the intake host do with a listing: an issue newly listed is an
@@ -18,9 +23,9 @@
   (let [now   (into {} (map (juxt :number identity)) (:issues (gh/list-assigned-issues repo "@me")))
         prior (or @!listed {})]
     (doseq [[n i] now :when (not (contains? prior n))]
-      (intake/on-assignment! project (assoc i :kind "issue-assigned" :repo repo)))
+      (intake/on-assignment! project (assoc i :kind "issue-assigned" :repo repo) core))
     (doseq [[n i] prior :when (not (contains? now n))]
-      (intake/on-assignment! project (assoc i :kind "issue-unassigned" :repo repo)))
+      (intake/on-assignment! project (assoc i :kind "issue-unassigned" :repo repo) core))
     (reset! !listed now)))
 
 (defn- with-tmp [f]
@@ -113,9 +118,31 @@
     (fn [_]
       (let [t  "2026-11-27T10:00:00Z"
             ev {:repo "o/r" :number 1 :issue "o/r#1" :url "u1" :title "t1" :updated-at t}]
-        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t"))
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t") core)
         (is (= #{"o/r#1"} (issue-ids :brian)))
-        (intake/on-assignment! :brian (assoc ev :kind "issue-unassigned" :event-id "u@t"))
+        (intake/on-assignment! :brian (assoc ev :kind "issue-unassigned" :event-id "u@t") core)
         (is (empty? (ws/list-ids :brian)) "the departure at the same time is applied")
-        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t"))
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a@t") core)
         (is (empty? (ws/list-ids :brian)) "a replayed assignment of that time changes nothing")))))
+
+(deftest an-issue-the-core-alone-holds-closed-is-kept-when-it-is-unassigned
+  (with-tmp
+    (fn [_]
+      (let [ev {:repo "o/r" :number 1 :issue "o/r#1" :url "u1" :title "a"}]
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a" :updated-at "2026-01-01T00:00:00Z") core)
+        (let [id (:id (ws/find-by-ref :brian :github-issue "o/r#1"))]
+          (intake/on-assignment! :brian (assoc ev :kind "issue-unassigned" :event-id "u" :updated-at "2026-01-02T00:00:00Z")
+                                 {:open? (constantly false)})
+          (is (nil? (ws/closure (ws/read-ws :brian id))) "the ledger holds no close")
+          (is (some? (ws/find-by-ref :brian :github-issue "o/r#1")) "the closed workstream is not deleted"))))))
+
+(deftest an-issue-dismissed-on-its-ledger-is-kept-when-it-is-unassigned
+  (with-tmp
+    (fn [_]
+      (let [ev {:repo "o/r" :number 1 :issue "o/r#1" :url "u1" :title "a"}]
+        (intake/on-assignment! :brian (assoc ev :kind "issue-assigned" :event-id "a" :updated-at "2026-01-01T00:00:00Z") core)
+        (let [id (:id (ws/find-by-ref :brian :github-issue "o/r#1"))]
+          (ws/close! :brian id :dismissed nil :person)
+          (intake/on-assignment! :brian (assoc ev :kind "issue-unassigned" :event-id "u" :updated-at "2026-01-02T00:00:00Z")
+                                 {:open? (constantly true)})
+          (is (some? (ws/find-by-ref :brian :github-issue "o/r#1")) "the dismissal stands"))))))

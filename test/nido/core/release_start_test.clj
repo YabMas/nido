@@ -145,7 +145,7 @@
         gone    {:reason :launcher-gone :legacy true}
         ;; a process group no process leads: the Attempt's tree has ended
         gone-pid "99999999"]
-    (is (= {:command :record-outcome :job "j" :attempt 1 :outcome :failed :detail gone}
+    (is (= {:command :record-outcome :job "j" :attempt 1 :outcome :failed :detail gone :actions-unknown? true}
            (retired {"pid" gone-pid "err" "" "pid-refusals" "0"}))
         "nothing kept shows a refusal: its launcher is gone")
     (is (= {:reason :resource-exhausted :was gone}
@@ -207,7 +207,7 @@
       (spit (java.io.File. rdir "pid") "99999999")
       (Thread/sleep 400)
       (is (= [{:command :record-outcome :job "j" :attempt 1 :outcome :failed
-               :detail {:reason :launcher-gone :legacy true}}]
+               :detail {:reason :launcher-gone :legacy true} :actions-unknown? true}]
              (distinct (map :command @sent)))
           "once its pid reads and its group is gone, its next pass records it failed")
       (finally (turn/stop! runner)))))

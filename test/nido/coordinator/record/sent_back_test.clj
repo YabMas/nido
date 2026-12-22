@@ -115,7 +115,7 @@
                                :call {:id "c" :question "Land?"}})
         (wcore/act! :brian id {:command :raise-operator-ask :ask "a1" :binds ["k1"]
                                :content {:question "Land it?" :explored "It converged."
-                                         :options [{:option "Yes" :consequence "It lands."} "No"]
+                                         :options [{:option "Yes" :consequence "It lands."} {:option "No" :consequence "It waits."}]
                                          :recommendation "Yes"}})
         (wcore/act! :brian id {:command :give-grant :grant :merge :by "person"})
         (let [occ (get-in (wcore/state :brian id) [:grants :merge :occurrence])]
@@ -136,9 +136,9 @@
       (let [[id] (candidate!)
             keys* (atom [])
             send! client/command!]
-        (with-redefs [client/command! (fn [k key command]
+        (with-redefs [client/command! (fn [k key command & more]
                                         (when (= :send-back (:command command)) (swap! keys* conj key))
-                                        (send! k key command))]
+                                        (apply send! k key command more))]
           (ws/with-write-key "lane/x/ev-1" {:refusals (constantly 0) :refused! (fn [_])}
             #(send-back! id)))
         (is (= 1 (count @keys*)))

@@ -109,7 +109,7 @@
 (deftest a-conductor-s-own-ask-goes-to-the-person
   (run-core
    (fn [_sock _ws _t _state _items]
-     "echo '{:outcome :asked :call {:id \"c\" :question \"open unit b?\" :explored \"x\" :options [\"yes\" \"no\"] :recommendation \"yes\"}}'")
+     "echo '{:outcome :asked :call {:id \"c\" :question \"open unit b?\" :explored \"x\" :options [{:option \"yes\" :consequence \"That is what happens.\"} {:option \"no\" :consequence \"That is what happens.\"}] :recommendation \"yes\"}}'")
    (fn [{:keys [s cmd!]}]
      (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(seq (d-awaiting s)) 30000) "the rules raised the conductor's ask to the person")

@@ -48,7 +48,7 @@
   {:evidence "round" :owner ui-tui :reads [ui-tui canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
 
 (Claim person-acts-by-command
-  "Everything a person does to coordination — answering or withdrawing an ask, holding or releasing a unit, granting, closing, chatting — is a keyed core command sent through core-api, from the dashboard, the TUI and the bb verbs alike, marked as input so it is taken ahead of background commands, and none of them appends a coordination entry or writes a coordination file."
+  "Everything a person does to coordination — answering or withdrawing an ask, holding or releasing a unit, granting, closing, chatting — is a keyed core command sent through core-api, from the dashboard, the TUI and the bb verbs alike, marked as input so it is taken ahead of background commands, and none of them writes a coordination file. What a person's act leaves in the workstream's ledger — their activation, deactivation or pause, their answer to a stopped review's :blocker, the :landing :renewed that starts the refusals in a row again when they press Land at a refused landing or Try again, and a close, a reopen or a stage choice that names them, as the Done or Drop that ends a plan waiting between phases leaves — is an entry appended through record-workstream, itself a core command that core-writer commits and marked as input too; of these the core reads the activation and the deactivation, to hold code until a design is cleared, and hears the :blocker's answer, to wake the conductor."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/core-resolve! canvas.coordinator.work/hold! canvas.coordinator.work/release! canvas.coordinator.work/person-says!] :kind "guarantee" :source "judged"})
 
 (Claim arrivals-open-units
@@ -56,7 +56,7 @@
   {:evidence "round" :owner boot-intake :reads [canvas.boot.intake/dispatch! canvas.boot.intake/apply-once! canvas.boot.intake/tick!] :kind "guarantee" :source "judged"})
 
 (Claim one-coordination-writer
-  "Coordination state — state from which something decides what runs, whatever its entry's kind name — is written only by core-writer, from commands: the core's closed flag is the only closure that decides what runs, a landing reaches the core as a :record-merge command whichever route it took (GitHub merge polling, or nido:land:record after appending its work records, through core-api), and a :grant is read from the core through core-api; workstream identity and the work records are core commands too [one-store-per-workstream]."
+  "Coordination state — state from which something decides what runs, whatever its entry's kind name — is written only by core-writer, from commands: the core's closed flag is the only closure that decides what runs, a landing reaches the core as a :record-merge command whichever route it took (GitHub merge polling, or nido:land:record after appending its work records, through core-api), and a :grant is read from the core through core-api; workstream identity and the work records are core commands too [one-store-per-workstream]; what a provision attempt is backing off until and the leases a new release resumes are written through that writer as well, never beside it."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim one-coordination-writer-work-records

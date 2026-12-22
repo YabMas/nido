@@ -7,7 +7,7 @@
    deferred call. The agent asks through nido's ask tool (`nido.core.ask-tool`), and a PreToolUse
    hook on that tool decides it:
      - the call is the turn's resolved call: allow it, with the resolution as its answer
-     - a call whose question breaks the form (`nido.core.domain/ask-problems`): deny it, with
+     - a call that breaks the ask's form (`nido.core.domain/ask-problems`): deny it, with
        what is wrong in each field as the reason, so the agent writes it again
      - any other call: defer it, which ends the run with the call pending
    The hook is this namespace's -main, run under bb, and reads only the run's own directory.
@@ -313,7 +313,7 @@
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]} hook-decision
   "The PreToolUse hook's answer for `event` (Claude's hook input) in run directory `run-dir`: the
    turn's resolved call allowed with its resolution; any other call denied, its reason the
-   instructions `ask-problems` gives, when its question breaks the form; else deferred."
+   instructions `ask-problems` gives, when it breaks the ask's form; else deferred."
   [run-dir event]
   (let [{:keys [tool_use_id tool_input]} event
         f (resolution-file run-dir)

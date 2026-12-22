@@ -3,7 +3,7 @@
    [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is use-fixtures]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.record.clock :as clock]
@@ -1241,6 +1241,26 @@
         (is (contains? (once "o/r#2") :existing) "the committed append is read, not written again")
         (is (= [1 2] (mapv :seq (:entries (ws/read-ws :brian id)))))
         (is (= "o/r#2" (:pr (ws/latest-entry :brian id :merged))))))))
+
+(deftest a-persons-entry-is-appended-as-their-input
+  (with-tmp
+    (fn [_]
+      (let [id   (:id (ws/create! :brian {:external-refs []}))
+            real client/command!
+            sent (atom [])
+            input? (fn [act!]
+                     (reset! sent [])
+                     (with-redefs [client/command! (fn [k key c & [opts]] (swap! sent conj (boolean (:input? opts))) (real k key c))]
+                       (act!))
+                     @sent)]
+        (is (= [true] (input? #(ws/append-entry! :brian id {:kind :activated} (pr-str {:format :activated :by :person})))))
+        (is (= [true] (input? #(ws/append-entry! :brian id {:kind :landing} (pr-str {:format :landing :step :renewed})))))
+        (is (= [false] (input? #(ws/append-entry! :brian id {:kind :note} "read the code")))
+            "what an agent writes waits its turn")
+        (testing "a stage choice, a close or a reopen is theirs when it says so"
+          (is (= [true] (input? #(ws/close! :brian id :done nil :person))))
+          (is (= [true] (input? #(ws/reopen! :brian id :triaging :person))))
+          (is (= [false] (input? #(ws/close! :brian id :dropped nil :nido)))))))))
 
 (defn- decide!
   "A decision round's record on the design at `n`, recommending `recommend`."

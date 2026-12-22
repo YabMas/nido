@@ -54,8 +54,8 @@
   [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
    {:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}
    {:command :record-outcome :job "c1" :attempt 1 :outcome :asked
-    :call {:id "call-1" :question "Ship it?" :explored "Looked at it." :options ["Yes" "No"]
+    :call {:id "call-1" :question "Ship it?" :explored "Looked at it." :options [{:option "Yes" :consequence "That is what happens."} {:option "No" :consequence "That is what happens."}]
            :recommendation "Yes"}}
    {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
     :content {:question "Ship it?" :explored "Looked at it."
-              :options [{:option "Yes" :consequence "It ships."} "No"] :recommendation "Yes"}}])
+              :options [{:option "Yes" :consequence "It ships."} {:option "No" :consequence "It waits."}] :recommendation "Yes"}}])

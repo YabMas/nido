@@ -122,7 +122,7 @@
             "what the answer depends on is not")
         (testing "several decisions are ready as questions of their own, each with a question"
           (let [several (-> ready (dissoc :options)
-                            (assoc :questions [{:question "a?" :options [{:option "x"}]} {:question "b?"}]))]
+                            (assoc :questions [{:question "a?" :options [{:option "x" :consequence "That is what happens."}]} {:question "b?"}]))]
             (is (nil? (refusal s3 {:command :raise-operator-ask :ask "a3" :binds ["t9"] :content several})))
             (is (= :ask-not-decision-ready
                    (refusal s3 {:command :raise-operator-ask :ask "a3" :binds ["t9"]
@@ -147,7 +147,7 @@
           (is (re-find #"`question`" (first (get-in (first es) [:detail :problems]))))))
       (testing "a well-formed one with no recommendation asks"
         (let [[s2] (d/step s {:command :record-outcome :job "t1" :outcome :asked
-                              :call {:id "c" :question "Go?" :explored "x" :options [{:option "y"}]}})]
+                              :call {:id "c" :question "Go?" :explored "x" :options [{:option "y" :consequence "That is what happens."}]}})]
           (is (= :asked (get-in s2 [:jobs "t1" :status]))))))
     (let [[s] (run (conj two-units
                          {:command :start-job :job "t1" :unit "brian" :spec spec}
@@ -580,7 +580,7 @@
         asked   {:command :record-outcome :job "t" :attempt 1 :outcome :asked
                  :call {:id "k" :question "q?"}}
         ask     {:command :raise-operator-ask :ask "a" :binds #{"c"}
-                 :content {:question "q?" :explored "x" :options ["y" "n"] :recommendation "y"}}]
+                 :content {:question "q?" :explored "x" :options [{:option "y" :consequence "That is what happens."} {:option "n" :consequence "That is what happens."}] :recommendation "y"}}]
     (is (nil? (d/activity d/empty-state)) "nothing opened: nothing doing")
     (is (= :starting (kind [open])) "a unit whose session is not up yet is starting")
     (is (= :deciding (kind [ready])) "a unit come up with nothing to run wakes the conductor")

@@ -660,10 +660,12 @@
    refused now (`owed` at :landing-refused): a Land pressed then directs nothing of its own, since
    whether a unit lands is the refusal direction's alone (`refusal-direction`). `pr-owed?` says the
    landing owes a pull request first (`landing-owes-pr?`)."
-  [{:keys [kind unit job outcome actions-unknown? key] :as item} refused? pr-owed?]
+  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? pr-owed?]
   (case kind
     :job-ended    (str "unit " unit ": job " job " ended " (name outcome)
-                        (when actions-unknown? " — what it did is UNKNOWN; settle it before anything else runs on this unit"))
+                        (when actions-unknown? (str " — what it did is UNKNOWN; settle it (settle_unknown, key \""
+                                                   (d/attempt-unknown-key job attempt)
+                                                   "\") before anything else runs on this unit")))
     :job-asked    (str "unit " unit ": job " job " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
     :landing-granted (str (if (= "nido" (:by item))
@@ -1007,7 +1009,10 @@
     "Units:"]
    (for [u (sort-by :id (vals (:units state)))]
      (str "- " (:id u) " [" (name (:status u)) (when (:held? u) ", HELD")
-          ", session " (name (get-in u [:session :status] :none)) "] in " (:project u) ": " (:goal u)))
+          ", session " (name (get-in u [:session :status] :none)) "] in " (:project u) ": " (:goal u)
+          (when-let [ks (seq (sort (:unknowns u)))]
+            (str " — UNKNOWN, to settle: " (str/join ", " (map pr-str ks))
+                 (when-let [d (get-in u [:session :cwd])] (str "; its worktree is " d))))))
    (rebase-lines state)
    [""]
    (recipe-lines state owed)))
@@ -1030,7 +1035,12 @@
      ask-cancels-rule
      design-run-rule
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
-     "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened."
+     (str "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened. "
+          "A restart of nido's core cuts every running job off and leaves one, so most say nothing about the work itself. "
+          "Look before you settle: the job tool says how it ended, and the unit's worktree, named beside it below, holds "
+          "what it changed — reading there, its log included, is not acting. Settle it with what you found, then start the "
+          "unit's next job from there, telling it what was already done. Raise it to the person only when an effect outside "
+          "the worktree may have happened, nothing you can read tells whether it did, and doing it twice would matter.")
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
      "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."

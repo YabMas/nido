@@ -193,7 +193,7 @@
 
 (deftest the-feed-shows-as-awaiting-exactly-the-open-operator-asks
   (let [f (feed/create)
-        ready {:question "Go?" :explored "x" :options ["a" "b"] :recommendation "a"}]
+        ready {:question "Go?" :explored "x" :options [{:option "a" :consequence "That is what happens."} {:option "b" :consequence "That is what happens."}] :recommendation "a"}]
     (with-writer [w s db {:publish #(feed/publish! f %)}]
       (let [r (store/open-reader db)
             sub (feed/subscribe! f r 0 {})]

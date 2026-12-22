@@ -80,7 +80,7 @@
                                      {:option "Keep it" :consequence "A missing diagram."}]
                            :recommendation "Drop it."}
                           {:question "Tell the teacher?"
-                           :options [{:option "Tell them"} {:option "Stay silent"}]}]
+                           :options [{:option "Tell them" :consequence "That is what happens."} {:option "Stay silent" :consequence "That is what happens."}]}]
               :recommendation "Drop it; tell them." :after "The design is written next."}}])
 
 (deftest several-decisions-are-asked-one-question-each-and-sent-together
@@ -165,7 +165,7 @@
                        (conj (pop fake-core/asking)
                              {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
                               :content {:question "Ship it?" :explored "x" :recommendation "No"
-                                        :options ["Yes" {:option "No" :recommended true}]}}))
+                                        :options [{:option "Yes" :consequence "That is what happens."} {:option "No" :consequence "That is what happens." :recommended true}]}}))
       (let [[g] (work/gates :brian)]
         (is (= [nil true] (map :recommended? (get-in g [:ask :questions 0 :options]))))
         (is (= [:primary :default] (map :style (take 2 (:actions g))))
@@ -379,10 +379,10 @@
                          [{:command :record-outcome :job "u1" :attempt 1 :outcome :completed}
                           {:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}
                           {:command :record-outcome :job "c1" :attempt 1 :outcome :asked
-                           :call {:id "call-1" :question "Ship it?" :explored "x" :options ["Yes" "No"]
+                           :call {:id "call-1" :question "Ship it?" :explored "x" :options [{:option "Yes" :consequence "That is what happens."} {:option "No" :consequence "That is what happens."}]
                                   :recommendation "Yes"}}
                           {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
-                           :content {:question "Ship it?" :explored "x" :options ["Yes" "No"]
+                           :content {:question "Ship it?" :explored "x" :options [{:option "Yes" :consequence "That is what happens."} {:option "No" :consequence "That is what happens."}]
                                      :recommendation "Yes"}}])
         (testing "an ask the core holds owes the person; it is neither live nor stalled"
           (is (= {:owed-by :person :live false :stalled false :paused false} (status)))
@@ -814,7 +814,7 @@
                           {:command :record-outcome :job "c" :attempt 1 :outcome :asked
                            :call {:id "k" :question "q?"}}
                           {:command :raise-operator-ask :ask "a" :binds #{"c"}
-                           :content {:question "q?" :explored "x" :options ["y" "n"] :recommendation "y"}}])
+                           :content {:question "q?" :explored "x" :options [{:option "y" :consequence "That is what happens."} {:option "n" :consequence "That is what happens."}] :recommendation "y"}}])
         (let [p (pane)]
           (is (= :awaiting (:now (stage p :design))) "an ask the core holds: the stage waits on you")
           (is (nil? (:doing p))))))))

@@ -349,7 +349,7 @@
       (let [merged (atom []) assigned (atom []) changed (atom []) status (atom [])]
         (with-redefs [nido.github.config/load-config               (fn [_] {:repo "o/r"})
                       nido.coordinator.lane.github-merge/on-merged!  (fn [p _ pr & _] (swap! merged conj [p (:pr pr)]))
-                      nido.coordinator.lane.github-issue-intake/on-assignment! (fn [p i] (swap! assigned conj [p (:kind i)]))
+                      nido.coordinator.lane.github-issue-intake/on-assignment! (fn [p i _] (swap! assigned conj [p (:kind i)]))
                       nido.coordinator.lane.notion-sync/load-config   (fn [_] nil)
                       nido.coordinator.lane.notion-sync/on-page-changed! (fn [p e _ & _] (swap! changed conj [p (:page-id e)]))
                       nido.coordinator.lane.notion-sync/on-page-status!  (fn [p e & _] (swap! status conj [p (:br e)]))]

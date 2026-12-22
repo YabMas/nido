@@ -31,8 +31,8 @@
 
    HIDES the reconciler threads, how each kind of thing is observed, the owner-existence
    reaper, and how a pass makes again a reading or an end its Enclosure port did not answer or
-   confirm until it completes. Every observation carries when it was made and how long it holds; past that, or when
-   observing failed, the fact is unknown."
+   confirm until it completes. An observation is acted on only within the pass that
+   made it, and one that failed is unavailable, never read as absent or empty."
   (Operation observed
     "An observation of a value, made at a time and holding for a while."
     {:signature [:=> [:catn [:value :any] [:at :int] [:holds-ms :int]] :map]})

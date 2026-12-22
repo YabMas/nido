@@ -635,15 +635,15 @@
         (is (str/includes? (:permissionDecisionReason h) "`question` is 242 characters"))))
     (testing "an entry of questions on two lines is denied, naming the entry"
       (let [h (decide {:question "Two decisions?" :explored "x"
-                       :questions [{:question "A?" :options [{:option "a"}]}
-                                   {:question "The review loop stopped.\nB?" :options [{:option "b"}]}]})]
+                       :questions [{:question "A?" :options [{:option "a" :consequence "A."}]}
+                                   {:question "The review loop stopped.\nB?" :options [{:option "b" :consequence "B."}]}]})]
         (is (= "deny" (:permissionDecision h)))
         (is (str/includes? (:permissionDecisionReason h) "`questions` entry 2"))
         (is (not (str/includes? (:permissionDecisionReason h) "entry 1")))))
     (testing "a question with no '?' is denied"
       (is (= "deny" (:permissionDecision (decide {:question "Pick one" :explored "x"})))))
     (testing "a well-formed ask with no recommendation is deferred"
-      (is (= "defer" (:permissionDecision (decide {:question "Go?" :explored "x" :options [{:option "y"}]})))))
+      (is (= "defer" (:permissionDecision (decide {:question "Go?" :explored "x" :options [{:option "y" :consequence "Y."}]})))))
     (testing "the resolved call is allowed as before, whatever its form"
       (spit (io/file rdir "resolution.edn") (pr-str {:call "toolu_1" :text "yes"}))
       (is (= "allow" (:permissionDecision (decide {:question "Go?"})))))))
@@ -715,13 +715,6 @@
   (is (nil? (ask-tool/respond {:method "notifications/initialized"}))))
 
 ;; ── reconcile ────────────────────────────────────────────────────────────────
-
-(deftest an-observation-expires-to-unknown
-  (let [o (rec/observed :merged 1000 500)]
-    (is (= :merged (rec/fact o 1200)))
-    (is (rec/unknown? (rec/fact o 1500)) "past its hold it is unknown, not the last value seen")
-    (is (rec/unknown? (rec/fact (rec/failed 1000 "gh timed out") 1001)))
-    (is (rec/unknown? (rec/fact nil 0)) "never observed is unknown, not absent")))
 
 (deftest a-reconciler-converges-on-events
   (let [seen (atom [])

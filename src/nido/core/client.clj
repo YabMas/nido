@@ -478,14 +478,14 @@
       (if (unavailable? r) r (update r :entries #(or % {}))))))
 
 
-(defn ^{:malli/schema [:=> [:cat :string :string :map] CommandOutcome]} command!
+(defn ^{:malli/schema [:=> [:cat :string :string :map [:? [:map [:input? {:optional true} :boolean]]]] CommandOutcome]} command!
   "Send `command` on workstream `k` under `key` and answer its outcome: {:events [...]},
    {:refused {...}}, {:error ...} or `Unavailable`. A reply lost on the way is asked for again
    under the same key, which answers the outcome committed under it rather than deciding the
-   command twice."
-  [k key command]
+   command twice. With `:input? true` it is a person's, and taken ahead of background commands."
+  [k key command & [{:keys [input?]}]]
   (loop [tries 3]
-    (let [o (request! {:op :command :key key :ws k :command command})]
+    (let [o (request! (cond-> {:op :command :key key :ws k :command command} input? (assoc :input? true)))]
       (if (and (> tries 1) (or (unavailable? o) (= :timeout (:error o))))
         (recur (dec tries))
         o))))

@@ -32,7 +32,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim ask-ends-the-turn
-  "A turn that asks ends: its executor returns the outcome asked, carrying the pending call, and no process runs that turn until a resolution is recorded and the turn is resumed with it, so an asked turn produces no further effects."
+  "A turn that asks ends: its executor returns the outcome asked, carrying the pending call, which core-turn records only once the Attempt's Enclosure is confirmed to hold no process, ending it where something the agent started outlived it; no process runs that turn until a resolution is recorded and the turn is resumed with it, so an asked turn produces no further effects."
   {:evidence "round" :owner core-turn :reads [canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim asks-equal-asked-turns
@@ -57,11 +57,11 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim observations-expire
-  "Every fact core-reconcile holds about something nido does not own carries when it was observed and how long it holds; past that, or when observing failed, it reads as unknown, never as absent or empty."
+  "core-reconcile acts on an observation of something nido does not own only within the pass that made it: the next pass observes again, and an observation that failed is unavailable, on which nothing is ended or recorded as gone, never read as absent or empty. The one thing it keeps across passes is the usage it last sampled of an Attempt, which is only ever recorded as that Attempt's measure."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim events-before-probes
-  "core-reconcile learns of change from events — process exit handles, executor output, filesystem notifications — and resyncs at most once a minute; no process is spawned to observe a fact an event delivers."
+  "A reconciler core-reconcile starts converges on the events handed to it, never polling for one, and with none handed resyncs no more often than its declared period, for the reaper a minute; what no event delivers — whether an Attempt's launcher still runs, what its Enclosure still holds — the reaper observes in such a pass and in its first, at the core's start, and nowhere else."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim idle-does-nothing
@@ -73,8 +73,8 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
-  "Every call core-reconcile makes outside the daemon — a command such as git or gh, an observation — carries a deadline, and a call past its deadline is ended and its result is unknown, never success or empty."
-  {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/observed] :kind "guarantee" :source "judged"})
+  "Every command core-reconcile has run outside the daemon — git, gh, ps, systemctl — is a platform-launch bounded call: it carries a deadline, and one past its deadline is ended and its answer read as unavailable, never as success or empty. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
+  {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold
   "A hold on a unit, which attaches a person to its raw agent session, is a fault-recovery hatch, not a flow: its commit marks the unit held, records the unit's active turn's outcome as cancelled by takeover, closes any pending call as taken over and withdraws any operator ask binding it, and that cancelled outcome is the one that reaches the conductor, which starts nothing on a held unit. While held, nothing asked inside the session is routed through a conductor and nothing of its activity is recorded; releasing it reaches the conductor as an outside event. A hold stops no sibling unit."
@@ -109,7 +109,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/call-tool] :kind "guarantee" :source "judged"})
 
 (Claim operator-asks-are-decision-ready
-  "Every operator ask, and every unit proposed for the person to grant, that core-ask-tool carries states what was explored, the options with their consequences, and a recommendation."
+  "Every operator ask core-ask-tool carries states the question, what was explored and the options of its decision, each with its consequence, or one entry per decision, whose options, where it gives any, each say theirs — an ask missing any of these is refused, naming what to add — and carries every option, consequence and recommendation its agent gave, as given; a recommendation is asked for only when the agent holds one."
   {:evidence "round" :owner core-ask-tool :reads [core-ask-tool canvas.core.ask-tool/respond canvas.core.ask-tool/content] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted
@@ -117,8 +117,8 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-unknown-on-recovery
-  "On recovery core-reconcile records as unknown both an effect attempt whose completion is unrecorded and the actions of a turn whose run a crash ended."
-  {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/unknown?] :kind "guarantee" :source "judged"})
+  "On recovery core-reconcile records a unit turn whose launcher died as failed with its actions unknown, so nothing runs on that unit until the unknown is settled; a session bring-up or stop a crash cut short, which is safe to repeat, is made again rather than recorded unknown."
+  {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/reap!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles
   "core-buffer has the workstream's conductor settle each unknown attempt or turn action before anything on that unit proceeds — an attempt by carrying it out again where its receiver deduplicates on its key, otherwise by observing the outside world, or, where that cannot settle it, by an operator ask its conductor turn raises as its own [conductor-asks-go-to-the-person] — so no effect takes place twice for one recorded command, and none is lost without an operator ask saying so. Nothing is admitted on a unit while an unknown on it stands [unknowns-settled-admit-again]."
@@ -133,11 +133,11 @@
   {:evidence "test" :owner core-turn :reads [core-turn] :kind "guarantee" :source "judged"})
 
 (Claim events-are-inputs
-  "Every event core-domain yields records an input nido cannot recompute: a person's command, a turn's outcome, a conductor's judgement — every decision core-buffer makes, whether by rule or by a turn of its own — or a point-in-time fact about the outside world such as a merge. Nothing core-domain's fold of earlier events yields is committed as such an event, and no current condition that can be observed again, such as a process being alive, is ever one."
+  "Every event core-domain yields is one of three: an input nido cannot recompute — a person's command, a turn's outcome, a conductor's judgement, a merge; an observation recorded as seen at a moment, which a later event ends, such as an Attempt whose process would not go when its end was asked for; or what a decision derives from the state and the events of its own transaction — a Job's admission, its AccountingRow, its settlement or its cancellation because its Owner ended — which the log keeps only where its other facts do not imply it, such as an admission committed later than the Job's opening, and which the fold otherwise derives again by the same rule, so a replay holds what the writer held. No event states a current condition as standing true."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/fold] :kind "guarantee" :source "judged"})
 
 (Claim events-are-inputs-legacy-import
-  "core-domain reads a :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it, as the legacy records they are, holding their content as written."
+  "A :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it stay in the log with their content as written; core-domain's fold reads them as the legacy records they are, keeping the imported identity and, of each entry, its place in the ledger and the row its kind is indexed by, never its content."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle

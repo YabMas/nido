@@ -2122,6 +2122,17 @@
     (check-append! project w (:kind entry) payload)
     nil))
 
+(defn- person-entry?
+  "Whether an entry of `kind` holding `payload` is one a person's act on coordination leaves: their
+   activation, deactivation or pause, their answer to a blocker, the :landing :renewed of their
+   Land at a refused landing, or a close, a reopen or a stage choice that says it is theirs. Its
+   append is sent as their input, ahead of the background's."
+  [kind payload]
+  (let [says (fn [k v] (= v (k (try (edn/read-string payload) (catch Exception _ nil)))))]
+    (or (contains? #{:activated :deactivated :paused :resumed :blocker-answered} kind)
+        (and (= :landing kind) (says :step :renewed))
+        (and (contains? #{:closed :reopened :stage-set} kind) (says :by :person)))))
+
 (defn- commit-entry!
   "Commit the entry `row` with `payload` to workstream `ws-id`, appended after the ledger `w` was
    read as, and answer the seq the core committed it at. The core refuses it as stale when anything was appended since
@@ -2133,11 +2144,13 @@
   (let [after (or (:seq (peek (vec (:entries w)))) 0)
         k     (client/ws-key project ws-id)
         ck    (command-key k (:kind row) ws-id (str "append/" k "/" (random-uuid)))
-        o     (client/command! k (:key ck)
-                               (merge (cond-> {:command :append-entry :after after :row row :content payload}
-                                        ;; an activation binds the recipe again, as the registry declares it now
-                                        (= :activated (:kind row)) (assoc :binding (registry-binding project)))
-                                      how))]
+        cmd   (merge (cond-> {:command :append-entry :after after :row row :content payload}
+                       ;; an activation binds the recipe again, as the registry declares it now
+                       (= :activated (:kind row)) (assoc :binding (registry-binding project)))
+                     how)
+        o     (if (person-entry? (:kind row) payload)
+                (client/command! k (:key ck) cmd {:input? true})
+                (client/command! k (:key ck) cmd))]
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
       (:seq (:row (first (:events o))))
@@ -2344,7 +2357,8 @@
                                         :content          payload
                                         :asks             (vec asks)
                                         :reason           reason
-                                        :merge-occurrence merge-occurrence})]
+                                        :merge-occurrence merge-occurrence}
+                                       {:input? true})]
                     (when (client/unavailable? o) (client/value! o :events))
             (cond
               (contains? o :events) (:seq (:row (first (:events o))))

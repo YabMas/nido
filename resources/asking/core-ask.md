@@ -7,8 +7,8 @@ rules above.
 you continue once the decision is made, with the answer as the call's result.
 
 **A malformed ask is refused, naming the field.** An ask whose `question`, or an entry of
-`questions`, breaks the question's form above is refused, the refusal naming each field that is
-wrong. Fix those fields and ask again.
+`questions`, breaks the question's form above is refused, and so is one with an option that says no
+`consequence`. The refusal names each field that is wrong. Fix those fields and ask again.
 
 **How an answer is read.** The answer may carry the person's comment on a question, marked as
 theirs and placed under that question, with or without an option chosen for it. A comment may

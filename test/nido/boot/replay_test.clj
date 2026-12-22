@@ -171,12 +171,12 @@
       (let [real    client/command!
             refused (atom 0)]
         (with-redefs [client/command!
-                      (fn [k key command]
+                      (fn [k key command & opts]
                         (if (and (= :append-entry (:command command)) (= :issue (get-in command [:row :kind]))
                                  (zero? @refused))
                           ;; the core refuses it, and records the refusal under its key
-                          (do (swap! refused inc) (real k key (assoc command :after 999)))
-                          (real k key command)))]
+                          (do (swap! refused inc) (apply real k key (assoc command :after 999) opts))
+                          (apply real k key command opts)))]
           (is (thrown? Exception (intake/dispatch! assigned {})) "the refusal is thrown")
           (let [w (ws/find-by-ref :brian :github-issue "o/r#3")]
             (is (some? w) "the create committed before the refusal")

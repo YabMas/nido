@@ -1,9 +1,9 @@
 (ns nido.core.reconcile
   "What nido knows about things it does not own, and how it asks.
 
-   An observation is a fact with when it was made and how long it holds. Read past that, or read
-   from an observation whose observing failed, it is unknown: never absent, never empty, never
-   the last value seen.
+   An observation is acted on only within the pass that made it, and one whose observing failed is
+   Unavailable: made again, never read as absent or empty, nor as the last value seen
+   [observations-expire].
 
    The reaper (`reap!`) ends by owner: a Job whose Launcher is gone, the Enclosure of a Job that
    has ended, a Session's service Jobs — each ended with its Enclosure once a down of its
@@ -84,7 +84,8 @@
    its Attempt was recorded in; the command failing that Attempt, keyed as its executor would have
    reported it, so whichever lands first is the one, and classified on what `kept` (launch's
    kept-record) reads of its run directory as its executor classifies one it watched end
-   [a-refused-run-is-resource-exhausted]; and the usage its launcher kept of it while it lived."
+   [a-refused-run-is-resource-exhausted], its actions unknown, since nothing watched it to its end
+   [effects-recorded-before-attempted-unknown-on-recovery]; and the usage its launcher kept of it while it lived."
   [states alive? kept now]
   (for [[ws st] states
         t (vals (:jobs st))
@@ -95,7 +96,8 @@
     [enclosure
      {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
       :command (merge {:command :record-outcome :job (:id t) :attempt attempt}
-                      (turn/classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone}}
+                      (turn/classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone}
+                                                 :actions-unknown? true}
                                                 (:stderr k) (:forks-refused k) now))}
      (not-empty (:usage k))]))
 

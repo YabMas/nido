@@ -1431,10 +1431,10 @@
                                         " — the question alone; move its situation and reasoning to the context")
       (not (str/ends-with? t "?")) "does not end in '?' — write it as the question it asks")))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:sequential :string]]} ask-problems
+(defn- question-problems
   "The question-form problems of an ask's `content` — its headline `question` and each entry of its
    `questions` — each an instruction naming its field: one line of at most `question-max`
-   characters ending in '?'. Empty when every question is well formed."
+   characters ending in '?'."
   [content]
   (vec (concat
         (when-let [p (question-problem (:question content))]
@@ -1444,14 +1444,33 @@
                           (str "`questions` entry " (inc i) " (its `question`) " p)))
                       (:questions content)))))
 
+(defn- option-problems
+  "The options of an ask's `content`, its own and each `questions` entry's, that say no
+   `consequence`, each an instruction naming the option and what to add."
+  [content]
+  (vec (for [[where options] (cons ["`options`" (:options content)]
+                                   (map-indexed (fn [i e] [(str "`questions` entry " (inc i) "'s `options`")
+                                                           (when (map? e) (:options e))])
+                                                (:questions content)))
+             [i o] (map-indexed vector options)
+             :when (str/blank? (str (when (map? o) (:consequence o))))]
+         (str where " entry " (inc i) " has no `consequence` — say what taking it means, and what it costs or forecloses"))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:sequential :string]]} ask-problems
+  "What is wrong with the form of an ask's `content`, each an instruction naming its field: a
+   question that breaks the question's form (`question-problems`), an option that says no
+   consequence (`option-problems`). Empty when the ask is well formed. A recommendation is optional."
+  [content]
+  (into (question-problems content) (option-problems content)))
+
 (defn- decision-problems
   "Why `content` does not put a decision to the person, each an instruction naming its field:
-   the question-form problems (`ask-problems`), the context its answer depends on missing, or
+   the problems `form` finds in it (`ask-problems`), the context its answer depends on missing, or
    neither the options of one decision nor several questions. Empty when it does."
-  [content]
+  [content & [form]]
   (if-not (map? content)
     ["the ask has no content"]
-    (cond-> (ask-problems content)
+    (cond-> ((or form ask-problems) content)
       (str/blank? (str (:explored content)))
       (conj "`explored` is missing — the context the answer depends on")
       (and (empty? (:options content)) (empty? (:questions content)))
@@ -2558,7 +2577,11 @@
       (accept {:event :call-returned :job job :instructions instructions})))
 
 (defmethod decide :raise-operator-ask [state {:keys [ask binds concerns content now]}]
-  (let [jobs (map #(get-in state [:jobs %]) binds)]
+  (let [jobs (map #(get-in state [:jobs %]) binds)
+        ;; A conductor's own call was judged whole when its job reported it, and a rule raises it as
+        ;; it was recorded: nobody could write it again, so one recorded before options had to say
+        ;; their consequence is still put to the person.
+        form (if (some conductor-job? jobs) question-problems ask-problems)]
     (cond
       (contains? (:operator-asks state) ask)        (refuse :ask-exists :ask ask)
       (empty? binds)                                (refuse :ask-binds-no-call)
@@ -2568,8 +2591,8 @@
       (refuse :conductor-ask-binds-only-its-own-call)
       (and concerns (not= :open (get-in state [:units concerns :status])))
       (refuse :concerns-no-open-unit :unit concerns)
-      (seq (decision-problems content))
-      (refuse :ask-not-decision-ready :problems (decision-problems content))
+      (seq (decision-problems content form))
+      (refuse :ask-not-decision-ready :problems (decision-problems content form))
       :else (accept (cond-> {:event :operator-ask-raised :ask ask :binds (vec binds)
                              :concerns concerns :content content}
                       now (assoc :at now))))))

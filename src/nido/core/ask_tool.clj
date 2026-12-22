@@ -23,7 +23,7 @@
 
 (def ^:private option-schema
   {:type "object"
-   :required ["option"]
+   :required ["option" "consequence"]
    :properties {:option      {:type "string" :description "The branch, in a few words."}
                 :consequence {:type "string" :description "What taking it means, and what it costs or forecloses."}
                 :recommended {:type "boolean" :description "True on the one your reasoning supports."}}})

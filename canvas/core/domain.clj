@@ -55,7 +55,7 @@
    fields are its writer's to check. Records are only ever appended, each after the record seq its
    author read.
 
-   It publishes ask-problems, the question-form problems of an ask's content, which its admission
+   It publishes ask-problems, what is wrong with the form of an ask's content, which its admission
    applies and the ask tool's hook applies before the ask reaches decide."
   {:child [Watch]}
   (Operation decide
@@ -65,8 +65,9 @@
                  [:or [:map [:events [:vector :map]]] [:map [:refused :map]]]]
      :delegates [job/transition job/fits?]})
   (Operation ask-problems
-    "The question-form problems of an ask's content — its question and each entry of its questions
-     — each an instruction naming its field; none when every question is well formed."
+    "What is wrong with the form of an ask's content — its question and each entry of its questions
+     that breaks the question's form, each option that says no consequence — each an instruction
+     naming its field; none when the ask is well formed."
     {:signature [:=> [:catn [:content [:maybe :map]]] [:sequential :string]]})
   (Operation evolve
     "Fold one event into a workstream's state."

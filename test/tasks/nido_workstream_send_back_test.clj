@@ -31,7 +31,7 @@
                          :call {:id (str "call-" turn) :question question}})
   (wcore/act! :brian id {:command :raise-operator-ask :ask ask :binds [turn]
                          :content {:question question :explored "The review converged."
-                                   :options [{:option "Land it" :consequence "It lands."} "Not yet"]
+                                   :options [{:option "Land it" :consequence "It lands."} {:option "Not yet" :consequence "It waits."}]
                                    :recommendation "Land it"}}))
 
 (defn- run-verb-in-process

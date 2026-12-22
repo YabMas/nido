@@ -15,10 +15,13 @@
 (defn- issue-id [repo number] (str repo "#" number))
 
 (defn- unpromoted?
-  "A github-issue workstream still in the queue: open, never put in progress, and no sessions
-   past its conductor's record."
-  [project w]
-  (and (nil? (ws/closure w))
+  "A github-issue workstream still in the queue: open — as the core says, by `open?`
+   (`(fn [project ws-id])`), since a person's Done or Drop closes it there alone, and on its ledger,
+   where alone a dismissal closes it — never put in progress, and no sessions past its conductor's
+   record."
+  [open? project w]
+  (and (open? project (:id w))
+       (nil? (ws/closure w))
        (not (standing/ever-chose? project (:id w) :in-progress))
        (empty? (ws/sessions project (:id w)))))
 
@@ -75,7 +78,7 @@
         (and (= "issue-unassigned" kind) (not= "issue-unassigned" (:kind v))
              (= (instant updated-at) (instant (:updated-at v))) (some? (instant updated-at))))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map :map] :any]}
   on-assignment!
   "Consume one GitHub issue event of `project` ({:kind :issue :event-id :updated-at …}), which
    the :github source adapter delivers — applied only when it is newer, by the issue's update
@@ -83,16 +86,16 @@
    assignment dispatched after a later unassignment changes nothing. An applied assigned issue
    gets its :ready workstream (`upsert-issue!`); an applied unassigned one has its workstream
    dropped while it is still unpromoted — delete!, not close!, so a re-assigned issue re-creates
-   a fresh :ready entry. A promoted workstream is left untouched. The applied version is written
+   a fresh :ready entry. A promoted workstream, and one closed or dismissed, is left untouched. The applied version is written
    after the event's workstream writes, so a dispatch cut off before it repeats those keyed
    writes and then records it. A repeat of the event is the intake host's guard and its keyed
    writes; this keeps no rule of its own against one. Returns nil."
-  [project {:keys [kind repo number issue event-id updated-at] :as ev}]
+  [project {:keys [kind repo number issue event-id updated-at] :as ev} {:keys [open?]}]
   (when (admitted? project ev)
     (case kind
       "issue-assigned"   (upsert-issue! project repo ev)
       "issue-unassigned" (when-let [w (ws/find-by-ref project :github-issue (issue-id repo number))]
-                           (when (unpromoted? project w) (ws/delete! project (:id w))))
+                           (when (unpromoted? open? project w) (ws/delete! project (:id w))))
       nil)
     (applied-version! project issue {:event-id event-id :updated-at updated-at :kind kind}))
   nil)

@@ -13,7 +13,7 @@
      [lane-settles-by-version] states — held in a record of its own that outlives the workstream
      an unassignment deletes, and written after the event's workstream writes. An applied
      assigned issue gets its :ready workstream; an applied unassigned one is deleted while it is
-     still unpromoted — read past its conductor's record. A repeat of the event is dispatch's
-     guard ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:project :project/id] [:issue :map]] :any]
+     still unpromoted — open as the core says, which `core` reads, not dismissed, and read past
+     its conductor's record. A repeat of the event is dispatch's guard ([applied-once-per-identity])."
+    {:signature [:=> [:catn [:project :project/id] [:issue :map] [:core :map]] :any]
      :delegates [workstream/find-by-ref workstream/create! workstream/delete!]}))

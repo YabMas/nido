@@ -22,12 +22,18 @@
 (defn- nns [m] (into {} (remove (comp nil? val)) m))
 (def ^:private active #{:running :asked :resolved})
 
+(defn- option-names
+  "≠ the core's option says its consequence, and one that says none is refused; the world names the
+   branch alone, so `core-value` gives each a consequence and this reads the branch back."
+  [options]
+  (mapv :option options))
+
 (defn- call-value
   "A job's call as the Call value. ≠ the core names the call's own key `:id`; a value shape has no
    id, so the vocabulary names it `:call/key`."
   [c]
   (when (map? c)
-    {:call/key (:id c) :call/question (:question c) :call/explored (:explored c) :call/options (vec (:options c))}))
+    {:call/key (:id c) :call/question (:question c) :call/explored (:explored c) :call/options (option-names (:options c))}))
 
 (defn- inbox-item
   "An inbox item `i` under `id`, as heard (by conductor turn `by`) or not."
@@ -80,7 +86,7 @@
               (nns {:operator-ask/id (:id a) :operator-ask/status (:status a)
                     :operator-ask/binds (set (:binds a)) :operator-ask/concerns (:concerns a)
                     :operator-ask/question (:question c) :operator-ask/explored (:explored c)
-                    :operator-ask/options (set (:options c))})))
+                    :operator-ask/options (set (option-names (:options c)))})))
      ;; ≠ the core keys a grant by its kind
      :grant (keyed :grant/id (for [[k _] (:grants state)] {:grant/id (name k) :grant/kind k}))
      :watch
@@ -105,9 +111,12 @@
 
 (defn core-value
   "An input value as the core spells it: map keys lose their namespace (a call's `:call/key` is
-   the core's `:id`)."
+   the core's `:id`), and an option becomes one that says its consequence (`option-names`)."
   [v]
-  (cond (map? v) (into {} (map (fn [[k x]] [(if (= :call/key k) :id (keyword (name k))) (core-value x)])) v)
+  (cond (map? v) (into {} (map (fn [[k x]]
+                                 (if (#{:call/options :ask/options} k)
+                                   [:options (mapv #(hash-map :option % :consequence "It is taken.") x)]
+                                   [(if (= :call/key k) :id (keyword (name k))) (core-value x)]))) v)
         (sequential? v) (mapv core-value v)
         :else v))
 
