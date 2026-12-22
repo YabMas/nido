@@ -40,6 +40,13 @@
 (defn- log-file [project-name] (str (fs/path (cluster-dir project-name) "pg.log")))
 (defn- lock-file [project-name] (str (fs/path (cluster-dir project-name) "test-pg.lock")))
 
+(defn- owners-file
+  "Which session each test database name of the project is taken by, {name instance-id}. Kept
+   beside the cluster's data rather than in it, so a name stays its session's while its database
+   is gone — dropped, rebuilt by the project's own fixture, or lost with the whole cluster."
+  [project-name]
+  (str (fs/path (cluster-dir project-name) "owners.edn")))
+
 (defn- initialized? [project-name]
   (fs/exists? (str (fs/path (data-dir project-name) "PG_VERSION"))))
 
@@ -139,18 +146,31 @@
 ;; The template
 ;; ---------------------------------------------------------------------------
 
+(defn- build-template!
+  "Create the template from the project's baseline: main@origin's, read from `source-repo`, since
+   whichever session comes first builds it for every other and its own checkout may hold a
+   branch's. Without a source repo, `project-dir`'s."
+  [port {:keys [db-user schema baseline project-dir source-repo]}]
+  (core/log-step "Building the test template database from the baseline")
+  (let [setup! #(pg/setup-fresh-database! {:bin-dir (pg/find-pg-bin-dir) :pg-port port :db-user db-user
+                                           :db-name template-db :schema schema :baseline baseline
+                                           :project-dir %})]
+    (if (and source-repo baseline)
+      (let [tmp (str (fs/create-temp-dir {:prefix "nido-test-baseline"}))]
+        (try
+          (shared/materialize-main-file! source-repo (:file baseline) (fs/path tmp (:file baseline)))
+          (setup! tmp)
+          (finally (fs/delete-tree tmp))))
+      (setup! project-dir))))
+
 (defn- ensure-template!
-  "Create the template from the project's baseline when it is missing, then
+  "Create the template when it is missing (`build-template!`), then
    advance it to main@origin's migrations. Run under the lock: a clone and an
    advance must never overlap, since a clone refuses a template anyone is
    connected to."
-  [port {:keys [db-user schema baseline project-dir source-repo]
-         :or {db-user "user"}}]
+  [port {:keys [db-user schema source-repo] :or {db-user "user"} :as opts}]
   (when-not (database-exists? port db-user template-db)
-    (core/log-step "Building the test template database from the baseline")
-    (pg/setup-fresh-database! {:bin-dir (pg/find-pg-bin-dir) :pg-port port :db-user db-user
-                               :db-name template-db :schema schema :baseline baseline
-                               :project-dir project-dir}))
+    (build-template! port (assoc opts :db-user db-user)))
   (when source-repo
     (shared/advance-shared-to-main! {:port port :db-name template-db :owner-user db-user
                                      :schema schema :source-repo source-repo})))
@@ -168,7 +188,8 @@
    :locale (the cluster's default collation; nil is C), and what the template
    is built from —
    :schema, :baseline and :project-dir as `setup-fresh-database!` takes them,
-   and :source-repo, whose main@origin the template follows (nil: no advance)."
+   and :source-repo, whose main@origin the template follows, the baseline
+   included (nil: the baseline is :project-dir's, and there is no advance)."
   [project-name opts]
   (with-start-lock project-name
     (fn []
@@ -176,26 +197,74 @@
         (ensure-template! port opts)
         {:port port}))))
 
+(defn- instance-hash [instance-id]
+  (let [crc (doto (CRC32.) (.update (.getBytes ^String instance-id "UTF-8")))]
+    (format "%08x" (.getValue crc))))
+
+(defn- db-name-of
+  "`stem`, a slug of `instance-id` cut to fit, and `suffix`, within Postgres's 63-byte limit."
+  [stem instance-id suffix]
+  (let [slug (-> (str/lower-case instance-id)
+                 (str/replace #"[^a-z0-9]+" "_")
+                 (str/replace #"^_+|_+$" ""))
+        room (- 63 (count stem) (count suffix) 2)
+        slug (subs slug 0 (max 0 (min room (count slug))))]
+    (str/join "_" (remove str/blank? [stem slug suffix]))))
+
 (defn ^{:malli/schema [:=> [:cat :string :string] :string]}
   session-db-name
   "The test database name for one session: the stem, a readable slug of the
    instance id, and a hash of the instance id, within Postgres's 63-byte
    identifier limit. The hash is what keeps two sessions apart — instance ids
-   that slug alike (`a-b`, `a_b`) or are truncated alike still differ in it."
+   that slug alike (`a-b`, `a_b`) or are truncated alike still differ in it.
+   The `s` before the hash keeps these names apart from `unrecorded-db-name`'s,
+   whose databases say nothing of whose they are and so are never handed out."
   [stem instance-id]
-  (let [crc  (doto (CRC32.) (.update (.getBytes ^String instance-id "UTF-8")))
-        hash (format "%08x" (.getValue crc))
-        slug (-> (str/lower-case instance-id)
-                 (str/replace #"[^a-z0-9]+" "_")
-                 (str/replace #"^_+|_+$" ""))
-        room (- 63 (count stem) (count hash) 2)
-        slug (subs slug 0 (max 0 (min room (count slug))))]
-    (str/join "_" (remove str/blank? [stem slug hash]))))
+  (db-name-of stem instance-id (str "s" (instance-hash instance-id))))
+
+(defn- unrecorded-db-name
+  "The name a session's test database had before nido recorded whose each one is. Read only to
+   drop what a session of that time left."
+  [stem instance-id]
+  (db-name-of stem instance-id (instance-hash instance-id)))
+
+(defn- owner-of
+  "The instance id session database name `db-name` is taken by: as the comment on the database
+   records, else as `owners-file` does — the database is gone, or the project's fixture made it
+   again without the comment. nil when neither names one: nido never handed the name out."
+  [project-name port db-user db-name]
+  (or (not-empty (str/trim (psql! port db-user "postgres"
+                                  (str "select coalesce(shobj_description(oid, 'pg_database'), '')"
+                                       " from pg_database where datname = '" db-name "'"))))
+      (get (io/read-edn (owners-file project-name)) db-name)))
+
+(defn- take-name!
+  "Record that `db-name` is `instance-id`'s, before its database is made. Run under the lock."
+  [project-name db-name instance-id]
+  (let [owners (io/read-edn (owners-file project-name))]
+    (when (not= instance-id (get owners db-name))
+      (io/write-edn! (owners-file project-name) (assoc owners db-name instance-id)))))
+
+(defn- release-name!
+  "Forget that `db-name` is `instance-id`'s; another session's name is left. Run under the lock."
+  [project-name db-name instance-id]
+  (let [owners (io/read-edn (owners-file project-name))]
+    (when (= instance-id (get owners db-name))
+      (io/write-edn! (owners-file project-name) (dissoc owners db-name)))))
+
+(defn- own!
+  "Record on session database `db-name` that it is `instance-id`'s."
+  [port db-user db-name instance-id]
+  (psql! port db-user "postgres"
+         (str "COMMENT ON DATABASE " db-name " IS '" (str/replace instance-id "'" "''") "'")))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ensure-session-db!
   "Create a session's test database from the template when it does not exist.
-   Idempotent: an existing database is left as the session last left it.
+   Idempotent: an existing database is left as the session last left it. The
+   database records whose it is, as `owners-file` does while there is none, and
+   a name that is another session's, whose id gave the same one, is refused
+   rather than shared.
    opts: those of `ensure-ready!`, plus :db-stem and :instance-id.
    Returns {:port p :db-name n}."
   [project-name {:keys [db-user schema db-stem instance-id] :or {db-user "user"} :as opts}]
@@ -204,6 +273,13 @@
       (fn []
         (let [port (up! project-name opts)]
           (ensure-template! port opts)
+          (when-let [owner (owner-of project-name port db-user db-name)]
+            (when (not= owner instance-id)
+              (throw (ex-info (str "The test database " db-name " is " owner "'s: " instance-id
+                                   " gives the same name")
+                              {:db-name db-name :owner owner :instance-id instance-id
+                               :hint "Start the session under another name."}))))
+          (take-name! project-name db-name instance-id)
           (when-not (database-exists? port db-user db-name)
             (core/log-step (str "Cloning test database " db-name " from the template"))
             (psql! port db-user "postgres"
@@ -212,22 +288,31 @@
             (when schema
               (psql! port db-user "postgres"
                      (str "ALTER DATABASE " db-name " SET search_path TO " schema ", public"))))
+          (own! port db-user db-name instance-id)
           {:port port :db-name db-name})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   drop-session-db!
   "Drop a session's test database if it exists, bringing the test cluster up
-   to do so. A project with no test cluster has nothing to drop.
+   to do so, and free its name; one that is another session's
+   (`ensure-session-db!`) is left. So is dropped the one a session of before
+   nido recorded owners was handed, under its name of then. A project with no
+   test cluster has no database to drop.
    opts: :db-user, :max-connections, :settings, :locale, :db-stem, :instance-id."
   [project-name {:keys [db-user db-stem instance-id] :or {db-user "user"} :as opts}]
-  (when (initialized? project-name)
-    (let [db-name (session-db-name db-stem instance-id)]
+  (let [db-name (session-db-name db-stem instance-id)]
+    (when (initialized? project-name)
       (with-start-lock project-name
         (fn []
           (let [port (up! project-name opts)]
-            (core/log-step (str "Dropping test database " db-name " (if exists)"))
-            (psql! port db-user "postgres"
-                   (str "DROP DATABASE IF EXISTS " db-name " WITH (FORCE)"))))))))
+            (doseq [n [db-name (unrecorded-db-name db-stem instance-id)]]
+              (if (contains? #{nil instance-id} (owner-of project-name port db-user n))
+                (do (core/log-step (str "Dropping test database " n " (if exists)"))
+                    (psql! port db-user "postgres"
+                           (str "DROP DATABASE IF EXISTS " n " WITH (FORCE)")))
+                (core/log-step (str "Leaving test database " n ", another session's"))))))))
+    (when (fs/exists? (owners-file project-name))
+      (with-lock project-name #(release-name! project-name db-name instance-id)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   status
@@ -254,7 +339,8 @@
   reset!
   "Stop the test cluster and delete it, with every session's test database in
    it. The next session start, or a session's next test run, rebuilds what it
-   needs."
+   needs; each name stays its session's (`owners-file`), whose context still
+   gives it."
   [project-name]
   (with-lock project-name
     (fn []

@@ -25,6 +25,7 @@
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure]
             [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]
             [nido.platform.launch :as launch]
@@ -611,6 +612,57 @@
       (try (fs/delete-if-exists old) (catch Exception _ nil)))
     (str f)))
 
+(defn- await-end
+  "The exit code of the landing started in `enclosure` whose output is `log`, told without its
+   process: the one its exit line records, waited for while the Enclosure may still hold it — a
+   reading of its members that cannot be made says nothing. -1 once the Enclosure has read empty
+   for five seconds, time for a process just started to show there, and no exit line was written."
+  [enclosure log]
+  (let [recorded #(try (:exit (kept-run/outcome log "publish")) (catch Exception _ nil))
+        empty-now? #(try (= [] (:members (enclosure/members launch/call! (:id enclosure))))
+                         (catch Exception _ false))]
+    (loop [empties 0]
+      (or (recorded)
+          (if (= empties 5)
+            -1
+            (let [n (if (empty-now?) (inc empties) 0)]
+              (Thread/sleep 1000)
+              (recur n)))))))
+
+(defn- start-landing!
+  "Start the landing `spec` describes: the process kept-run answers, or nil when it started none.
+   kept-run may throw once the landing runs — the record it keeps beside the output could not be
+   written — so a throw is no sign that nothing started: the landing is then followed by its
+   output and its Enclosure (`await-end`)."
+  [{:keys [enclosure log] :as spec}]
+  (try (kept-run/start! spec)
+       (catch Exception _ {:settled (future (await-end enclosure log))})))
+
+(defn- follow!
+  "Call `on-line` with each line written to `log`, but its exit line, until `settled` is realized
+   and the file is read to its end. A line `on-line` throws on is lost, and the next one read."
+  [log settled on-line]
+  ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
+  ;; file's end is reached is read whole on the next pass.
+  (with-open [in (io/input-stream log)]
+    (let [line (java.io.ByteArrayOutputStream.)
+          emit! #(let [l (.toString line "UTF-8")]
+                   (.reset line)
+                   (when-not (exit-of l)
+                     (try (on-line l)
+                          (catch Throwable e
+                            (binding [*out* *err*]
+                              (println (str "publish: a line of " log " was not followed: " (ex-message e))))))))]
+      (loop []
+        (let [ended? (realized? settled)
+              b      (.read in)]
+          (cond
+            (= b -1) (if ended?
+                       (when (pos? (.size line)) (emit!))
+                       (do (Thread/sleep 100) (recur)))
+            (= b 10) (do (emit!) (recur))
+            :else    (do (.write line (int b)) (recur))))))))
+
 (defn ^{:malli/schema [:=> [:cat :any :string :string :any] [:map [:exit :int] [:log :string]]]}
   publish!
   "Land `session`'s sealed revision `rev` on origin's main by running `bb nido:land :rev <rev>` in
@@ -624,34 +676,26 @@
    The output is kept: the file is made under the home's publishes/<project>/<session>/ before the
    landing starts — the session's newest ten are kept — and once the landing exits its own session
    appends `publish exited · <code>` to it, which `on-line` is never handed. A landing that cannot
-   be started writes why and an exit line of -1 there. Throws, starting nothing, only when the file
-   cannot be made.
+   be started writes why and an exit line of -1 there. Throws only before anything is started: when
+   the session's worktree or this process's clutch cannot be told, or the file cannot be made. An
+   `on-line` that throws loses its line, never the landing's end; nor does an output that can no
+   longer be followed, or a landing whose process could not be recorded.
 
    The landing outlives the process that publishes it — the dashboard, which the landing itself
    restarts or ends after the push: it is started through platform-kept-run and writes to the file
    this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
   [project session rev on-line]
-  (let [log  (new-output! project session rev)
-        proc (kept-run/start! {:argv ["bb" "nido:land" ":rev" rev] :dir (worktree project session)
-                               :log log :label "publish" :env (clutch/child-env)
-                               :enclosure (launch/operator-enclosure)})]
+  (let [dir       (worktree project session)
+        env       (clutch/child-env)
+        enclosure (launch/operator-enclosure)
+        log       (new-output! project session rev)
+        proc      (start-landing! {:argv ["bb" "nido:land" ":rev" rev] :dir dir
+                                   :log log :label "publish" :env env :enclosure enclosure})]
     (if-not proc
       {:exit -1 :log log}
       (do
-        ;; Bytes, decoded a whole line at a time: a character the landing has half written when the
-        ;; file's end is reached is read whole on the next pass.
-        (with-open [in (io/input-stream log)]
-          (let [line (java.io.ByteArrayOutputStream.)
-                emit! #(let [l (.toString line "UTF-8")]
-                         (.reset line)
-                         (when-not (exit-of l) (on-line l)))]
-            (loop []
-              (let [ended? (realized? (:settled proc))
-                    b      (.read in)]
-                (cond
-                  (= b -1) (if ended?
-                             (when (pos? (.size line)) (emit!))
-                             (do (Thread/sleep 100) (recur)))
-                  (= b 10) (do (emit!) (recur))
-                  :else    (do (.write line (int b)) (recur)))))))
-        {:exit @(:settled proc) :log log}))))
+        (try (follow! log (:settled proc) on-line)
+             (catch Exception e
+               (binding [*out* *err*]
+                 (println (str "publish: " log " is no longer followed: " (ex-message e))))))
+        {:exit (try @(:settled proc) (catch Exception _ (await-end enclosure log))) :log log}))))

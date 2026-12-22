@@ -11,7 +11,7 @@
             [canvas.tasks.nido-land :as nido-land]))
 
 (Claim publish-keeps-its-output
-  "Before it starts the landing, session-change's publish! makes a file under the home's publishes/<project>/<session>/, outside every worktree, whose name sorts by when the publish started and carries the revision it lands; the landing's whole output — its own lines and every check and test run's — goes to it, and once the landing exits a process in the landing's own session appends `publish exited · <code>`, whether or not the publisher still runs. publish! returns {:exit :log}, :log that path; it throws, starting nothing, only when the file cannot be made. At each publish's start the session's files beyond its newest ten are deleted."
+  "Before it starts the landing, session-change's publish! makes a file under the home's publishes/<project>/<session>/, outside every worktree, whose name sorts by when the publish started and carries the revision it lands; the landing's whole output — its own lines and every check and test run's — goes to it, and once the landing exits a process in the landing's own session appends `publish exited · <code>`, whether or not the publisher still runs. publish! returns {:exit :log}, :log that path; it throws only before it starts anything, and once a landing has started, nothing its follower does with a line loses the landing's end. The session keeps its newest ten such files: at each publish's start the older ones are deleted, and one that cannot be deleted then goes at a later start, never stopping the publish."
   {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})
 
 (Claim publish-keeps-its-output-nothing-else-deletes
@@ -31,7 +31,7 @@
   {:evidence "round" :owner change/ui-chat-change :reads [change/publish! change/bar] :kind "guarantee" :source "judged"})
 
 (Claim outcome-read-from-the-output
-  "ui-chat-change's bar reads how the session's last landing run went, at each read, from the session's newest kept output [publish-keeps-its-output] by the reader of [refusal-read-whole], so the end or restart of the dashboard that ran the publish changes nothing the bar shows of that run; a Publish that starts no landing changes nothing of it either, and what the bar says of such an attempt is [refusal-said-whole]'s. When the publisher ended before the landing did, the note [refusal-said-whole] owes is written by ui-chat-change at the session's first rejoin, with no turn or publish running, after the output records an end, unless the conversation's transcript already holds a note naming that output's path."
+  "ui-chat-change's bar shows how the session's last landing run went as its newest kept output [publish-keeps-its-output] stands when the bar is drawn, by the reader of [refusal-read-whole], an earlier reading used again only while the file is unchanged; so the end or restart of the dashboard that ran the publish changes nothing the bar shows of that run. A Publish that starts no landing changes nothing of it either, and what the bar says of such an attempt is [refusal-said-whole]'s. When the publisher ended before the landing did, the note [refusal-said-whole] owes is written by ui-chat-change at the session's first rejoin, with no turn or publish running, after the output records an end, unless the conversation's transcript already holds a note naming that output's path."
   {:evidence "round" :owner change/ui-chat-change :reads [change/bar change/rejoin!] :kind "guarantee" :source "judged"})
 
 (Claim bar-shows-refusal-whole
@@ -39,7 +39,7 @@
   {:evidence "round" :owner surface/ui-components-chat :reads [surface/ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish
-  "outcome-refs reads, at each send, from the session's newest kept output [publish-keeps-its-output] by the reader of [refusal-read-whole] over the landing's output before its exit line: the file's path; whether that landing run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. It is read from that file at each send and kept nowhere else, so a dashboard restart since changes nothing it says, and it answers none when the session has no kept output."
+  "outcome-refs tells the agent, at each send, how the session's newest landing run stands in its kept output [publish-keeps-its-output], by the reader of [refusal-read-whole]: the file's path; whether that run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. What it says is always that of the file as it stands at that send — an earlier reading is used again only while the file is unchanged — so a dashboard restart changes nothing of it; and it answers none when the session has no kept output."
   {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs change/ui-chat-change] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish-side-chat
@@ -57,4 +57,3 @@
 (Claim agent-hears-its-publish-catalog-chat-instructions-say
   "The catalog chat agent's instructions say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
   {:evidence "round" :owner catalog-chat/ui-catalog-chat :reads [catalog-chat/handle! catalog-chat/ui-catalog-chat] :kind "guarantee" :source "judged"})
-

@@ -705,21 +705,28 @@
          (filter #(str/ends-with? % ".sql"))
          (mapv (comp str fs/file-name)))))
 
-(defn ^{:malli/schema [:=> [:cat :Path :Path :string] :any]}
-  materialize-one!
-  "Write one main@origin migration file (by basename) into dest-dir via jj.
-   Fails loud on jj error. UTF-8 pinned on the write so the checksum round-trip
-   is charset-independent."
-  [source-repo dest-dir filename]
+(defn ^{:malli/schema [:=> [:cat :Path :string :Path] :any]}
+  materialize-main-file!
+  "Write the file `rel` (relative to the repository root) as main@origin holds it to `target`, via
+   jj. Fails loud on jj error, a file main does not hold included. UTF-8 pinned on the write so
+   the checksum round-trip is charset-independent."
+  [source-repo rel target]
   (let [repo (repo-path source-repo)
         show (launch/sh! {:timeout-ms jj-ms}
                     "jj" "--ignore-working-copy" "-R" repo
-                    "file" "show" "-r" main-rev
-                    (str "root:" migrations-subdir "/" filename))]
+                    "file" "show" "-r" main-rev (str "root:" rel))]
     (when-not (zero? (:exit show))
-      (throw (ex-info "jj file show failed" {:file filename :error (:err show)})))
-    (spit (str (fs/path dest-dir filename)) (:out show) :encoding "UTF-8")
-    filename))
+      (throw (ex-info "jj file show failed" {:file rel :error (:err show)})))
+    (fs/create-dirs (fs/parent target))
+    (spit (str target) (:out show) :encoding "UTF-8")))
+
+(defn ^{:malli/schema [:=> [:cat :Path :Path :string] :any]}
+  materialize-one!
+  "Write one main@origin migration file (by basename) into dest-dir
+   (`materialize-main-file!`)."
+  [source-repo dest-dir filename]
+  (materialize-main-file! source-repo (str migrations-subdir "/" filename) (fs/path dest-dir filename))
+  filename)
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   advance-shared-to-main!

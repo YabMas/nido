@@ -108,8 +108,11 @@
     "The migration files on `main@origin`, read through jj — one checkout-free read, so a
      session's own branch cannot influence what the shared cluster migrates to."
     {:signature [:=> [:catn [:source-repo Path]] [:vector :string]]})
+  (Operation materialize-main-file! "Write one file as `main@origin` holds it to a path."
+    {:signature [:=> [:catn [:source-repo Path] [:rel :string] [:target Path]] :any]})
   (Operation materialize-one! "Write one `main@origin` migration file into a directory."
-    {:signature [:=> [:catn [:source-repo Path] [:dest-dir Path] [:filename :string]] :any]})
+    {:signature [:=> [:catn [:source-repo Path] [:dest-dir Path] [:filename :string]] :any]
+     :delegates [materialize-main-file!]})
   (Operation main-commit
     "The commit `main@origin` names now: the main a shared runtime's checkout refresh is admitted
      against, pinned from the tree's examination to its write."

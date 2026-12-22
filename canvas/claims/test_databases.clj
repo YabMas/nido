@@ -10,7 +10,7 @@
              :as tpg]))
 
 (Claim test-db-per-session
-  "Every session whose project declares a test database is handed, in its service context, exactly one test database, and no two sessions of a project are ever handed the same one."
+  "Every session whose project declares a test database is handed, in its service context, exactly one test database, and no two sessions of a project are handed the same one: the database records the session it was made for, and a session whose id gives a name that is already another's is refused, never handed it."
   {:evidence "round" :owner tpg/session-test-pg :reads [ensure-session-db! session-db-name] :kind "guarantee" :source "judged"})
 
 (Claim one-test-cluster-per-project
@@ -18,11 +18,11 @@
   {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-cluster-is-disposable
-  "The test cluster runs with fsync, full_page_writes and synchronous_commit off, trading its databases' survival across a crash for speed."
+  "Unless the project's declared :settings say otherwise, the test cluster runs with fsync, full_page_writes and synchronous_commit off, trading its databases' survival across a crash for speed; nothing in it is worth more than the rebuild."
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim lost-test-db-rebuilt-by-next-run
-  "While the project's test cluster is running, a test run in a session whose test database is missing recreates that database in the test cluster under the name its session's context gives, discards any connection pool it had cached on the lost database, and migrates the new one to the branch's migrations before any test uses it; the credentials the session's context gives may create it."
+  "A session whose test database is gone is handed it again at its next bring-up, or the next time its context is made for a runtime it shares: under the same name, in the project's test cluster, cloned from the template. The credentials its context gives may also create it, so a project's own test fixture can rebuild it within a run; what that fixture then does about its cached connections and its branch's migrations is the project's."
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-cluster-rebuilt-only-when-down
@@ -50,5 +50,5 @@
   {:evidence "round" :owner tpg/session-test-pg :reads [drop-session-db! ensure-session-db!] :kind "guarantee" :source "judged"})
 
 (Claim test-run-uses-only-its-own-db
-  "Every connection a session's test run opens or uses goes to the test database its session's service context names; none goes to the dev database the session's :postgresql service names, nor to another session's test database."
+  "The test database a session's service context names is that session's own [test-db-per-session] and lies in the project's test cluster, never in the cluster the dev database the session's :postgresql service names lies in, so a test run that connects where its context says reaches neither the dev database nor another session's."
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})

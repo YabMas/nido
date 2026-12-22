@@ -187,6 +187,44 @@
         (is (= 3 (:exit (#'chat-change/read-outcome (str/split-lines (slurp log)))))
             "the exit line it writes is the one the chat reads an end from")))))
 
+(deftest a-follower-that-throws-loses-its-line-not-the-landing
+  (let [dir (fake-land!) lines (atom []) home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] dir)
+                  core/nido-root  (constantly home)]
+      (let [{:keys [exit log]} (binding [*err* (java.io.StringWriter.)]
+                                 (change/publish! :p "s" "0123456789abcdef"
+                                                  #(do (swap! lines conj %)
+                                                       (when (= 1 (count @lines)) (throw (ex-info "bar gone" {}))))))]
+        (is (= 3 exit) "the landing's own end is answered")
+        (is (= ["land · één" "land last"] @lines) "and the lines after it are still followed")
+        (is (fs/exists? log))))))
+
+(deftest a-landing-whose-process-cannot-be-recorded-is-still-followed-to-its-end
+  (let [dir (fake-land!) lines (atom []) home (str (fs/create-temp-dir {:prefix "publish-home"}))
+        real @#'kept-run/record-path]
+    (with-redefs [change/worktree      (fn [_ _] dir)
+                  core/nido-root       (constantly home)
+                  ;; A record that cannot be written: its directory is not there.
+                  kept-run/record-path (fn [log] (str (fs/path (real log) "missing" "pid")))]
+      (let [{:keys [exit log]} (change/publish! :p "s" "0123456789abcdef" #(swap! lines conj %))]
+        (is (= 3 exit) "the landing had started, so its own end is answered, not a throw")
+        (is (= ["land · één" "land last"] @lines))
+        (is (str/ends-with? (slurp log) "publish exited · 3\n"))))))
+
+(deftest a-start-that-throws-with-nothing-running-ends
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] home)
+                  core/nido-root  (constantly home)
+                  kept-run/start! (fn [_] (throw (ex-info "disk full" {})))]
+      (is (= -1 (:exit (deref (future (change/publish! :p "s" "0123456789abcdef" (fn [_]))) 60000 nil)))))))
+
+(deftest a-publish-whose-worktree-is-unknown-makes-no-output
+  (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
+    (with-redefs [change/worktree (fn [_ _] (throw (ex-info "no such session" {})))
+                  core/nido-root  (constantly home)]
+      (is (thrown? Exception (change/publish! :p "s" "0123456789abcdef" (fn [_]))))
+      (is (nil? (change/latest-output :p "s")) "so no output stands for a landing never started"))))
+
 (deftest a-session-keeps-its-newest-ten-outputs
   (let [home (str (fs/create-temp-dir {:prefix "publish-home"}))]
     (with-redefs [core/nido-root (constantly home)]

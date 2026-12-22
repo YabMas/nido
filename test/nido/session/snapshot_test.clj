@@ -7,7 +7,8 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
-   [nido.session.snapshot :as snapshot]))
+   [nido.session.snapshot :as snapshot]
+   [nido.test.repos :as repos]))
 
 (defn- git! [dir & args]
   (apply process/shell {:dir (str dir) :out :string :err :string
@@ -16,14 +17,16 @@
          "git" args))
 
 (defn- with-repo [f]
-  (let [tmp  (fs/create-temp-dir)
+  (let [tmp  (repos/copy! ::one-commit
+                          (fn [dir]
+                            (let [repo (fs/path dir "repo")]
+                              (fs/create-dirs (fs/path repo "src"))
+                              (git! repo "init" "-q" "-b" "main")
+                              (spit (str (fs/path repo "src" "a.clj")) "(ns a)")
+                              (git! repo "add" ".")
+                              (git! repo "commit" "-q" "-m" "one"))))
         repo (fs/path tmp "repo")]
     (try
-      (fs/create-dirs (fs/path repo "src"))
-      (git! repo "init" "-q" "-b" "main")
-      (spit (str (fs/path repo "src" "a.clj")) "(ns a)")
-      (git! repo "add" ".")
-      (git! repo "commit" "-q" "-m" "one")
       (with-redefs [core/nido-root        (constantly (str (fs/path tmp "home")))
                     project/list-projects (constantly {"p" {:directory (str repo)}})]
         (f repo))

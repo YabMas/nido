@@ -11,11 +11,11 @@
             [canvas.ui.surface :refer [handle-request review-queue-fragment]]))
 
 (Claim review-apply-fires-once-on-frozen-decisions
-  "begin-review-apply! refuses, freezing nothing, while any item of a review-queue plan holds no decision; otherwise it freezes the plan's decisions and, under the plan's lock, queues the plan's apply trigger through the control fire! its caller hands it, keyed by the plan run's id. It refuses a plan whose fire is recorded, and fires a frozen plan whose fire is unrecorded again with the same decisions on the next Apply."
+  "begin-review-apply! refuses, freezing nothing, while any item of a review-queue plan holds no decision, and refuses a person's Apply of a plan none of whose items is approved, since it would carry out nothing; otherwise it freezes the plan's decisions and, under the plan's lock, queues the plan's apply trigger through the control fire! its caller hands it, keyed by the plan run's id. It refuses a plan whose fire is recorded, and fires a frozen plan whose fire is unrecorded again with the same decisions on the next Apply it does not refuse."
   {:evidence "round" :owner begin-review-apply! :reads [begin-review-apply!] :kind "guarantee" :source "judged"})
 
 (Claim review-apply-fires-once-on-frozen-decisions-queued-exactly-once
-  "With a fire that takes its key atomically [review-apply-fires-once-on-frozen-decisions-fire-key-atomic], one plan's apply trigger is queued exactly once however often Apply is pressed and wherever a process stops."
+  "With a fire that takes its key atomically [review-apply-fires-once-on-frozen-decisions-fire-key-atomic], one plan's apply trigger is never queued twice, however often Apply is pressed and wherever a process stops, and an Apply begin-review-apply! does not refuse leaves it queued. An Apply it refuses queues nothing [review-apply-fires-once-on-frozen-decisions], a person's Apply of a plan none of whose items is approved among them."
   {:evidence "round" :owner coordinator-work :reads [begin-review-apply! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim review-apply-fires-once-on-frozen-decisions-decisions-recorded
@@ -43,7 +43,7 @@
   {:evidence "round" :owner coordinator-work :reads [decide-review-item! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim nightly-plan-once-a-day
-  "The nightly source queues a project's plan trigger at most once per calendar day in its zone — the configured :zone, or the daemon's system default zone when none is configured — on its first poll at or after :at that day, under a key naming the project and that day; a daemon down at :at queues it on its first poll later the same day, and none before :at. brian's :review-queue trigger declares this source with :at \"00:00\"."
+  "The nightly source queues a project's plan trigger at most once per calendar day in its zone — the configured :zone, or the daemon's system default zone when none is configured — on its first poll at or after :at that day, midnight when none is configured, under a key naming the project and that day; a daemon down at :at queues it on its first poll later the same day, and none before :at. Which projects are groomed nightly, and when, is what their own trigger declarations say."
   {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly poll-once! due-day] :kind "guarantee" :source "judged"})
 
 (Claim nightly-plan-applied-in-full-once

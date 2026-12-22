@@ -328,6 +328,11 @@
               exit (binding [*err* err] (#'nido-test/reporting {:report file} (fn [_] 0)))]
           (is (= 2 exit) "a green run whose report could not be written exits 2")
           (is (re-find #"could not be written to" (str err)) "and says so on stderr")
+          (let [err  (java.io.StringWriter.)
+                exit (binding [*err* err]
+                       (#'nido-test/reporting {:report file} (fn [_] (throw (ex-info "boom" {})))))]
+            (is (= 2 exit) "a run that threw exits 2 for the missing report too")
+            (is (re-find #"the run failed: boom" (str err)) "with what it threw said beside it"))
           (is (not (fs/exists? file)))))
       (finally (fs/delete-tree dir)))))
 

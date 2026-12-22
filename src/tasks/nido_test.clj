@@ -908,8 +908,8 @@
    `opts`'s :report file, when it names one, before the run ends however it ends: the run's own
    when it set one, else one naming no child and no failure under the run's exit — 2 for a run
    that refused, threw or was ended by an interrupt (whose shutdown hook writes it). Written once.
-   A write that still fails after its retries is said on stderr, and a run that returns answers 2
-   for it, so a run whose report is missing is never green."
+   A write that still fails after its retries is said on stderr, and the run answers 2 for it,
+   what it threw said there too, so a run whose report is missing is never green."
   [opts f]
   (let [file (some-> (:report opts) str not-empty)]
     (if-not file
@@ -943,7 +943,12 @@
                                           (write! 2)))]
         (.addShutdownHook (Runtime/getRuntime) hook)
         (let [exit (try (f report)
-                        (catch Throwable t (write! 2) (throw t)))]
+                        (catch Throwable t
+                          (write! 2)
+                          (when-not (= ::failed @written) (throw t))
+                          (binding [*out* *err*]
+                            (println (str "bb nido:test: the run failed: " (or (ex-message t) (str (class t))))))
+                          2))]
           (write! (if (int? exit) exit 2))
           (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
           ;; a report that could not be written is never a green run: whoever reads it sees none

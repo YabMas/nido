@@ -19,8 +19,12 @@
             [canvas.ui.surface :refer [ui-components-row ui-components-state ui-views]]))
 
 (Claim land-rung-past-the-arc
-  "A merge is no stage of the arc: the arc's stages stay unit-stages, and the arc keeps its signature (entries position doing live? needs), its stage rows and its :past — an in-progress merge under :past {:doing …}. :landing, like :merged, files under :shipping, off the arc, so the :shipping excursion counts :landing entries, and the excursions count no :landing or :merged entry written before the newest :reopened."
+  "A merge is no stage of the arc: the arc's stages are unit-stages alone, whatever landing the entries it is given hold, and :landing and :merged, which stage-of files under :shipping, fall to its excursions."
   {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [arc stage-of] :kind "guarantee" :source "judged"})
+
+(Claim land-rung-past-the-arc-as-shown
+  "The arc workstream answers is read over the ledger's entries less the :landing and :merged ones written before its newest :reopened, so its excursions count none of those. What lies past the arc's stages it carries beside them under :past: a person awaited at no stage of the spine as :needs, and a merge underway as :doing, for which no stage reads running."
+  {:evidence "round" :owner coordinator-work :reads [workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-past-the-arc-land-rung
   "Past the stages, workstream adds to the arc it answers one Land rung, under :land, which no stage-of kind files under, holding the records of the workstream's newest landing: the :landing and :merged entries written after its newest :phase-gate and its newest :reopened."
