@@ -1268,17 +1268,32 @@
   "(fn [ws]) -> the coordinator brief `bb nido:drain:brief` prints for core workstream `ws`
    (\"<project>/<ws-id>\"), or nil when it exits non-zero, prints nothing or takes longer than
    `:timeout-ms`. The brief is lane-drain's, which the core may not require, so it is asked of nido's
-   own verb in the checkout, as `owed-reader` asks what the recipe owes."
+   own verb in the checkout, as `owed-reader` asks what the recipe owes.
+
+   A nil withholds the drain's wake, so why there is none is logged — once per workstream until
+   the reason changes or a brief is read again, since a withheld wake asks again on every retry."
   [{:keys [bb-bin nido-dir timeout-ms] :or {timeout-ms 30000}}]
-  (fn [ws]
-    (try
-      (let [[project ws-id] (str/split ws #"/" 2)
-            r (launch/call! [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:drain:brief"
-                             ":project" project ":drain" ws-id]
-                            {:timeout-ms timeout-ms :env (clutch/child-env)})
-            b (str/trim (str (:out r)))]
-        (when (and (= 0 (:exit r)) (seq b)) b))
-      (catch Exception _ nil))))
+  (let [said (atom {})]
+    (fn [ws]
+      (let [[b why]
+            (try
+              (let [[project ws-id] (str/split ws #"/" 2)
+                    r (launch/call! [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:drain:brief"
+                                     ":project" project ":drain" ws-id]
+                                    {:timeout-ms timeout-ms :env (clutch/child-env)})
+                    b (str/trim (str (:out r)))]
+                (cond
+                  (and (= 0 (:exit r)) (seq b)) [b nil]
+                  (:timed-out r)   [nil (str "it did not end within " timeout-ms " ms")]
+                  (:not-started r) [nil (str "it could not be started: " (:message r))]
+                  :else            [nil (str "it exited " (:exit r) ": "
+                                             (or (not-empty (str/trim (str (:err r)))) "nothing printed"))]))
+              (catch Exception e [nil (or (ex-message e) (str e))]))
+            [before _] (swap-vals! said (fn [m] (if why (assoc m ws why) (dissoc m ws))))]
+        (when (and why (not= why (get before ws)))
+          (binding [*out* *err*]
+            (println "nido.core.buffer:" ws "is not woken — its coordinator brief could not be read:" why)))
+        b))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} conductor-spec-fn
   "The spec of a conductor job as the daemon runs it: the brief, on `executor` when one is named

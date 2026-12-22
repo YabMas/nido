@@ -476,6 +476,24 @@
           (is (= ["buffer/wake/conductor-3"] (distinct (map :key @submitted))))
           (finally (b/stop! buf)))))))
 
+(deftest a-brief-that-cannot-be-read-says-why-once
+  ;; Reported from clutch brian: a drain's coordinator went unwoken for fifty minutes while its
+  ;; brief failed, and nothing said so.
+  (let [answer (atom nil)
+        read!  (b/drain-brief-reader {:bb-bin "bb" :nido-dir "/n" :timeout-ms 5})
+        ask    (fn [r]
+                 (reset! answer r)
+                 (let [err (java.io.StringWriter.)]
+                   [(binding [*err* err] (read! "brian/ws-d")) (str err)]))]
+    (with-redefs [nido.platform.launch/call! (fn [_ _] @answer)]
+      (let [[b said] (ask {:exit 1 :out "" :err "brief: no such plan\n"})]
+        (is (nil? b))
+        (is (re-find #"brian/ws-d is not woken .*exited 1: brief: no such plan" said)))
+      (is (= [nil ""] (ask {:exit 1 :out "" :err "brief: no such plan\n"})) "the same reason once")
+      (is (re-find #"did not end within 5 ms" (second (ask {:timed-out true}))) "a new reason is said")
+      (is (= ["the brief" ""] (ask {:exit 0 :out "the brief\n" :err ""})))
+      (is (re-find #"did not end" (second (ask {:timed-out true}))) "and said again after a brief was read"))))
+
 (deftest a-notice-wakes-under-the-background-cap
   (let [noticed (state-after [{:command :post-notice :notice "n" :text "census"}])]
     (is (not (b/person-input? noticed)))
