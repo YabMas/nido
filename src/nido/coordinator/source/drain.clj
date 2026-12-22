@@ -37,7 +37,7 @@
 (def ^:private default-cap
   "How many of a drain's slices may be in flight — started and not landed — when the source config
    names no :max-in-flight."
-  2)
+  5)
 
 (defn- landed-at
   "When slice workstream `slice-ws-id` landed — its first :merged, else its close done — or nil."

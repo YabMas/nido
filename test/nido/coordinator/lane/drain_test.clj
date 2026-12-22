@@ -1070,7 +1070,8 @@
             s2    (drain/start-slice! p d two :nido)]
         (passed-review! s1)
         (drain/clear-slice! p d s1)
-        (let [brief   (lane/coordinator-brief p d)
+        (let [brief   (with-redefs [nido.coordinator.source.drain/default-cap 2]
+                        (lane/coordinator-brief p d))
               line    (some #(when (str/starts-with? % (str "- #" held " ")) %) (str/split-lines brief))
               residue (second (re-find #"(?s)Residue[^\n]*\n(.*?)\nOpen escalations" brief))]
           (is (str/includes? line "held: the in-flight cap of 2 is full"))
