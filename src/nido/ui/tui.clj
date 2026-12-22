@@ -154,9 +154,10 @@
 
 (defn- doing-str
   "Whether a row is in progress, for a terminal: ● while anything runs on it, as the web
-   board's mark says it. nil when nothing is underway, so the caller appends nothing at all."
-  [r]
-  (when (:doing r) "  ●"))
+   board's mark says it. A merge only waiting its turn in the queue runs nothing, so it lights no
+   dot. nil when nothing is underway, so the caller appends nothing at all."
+  [{:keys [doing]}]
+  (when (and doing (not= [:merge :queued] ((juxt :source :phase) doing))) "  ●"))
 
 (defn- phase-str
   "`  [phase 2/3]` for a phased row, nil for an unphased one — which landing of

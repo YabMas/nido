@@ -679,3 +679,11 @@
   (let [seen @@#'tui/nudges]
     (#'tui/nudge!)
     (is (= :woke (deref (future (#'tui/await-nudge seen 5000) :woke) 1000 :timeout)))))
+
+(deftest a-merge-waiting-its-turn-lights-no-dot
+  ;; [merge-queued-is-underway-not-live-mark]
+  (let [lit? (fn [doing] (boolean (#'tui/doing-str {:doing doing})))]
+    (is (lit? {:source :claim :kind :review}))
+    (is (lit? {:source :merge :phase :merging}))
+    (is (not (lit? {:source :merge :phase :queued})))
+    (is (not (lit? nil)))))
