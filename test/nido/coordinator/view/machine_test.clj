@@ -1113,12 +1113,16 @@
 (deftest what-jobs-used-is-read-from-their-rows-per-pipeline-and-owner
   (let [m (sut/model (assoc input :rows [(row-fact "nido/ws-1" :review-judge :succeeded 100 50)
                                          (row-fact "nido/ws-1" :review-judge :failed 200 70)
-                                         (row-fact "nido/ws-2" :land :succeeded 300 nil)]))
+                                         (row-fact "nido/ws-2" :land :succeeded 300 nil)
+                                         (row-fact "nido/ws-2" :agent :succeeded 400 90)]))
         by (fn [section] (into {} (map (juxt :key :figures)) (:rows (get-in m [:jobs section]))))]
-    (is (= {:jobs 2 :outcomes {:succeeded 1 :failed 1} :running-ms 300 :mem-peak 70 :partial false}
-           (select-keys ((by :by-pipeline) :review-judge) [:jobs :outcomes :running-ms :mem-peak :partial])))
-    (is (= {:mem-peak nil :partial true} (select-keys ((by :by-pipeline) :land) [:mem-peak :partial]))
-        "a row no driver measured is partial, never 0")
+    (is (= {:jobs 2 :outcomes {:succeeded 1 :failed 1} :running-ms 300 :mem-peak 70}
+           (select-keys ((by :by-pipeline) :review-judge) [:jobs :outcomes :running-ms :mem-peak])))
+    (is (= {:unavailable "none of these rows measured a peak memory"} (:mem-peak ((by :by-pipeline) :land)))
+        "a peak no row measured is unavailable, saying why, never nil or 0")
+    (is (= {:value 90 :partial "a row among these measured no peak memory, or only part of it"}
+           (:mem-peak ((by :by-owner) "workstream:nido/ws-2")))
+        "one some row did not measure is partial, saying why")
     (is (= #{"workstream:nido/ws-1" "workstream:nido/ws-2"} (set (keys (by :by-owner))))))
   (is (= {:unreadable "the core's AccountingRows: down"}
          (get-in (sut/model (assoc input :rows {:unreadable "the core's AccountingRows: down"})) [:jobs :by-owner]))))

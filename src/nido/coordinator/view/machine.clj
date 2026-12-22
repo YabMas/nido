@@ -1202,6 +1202,16 @@
 
 ;; ── the model ────────────────────────────────────────────────────────────────
 
+(defn- peak-as-figure
+  "record-accounting's Figures `fs` with its largest peak memory a Figure of the model: a number
+   where every row measured one whole, partial where some row did not, and unavailable where none
+   measured any. Its :partial flag, which says no more than that, goes into it."
+  [{:keys [mem-peak partial] :as fs}]
+  (assoc (dissoc fs :partial)
+         :mem-peak (cond (nil? mem-peak) (unavailable "none of these rows measured a peak memory")
+                         partial         (partial-fig mem-peak "a row among these measured no peak memory, or only part of it")
+                         :else           mem-peak)))
+
 (defn- job-sections
   "What the Jobs and Session downs that ended in the window used, from their AccountingRows: per
    Pipeline — each JobType's — and per nearest owner, each row {:key :figures}; or why the rows
@@ -1212,7 +1222,7 @@
     (:unreadable rows) {:by-pipeline rows :by-owner rows}
     :else
     (let [section (fn [f] {:rows (vec (for [[k fs] (sort-by (comp str key) (group-by f rows))]
-                                        {:key k :figures (accounting/figures fs)}))})]
+                                        {:key k :figures (peak-as-figure (accounting/figures fs))}))})]
       {:by-pipeline (section #(get-in % [:row :type]))
        :by-owner    (section accounting/owner-of)})))
 
