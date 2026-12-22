@@ -39,6 +39,11 @@
    character that is not whitespace — that is a function of the external change alone."
   [:and :string [:re #"\S"]])
 
+(Kind Instant
+  "A time an event carries that its consumers order or settle by: text that reads as an instant,
+   such as 2026-01-31T09:00:00Z. deliver! refuses an event whose such field does not read."
+  :string)
+
 (Kind GithubPayload
   "What the `:github` source delivers, tagged by :kind. A merge carries its PR's merge time; an
    assignment change carries the issue's update time as GitHub reported it — for an issue GitHub
@@ -46,13 +51,13 @@
    an unassignment after an assignment of the same time ([lane-settles-by-version]). A merge-queue
    step carries GitHub's id and time for it, and a removal the reason GitHub gives."
   [:or [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
-             [:number :int] [:url :string] [:title :string] [:merged-at :string]
+             [:number :int] [:url :string] [:title :string] [:merged-at Instant]
              [:base {:optional true} :string]]
        [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
              [:issue :string] [:number :int] [:url :string] [:title :string]
-             [:updated-at :string]]
+             [:updated-at Instant]]
        [:map [:kind [:= "merge-queue-step"]] [:project :string] [:repo :string] [:pr :string]
-             [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at :string]
+             [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at Instant]
              [:reason {:optional true} :string]]])
 
 (Kind NotionViewPayload
@@ -68,13 +73,13 @@
              [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
              [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
        [:map [:kind [:= "page-status"]] [:lane-only? [:= true]]
-             [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
+             [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time Instant]
              [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]]])
 
 (Kind NotionPagesPayload
   "What the `:notion-pages` source delivers: one variant, a linked page whose status or ball
    holders changed, with the edit time it was read at."
-  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time :string]
+  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time Instant]
         [:status [:maybe :string]]
         [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]])
 

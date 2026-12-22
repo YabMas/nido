@@ -95,15 +95,15 @@
     (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                   gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
                   gh/list-assigned-issues (fn [& args] (swap! asked conj (count args))
-                                            {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "T2"}]})
+                                            {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "2026-11-26T12:02:00Z"}]})
                   gh/view-issue           (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :state "OPEN"
-                                                                         :assignees [] :updated-at "T9"}})]
+                                                                         :assignees [] :updated-at "2026-11-26T12:09:00Z"}})]
       (let [out (atom [])
-            s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "T1"}}}
+            s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T12:01:00Z"}}}
                                   (collecting out :delivered)))]
         (is (and (seq @asked) (every? #{2} @asked)) "every listing asked for whole")
-        (is (= #{"issue-assigned:o/r#2@T2" "issue-unassigned:o/r#1@T9"} (set (map :event-id @out))))
-        (is (= "T9" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
+        (is (= #{"issue-assigned:o/r#2@2026-11-26T12:02:00Z" "issue-unassigned:o/r#1@2026-11-26T12:09:00Z"} (set (map :event-id @out))))
+        (is (= "2026-11-26T12:09:00Z" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
         (is (every? #(m/validate src/events (assoc (:payload %) :project "brian")) @out)
             "every issue event is a variant of the source's union, its update time among it")
         (is (= #{2} (set (keys (:assigned s)))))))))
@@ -225,8 +225,8 @@
 (deftest a-landing-prs-queue-steps-are-each-one-event-read-only-for-the-prs-the-reading-names
   (let [reads (atom [])
         tl    {:status :ok :merged? false
-               :events [{:type :added :id "A1" :at "t1"}
-                        {:type :removed :id "R1" :at "t2" :reason "CI failed"}]}]
+               :events [{:type :added :id "A1" :at "2026-11-26T12:01:00Z"}
+                        {:type :removed :id "R1" :at "2026-11-26T12:02:00Z" :reason "CI failed"}]}]
     (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
                   gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
                   gh/merge-queue-timeline (fn [repo n] (swap! reads conj [repo n]) tl)]
@@ -237,9 +237,9 @@
         (is (= :ok result))
         (is (= [["o/r" 7]] @reads) "only the PR the landings reading names")
         (is (= [["queue:o/r#7:A1" {:kind "merge-queue-step" :project "brian" :repo "o/r" :pr "o/r#7"
-                                   :number 7 :step "added" :queue-event "A1" :at "t1"}]
+                                   :number 7 :step "added" :queue-event "A1" :at "2026-11-26T12:01:00Z"}]
                 ["queue:o/r#7:R1" {:kind "merge-queue-step" :project "brian" :repo "o/r" :pr "o/r#7"
-                                   :number 7 :step "removed" :queue-event "R1" :at "t2" :reason "CI failed"}]]
+                                   :number 7 :step "removed" :queue-event "R1" :at "2026-11-26T12:02:00Z" :reason "CI failed"}]]
                (mapv (juxt :event-id :payload) @out))
             "each step identified by GitHub's id for it, its removal's reason carried")
         (is (every? #(m/validate src/events (:payload %)) @out))))))

@@ -7,6 +7,9 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.coordinator.source.github :as github]
+   [nido.coordinator.source.notion :as notion]
+   [nido.coordinator.source.notion-pages :as notion-pages]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.record.state :as cstate]))
@@ -72,6 +75,31 @@
             "the quarantine says why")
         (is (= 2 (count (filter :payload whys)))
             "a payload its plugin's :events union refuses is rejected, with malli's explanation")))))
+
+(deftest an-event-whose-time-does-not-read-is-quarantined
+  ;; What consumers order or settle by is parsed here, so none of them meets a time it cannot read.
+  (with-tmp
+    (fn []
+      (doseq [register! [github/register! notion/register! notion-pages/register!]] (register!))
+      (doseq [[type field payload]
+              [[:github :merged-at {:kind "pr-merged" :project "p" :repo "o/r" :pr "o/r#1" :number 1
+                                    :url "u" :title "t"}]
+               [:github :updated-at {:kind "issue-assigned" :project "p" :repo "o/r" :issue "o/r#1"
+                                     :number 1 :url "u" :title "t"}]
+               [:github :at {:kind "merge-queue-step" :project "p" :repo "o/r" :pr "o/r#1" :number 1
+                             :step "added" :queue-event "A1"}]
+               [:notion-view :edited-time {:kind "page-status" :lane-only? true :page-id "pg" :br "BR-1"
+                                           :status "Done" :ballholders []}]
+               [:notion-pages :edited-time {:kind "page-changed" :project "p" :page-id "pg"
+                                            :status "Done" :ballholders []}]]
+              :let [send! (fn [id t] (sources/emit-broadcast!
+                                      {:type type :source-config {:type type :project :p} :event-id id
+                                       :payload (assoc payload field t)}))]]
+        (is (= :delivered (send! (str (:kind payload) "-good") "2026-11-27T10:00:00.000Z")) (:kind payload))
+        (doseq [bad ["" "yesterday" "2026-11-27"]]
+          (is (= :rejected (send! (str (:kind payload) "-" bad) bad)) (str (:kind payload) " " (pr-str bad)))))
+      (is (= 5 (count (queue/drain!))) "only the readable ones are queued")
+      (is (= 15 (count (fs/list-dir (queue/quarantine-dir))))))))
 
 (deftest a-clutch-wide-sources-event-names-no-project
   (with-tmp

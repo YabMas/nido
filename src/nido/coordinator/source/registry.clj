@@ -18,6 +18,14 @@
 
 (defonce ^:private !registry (atom {}))
 
+(def Instant
+  "A time an event carries that its consumers order or settle by: text that reads as an instant. A
+   plugin's :events types such a field with it, so deliver! refuses one that does not read and no
+   consumer meets it."
+  [:and :string
+   [:fn {:error/message "should be an instant, such as 2026-01-31T09:00:00Z"}
+    (fn [t] (try (some? (java.time.Instant/parse t)) (catch Exception _ false)))]])
+
 (defn ^{:malli/schema [:=> [:cat [:map [:type :keyword] [:schema :any] [:events :any] [:start! :any]
                                      [:clutch-wide? {:optional true} :boolean]]] :any]}
   register-source!

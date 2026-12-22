@@ -54,7 +54,7 @@
   {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/source-registry coordinator-source-core/emit-broadcast! coordinator-source-core/register-source!] :kind "guarantee" :source "judged"})
 
 (Claim event-parsed-once
-  "An event is checked against the event schema once, in deliver! (emit-broadcast!): nothing after it — routing, trigger filters and payload templates, the Lane consumers, the retry rule and its settled? predicates — checks an admitted event against a schema again or refuses one as malformed. A schema that types a field only as text leaves its meaning, such as the instant an edit time names, to the reader that needs it. A direct-target envelope (enqueue-keyed!, enqueue!) is not an event: it does not pass through deliver! and nothing parses it as one."
+  "An event is checked against the event schema once, in deliver! (emit-broadcast!): nothing after it — routing, trigger filters and payload templates, the Lane consumers, the retry rule and its settled? predicates — checks an admitted event against a schema again or refuses one as malformed. A time its consumers order or settle by is admitted only as text that reads as an instant. A direct-target envelope (enqueue-keyed!, enqueue!) is not an event: it does not pass through deliver! and nothing parses it as one."
   {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/source-registry coordinator-source-core/emit-broadcast!] :kind "guarantee" :source "judged"})
 
 (Claim event-parsed-once-drain

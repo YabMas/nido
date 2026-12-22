@@ -308,7 +308,7 @@
     [:title [:maybe :string]] [:created-time :string] [:edited-time :string]
     [:properties [:map-of :keyword :any]] [:priority {:optional true} :any]]
    [:map [:kind [:= "page-status"]] [:lane-only? [:= true]]
-    [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time :string]
+    [:page-id :string] [:br :string] [:status [:maybe :string]] [:edited-time sources/Instant]
     [:ballholders ballholders]]])
 
 (defn ^{:malli/schema [:function [:=> [:cat] :any] [:=> [:cat [:map [:linked {:optional true} :any]]] :any]]}

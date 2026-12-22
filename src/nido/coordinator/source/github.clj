@@ -280,12 +280,12 @@
    step carries GitHub's id and time for it, and a removal the reason GitHub gives."
   [:or
    [:map [:kind [:= "pr-merged"]] [:project :string] [:repo :string] [:pr :string]
-    [:number :int] [:url :string] [:title :string] [:merged-at :string]
+    [:number :int] [:url :string] [:title :string] [:merged-at sources/Instant]
     [:base {:optional true} :string]]
    [:map [:kind [:enum "issue-assigned" "issue-unassigned"]] [:project :string] [:repo :string]
-    [:issue :string] [:number :int] [:url :string] [:title :string] [:updated-at :string]]
+    [:issue :string] [:number :int] [:url :string] [:title :string] [:updated-at sources/Instant]]
    [:map [:kind [:= "merge-queue-step"]] [:project :string] [:repo :string] [:pr :string]
-    [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at :string]
+    [:number :int] [:step [:enum "added" "removed"]] [:queue-event :string] [:at sources/Instant]
     [:reason {:optional true} :string]]])
 
 (defn ^{:malli/schema [:function [:=> [:cat] :any] [:=> [:cat [:map [:landings {:optional true} :any]]] :any]]}

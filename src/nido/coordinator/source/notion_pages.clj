@@ -89,7 +89,7 @@
 (def events
   "What this source delivers: one variant, a linked page whose status or ball holders changed,
    with the edit time it was read at."
-  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time :string]
+  [:map [:kind [:= "page-changed"]] [:project :string] [:page-id :string] [:edited-time sources/Instant]
    [:status [:maybe :string]]
    [:ballholders [:vector [:map [:id :string] [:name {:optional true} [:maybe :string]]]]]])
 
