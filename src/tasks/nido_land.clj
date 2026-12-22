@@ -687,7 +687,8 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   record-cmd
-  "bb entry point: exits non-zero when the landing is not recorded, so the recipe's step stops there."
+  "bb entry point: exits non-zero when the landing is not recorded. The push stands either way, so the
+   recipe goes on to the services, as `land` does, and this step is run again once its cause is repaired."
   [& args]
   (let [code (apply record args)]
     (when-not (zero? code) (System/exit code))))

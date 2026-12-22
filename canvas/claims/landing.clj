@@ -23,7 +23,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-recipe-runs-the-recording
-  "Nido's landing recipe for its own work, CLAUDE.md's 'Landing work — no pull requests', runs bb nido:land:record as its step after jj git push -b main. The step stops the recipe, naming why, on every outcome land:record answers non-zero — origin's main not holding the worktree's tip and the workstream's governing design not standing among them — and the recipe's way out is to repair the cause and run the step again; a :merged that could not be appended before a close that was made does not stop it."
+  "Nido's landing recipe for its own work, CLAUDE.md's 'Landing work — no pull requests', runs bb nido:land:record as its step after jj git push -b main. On every outcome that leaves the landing unrecorded — origin's main not holding the worktree's tip and the workstream's governing design not standing among them — land:record exits non-zero naming why, and the recipe's way out is to repair the cause and run the step again. The push stands whatever the step answers, so the steps that put the landing on the services follow it recorded or not, as bb nido:land's do; a :merged that could not be appended before a close that was made is no refusal."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim recording-a-landing-changes-no-standing
