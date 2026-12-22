@@ -31,7 +31,7 @@
 
 
 (Claim notion-edits-are-entries
-  "A status change a person makes in Notion reaches a workstream only as a ledger entry: a :notion-status that notion-sync appends as it consumes a Notion adapter's page event — a :notion-view page-status or a :notion-pages page change — or, for a status cached before such entries were recorded, once by the status backfill; or the close or stage choice notion-sync makes for a report it recorded."
+  "A status change a person makes in Notion reaches a workstream only as a ledger entry: a :notion-status that notion-sync appends as it consumes a Notion adapter's page event — a :notion-view page-status or a :notion-pages page change — or the close or stage choice notion-sync makes for a report it recorded."
   {:evidence "round" :owner lane-notion-sync :reads [canvas.coordinator.lane.notion-sync/on-page-status! canvas.coordinator.lane.notion-sync/on-page-changed! canvas.coordinator.lane.notion-sync/record-status!] :kind "guarantee" :source "judged"})
 
 (Claim notion-edits-are-entries-status-reads-no-cache
@@ -74,10 +74,6 @@
   "A workstream raised from a GitHub issue holds an :issue entry naming the issue, which on-assignment! appends as it mints the workstream."
   {:evidence "round" :owner on-assignment! :reads [on-assignment!] :kind "guarantee" :source "judged"})
 
-(Claim issue-is-an-intake-entry-minted-backfill
-  "For a workstream raised from a GitHub issue minted before :issue was recorded, the backfill appends the :issue entry naming the issue."
-  {:evidence "round" :owner canvas.coordinator.lane.github-issue-intake/lane-github-issue-intake :reads [on-assignment! canvas.coordinator.lane.github-issue-intake/lane-github-issue-intake] :kind "guarantee" :source "judged"})
-
 (Claim issue-is-an-intake-entry-registered
   ":issue is a registered ledger entry kind."
   {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/EntryKind coordinator-report] :kind "guarantee" :source "judged"})
@@ -87,7 +83,7 @@
   {:evidence "round" :reads [record-records status] :kind "guarantee" :source "judged"})
 
 (Claim ticket-status-derived
-  "status-of reads a ticket's triage status off the workstream carrying it — dismissed while a dismissal stands; planning while a plan run is open or a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."
+  "status-of reads a ticket's triage status off the workstream carrying it — dismissed while a dismissal stands; planning while a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."
   {:evidence "round" :owner status-of :reads [status-of] :kind "guarantee" :source "judged"})
 
 (Claim ticket-status-derived-never-stored
@@ -95,7 +91,7 @@
   {:evidence "round" :owner record-tickets :reads [status-of record-tickets] :kind "guarantee" :source "judged"})
 
 (Claim board-stage-from-records
-  "of, over a non-bare row's observation, answers needs-you off and engagement :settled for a row whose ledger closure settles it — any outcome but :between-phases — or that the core closed; on any other non-bare row needs-you is whether the activity names a category the person is needed in — an ask, a landing or a system error — and engagement is read off that same activity."
+  "of answers needs-you off and engagement :settled for every observation of a row observed closed; for any other, needs-you is whether the activity names a category the person is needed in — an ask, a landing or a system error — and engagement is read off that same activity."
   {:evidence "round" :owner activity/view-activity :reads [activity/of activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim board-stage-from-records-one-activity

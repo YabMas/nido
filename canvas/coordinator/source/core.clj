@@ -99,12 +99,26 @@
 
 (Kind DrainPayload
   "What the `:drain` source delivers, tagged by :kind (which replaces the :what it carried):
-   the start of a planned slice, or a failed census reading with its cause (a census with no
-   recipe fires nothing)."
+   the start of a planned slice, instances no slice's claim binds, or a failed census reading
+   with its cause (a census with no recipe fires nothing)."
   [:or [:map [:kind [:= "start-slice"]] [:adapter [:= :drain]] [:id :string] [:project :string]
              [:drain :string] [:plan :int]]
+       [:map [:kind [:= "instances-unbound"]] [:adapter [:= :drain]] [:id :string] [:project :string]
+             [:drain :string] [:instances [:vector :string]]]
        [:map [:kind [:= "census-failed"]] [:adapter [:= :drain]] [:id :string] [:project :string]
-             [:drain :string] [:cause [:enum :unreadable :invalid :counter-failed]] [:detail :string]]])
+             [:drain :string] [:cause [:enum :reading-failed :counter-failed :unreadable :invalid]]
+             [:detail :string]]])
+
+(Kind MainPayload
+  "What the `:main` source delivers: one variant, a project's main found at a commit other than
+   the one last delivered, with when the pass read it."
+  [:map [:kind [:= "main-moved"]] [:adapter [:= :main]] [:id :string] [:project :string]
+        [:commit :string] [:observed-at :int]])
+
+(Kind PhonehomePayload
+  "What the `:phonehome` source delivers: a message a clutch handed off, its :kind the kind
+   platform-phonehome carries."
+  [:map [:id :string] [:kind :string]])
 
 (Kind SchedulePayload
   "What the `:schedule` source delivers: one variant, the instant that came due, its id the
@@ -130,7 +144,9 @@
        [:map [:type [:= :slack-events]]      [:source-config SourceConfig] [:event-id EventId] [:payload SlackEventsPayload]]
        [:map [:type [:= :session-failure]]   [:source-config SourceConfig] [:event-id EventId] [:payload SessionFailurePayload]]
        [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]
-       [:map [:type [:= :schedule]]          [:source-config SourceConfig] [:event-id EventId] [:payload SchedulePayload]]])
+       [:map [:type [:= :schedule]]          [:source-config SourceConfig] [:event-id EventId] [:payload SchedulePayload]]
+       [:map [:type [:= :main]]              [:source-config SourceConfig] [:event-id EventId] [:payload MainPayload]]
+       [:map [:type [:= :phonehome]]         [:source-config SourceConfig] [:event-id EventId] [:payload PhonehomePayload]]])
 
 (Module source-queue
   "The envelope queue every arrival waits in, one file per envelope, each with an identity.
