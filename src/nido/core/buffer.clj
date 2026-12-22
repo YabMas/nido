@@ -901,7 +901,8 @@
 
 (defn- rebase-instructions
   "What the job started as a unit's rebase onto `project`'s main `onto` is told
-   [rebase-job-contract]: rebase with nido's verb, resolve every conflict itself, run the checks,
+   [rebase-job-contract]: rebase with nido's verb, resolve every conflict itself, run the checks
+   the rebase calls for — never all of them again for a rebase that changed nothing of the arc's —
    record the rebase — and, when it cannot finish, abandon it and record the failure with its
    reason, so it is not tried onto the same commit again — asking the person only when it can name
    the done-when condition or design claim the move breaks."
@@ -909,7 +910,12 @@
   (str "Rebase this working copy onto " onto ", the commit " project "'s main moved to. "
        "1. Run `" d/rebase-verb "` here: it rebases the arc onto the commit the workstream owes and prints the conflicted paths. "
        "2. Resolve every conflict yourself, keeping what the arc means on top of what the new main says. "
-       "3. Run the project's checks (in nido: `bb nido:test` and `bb nido:land:check`; elsewhere the project's own). "
+       "3. Run the checks this rebase calls for, not all of them again. When it left no conflicts and the arc's own "
+       "patch is unchanged, every check and review the arc already passed still stands: see what the new main commits "
+       "changed, and run only the tests of the code the arc touches that those commits can affect — of a file both "
+       "changed, or of code that uses something main changed — and none when there is none. When you resolved a "
+       "conflict or the patch changed, run the project's checks for the parts that changed (in nido: `bb nido:test` "
+       "and `bb nido:land:check`; elsewhere the project's own). A check the arc had not passed before is owed as it was. "
        "4. Record the rebase with `" d/rebase-verb " :record true`. "
        "If it cannot finish — a conflict you cannot resolve, or checks that fail on the new main for a reason "
        "that leaves the design intact, such as a broken main — abandon it and record the failure with `"

@@ -666,7 +666,12 @@
     (is (re-find #"start_unit_job with rebase: true" t))
     (is (re-find #"never ask them whether to rebase" t))
     (testing "the job's instructions carry the whole contract"
-      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself" #"Run the project's checks"
+      (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself"
+                  #"Run the checks this rebase calls for, not all of them again"
+                  #"no conflicts and the arc's own patch is unchanged, every check and review the arc already passed still stands"
+                  #"only the tests of the code the arc touches that those commits can affect"
+                  #"When you resolved a conflict or the patch changed, run the project's checks for the parts that changed"
+                  #"A check the arc had not passed before is owed as it was"
                   #":record true" #":abandon true :reason" #"not tried onto this commit again"
                   #"only when you can name, by id, the intent's done-when condition or the design claim"]]
         (is (re-find re t) (str re))))
