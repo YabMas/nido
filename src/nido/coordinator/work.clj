@@ -4971,8 +4971,10 @@
                                            (catch Exception _ nil))]
                            (let [wt (try (:wt-path (lifecycle/session-coords (:name s) {:project project}))
                                          (catch Exception _ nil))]
-                             (cond-> (assoc c :session (:name s))
-                               wt (assoc :worktree (str wt))))))))
+                             ;; Its own worktree or nothing: the one the casualty was registered
+                             ;; under may be another session's.
+                             (when wt
+                               (assoc c :session (:name s) :worktree (str wt))))))))
                    casualties)]
     (assoc unsettled :casualties
            (->> owed

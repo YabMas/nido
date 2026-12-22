@@ -2895,6 +2895,9 @@
                  Run's beside it, nor the conductor it was registered under; a Run's workstream, a
                  closed one, a drain's slice, one with two candidates and none to choose by, and one
                  naming no readable workstream are owed nothing"))
+          (with-redefs [nido.session.lifecycle/session-coords (fn [& _] (throw (ex-info "no such project" {})))]
+            (is (empty? (:casualties (work/owed-revivals)))
+                "a session whose own worktree cannot be told is offered under no other's"))
           (with-redefs [nido.session.casualties/unsettled
                         (constantly {:casualties [(dead several "two")] :unreadable []})]
             (is (= ["two"] (map :session (:casualties (work/owed-revivals))))
