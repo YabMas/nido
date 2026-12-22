@@ -358,6 +358,14 @@
                  :when (#{:pending :starved} (get-in t [:machine :state]))]
              [ws t])))
 
+(defn- barred?
+  "Whether waiting Job `t` of stream `ws` is one the dispatcher asks nothing for yet at `now`: a
+   conductor's waiting out its backoff, or a unit's whose unit has unknowns still to settle."
+  [states now [ws t]]
+  (let [state (:state (states ws))]
+    (boolean (or (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now))
+                 (and (:unit t) (seq (get-in state [:units (:unit t) :unknowns])))))))
+
 (def ^:private memory-retry-ms
   "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
   (policy/of [:machine :gate-retry-ms]))
@@ -383,13 +391,8 @@
    have been admitted first and its unit hold that still; the next pass, over the state
    it ended in, counts what is really held."
   [states now hold! & [ended?]]
-  (let [waiting (remove (fn [[ws t]]
-                          (or
-                           ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
-                           (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? (:state (states ws)) now))
-                           ;; A unit's Job waits, holding no lease, until its unit's unknowns settle.
-                           (and (:unit t) (seq (get-in (states ws) [:state :units (:unit t) :unknowns])))))
-                        (dispatch-order states))]
+  (let [;; A barred Job waits unadmitted, holding no lease.
+        waiting (remove #(barred? states now %) (dispatch-order states))]
     (concat
      (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]
        (if-not t
@@ -484,7 +487,8 @@
    a unit holding its limits' resource (:by :unit, through its latest Job). :waiting are the Pending and Starved Jobs in the order
    the dispatcher considers them (`dispatch-order`: nested first, then by admission class, then
    oldest-opened first) — each under every resource it still needs (one its unit already
-   holds is not), with its :position in that one order across the catalogue, its admission :class,
+   holds is not), with its :position in that one order across the catalogue — a Job the dispatcher
+   asks nothing for yet (`barred?`) after every one it asks for — its admission :class,
    its :since (opened at), and :backing-off? for a conductor Job waiting out a refusal, which the
    dispatcher skips until its retry time."
   [states now]
@@ -508,7 +512,8 @@
                      :when (and res (unit-holds? state u))
                      :let [t (last (sort-by :started (filter #(= u (:unit %)) (vals (:jobs state)))))]]
                  [res :holders (assoc (queue-job ws t) :by :unit)]))
-        order (dispatch-order states)
+        ;; What the dispatcher asks for nothing of yet comes after all it asks for.
+        order (sort-by #(barred? states now %) (dispatch-order states))
         waits (for [[i [ws t]] (map-indexed vector order)
                     :let [state (:state (states ws))
                           kept  (when (unit-holds? state (:unit t)) #{(unit-resource state (:unit t))})]

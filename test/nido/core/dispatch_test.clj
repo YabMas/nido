@@ -846,6 +846,24 @@
     (is (= [["p/ws-1" 1 :unit] ["work:p/a" 2 :background]] (mapv (juxt :ws :position :class) (:waiting mem)))
         "numbered in the order it asks")))
 
+(deftest the-queues-number-a-job-the-dispatcher-does-not-ask-for-after-those-it-does
+  (let [ws     (fn [job at]
+                 (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                     (step! {:command :open-job :job job :type :review :owner {:kind :workstream :id "p/ws"}
+                             :budget-ms 60000 :spec {} :now at})))
+        ;; the older Job is a unit's whose unknown has not settled
+        barred (-> (ws "old" 100)
+                   (assoc-in [:jobs "old" :unit] "u")
+                   (assoc-in [:units "u" :unknowns] {"x" {}}))
+        states {"p/ws-1" {:state barred} "p/ws-2" {:state (ws "young" 200)}}
+        asked  (atom [])
+        _      (doall (#'b/dispatch states 300 (fn [k _] (swap! asked conj k) true)))
+        mem    (some #(when (= "memory" (:resource %)) %) (b/queues states 300))]
+    (is (= 1 (count @asked)))
+    (is (re-find #"young" (first @asked)))
+    (is (= [["young" 1] ["old" 2]] (mapv (juxt :job :position) (:waiting mem)))
+        "what the queue calls next is what the gate is asked for next")))
+
 ;; ── CPU on the machine's gate ────────────────────────────────────────────────
 
 (defn- client-job
