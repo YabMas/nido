@@ -11,6 +11,7 @@
   (:require
    [clojure.string :as str]
    [nido.core.client :as core]
+   [nido.coordinator.report :as report]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.platform.task-args :as task-args]
@@ -62,7 +63,7 @@
       (when-let [d (last (:session-diagnosis entries))]
         (println (str "    diagnosis: " (name (:verdict d)) " — " (:cause d))))
       (when-let [b (last (:blocker entries))]
-        (println (str "    stopped for a person: " (:needs b (:summary b))))))))
+        (println (str "    stopped for a person: " (str/join " / " (report/asked-questions b))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   failures
