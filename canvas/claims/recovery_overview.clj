@@ -34,7 +34,7 @@
   {:evidence "round" :owner ui-views :reads [ui-views canvas.ui.surface/recovery-fragment canvas.ui.surface/operations-home-cards] :kind "guarantee" :source "judged"})
 
 (Claim feed-page-kept-across-polls
-  "The Operations page serves the feed page at the position its URL names, the newest when it names none, and its five-second poll requests that same position, so a person reading an older page is not returned to the newest."
+  "The recovery page (/operations/recovery) serves the feed page at the position its URL names, the newest when it names none, and its five-second poll requests that same position, so a person reading an older page is not returned to the newest."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/page-routes] :kind "guarantee" :source "judged"})
 
 (Claim feed-page-kept-across-polls-links

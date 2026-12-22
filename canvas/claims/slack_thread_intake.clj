@@ -30,7 +30,7 @@
   {:evidence "round" :owner report/coordinator-report :reads [report/coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim thread-triage-writes-many
-  "The skill the documented :slack-events trigger stanza names appends its verdict as one :proposed-tickets under the event's :id, never as a :proposed-ticket. A thread workstream is one holding a run whose :source :type is :slack-events — read off how it came to exist, since by fire-dedups-on-ref such a run lands only on a workstream its own fire minted. conclude! and apply! on a thread workstream whose verdict is a :proposed-ticket answer {:decision :error :error :wrong-kind}, and file, link and accept nothing."
+  "The skill the documented :slack-events trigger stanza names appends its verdict as one :proposed-tickets under the event's :id, never as a :proposed-ticket. A thread workstream is one holding a unit opened by a trigger that its project's triggers declare on a :slack-events source — read off how it came to exist, since by fire-dedups-on-ref such a fire opens a unit only on a workstream it minted. conclude! and apply! on a thread workstream whose verdict is a :proposed-ticket answer {:decision :error :error :wrong-kind}, and file, link and accept nothing."
   {:evidence "round" :owner work/coordinator-work :reads [work/conclude! work/apply!] :kind "guarantee" :source "judged"})
 
 (Claim conclude-fans-out
@@ -38,7 +38,7 @@
   {:evidence "round" :owner work/conclude! :reads [work/conclude!] :kind "guarantee" :source "judged"})
 
 (Claim doubt-stays-on-the-thread
-  "conclude! on a thread verdict that is a doubt posts it in the thread mentioning the owner and mints nothing; the thread workstream stays at the gate, where a Reply resumes its session to revise."
+  "conclude! on a thread verdict that is a doubt posts it in the thread mentioning the owner and mints nothing; the thread workstream stays at the gate, where a Reply reaches it through the core as the person's words, for its agent to revise by."
   {:evidence "round" :owner work/conclude! :reads [work/conclude!] :kind "guarantee" :source "judged"})
 
 (Claim thread-verdict-is-never-accepted

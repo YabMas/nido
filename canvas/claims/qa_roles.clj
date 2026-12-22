@@ -23,7 +23,7 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/parse-event canvas.coordinator.report/validate-event] :kind "guarantee" :source "judged"})
 
 (Claim brief-names-roles-and-cast
-  "For a plan with roles, the brief and the plan's rendering list each role under Before you start as its project name and the state it needs, and begin each step with the role that performs it; the brief, given the newest walk the passing QA reading counts, adds a line naming the account that played each role. A plan without roles renders as it does today."
+  "For a plan with roles, the brief and the plan's markdown (report->markdown) list each role under Before you start as its project name and the state it needs, and begin each step with the role that performs it; the brief, given the newest walk the passing QA reading counts, adds a line naming the account that played each role. A plan without roles renders as it does today."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/qa-role-labels canvas.coordinator.report/report->markdown] :kind "guarantee" :source "judged"})
 
 (Claim brief-names-roles-and-cast-show

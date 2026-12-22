@@ -34,7 +34,7 @@
   {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream show* entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-declared-per-project
-  "A project takes on the QA stage only by a :qa declaration on its registry entry, read through one platform-project accessor that refuses an unrecognised value by name; every workstream of a project without one reads :off."
+  "A project takes on the QA stage only by a :qa declaration on its registry entry, read through one platform-project accessor that refuses an unrecognised value by name; every workstream opened or activated in a project without one reads :off, and one that records no such binding reads the stage as owed."
   {:evidence "round" :owner platform-project :reads [platform-project] :kind "guarantee" :source "judged"})
 
 (Claim qa-gates-the-candidate
@@ -46,7 +46,7 @@
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline arc canvas.coordinator.lane.drive/stage-of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed-mark
-  "arc-mark gives the :off stage state its greyed mark and words, and an arc row draws every stage state by arc-mark, never in a colour it chooses itself."
+  "arc-mark gives the :off stage state its greyed mark and words, and an arc row takes every stage state's glyph from arc-mark; the colours of the other states are the stylesheet's, by the row's class, and no row writes one of its own."
   {:evidence "round" :owner ui-components-state :reads [ui-components-state arc-mark] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-qa

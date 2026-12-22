@@ -13,7 +13,7 @@
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim filed-for-verification
-  "Filing a proposal carrying :product creates one page at Status \"Needs verification\", Lifecycle \"Development\", App Domain set to the proposal's :app-domain and Ball Holder set to report/owner->user-id :jaap, add-ref!s its BR to the workstream as :notion, and posts the page URL as a reply in the reported message's thread, recording on the slack-keyed ticket record that the link is posted once Slack answers {:ok true}. conclude! and apply! on a filed workstream with no link recorded post it then, so a failed link-back is retried by the next call of either."
+  "Filing a proposal carrying :product creates one page at Status \"Needs verification\", Lifecycle \"Development\", App Domain set to the proposal's :app-domain and Ball Holder set to report/owner->user-id :jaap, add-ref!s its BR to the workstream as :notion, and posts the page URL as a reply in the reported message's thread, recording on the slack-keyed ticket record that the link is posted once Slack answers {:ok true}. While the proposal is not yet accepted, conclude! and apply! on a filed workstream with no link recorded post it then, so a failed link-back is retried by the next call of either."
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim filed-at-most-once
@@ -21,11 +21,11 @@
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim doubt-replies-and-files-nothing
-  "conclude! on a :doubt proposal posts one threaded reply that opens with the Slack mention of report/owner->slack-id :jaap followed by the doubt, and creates no page; apply! refuses a :doubt proposal, so a doubt is overridden only by a reply that yields a product proposal. Jaap's reply reaches the parked workstream as the gate's Reply, which resolve-gate! passes to resume! as revise feedback for the triage-slack session."
+  "conclude! on a :doubt proposal posts one threaded reply that opens with the Slack mention of report/owner->slack-id :jaap followed by the doubt, and creates no page; apply! refuses a :doubt proposal, so a doubt is overridden only by a reply that yields a product proposal. Jaap's words, given as the gate's Reply, reach the workstream through the core: they answer the question it holds open, or are posted to the workstream's conductor when it holds none."
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim one-text-per-reader
-  "A ProposedTicket written from now on holds exactly one of :product and :doubt, a :product proposal also holds an :app-domain from report/AppDomain, and report refuses to accept a :product section containing a backtick, a path with a source-file extension or a name:number coordinate; report renders the product text and the technical text separately; the gate card shows both, the page filed for a :product proposal shows the product text in its body and the technical text only inside its engineering-notes toggle, which filing appends to. A proposal written before this change carries neither, still reads, and is filed as pre-change-proposal-filed-as-written says."
+  "A ProposedTicket written from now on holds exactly one of :product and :doubt, a :product proposal also holds an :app-domain from report/AppDomain, and report refuses to accept a :product section containing a backtick, a path with a source-file extension that report lists or a name:number coordinate; report renders the product text and the technical text separately; the gate card shows both, the page filed for a :product proposal shows the product text in its body and the technical text only inside its engineering-notes toggle, which filing appends to. A proposal written before this change carries neither, still reads, and is filed as pre-change-proposal-filed-as-written says."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim notion-triage-stands-down
