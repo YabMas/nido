@@ -466,6 +466,22 @@
                        (with-out-str (engine/start-session! wt-c {:runtime-key "ws-9" :session-name "c"})))))
         (is (nil? (get (state/read-registry) wt-c)))))))
 
+(deftest a-start-whose-record-cannot-be-written-rolls-back-what-it-started
+  (with-runtime-home
+    (fn [_ _]
+      (let [wt-c    (str (fs/path (core/nido-home) "worktrees" "c"))
+            stopped (atom [])]
+        (fs/create-dirs wt-c)
+        (with-redefs [engine/load-session-edn (constantly {:services [{:type :postgresql :name :pg}
+                                                                      {:type :process :name :repl}]})
+                      service/start-service!  (fn [d & _] {:state {:for (:name d)} :context {}})
+                      service/stop-service!   (fn [d s] (swap! stopped conj [(:name d) (:for s)]))
+                      state/write-session!    (fn [& _] (throw (ex-info "disk full" {})))]
+          (is (thrown-with-msg? Exception #"disk full"
+                                (with-out-str (engine/start-session! wt-c {:runtime-key "ws-9" :session-name "c"})))))
+        (is (= [[:repl :repl] [:pg :pg]] @stopped)
+            "with no record to find them by, what started is stopped, last first")))))
+
 (deftest a-second-session-joins-the-live-runtime
   (with-runtime-home
     (fn [wt-a wt-b]

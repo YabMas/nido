@@ -478,10 +478,23 @@
    (filter-services (:services session-edn) (runtime-services project-name profile others))
    instance-id))
 
+(defn- roll-back!
+  "Stop what a start that failed had started, `started` ([{:resolved-def :state} …] in start order),
+   last first; a stop that throws is reported and the others are still made."
+  [started]
+  (doseq [{:keys [resolved-def state]} (reverse started)]
+    (let [svc-name (:name resolved-def)]
+      (try
+        (core/log-step (str "Rolling back " (name svc-name) "..."))
+        (service/stop-service! resolved-def state)
+        (catch Exception e
+          (println (str "warning: rollback of " (name svc-name) " threw: " (ex-message e))))))))
+
 (defn- start-each!
   "Bring `services` up in order over `ctx`, on a runtime running nothing. Returns
-   {:ctx :service-defs :service-states}, the definitions and states written together so whatever
-   stops the runtime later stops what this call started. When one throws, what it started is
+   {:ctx :service-defs :service-states :started}, the definitions and states written together so
+   whatever stops the runtime later stops what this call started, and :started what `roll-back!`
+   takes, for a caller that fails before it keeps them. When one throws, what it started is
    stopped, in reverse, and the throw goes on: nothing is persisted on the way, so nothing else
    would undo it."
   [ctx services opts]
@@ -490,7 +503,8 @@
   ;; would leave PG/JVM/etc. orphaned because session state isn't persisted until after.
   (let [started (atom [])]
     (try
-      (reduce
+      (->
+       (reduce
        (fn [acc svc-def]
          (let [svc-name     (:name svc-def)
                resolved-def (ctx/substitute (:ctx acc) svc-def)
@@ -502,18 +516,12 @@
                (assoc-in [:service-states svc-name] state))))
        {:ctx ctx :service-defs [] :service-states {}}
        services)
+       (assoc :started @started))
       ;; A failed start rolls back what it started, whatever was thrown: an Error leaves what it
       ;; started running as surely as an Exception does.
       (catch Throwable e
         (core/log-step (start-failure-report e (count @started)))
-        (doseq [{:keys [resolved-def state]} (reverse @started)]
-          (let [svc-name (:name resolved-def)]
-            (try
-              (core/log-step (str "Rolling back " (name svc-name) "..."))
-              (service/stop-service! resolved-def state)
-              (catch Exception e2
-                (println (str "warning: rollback of " (name svc-name)
-                              " threw: " (ex-message e2)))))))
+        (roll-back! @started)
         (throw e)))))
 
 (defn- chat-dirs
@@ -751,7 +759,8 @@
    ;; ports back; one that throws after is up, and keeps them until it is stopped.
    (binding [proc/*picked-ports* (atom #{})
              proc/*port-owner*   instance-id]
-    (let [written? (volatile! false)]
+    (let [written? (volatile! false)
+          started  (volatile! nil)]
     (try
     (let [session-name (:session-name opts)
           all      (assoc others (str project-dir) session-name)
@@ -795,6 +804,7 @@
                         (when (and placeholder? (instance? Exception e))
                           (state/remove-from-registry! (str project-dir)))
                         (throw e)))
+          _ (vreset! started (:started result))
           final-ctx (:ctx result)
           session-data (cond-> {:project-dir run-dir
                                 :project-name project-name
@@ -817,7 +827,10 @@
       (print-session-summary session-data final-ctx)
       session-data)
     (catch Throwable e
-      (when-not @written? (proc/release-ports! instance-id))
+      ;; With no record written nothing else would stop what it started.
+      (when-not @written?
+        (some-> @started roll-back!)
+        (proc/release-ports! instance-id))
       (throw e)))))))
 
 (defn- session-alive?
