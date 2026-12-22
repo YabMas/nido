@@ -37,6 +37,15 @@
 (defn- choices [ws-id]
   (mapv #(select-keys % [:stage :by]) (ws/entries-of :brian ws-id :stage-set)))
 
+;; Another process's mint is committed, and this one's copy of the core has not heard of it yet.
+(deftest a-mint-by-ref-answers-the-workstream-its-copy-does-not-hold-yet
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-77"}] :activated? true})]
+        (with-redefs [ws/find-by-ref-id (constantly nil)]
+          (is (= (:id w) (:id (ws/find-or-mint-by-ref! :brian "BR-77")))))
+        (is (= [(:id w)] (ws/list-ids :brian)))))))
+
 (deftest schema-accepts-valid-workstream
   (is (m/validate ws/Workstream example-ws)))
 

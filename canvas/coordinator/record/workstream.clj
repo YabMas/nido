@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.generation :as generation]
@@ -494,9 +495,13 @@
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
   (Operation find-or-mint-by-ref!
     "The workstream carrying this external id, minting a minimal one when none does — the spine
-     every ticket-keyed write shares, so intake-triage and pickup-drive land on one workstream."
-    {:signature [:=> [:catn [:project :project/id] [:external-id :string]] Workstream]
-     :delegates [find-by-ref-id create!]})
+     every ticket-keyed write shares, so intake-triage and pickup-drive land on one workstream.
+     Of two callers racing on one id, one mints and the other answers what it minted."
+    {:signature [:=> [:catn [:project :project/id] [:external-id :string] [:ref [:? :map]]] Workstream]
+     :delegates [find-by-ref-id create! client/project-states]}
+    (Claim racing-mints-make-one-workstream
+      "However many callers ask find-or-mint-by-ref! for one external id of a project at once, in one process or several, at most one workstream is minted for it and every one of them is answered that workstream: each looks again and mints as one step no other mint by ref of the project falls between, and that look asks the core, so a copy of the core that has not heard of the mint yet, or a view frozen before it, never makes a second."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation append-to-ref!
     "Append to whichever workstream carries this external id, minting it when none does — how an
      inbound event reaches its workstream without the caller knowing the id."

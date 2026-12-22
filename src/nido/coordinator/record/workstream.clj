@@ -2971,19 +2971,44 @@
         (when (= 1 (count hits)) (first hits)))
       (some #(when (= (str/lower-case pr) (str/lower-case (str (:id %)))) %) refs))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string] :Workstream]}
+(defn- find-committed-by-ref-id
+  "`find-by-ref-id`, asked of the core whatever this process's copy of it says: a copy that follows
+   the feed, or a view of it, may not hold yet what another process has just committed."
+  [project external-id]
+  (let [prefix (client/ws-key project "")]
+    (->> (client/value! (client/project-states project {}) :states)
+         (sort-by key)
+         (some (fn [[k st]]
+                 (when-let [w (record-of (subs k (count prefix)) st)]
+                   (when (some #(= external-id (:id %)) (:external-refs w)) w)))))))
+
+(defn- mint-lock-path
+  "The lock one project's mints by ref queue on, beside its workstreams: whichever workstream a
+   mint would make has no directory, and so no lock, of its own yet."
+  [project]
+  (str (cstate/workstreams-dir project) ".mint.lock"))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:? :map]] :Workstream]}
   find-or-mint-by-ref!
   "The workstream carrying `external-id` as a ref, minting a minimal one when none does — the
    spine every ticket-keyed write shares, so intake-triage and pickup-drive land on one
-   workstream. The adapter is inferred from the id: a `slack-` id is a Slack message, anything
-   else a Notion ticket."
-  [project external-id]
-  (or (find-by-ref-id project external-id)
-      (create! project
-               {:external-refs [{:adapter (if (str/starts-with? external-id "slack-")
-                                            :slack-message :notion)
-                                 :id external-id}]
-                :activated?    true})))
+   workstream. It is minted with `ref` — an external ref whose :id is `external-id` — or, given
+   none, with the id alone, its adapter inferred: a `slack-` id is a Slack message, anything else
+   a Notion ticket.
+
+   The look that finds none and the mint are one step under the project's mint lock, and that
+   look asks the core, so of two callers racing on one id, in this process or two, one mints and
+   the other answers what it minted."
+  ([project external-id]
+   (find-or-mint-by-ref! project external-id
+                         {:adapter (if (str/starts-with? external-id "slack-") :slack-message :notion)
+                          :id      external-id}))
+  ([project external-id ref]
+   (or (find-by-ref-id project external-id)
+       (io/with-file-lock (mint-lock-path project)
+         (fn []
+           (or (find-committed-by-ref-id project external-id)
+               (create! project {:external-refs [ref] :activated? true})))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string :map :string] [:maybe :int]]}
   append-to-ref!

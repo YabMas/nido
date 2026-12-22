@@ -100,14 +100,6 @@
 
 ;; ── a ticket start ──────────────────────────────────────────────────────────
 
-(defn- mint!
-  "A new workstream for the ticket `ref` names, born running the recipe and carrying what `ref`
-   says of the ticket."
-  [p ref]
-  (ws/create! p {:external-refs [(into {} (filter (comp some? val))
-                                       (select-keys ref [:adapter :id :title :url :page-id]))]
-                 :activated?    true}))
-
 (defn ^{:malli/schema [:=> [:cat :project/id
                              [:or [:map [:ws-id :workstream/id]]
                                   [:map [:ref [:map [:adapter [:enum :notion :github-issue]] [:id :string]]]]]]
@@ -144,15 +136,24 @@
             ticket  (read-ticket carrier ref page-id (brief/owed? carrier))]
         (if (nil? ticket)
           {:decision :ticket-unreadable}
-          (let [;; Looked for again: another start may have minted one while the ticket was read.
-                w     (or found (ws/find-by-ref-id p (:id given)) (mint! p given))
+          (let [;; Another start may have minted one while the ticket was read: this answers that one.
+                w     (or found
+                          (ws/find-or-mint-by-ref! p (:id given)
+                                                   (into {} (filter (comp some? val))
+                                                         (select-keys given [:adapter :id :title :url :page-id]))))
                 ws-id (:id w)]
-            ;; The ticket's own words first, so the entries below never read as its telling.
-            (when (and (:brief ticket) (brief/owed? w))
-              (ws/append-entry! p ws-id {:kind :ticket} (:brief ticket)))
-            ;; A ticket already planning or being worked keeps its stage: a second start must not
-            ;; pull one with recorded work back to :planning.
-            (when-not (#{:planning :implementing} (tickets/status-of p (ws/read-ws p ws-id)))
-              (ws/advance-stage! p ws-id :in-progress :person))
-            (when (notion-ref w) (write-start-properties! p page-id))
-            {:decision :started :ws-id ws-id}))))))
+            (if (ws/closure w)
+              {:decision :closed}
+              (do
+                ;; The ticket's own words first, so the entries below never read as its telling —
+                ;; and once: a start racing this one may have told them since.
+                (when-let [words (:brief ticket)]
+                  (ws/appending! p ws-id
+                                 (fn [{:keys [w append!]}]
+                                   (when (brief/owed? w) (append! {:kind :ticket} words)))))
+                ;; A ticket already planning or being worked keeps its stage: a second start must not
+                ;; pull one with recorded work back to :planning.
+                (when-not (#{:planning :implementing} (tickets/status-of p (ws/read-ws p ws-id)))
+                  (ws/advance-stage! p ws-id :in-progress :person))
+                (when (notion-ref w) (write-start-properties! p page-id))
+                {:decision :started :ws-id ws-id}))))))))

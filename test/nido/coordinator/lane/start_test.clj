@@ -122,6 +122,27 @@
               (is (= {:decision :started :ws-id @other} res))
               (is (= 1 (count (filter #{:ticket} (kinds @other)))) "told once")))))))))
 
+;; Both read the ticket before either mints, and a mint is slow, so nothing but the lock parts them.
+(deftest two-starts-of-one-ticket-at-once-make-one-workstream
+  (with-tmp
+    (fn []
+      (with-start (fn [_]
+        (let [reading (atom 0)
+              both    (promise)
+              create! ws/create!]
+          (with-redefs [brief/ticket-brief (fn [& _]
+                                             (when (= 2 (swap! reading inc)) (deliver both true))
+                                             (deref both 5000 nil)
+                                             {:brief "words"})
+                        ws/create!         (fn [& args] (Thread/sleep 300) (apply create! args))]
+            (let [start #(start/start-ticket! :brian {:ref {:adapter :notion :id "BR-14" :page-id "PG14"}})
+                  [a b] (mapv deref [(future (start)) (future (start))])]
+              (is (= 2 @reading) "neither found a workstream before it read")
+              (is (= :started (:decision a) (:decision b)))
+              (is (= (:ws-id a) (:ws-id b)))
+              (is (= 1 (count (ws/list-ids :brian))))
+              (is (= 1 (count (filter #{:ticket} (kinds (:ws-id a))))) "told once")))))))))
+
 (deftest a-github-issue-start-records-the-issue-as-the-brief
   (with-tmp
     (fn []
