@@ -2801,7 +2801,8 @@
 
 (defn- schedules-card
   "The schedules card: every scheduled trigger in a line — its next fire and its last fire's
-   outcome — red ones first. nil `model` is said on the card rather than read as none scheduled."
+   outcome — red ones first. A `model` that is nil, or that read no project's schedules, is said on
+   the card rather than read as none scheduled."
   [model]
   (let [{:keys [schedules unavailable]} model
         reds (filter :red? schedules)
@@ -2809,7 +2810,8 @@
     (ops-card
      {:href     "/operations/schedules"
       :title    "Schedules"
-      :headline (cond (nil? model)       "could not be read"
+      :headline (cond (or (nil? model) (and (empty? schedules) (seq unavailable)))
+                      "could not be read"
                       (seq reds)         (str (count reds) " red")
                       :else              (str (count schedules) " scheduled"))
       :tone     (when (or (nil? model) (seq reds) (seq unavailable)) :you)

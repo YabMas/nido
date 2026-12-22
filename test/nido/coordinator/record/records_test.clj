@@ -140,7 +140,12 @@
             run   (some #(when (= id (:id %)) %) rs)]
         (is @moved)
         (is (or (not= :done (:status run)) (seq (:records run)))
-            "a run read as done carries the record it appended before finishing")))))
+            "a run read as done carries the record it appended before finishing")
+        (testing "and what a commit split is not kept: the next request reads both again"
+          (let [run (work/with-request-read
+                      (fn [] (some #(when (= id (:id %)) %) (records/runs :nido))))]
+            (is (= :done (:status run)))
+            (is (= [:review-analysis] (mapv :kind (:records run))))))))))
 
 (deftest a-runs-read-that-fails-after-a-run-moved-never-answers-the-old-runs
   (with-home

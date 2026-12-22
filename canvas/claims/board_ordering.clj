@@ -17,7 +17,7 @@
   {:evidence "round" :owner format-row :reads [format-row] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-still-shown-dashboard
-  "The dashboard row of a workstream that needs a person carries the needs span, without reading the row's position."
+  "The dashboard row of a workstream that needs a person carries a mark saying so — the mark of the kind it needs them in, or the needs-you dot for a need nothing names — read from the row's status and never from its position."
   {:evidence "round" :owner canvas.ui.surface/workstreams-fragment :reads [canvas.ui.surface/workstreams-fragment] :kind "guarantee" :source "judged"})
 
 (Claim all-gates-docstring-true

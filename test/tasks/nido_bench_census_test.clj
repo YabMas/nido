@@ -38,7 +38,8 @@
         (is (= "http://h/p/1" (:url (by "/p/:id")))))
       (testing "a load that missed its deadline is reported, with the samples it has"
         (is (= :timed-out (:status (by "/b"))))
-        (is (= [50 50] (:samples (by "/b")))))
+        (is (= [50 50] (:samples (by "/b"))))
+        (is (nil? (:median (by "/b"))) "two loads are too few to be the page's figure"))
       (testing "a parameterised page with no instance is reported, not dropped"
         (is (= :no-instance (:status (by "/q/:id"))))))))
 

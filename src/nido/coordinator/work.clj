@@ -2192,29 +2192,26 @@
   "What Needs you shows of workstream `ws-id`, which the core answered as asking with `held`
    ({:state :awaiting}): its gate, built from no row but what the record and its sessions say of
    it — label, tag, links and origin as the board names them, :awaiting-gate as its stage, what
-   runs as the core holds it. Neither a gate nor an
-   error for one its ledger settled — closed with any outcome but :between-phases, as its board
-   row reads it settled — whatever the core still holds open: a settled workstream asks nothing
-   and has nothing to wake."
+   runs as the core holds it. nil for one its ledger settled — closed with any outcome but
+   :between-phases, as its board row reads it settled — whatever the core still holds open: a
+   settled workstream asks nothing and has nothing to wake, so nothing of it is read past the
+   close that says so."
   [project ws-id held]
-  (let [a        (act/of (observation project ws-id held false nil nil))
-        w        (cws/record-of-state ws-id (:state held))
-        closed   (when w (cws/closure w))
-        settled? (boolean (and closed (not= :between-phases (:outcome closed))))
-        sessions (when w (cws/sessions project ws-id))
-        origin   (if w (classify-origin w) :notion)
-        row      {:ws-id  ws-id
-                  :origin origin
-                  :stage  :awaiting-gate
-                  :label  (if w (wsv/label w sessions) ws-id)
-                  :tag    (if w (wsv/tag w sessions) ws-id)
-                  :links  (if w (wsv/ref-links w) [])
-                  ;; What still runs beside the ask, as every row reads it.
-                  :doing  (:doing a)
-                  :status (:status (coordination a))}]
-    {:row      row
-     :gate     (when-not settled?
-                 (asks-gate project row (:state held) (:awaiting held)))}))
+  (let [w      (cws/record-of-state ws-id (:state held))
+        closed (when w (cws/closure w))]
+    (when (or (nil? closed) (= :between-phases (:outcome closed)))
+      (let [a        (act/of (observation project ws-id held false nil nil))
+            sessions (when w (cws/sessions project ws-id))
+            row      {:ws-id  ws-id
+                      :origin (if w (classify-origin w) :notion)
+                      :stage  :awaiting-gate
+                      :label  (if w (wsv/label w sessions) ws-id)
+                      :tag    (if w (wsv/tag w sessions) ws-id)
+                      :links  (if w (wsv/ref-links w) [])
+                      ;; What still runs beside the ask, as every row reads it.
+                      :doing  (:doing a)
+                      :status (:status (coordination a))}]
+        (asks-gate project row (:state held) (:awaiting held))))))
 
 (defn- asking-reading
   "`project`'s gates as the core answers them in one request (`wcore/asking`), in key order: one
@@ -2224,7 +2221,7 @@
   ([project] (asking-reading project nil))
   ([project only]
    {:gates (into []
-                 (keep (fn [[ws-id held]] (:gate (asking-gate project ws-id held))))
+                 (keep (fn [[ws-id held]] (asking-gate project ws-id held)))
                  (sort-by key (cond-> (wcore/asking project) only (select-keys [only]))))}))
 
 (defn- asking-gates
@@ -2396,8 +2393,10 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :Gate]]}
   all-gates
-  "The gates `read-gates` reads: every project's the core answered for. A caller that must tell an
-   unread project from one with nothing to ask reads `read-gates`."
+  "The gates `read-gates` reads, of every project the core answered for, in the order it reads them:
+   projects in list-projects order; within one, the core's asks in key order, then its stalls, then
+   the cards held rows need the person for, then one per red scheduled trigger. A caller that must
+   tell an unread project from one with nothing to ask reads `read-gates`."
   []
   (:gates (read-gates)))
 
@@ -2947,13 +2946,17 @@
 
 (defn ^{:malli/schema [:=> [:cat] :Unsettled]}
   shown-revivals
-  "`owed-revivals` as a render shows it: the held copy, which only the sweep computes, while
-   this process holds; computed directly otherwise. The daemon's attention notifier and the
-   revive command call `owed-revivals` and never read this."
+  "`owed-revivals` as a render shows it: the held copy while this process holds, which the sweep
+   replaces; computed directly otherwise. A render that finds none held yet computes one and holds
+   it only where a sweep has not held a reading meanwhile, so an older reading never replaces a
+   newer. The daemon's attention notifier and the revive command call `owed-revivals` and never
+   read this."
   []
   (if-let [m @model]
     (or (:casualties m)
-        (let [u (owed-revivals)] (swap! model #(when % (assoc % :casualties u))) u))
+        (let [u (owed-revivals)
+              m (swap! model #(cond-> % (and % (nil? (:casualties %))) (assoc :casualties u)))]
+          (or (:casualties m) u)))
     (owed-revivals)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :string]]}

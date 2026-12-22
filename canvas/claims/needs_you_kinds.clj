@@ -13,7 +13,7 @@
                                        ui-server ui-views shell rail-status-fragment]]))
 
 (Claim kind-marks-in-state-level
-  "Each kind has one mark in the state level, and every surface says that kind with it: a raised hand for an ask, a rocket for a landing, an octagon with an exclamation for a system error, and a speech bubble for an unread chat; each is a 24-unit stroked SVG in currentColor, coloured --needs, titled with the kind's needs-words."
+  "Each kind has one mark in the state level, and every surface says that kind with it: a raised hand for an ask, a rocket for a landing, an octagon with an exclamation for a system error, and a speech bubble for an unread chat; each is a 24-unit stroked SVG in currentColor, coloured --needs, titled with the kind's needs-words unless its caller says how this one waits."
   {:evidence "round" :owner ui-components-state :reads [canvas.ui.surface/kind-mark canvas.ui.surface/needs-kind-mark] :kind "guarantee" :source "judged"})
 
 (Claim gate-kinds-unchanged

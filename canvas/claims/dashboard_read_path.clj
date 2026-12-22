@@ -6,12 +6,12 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.work :refer [coordinator-work session-recovery]]
-            [canvas.core.client :refer [core-client]]
+            [canvas.coordinator.record.records :as records]
             [canvas.tasks.nido-bench :refer [nido-bench]]
             [canvas.ui.surface :refer [ui-server]]))
 
 (Claim census-every-page
-  "nido-bench's census measures every page ui-server lists, each parameterised route by at least one concrete instance, prints every page it measured with its median and its samples, and names in its source each route it leaves out with the reason."
+  "nido-bench's census reports every page ui-server lists, each parameterised route by one concrete instance: a page it loaded with its median and its samples, and one it could not measure — no instance to load, a load that failed or missed its deadline, or the census's time spent — as that, never dropped. It names each route left out with the reason."
   {:evidence "round" :owner nido-bench :reads [canvas.tasks.nido-bench/census nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim census-every-page-routes-listed
@@ -19,7 +19,7 @@
   {:evidence "round" :owner ui-server :reads [canvas.ui.surface/page-routes ui-server] :kind "guarantee" :source "judged"})
 
 (Claim census-browser-median
-  "A page's figure is the median of at least three loads in a browser driven through agent-browser, each sample read from the browser's navigation timing of that load."
+  "A page's figure is the median of at least three loads in a browser driven through agent-browser, each sample read from the browser's navigation timing of that load; a page with fewer samples is given no figure."
   {:evidence "round" :owner nido-bench :reads [nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim census-bounded
@@ -27,9 +27,9 @@
   {:evidence "round" :owner nido-bench :reads [nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim archive-read-once
-  "Between two writes of a project's archive by the same process (a write no runtime path makes), core-client asks each core for that project's archived holders at most once, and answers every other history read against that core from what it holds of that core's archive; a write drops what the process holds for that project, so the next read asks again."
-  {:evidence "round" :owner core-client :reads [core-client canvas.core.client/records] :kind "guarantee" :source "judged"})
+  "Once record-records holds a reading of a project's archived holders, it answers every read of them in this process from it, and asks the core again only after an archive journal of that project has moved. Reads that meet before a reading is held may each ask."
+  {:evidence "round" :owner records/record-records :reads [records/record-records records/holders] :kind "guarantee" :source "judged"})
 
 (Claim history-read-once-per-move
-  "Every history derivation of a project — session recovery, and the reads within it — answers from records' runs, which reads that project's runs from the core again only once a run of the project has moved (replica/derived): every request between two such moves answers from a read made since the last of them, which may be one an earlier request made — two that both find the runs moved may each read them — and none answers from a read the core has moved past."
+  "Every history derivation of a project — session recovery, and the reads within it — answers from records' runs, which reads that project's runs from the core again only once a run of the project has moved; reads that meet before one is held may each ask. A request answers from a read at least as new as the project stood when the request first asked, and from that one reading to its end, unless this process writes to a run of the project meanwhile, which the request then reads again. A reading asks for the runs' summaries, then for their records: a commit between the two leaves a run's records newer than its summary, never older, and the next request reads both again."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work session-recovery] :kind "guarantee" :source "judged"})

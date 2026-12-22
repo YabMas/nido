@@ -198,6 +198,19 @@
           (work/sweep!)
           (is (= [{:n 2}] (:casualties (work/shown-revivals))) "only the sweep recomputes it"))))))
 
+(deftest a-renders-own-reading-of-casualties-never-replaces-a-sweeps
+  ;; A render that found none held is still reading when a sweep ends with a newer reading.
+  (with-store (atom #{})
+    (fn []
+      (work/hold! {:sweep? false})
+      (let [sweeping (atom false)]
+        (with-redefs [work/owed-revivals (fn []
+                                           (if (compare-and-set! sweeping false true)
+                                             (do (work/sweep!) {:casualties [{:n :older}] :unreadable []})
+                                             {:casualties [{:n :newer}] :unreadable []}))]
+          (is (= [{:n :newer}] (:casualties (work/shown-revivals))) "the render shows the held reading")
+          (is (= [{:n :newer}] (:casualties (work/shown-revivals)))))))))
+
 (deftest not-holding-reads-the-disk
   (let [live (atom #{})]
     (with-store live

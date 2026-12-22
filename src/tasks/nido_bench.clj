@@ -158,11 +158,16 @@
     (let [v (vec (sort xs)) n (count v) h (quot n 2)]
       (if (odd? n) (v h) (/ (+ (v (dec h)) (v h)) 2.0)))))
 
+(def ^:private least-samples
+  "The fewest loads a page's figure is the median of."
+  3)
+
 (defn ^{:malli/schema [:=> [:cat :map :any] [:vector :map]]}
   census*
   "Load every page of `(server/page-routes)` `:loads` times through `load!` — `(load! url ms)` →
    `{:ms n}` or `{:error e}` — and answer one row per page: `:path`, `:url` (nil when a
-   parameterised page has no instance), `:samples` (ms), `:median`, `:errors`, and `:status`
+   parameterised page has no instance), `:samples` (ms), `:median` (nil under `least-samples`
+   samples, too few to be the page's figure), `:errors`, and `:status`
    :ok, :timed-out (a load, or finding a parameterised page's instance, missed its deadline),
    :failed, :no-instance or :not-measured (the census's budget was spent before it, or before its
    instance was sought). Every wait is bounded by what is left of `:budget-ms`. A page is never
@@ -196,7 +201,7 @@
                pages (range loads))]
     (mapv (fn [{:keys [url samples errors skipped unsought] :as r}]
             (-> (select-keys r [:path :title :url :samples :errors :found-by])
-                (assoc :median (median samples)
+                (assoc :median (when (<= least-samples (count samples)) (median samples))
                        :status (cond
                                  (some #{:timed-out} errors) :timed-out
                                  unsought :not-measured
@@ -235,7 +240,7 @@
   [& args]
   (let [opts    (parse-opts args)
         port    (or (:port opts) 8800)
-        loads   (max 3 (or (:loads opts) 3))
+        loads   (max least-samples (or (:loads opts) least-samples))
         project (name (or (:project opts) "nido"))
         base    (str "http://localhost:" port)
         deadline (* 1000 (or (:deadline-s opts) 90))

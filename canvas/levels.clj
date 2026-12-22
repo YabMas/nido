@@ -43,6 +43,7 @@
             [canvas.coordinator.record.fork :as coordinator-record-fork]
             [canvas.coordinator.record.generation :as coordinator-record-generation]
             [canvas.coordinator.record.phase :as coordinator-record-phase]
+            [canvas.coordinator.record.records :as coordinator-record-records]
             [canvas.coordinator.record.seats :as coordinator-record-seats]
             [canvas.coordinator.record.session :as coordinator-record-session]
             [canvas.coordinator.record.standing :as coordinator-record-standing]
@@ -215,6 +216,7 @@
             coordinator-record-fork/record-fork
             coordinator-record-generation/record-generation
             coordinator-record-phase/record-phase
+            coordinator-record-records/record-records
             coordinator-record-seats/record-seats
             coordinator-record-session/record-session
             coordinator-record-standing/record-standing

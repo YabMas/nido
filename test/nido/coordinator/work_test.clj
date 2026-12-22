@@ -924,6 +924,24 @@
             (is (empty? (work/all-gates))))
           (is (some? b)))))))
 
+(deftest an-ask-left-open-on-a-ledger-closed-workstream-is-dropped-at-its-close
+  (doseq [[outcome cards] {:dismissed 0 :between-phases 1}]
+    (testing (str "closed " outcome " on its ledger while the core still holds its ask open")
+      (with-tmp
+        (fn [_]
+          (with-redefs [nido.platform.project/list-projects
+                        (constantly {"brian" {:directory "/tmp/brian"}})]
+            (let [{:keys [id]} (workstream/create! :brian {:external-refs []})]
+              (raise-person-ask! id "ask-1" "Carry on with the rebase?")
+              (workstream/append-entry! :brian id {:kind :closed}
+                                        (pr-str {:format :closed :outcome outcome}))
+              (is (contains? (nido.coordinator.work.core/asking :brian) id) "the core still answers it as asking")
+              (let [reads    (atom 0)
+                    sessions workstream/sessions]
+                (with-redefs [workstream/sessions (fn [& args] (swap! reads inc) (apply sessions args))]
+                  (is (= cards (count (#'work/asking-gates :brian))))
+                  (is (= cards @reads) "a settled one's sessions are not read"))))))))))
+
 (deftest the-pane-s-gate-is-the-list-s-card
   (with-tmp
     (fn [_]

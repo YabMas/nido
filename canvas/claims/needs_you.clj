@@ -14,7 +14,7 @@
   {:evidence "round" :owner coordinator-work :reads [gates Gate] :kind "guarantee" :source "judged"})
 
 (Claim a-kind-is-one-entry
-  "How a kind's record yields its Ask's question, context and options, and that kind's guidance addendum, are one entry of report.ask's registry plus the addendum's file; the generic ask, the work plane's building of a gate's Ask and the views' rendering of an Ask name no kind. The kind's record card renders the record as written and builds no part of the Ask."
+  "How a kind's record yields its Ask's question, context and options, and that kind's guidance addendum, are one entry of report.ask's registry plus the addendum's file; the generic ask and the views' rendering of an Ask name no kind, and the work plane words none of it: it hands the registry the record a move was placed on, with what the position says about it and the actions offered. An ask the core holds is no kind's record, and its card is core-ask-card's. The kind's record card renders the record as written and builds no part of the Ask."
   {:evidence "round" :owner report-ask :reads [report-ask] :kind "guarantee" :source "judged"})
 
 (Claim prose-choices-refused

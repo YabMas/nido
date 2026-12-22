@@ -322,11 +322,11 @@
   {:evidence "round" :owner surface/operations-home-cards :reads [surface/operations-home-cards] :kind "guarantee" :source "judged"})
 
 (Claim schedules-card-line-next-fire
-  "Each line of the schedules card operations-home-cards shows names its trigger's next fire."
+  "Each line of the schedules card operations-home-cards shows that stands for a scheduled trigger names that trigger's next fire, or that it has none. While the card is shown, each project schedules names in :unavailable has a line there saying its schedules could not be read."
   {:evidence "round" :owner surface/operations-home-cards :reads [surface/operations-home-cards] :kind "guarantee" :source "judged"})
 
 (Claim schedules-card-line-last-outcome
-  "Each line of the schedules card operations-home-cards shows names its trigger's newest run's status."
+  "Each line of the schedules card operations-home-cards shows that stands for a scheduled trigger names that trigger's newest run's status."
   {:evidence "round" :owner surface/operations-home-cards :reads [surface/operations-home-cards] :kind "guarantee" :source "judged"})
 
 (Claim schedules-card-links-the-page

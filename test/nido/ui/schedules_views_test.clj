@@ -36,10 +36,17 @@
       (is (re-find #"nido/nightly-suite · next " h)))
     (is (< (str/index-of h "nido/other") (str/index-of h "nido/nightly-suite")) "red ones first")))
 
+(deftest a-line-with-no-next-fire-says-so-beside-the-projects-that-could-not-be-read
+  (let [h (home {:schedules [(assoc green :next nil)] :unavailable {"brian" "core down"}})]
+    (is (re-find #"nido/nightly-suite · no next fire" h))
+    (is (str/includes? h "brian: could not be read — core down"))))
+
 (deftest the-card-appears-only-where-something-is-scheduled
   (is (not (str/includes? (home {:schedules [] :unavailable {}}) "/operations/schedules")))
   (is (str/includes? (home nil) "/operations/schedules") "an unread view is said, not read as none")
-  (is (str/includes? (home {:schedules [] :unavailable {"nido" "core down"}}) "nido: could not be read")))
+  (let [h (home {:schedules [] :unavailable {"nido" "core down"}})]
+    (is (str/includes? h "nido: could not be read"))
+    (is (not (str/includes? h "0 scheduled")) "no count is stated of schedules nothing read")))
 
 (deftest the-page-renders-every-row
   (let [f (views/schedules-fragment {:schedules [green red] :unavailable {"brian" "core down"}})]
