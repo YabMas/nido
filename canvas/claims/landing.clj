@@ -27,5 +27,5 @@
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim recording-a-landing-changes-no-standing
-  "Recording a landing changes no design's standing: standing reads no landing entry, so a design stands identically before and after its workstream's landing is appended."
+  "Recording a landing changes no design's standing: a design stands identically before and after its workstream's landing is appended."
   {:evidence "round" :owner reading-standing :reads [reading-standing] :kind "guarantee" :source "judged"})

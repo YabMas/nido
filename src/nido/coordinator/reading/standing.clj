@@ -193,11 +193,14 @@
               :else (recur (by-seq p) (conj seen p)))))))))
 
 (defn- post-merge-on-pre-merge
-  "`survey-predates-merge` of `baseline`, for a record at `record-seq` written after the merge it
-   names — nil for a record written before it, which rests on the survey as it should."
+  "`survey-predates-merge` of `baseline`, for a record at `record-seq`, against the newest merge
+   written before that record — nil for a record no merge precedes, which rests on the survey as
+   it should. A merge appended after the record is never read, so recording a landing changes no
+   standing [recording-a-landing-changes-no-standing]."
   [ledger baseline record-seq]
-  (when-let [r (survey-predates-merge ledger baseline)]
-    (when (> (long record-seq) (long (:merged r))) r)))
+  (survey-predates-merge
+   (update ledger :entries (fn [es] (filterv #(< (long (:seq %)) (long record-seq)) es)))
+   baseline))
 
 (defn- predates-merge-detail
   "The sentence a :blocked naming `baseline-seq` and its pre-merge survey says."

@@ -1772,6 +1772,18 @@
         (is (= :survey-predates-merge (:at r)))
         (is (= :design (get-in r [:next :stage])))))))
 
+(deftest recording-another-landing-changes-no-designs-standing
+  (with-tmp
+    (fn [_]
+      (let [[id add! b d] (merged-design!)
+            d2 (add! :design (assoc (a-design b) :supersedes {:seq d :why "findings"}))
+            st #(let [s (standing/of-design :brian id (ws/entry-at-seq :brian id %))]
+                  [(:decidable? s) (:blocked s)])
+            before (mapv st [d d2])]
+        (add! :merged {:format :merged :pr "o/r#2" :url "u" :title "t" :design {:seq d2}})
+        (is (= before (mapv st [d d2])))
+        (is (= :premise-predates-merge (:reason (second (st d2)))) "still blocked by the merge it was written after")))))
+
 (deftest a-restated-pre-merge-survey-is-still-the-pre-merge-survey
   (with-tmp
     (fn [_]
