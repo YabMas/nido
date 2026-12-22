@@ -29,7 +29,7 @@
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim no-manager-no-scope
-  "The systemd driver encloses what a process launches only on Linux, and only if a probe scope running `true` exited 0 within 10s when that process, its Launcher loaded, first needed a driver; otherwise, including when systemd-run is not on PATH, nothing it launches is kernel-enforced. The choice is made once per process. A process with no Launcher loaded can make an Enclosure value but launches nothing in it, and neither probes nor chooses."
+  "The systemd driver encloses only on Linux, and only in a process where a probe scope running `true` has exited 0 within 10s; in any other, including where systemd-run is not on PATH, no Enclosure that process makes is kernel-enforced. A process probes at most once, when it first needs a driver, and keeps the choice; an Enclosure made before its Launcher is loaded, when nothing can be probed, is made without kernel enforcement."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim no-manager-no-scope-darwin-watchdog
@@ -37,7 +37,7 @@
   {:evidence "test" :owner enclosure/enclosure-darwin :reads [enclosure/enclosure-darwin] :kind "guarantee" :source "judged"})
 
 (Claim no-manager-no-scope-driver-logged
-  "A process with its Launcher loaded logs its driver choice in exactly one line, naming the driver it encloses with, when it first needs that driver — to make an Enclosure or to list the live ones; a process that does neither logs none."
+  "The driver choice a process's probe settles is logged in exactly one line naming the driver it encloses with, when it is made: at the first Enclosure the process makes or the first listing of the live ones once its Launcher is loaded. A process that never probes logs none."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim a-runs-handle-is-unchanged

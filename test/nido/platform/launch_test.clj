@@ -236,6 +236,25 @@
         (is (:why ((:probe! systemd/driver) (call (fn [argv] (if (some #{"true"} argv) {:timed-out true} {:exit 0 :out "" :err ""})))))
             "a probe scope that does not answer within 10s declines the driver")))))
 
+(deftest an-enclosure-made-before-the-launcher-is-loaded-is-never-kernel-enforced
+  (let [host  @#'enclosure/host
+        port  @#'enclosure/call-port
+        kept  @host
+        bound @port
+        asked (atom 0)
+        made  #(:driver (enclosure/make {:kind :job :id "j"} :job {}))]
+    (try
+      (with-redefs-fn {#'enclosure/systemd-host? (constantly true)
+                       #'enclosure/decide-host   (fn [_] (swap! asked inc) :systemd)}
+        (fn []
+          (reset! host nil)
+          (reset! port nil)
+          (is (= :darwin (made)) "a user manager is there, but nothing probed it")
+          (reset! port (constantly {:exit 0}))
+          (is (= [:systemd :systemd] [(made) (made)]) "the choice made before was not kept")
+          (is (= 1 @asked) "probed once")))
+      (finally (reset! host kept) (reset! port bound)))))
+
 (deftest a-bounded-call-s-deadline-covers-draining-its-output
   (let [t0 (System/currentTimeMillis)
         r  (launch/call! ["sh" "-c" "sleep 30 & echo started"] {:timeout-ms 1500})]

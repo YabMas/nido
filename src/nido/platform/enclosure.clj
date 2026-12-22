@@ -69,13 +69,13 @@
 (defn- host-driver
   "The driver that encloses on this host, decided once per process by `decide-host` once the
    launcher has handed over its bounded call: systemd's where a user manager runs a probe scope,
-   the userland one everywhere else. Before that — a process that makes an Enclosure value it
-   starts nothing in — read from whether a user manager is there, and not kept."
+   the userland one everywhere else. Before that nothing can be probed, so it is the userland one,
+   and not kept."
   []
   (or @host
       (if-let [c @call-port]
         (locking host (or @host (reset! host (decide-host c))))
-        (if (systemd-host?) :systemd :darwin))))
+        :darwin)))
 
 (defn- impl [driver op]
   (or (get-in drivers [driver op])
