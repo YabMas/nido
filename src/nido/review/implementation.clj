@@ -272,7 +272,9 @@
    readings over different code would disagree about code neither changed; over the same files
    they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
    two. The tip is then read again over the WHOLE code (`ev/tip-src`), with the change's goal wanting
-   what is at stake — and the claims `:raised` names besides — over the project's fabric ledger
+   what is at stake — and the claims `:raised` and `:must-hold` name besides, so a wanted claim
+   missing from it is one the whole tip does not produce, never one whose code went unread (one
+   nothing answers to is an unresolved mention to fukan, not a refusal) — over the project's fabric ledger
    and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, with the
    claims whose truth stands on a judgement not traced at the judge's rule marked
    (`ev/with-unruled`) and the claims due for an argument not met read so (`ev/with-arguments`),
@@ -282,9 +284,9 @@
    apart from nothing (`ev/laws-of-change`): shown, never routed.
 
    `ctx`: `:project :worktree`, optional `:ws-id`, `:design` (the workstream's governing design
-   record), `:raised`, `:change` when the caller has read it already, and `:bases`, an atom of
+   record), `:raised`, `:must-hold`, `:change` when the caller has read it already, and `:bases`, an atom of
    base readings by what they read, so a run whose files did not change reads its base once."
-  [{:keys [project ws-id worktree design bases raised] :as ctx}]
+  [{:keys [project ws-id worktree design bases raised must-hold] :as ctx}]
   (let [chg    (or (:change ctx) (change worktree))
         home   (ev/home project worktree)
         held   (when (= :facts home) (rf/read-design project))
@@ -328,7 +330,7 @@
     (if-let [bad (some #(when (not= :read (:status %)) %) [plain base])]
       (assoc out :tip bad :error (:error bad))
       (let [ag    (agenda base plain changed (code-nss worktree src))
-            keeps (concat (:claims ag) raised)]
+            keeps (concat (:claims ag) raised must-hold)]
         (try
           (let [tip (ev/with-arguments
                      (ev/with-unruled (if (seq keeps) (read-tip src keeps nil) plain)

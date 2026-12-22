@@ -143,6 +143,40 @@
               "never a tip with no nodes, which would route nothing and read as clear")))
       (finally (babashka.fs/delete-tree wt)))))
 
+;; [a-slice-is-judged-on-its-batch]
+(deftest a-batch-instance-is-read-over-the-whole-tip-though-the-change-puts-nothing-at-stake
+  ;; the change moves only a README: its files' reading states the generic and omits the code its
+  ;; instance is about, which only the whole tip holds
+  (let [wt     (str (fs/create-temp-dir {:prefix "nido-impl-batch"}))
+        wanted (atom nil)]
+    (try
+      (with-redefs [impl/change (constantly {:base "base" :files ["README.md"]})
+                    nido.review.envision/home (constantly :canvas)
+                    nido.review.envision/tip-src (constantly ["src"])
+                    nido.design.check/reading-src (fn [_ _] [])
+                    nido.design.check/spec-dirs (constantly ["canvas"])
+                    nido.platform.jj/materialize-files! (fn [& _] (str (fs/create-temp-dir)))
+                    nido.coordinator.record.fabric/project-ledger-files (constantly [])
+                    nido.coordinator.record.fabric/read-project-records (constantly [])
+                    nido.coordinator.record.fabric/write-project-facts!
+                    (fn [_ label nodes]
+                      (when (str/ends-with? label ".tip.change") (reset! wanted (map #(get-in % [:slots :lower]) nodes)))
+                      "/dev/null")
+                    nido.design.check/liveness
+                    (fn [_ _ {:keys [src]}]
+                      (assoc (if (= ["src"] src) (reading {} (claim "g@a" :due)) (reading {}))
+                             :status :read :generics [{:generic "g" :holder "d"}]))]
+        (let [must ["g@a" "g@fixed"]
+              {:keys [tip agenda error]} (impl/read-change! {:project "p" :worktree wt :must-hold must})
+              r    (impl/route tip agenda {:must-hold must :records []})]
+          (is (nil? error))
+          (is (= [] (:claims agenda)) "the change itself puts nothing at stake")
+          (is (= #{"g@a" "g@fixed"} (set @wanted)) "the batch is wanted of the tip")
+          (is (= ["g@a"] (:judge r)) "an instance whose player still matches is judged")
+          (is (= ["g@fixed"] (:left-role r)) "only one the whole tip does not produce left its role")
+          (is (false? (:clear? r)))))
+      (finally (fs/delete-tree wt)))))
+
 (deftest a-claim-wanted-of-the-change-is-never-excused-by-the-base
   (let [rows [(claim "site" :due :why [{:because :failed} {:because :rebutted :by ["rb"]}])
               (claim "old" :due :why [{:because :failed} {:because :rebutted :by ["rb2"]}])]
