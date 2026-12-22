@@ -47,5 +47,5 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim place-is-the-one-reading
-  "ui-place is the dashboard's one reading of where the person is for a chat: a chat that tells its agent, or chooses its conversation by, where the person is reads it from ui-place, and no other module derives a page's subject for a chat."
+  "ui-place is the dashboard's one reading of where the person is for a chat: a chat that tells its agent, or chooses its conversation or its roles by, where the person is reads it from ui-place — the page, the one project it shows where its path names none, and the subject open on it — and no other module derives any of them for a chat."
   {:evidence "round" :owner ui-place :reads [ui-place] :kind "guarantee" :source "judged"})

@@ -13,15 +13,15 @@
             [canvas.ui.surface :refer [ui-components-chat]]))
 
 (Claim role-fixed-at-start
-  "A side chat's role is operator or ui, chosen by the person when the chat starts — by New chat, or by the first message written in the empty panel — and written in its started AnchorEntry; a started entry that names no role is an operator. No later entry names a role, so a chat's role never changes."
+  "A side chat's role is operator, ui or explorer, asked for when the chat starts — by New chat, by the first message written in the empty panel, or by the Explore tab's start — and written in its started AnchorEntry; a started entry that names no role is an operator. No later entry names a role, so a chat's role never changes."
   {:evidence "round" :owner ui-side-chat :reads [AnchorEntry ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim role-decides-the-agent
-  "A side chat's role alone decides its conversation: an operator is told the operator's instructions and runs in the nido operator session's home; a ui chat is told the UI specialist's instructions — change nido's dashboard code in its worktree, following the UI principles — and runs, with no :dir, in its own session's worktree; every side chat of either role is started as a session-chat conversation under session-chat's one deny list."
+  "A side chat's role alone decides what its agent is told and where it runs: an operator is told the operator's instructions and runs in the clutch's operator directory, in no session; a ui chat is told the UI specialist's instructions — change nido's dashboard code in its worktree, following the UI principles — and runs in its own session's worktree; an Explorer is told the Explore guideline and runs in a read-only copy of its project's main made for it alone. Every side chat of any role is a session-chat conversation under session-chat's one deny list, which an Explorer's own denials add to."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/write-operator!] :kind "guarantee" :source "judged"})
 
 (Claim ui-chat-owns-its-worktree
-  "A ui chat's session is named from its chat id alone, so no two ui chats share a session or a worktree; operator chats keep sharing the nido operator session as today, each a conversation of its own, and none runs in a worktree."
+  "A ui chat's session is named from its chat id alone, so no two ui chats share a session or a worktree; an operator chat has no session and runs in no worktree: every one runs in the clutch's one operator directory, each a conversation of its own."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim one-publish-protocol
@@ -49,5 +49,5 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim chat-block-offers-roles
-  "The chat block shows each listed chat's role on its row and offers the role as a choice wherever a chat starts — New chat and the empty panel's composer — through the house controls; what a role does is decided outside it."
+  "The chat block shows each listed chat's role on its row and offers the roles it is given as one choice, beside New chat, through the house controls; the empty panel draws no choice of its own, and its first message starts a chat in the role chosen there. What a role does is decided outside the block."
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})

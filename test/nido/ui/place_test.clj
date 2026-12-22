@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.work :as work]
+            [nido.platform.project :as project]
             [nido.ui.place :as place]
             [nido.ui.view-state :as view-state]))
 
@@ -85,6 +86,25 @@
       (is (:known? p))
       (is (nil? (:subject p))))))
 
+
+(deftest a-structure-page-says-the-project-it-shows
+  (with-redefs [project/list-projects (constantly {"nido" {} "brian" {}})]
+    (let [shown #(get-in (place/place (sent-from %)) [:page :project])]
+      (is (= "nido" (shown "/structure?scope=nido")))
+      (is (= "brian" (shown "/structure/establish?scope=nowhere")) "an unknown focus reads as the first project")
+      (is (nil? (shown "/operations?scope=nido")) "a page whose surface shows no one project names none"))))
+
+(deftest a-send-is-placed-by-its-location-alone
+  ;; The remembered focus is the browser's, and another tab may have moved it since the page was
+  ;; drawn: a send reads only its location, and a location naming no project names none.
+  (with-redefs [project/list-projects (constantly {"nido" {} "brian" {}})]
+    (let [sent  (fn [path] (get-in (place/place (assoc-in (sent-from path) [:headers "cookie"] "nido-focus=nido"))
+                                   [:page :project]))
+          drawn (fn [headers] (get-in (place/page-place {:uri "/structure" :headers headers}) [:page :project]))]
+      (is (= "brian" (sent "/structure?scope=brian")))
+      (is (nil? (sent "/structure")))
+      (is (= "nido" (drawn {"cookie" "nido-focus=nido"})) "a page is drawn on the remembered focus")
+      (is (= "brian" (drawn {})) "or on the first project"))))
 
 (deftest a-page-with-nothing-open-is-known-and-says-so
   (let [p (place/place (sent-from "/operations/recovery?feed=3"))]

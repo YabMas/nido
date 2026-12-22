@@ -20,11 +20,11 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim pinned-by-default
-  "A side chat's log begins with a started entry naming the anchor of the place it was begun from — by New chat, or by a first message written where no chat was visible — so a new chat is pinned there; one begun from an unknown place names no anchor and follows the person."
+  "A side chat's log begins with a started entry naming the anchor of the place it was begun from — by New chat, or by a first message written where no chat was visible — so a new chat is pinned there; one begun from an unknown place names no anchor and follows the person. An Explorer is the exception: whichever of a project's Structure pages it is begun from, its started entry names that project's Explore tab."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim anchor-is-the-places-subject
-  "A place's anchor is its workstream by project and id when it has one open, else its page's path without the query, and is read from ui-place's place alone: a chat pinned to a workstream is visible wherever that workstream is the place's subject, and the entry or gate open on it is no part of the anchor."
+  "A place's anchor is its workstream by project and id when it has one open, else its page's path without the query, with the one project the page shows where ui-place says it shows one, and is read from ui-place's place alone: a chat pinned to a workstream is visible wherever that workstream is the place's subject, and the entry or gate open on it is no part of the anchor."
   {:evidence "test" :owner ui-side-chat :reads [canvas.ui.side-chat/panel canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim visible-at-a-place

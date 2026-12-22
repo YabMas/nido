@@ -40,15 +40,15 @@
   {:evidence "round" :owner canvas.ui.chat-host/handle! :reads [canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel
-  "The composer offers attaching — a file picker, paste into the text box, drop onto the panel — and shows staged images as removable chips only when its routes carry :attach-url, and a panel without it renders no attaching."
+  "The composer offers attaching — a file picker, paste into the text box, drop onto the panel — and shows staged images as removable chips only for a panel whose props say it attaches, and a panel that does not say so renders no attaching."
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel-side-chat
-  "The side chat's panel routes carry :attach-url."
+  "Every conversation the side chat's panel shows open, and the empty panel's composer, offers attaching."
   {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel-catalog
-  "The catalog chat's panel routes carry no :attach-url."
+  "The catalog's chat offers attaching, as the side chat does."
   {:evidence "round" :owner canvas.ui.catalog-chat/page :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
 
 (Claim refusal-keeps-the-draft

@@ -6,6 +6,7 @@
             [hiccup2.core :as h]
             [nido.coordinator.work :as work]
             [nido.coordinator.work.core :as wcore]
+            [nido.libraries.ui.names :as names]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.project :as project]
@@ -21,6 +22,11 @@
 ;; Every test gets a store of its own, workstreams the work plane knows, conversations that
 ;; start nothing, and a dashboard serving the legacy home, which lands nido — so the UI specialist
 ;; is offered unless a test says otherwise.
+(defn- signals-of
+  "The name one chat panel instance's signals are posted under, as the library derives it."
+  [instance]
+  (second (names/signal-root :chat instance)))
+
 (def ^:private sent (atom []))
 
 (use-fixtures :each
@@ -71,7 +77,7 @@
   "Send `words` from chat `id`, from the page at `path`."
   [id path words]
   (post! (str "/_chat/c/" id "/send") path
-         (json/generate-string {"chat" {(str "chat_" (str/replace id "-" "_")) {"text" words}}})))
+         (json/generate-string {"chat" {(signals-of (str "chat-" id)) {"text" words}}})))
 
 (defn- log-of [id] (#'side-chat/read-log id))
 
@@ -168,10 +174,10 @@
   (is (empty? (chats-shown "/workstreams/nido/ws-1")))
   (is (str/includes? (page-panel "/workstreams/nido/ws-1") "/_chat/new/send") "an empty panel still has a composer")
   (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-         (json/generate-string {"chat" {"chat_new" {"text" "  "}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" "  "}}}))
   (is (empty? (chats-shown "/workstreams/nido/ws-1")) "no words, no chat")
   (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-         (json/generate-string {"chat" {"chat_new" {"text" "is this ready to land?"}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" "is this ready to land?"}}}))
   (let [[id] (chats-shown "/workstreams/nido/ws-1")]
     (is id)
     (is (= [[id "is this ready to land?"]] (map (juxt :chat :words) @sent)))
@@ -192,10 +198,10 @@
                                           :headers (at "/workstreams/nido/ws-1")
                                           :body (java.io.ByteArrayInputStream. png)}))))
   (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-         (json/generate-string {"chat" {"chat_new" {"text" "what is in this picture?"}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" "what is in this picture?"}}}))
   (is (= 1 (count (:images (first @sent)))) "the staged image is sent with the message")
   (post! "/_chat/new/send" "/workstreams/nido/ws-2"
-         (json/generate-string {"chat" {"chat_new" {"text" "and now?"}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" "and now?"}}}))
   (is (empty? (:images (second @sent))) "and leaves the empty panel's stage"))
 
 (deftest an-image-alone-starts-a-chat-where-there-is-none
@@ -203,7 +209,7 @@
                       :headers (at "/workstreams/nido/ws-1")
                       :body (java.io.ByteArrayInputStream. png)})
   (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-         (json/generate-string {"chat" {"chat_new" {"text" ""}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" ""}}}))
   (is (= 1 (count (chats-shown "/workstreams/nido/ws-1"))))
   (is (= 1 (count (:images (first @sent)))) "the image is the message"))
 
@@ -215,7 +221,7 @@
   (is (empty? (chats-shown "/workstreams/nido/ws-1")) "no chat is started")
   (is (empty? @sent) "nothing is sent")
   (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-         (json/generate-string {"chat" {"chat_new" {"text" ""}}}))
+         (json/generate-string {"chat" {(signals-of "chat-new") {"text" ""}}}))
   (is (= 1 (count (:images (first @sent)))) "the image stayed staged for the next message"))
 
 (deftest a-chat-started-with-an-image-alone-is-labelled-by-its-first-words
@@ -225,7 +231,7 @@
                           :headers (at "/workstreams/nido/ws-1")
                           :body (java.io.ByteArrayInputStream. png)})
       (post! "/_chat/new/send" "/workstreams/nido/ws-1"
-             (json/generate-string {"chat" {"chat_new" {"text" ""}}}))
+             (json/generate-string {"chat" {(signals-of "chat-new") {"text" ""}}}))
       (is (= "New chat" (label)) "an image alone gives the chat no blank title")
       (say! (first (chats-shown "/workstreams/nido/ws-1")) "/workstreams/nido/ws-1" "what is this?")
       (is (= "what is this?" (label)) "the first words label it"))))
@@ -383,6 +389,14 @@
               (is (= ["earlier"] (map :text (:chat (get @(:states c) "brian/ws-1")))))
               (is (empty? @(:sent c))))))))))
 
+(deftest an-entry-gets-a-line-of-its-own-after-a-log-not-ending-its-last
+  (let [id (new-chat! "/operations")
+        f  (str (#'side-chat/log-file id))]
+    (spit f (str/trim-newline (slurp f)))
+    (post! (str "/_chat/unlink/" id) "/operations")
+    (is (= [:started :unlinked] (map :event (log-of id))))
+    (is (= [id] (chats-shown "/operations")))))
+
 (deftest a-stored-log-is-trusted-only-when-it-parses
   (let [parse #'side-chat/parse-log
         e     (fn [event anchor] (pr-str {:event event :anchor anchor :at 1}))]
@@ -390,6 +404,9 @@
     (testing "refused, saying why"
       (is (:refused (parse "")))
       (is (re-find #"line 2" (:refused (parse (str (e :started nil) "\n{:event :moved}\n")))))
+      (is (re-find #"line 1" (:refused (parse (str (e :started nil) " {:event :bogus}")))) "a line is one entry, not its first")
+      (is (:refused (parse (str (e :started nil) " :nido.ui.side-chat/end {:event :bogus}"))) "whatever follows it")
+      (is (re-find #"line 1" (:refused (parse (str (e :started nil) " }")))))
       (is (re-find #"begin" (:refused (parse (e :pinned {:path "/x"})))))
       (is (re-find #"twice" (:refused (parse (str (e :started nil) "\n" (e :started nil))))))
       (is (re-find #"after its close" (:refused (parse (str (e :started nil) "\n" (e :closed nil) "\n" (e :pinned {:path "/x"})))))))
@@ -401,6 +418,19 @@
         (is (empty? (chats-shown "/operations")))
         (is (nil? (post! (str "/_chat/pin/" id) "/operations")))
         (is (= "not edn at all\n" (slurp (str (fs/path dir "anchor.log")))))))
+    (testing "a refused log is reported once, naming the chat and why"
+      (let [dir (fs/path (core/nido-root) "side-chats" "c-reported")
+            err (java.io.StringWriter.)]
+        (fs/create-dirs dir)
+        (spit (str (fs/path dir "anchor.log")) "\n")
+        (binding [*err* err] (page-panel "/operations") (page-panel "/operations"))
+        (is (= 1 (count (re-seq #"c-reported .*the log is empty" (str err)))))))
+    (testing "an append that fails fails its action and leaves the log as it was"
+      (let [id     (new-chat! "/domain")
+            before (slurp (str (#'side-chat/log-file id)))]
+        (with-redefs [fs/move (fn [& _] (throw (java.io.IOException. "disk full")))]
+          (is (thrown? java.io.IOException (post! (str "/_chat/unlink/" id) "/domain"))))
+        (is (= before (slurp (str (#'side-chat/log-file id)))))))
     (testing "a closed chat takes no further entries"
       (let [id (new-chat! "/operations")]
         (post! (str "/_chat/close/" id) "/operations")
@@ -455,7 +485,7 @@
   "Start a chat in `role` (\"operator\" or \"ui\") from the page at `path`, as New chat posts it; its id."
   [path role]
   (let [before (set (chats-shown path))]
-    (post! "/_chat/new" path (json/generate-string {"chat" {"nido_chat" {"role" role}}}))
+    (post! "/_chat/new" path (json/generate-string {"chat" {(signals-of "nido-chat") {"role" role}}}))
     (first (remove before (chats-shown path)))))
 
 (defn- role-of [id] (#'side-chat/role-of (log-of id)))
@@ -474,7 +504,7 @@
       (is (= :operator (role-of (new-chat! "/workstreams/nido/ws-3")))))
     (testing "a first message from the empty panel starts a chat in the role chosen above it"
       (post! "/_chat/new/send" "/workstreams/nido/ws-4"
-             (json/generate-string {"chat" {"chat_new" {"text" "drop the strip" "role" "ui"}}}))
+             (json/generate-string {"chat" {(signals-of "chat-new") {"text" "drop the strip" "role" "ui"}}}))
       (is (= [:ui] (map role-of (chats-shown "/workstreams/nido/ws-4")))))
     (testing "each row names its role, and the panel offers the choice"
       (let [out (page-panel "/workstreams/nido/ws-1")]
@@ -514,16 +544,16 @@
            (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=ui"
                                :headers (at "/workstreams/nido/ws-5")})
            (post! "/_chat/new/send" "/workstreams/nido/ws-5"
-                  (json/generate-string {"chat" {"chat_new" {"text" "drop the strip" "role" "ui"}}}))
+                  (json/generate-string {"chat" {(signals-of "chat-new") {"text" "drop the strip" "role" "ui"}}}))
            (side-chat/handle! {:request-method :post :uri "/_chat/new/send" :query-string "role=ui"
                                :headers (at "/workstreams/nido/ws-5")
                                :body (java.io.ByteArrayInputStream.
-                                      (.getBytes (json/generate-string {"chat" {"chat_new" {"text" "x"}}})))})
+                                      (.getBytes (json/generate-string {"chat" {(signals-of "chat-new") {"text" "x"}}})))})
            (is (empty? (chats-shown "/workstreams/nido/ws-5")) "no chat is listed")
            (is (empty? @sent) "no message is sent")))
        (testing "each refusal answers a redraw, and writes a line naming role and clutch"
          (let [r (post! "/_chat/new" "/workstreams/nido/ws-5"
-                        (json/generate-string {"chat" {"nido_chat" {"role" "ui"}}}))]
+                        (json/generate-string {"chat" {(signals-of "nido-chat") {"role" "ui"}}}))]
            (is (some? r) "it answers, with the panel redrawn")
            (is (not (<= 400 (or (:status r) 200)))))
          (is (= 4 (count (re-seq #"role ui is not offered here, in clutch brian" (str err))))))
@@ -540,6 +570,35 @@
   (testing "a clutch that does not resolve offers no UI specialist"
     (with-redefs [clutch/current (constantly [:refused {:why "no clutch" :clutches []}])]
       (is (= #{"operator"} (offered "/workstreams/nido/ws-1"))))))
+
+(deftest a-refused-start-names-the-word-it-was-asked-for
+  (in-clutch "brian" false
+    #(doseq [[uri query panel body]
+             [["/_chat/new" "role=wizard" "nido-chat" {}]
+              ["/_chat/new" nil "nido-chat" {"role" "wizard"}]
+              ["/_chat/new/send" "role=wizard" "chat-new" {"text" "x"}]
+              ["/_chat/new/send" nil "chat-new" {"text" "x" "role" "wizard"}]]]
+       (let [err (java.io.StringWriter.)]
+         (binding [*err* err]
+           (side-chat/handle! {:request-method :post :uri uri :query-string query :headers (at "/operations")
+                               :body (java.io.ByteArrayInputStream.
+                                      (.getBytes (json/generate-string {"chat" {(signals-of panel) body}})))}))
+         (is (re-find #"^[^\n]*role \"wizard\" is not offered here, in clutch brian\n$" (str err))
+             (str uri " " query))
+         (is (empty? (chats-shown "/operations")))))))
+
+(deftest a-start-whose-role-does-not-read-starts-nothing
+  (binding [*err* (java.io.StringWriter.)]
+    (testing "a role nido does not know, posted or in the address"
+      (is (nil? (new-chat-in! "/operations" "wizard")))
+      (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=wizard"
+                          :headers (at "/operations")})
+      (side-chat/handle! {:request-method :post :uri "/_chat/new" :query-string "role=UI"
+                          :headers (at "/operations")}))
+    (testing "a body the panel's decoder refuses"
+      (doseq [body ["not json" (json/generate-string {"chat" {(signals-of "nido-chat") {"role" 7}}})]]
+        (is (some? (post! "/_chat/new" "/operations" body)) "it answers, with the panel redrawn")))
+    (is (empty? (chats-shown "/operations")))))
 
 (deftest a-stored-start-that-names-no-role-is-an-operator
   (let [parse #'side-chat/parse-log
@@ -711,6 +770,38 @@
            "it is kept for the project it was pinned at")
        (is (empty? (side-chat/unseen)) "a page anchor naming a project is no workstream's"))))
 
+(deftest a-page-writes-the-project-it-shows-into-its-location
+  (with-projects
+    #(let [drawn (fn [uri] (str (h/html (side-chat/panel {:uri uri :headers {"cookie" "nido-focus=nido"}} true))))
+           write "{scope: decodeURIComponent("]
+       (is (str/includes? (drawn "/structure") write))
+       (is (str/includes? (drawn "/structure") "decodeURIComponent(&apos;nido&apos;)"))
+       (is (< (str/index-of (drawn "/structure") write) (str/index-of (drawn "/structure") "window.nidoLocation"))
+           "before the panel listens for the location changing")
+       (is (not (str/includes? (drawn "/operations") write)) "a page showing no one project writes nothing"))))
+
+(deftest a-location-changed-to-name-no-project-shows-what-a-page-drawn-there-shows
+  (with-projects
+    #(let [brians (new-chat! "/structure?scope=brian")
+           nidos  (new-chat! "/structure?scope=nido")
+           here   (fn [path cookie]
+                    (:body (side-chat/handle! {:request-method :post :uri "/_chat/here"
+                                               :headers (cond-> (at path) cookie (assoc "cookie" cookie))})))
+           shown  (fn [markup] (map second (re-seq #"data-chat=\"([^\"]+)\"" markup)))
+           write  "{scope: decodeURIComponent("]
+       (doseq [[cookie id] [["nido-focus=nido" nidos] [nil brians]]]
+         (let [out (here "/structure" cookie)]
+           (is (= [id] (shown out)
+                  (shown (str (h/html (side-chat/panel {:uri "/structure" :headers {"cookie" (str cookie)}} true))))))
+           (is (str/includes? out "Explorer"))
+           (is (str/includes? out write) "the project is written into the location, for the sends from it")
+           (is (str/includes? out "location.pathname + location.search === decodeURIComponent(&apos;%2Fstructure&apos;)")
+               "only while the page is still at the location the panel was redrawn for")))
+       (is (not= (here "/structure" nil) (here "/structure" nil))
+           "worded anew each time, so it runs again when the page comes back to that location")
+       (is (= [nidos] (shown (here "/structure?scope=nido" "nido-focus=brian"))) "a named project wins")
+       (is (not (str/includes? (here "/operations" nil) write))))))
+
 (deftest an-explorer-is-offered-and-starts-only-where-a-page-shows-one-project
   (with-projects
     #(do
@@ -771,6 +862,6 @@
        (nido.ui.chat-host/handle!
         h {:request-method :post :uri (str "/_chat/c/" id "/send") :headers (at "/structure?scope=nido")
            :body (java.io.ByteArrayInputStream.
-                  (.getBytes ^String (json/generate-string {"chat" {(str "chat_" (str/replace id "-" "_")) {"text" "still there?"}}})))})
+                  (.getBytes ^String (json/generate-string {"chat" {(signals-of (str "chat-" id)) {"text" "still there?"}}})))})
        (is (empty? @sent) "no turn starts, so nothing makes its copy of main again"))))
 

@@ -10,7 +10,8 @@
 (Kind Place
   "Where the person is, as one of two alternatives. Known: the page they are on, and the subject it
    has open — a workstream with its stage, the gate open on it and that gate's question, and the
-   ledger entry open in its pane — or no subject, said as none. Unknown: the request stated no
+   ledger entry open in its pane — or no subject, said as none; the page naming the one project it
+   shows where its path does not. Unknown: the request stated no
    location that can be read into a path and query, so no page is named; it is never a known page with no subject. Derived,
    never stored: it is read from the page's location and the work plane at the moment it is asked
    for.")
@@ -19,7 +20,8 @@
   "Where the person is in the dashboard, as one value every chat reads.
 
    HIDES which surface declares which subject — the one table, keyed by every surface a ViewState
-   can name, that says what each page shows a person could mean by 'this' — how the location of
+   can name, that says what each page shows a person could mean by 'this', and the one project it shows where
+   its path does not name it — how the location of
    the page a request came from is read, and how a place is worded for an agent. A surface whose
    entry names no subject is declared that way; a surface with no entry is not a page a chat can
    be on."

@@ -20,7 +20,7 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-reach-tested
-  "nido.ui tests assert that the UI specialist's instructions permit starting a workstream through the clutch command and name the read verbs; bb nido:test passes with them."
+  "nido.ui tests assert that the UI specialist's instructions permit starting a workstream through the clutch command and name the read verbs."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-reads-its-workstreams

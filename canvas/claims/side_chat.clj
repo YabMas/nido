@@ -15,7 +15,7 @@
   {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim one-toggle-rides-the-edge-no-other-control
-  "No on-page control other than the side panel's toggle opens or closes it."
+  "No on-page control other than the side panel's toggle opens or closes it, save the Explore tab's start, which opens it on the Explorer it starts."
   {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim one-way-to-serve-a-panel
@@ -27,7 +27,7 @@
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim message-names-its-page
-  "Every message the dashboard chat sends carries a reference naming the title and path of the page it was sent from, which the agent reads with the message."
+  "Every message the dashboard chat sends carries a reference the agent reads with it, saying which page it was sent from by title and path, or, where the request did not say, that the page is unknown."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim open-follows-the-person

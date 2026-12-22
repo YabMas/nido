@@ -65,6 +65,8 @@
    Where a message was sent from is read on the server for each send, from the send request:
    `nido.ui.place`'s place of it, and the chat's anchor at that moment beside it, so nothing the
    page set up in the browser decides either, and a send whose page cannot be read still says so.
+   A page showing one project its location does not name has the panel write that project into the
+   location, so a send's location states it.
    A page draws its panel from its own location; every later change of the location — the pane
    replacing it as its reading position moves, a step back or forward — has the panel ask the
    server again for the chats visible at the place the request states. Each image a message
@@ -90,8 +92,7 @@
             [nido.ui.chat-change :as change]
             [nido.ui.chat-host :as host]
             [nido.ui.components.chat :as panel]
-            [nido.ui.place :as place]
-            [nido.ui.view-state :as view-state]))
+            [nido.ui.place :as place]))
 
 (def ^:private panel-id "nido-chat")
 (def ^:private draft-id "chat-new")
@@ -284,10 +285,11 @@ consequence of a chat message.")))
     (and (:path anchor) (:project anchor)) (conj ["explorer" "Explorer"])))
 
 (defn- role-named
-  "The role a posted value names: the UI specialist for `ui`, the Explorer for `explorer`, else
-   the operator."
+  "The role a posted value names: the UI specialist for `ui`, the Explorer for `explorer`, the
+   operator for `operator` or for none — a blank value is no choice — and nil for any other word,
+   which names no role."
   [v]
-  (case (str v) "ui" :ui "explorer" :explorer :operator))
+  (case (str v) "ui" :ui "explorer" :explorer ("operator" "") :operator nil))
 
 (defn- role-label [role]
   (case role :ui "UI specialist" :explorer "Explorer" "Operator"))
@@ -295,34 +297,23 @@ consequence of a chat message.")))
 ;; ---------------------------------------------------------------------------
 ;; Anchors
 
-(defn- shown-project
-  "The project a page at `path` (its query included) shows, read with the request `headers` as the
-   dashboard reads it: the focus the request names, when nido knows it, else the first project."
-  [path headers]
-  (let [[uri q] (str/split (str path) #"\?" 2)
-        known   (vec (sort (map (comp name key) (project/list-projects))))
-        scope   (:scope (view-state/parse {:uri uri :query-string q :headers headers}))]
-    (if (some #{scope} known) scope (first known))))
-
 (defn- anchor-of
-  "The anchor of `place`, read with the request `headers`: its workstream by project and id when it
-   has one open, else its page's path without the query — with the project the page shows when it
-   is a page of the Structure slice — or nil for an unknown place."
-  [{:keys [known? page subject]} headers]
+  "The anchor of `place`, read from it alone: its workstream by project and id when it has one open,
+   else its page's path without the query — with the project the place says the page shows, when it
+   says one — or nil for an unknown place."
+  [{:keys [known? page subject]}]
   (when known?
     (if (= :workstream (:kind subject))
       {:project (name (:project subject)) :ws-id (str (:ws-id subject))}
-      (let [path {:path (first (str/split (str (:path page)) #"\?" 2))}]
-        (if-let [p (when (= :structure (:surface page)) (shown-project (:path page) headers))]
-          (assoc path :project p)
-          path)))))
+      (cond-> {:path (first (str/split (str (:path page)) #"\?" 2))}
+        (:project page) (assoc :project (:project page))))))
 
 (defn- anchor-words [{:keys [project ws-id path]}]
   (if ws-id (str project "/" ws-id) (str path (when project (str " of " project)))))
 
 ;; ---------------------------------------------------------------------------
 ;; The store: one directory per chat under nido's home, holding its anchor log (one AnchorEntry
-;; per line, appended and never rewritten) and its state (its label, and when its turn last ended
+;; per line, only ever added to) and its state (its label, and when its turn last ended
 ;; and the person last had it open), which is rewritten. A stored log is trusted only through
 ;; `parse-log`.
 
@@ -379,6 +370,15 @@ consequence of a chat message.")))
                [:unlinked (entry :unlinked anchor)]
                [:closed   (entry :closed [:maybe anchor])]])))
 
+(defn- read-entry
+  "The one form `line` holds, or ::unreadable when it holds none, more than one, or does not read."
+  [line]
+  (try (let [end (Object.) ; not a keyword, which the line could spell
+             r   (java.io.PushbackReader. (java.io.StringReader. line))
+             e   (edn/read {:eof ::unreadable} r)]
+         (if (identical? end (edn/read {:eof end} r)) e ::unreadable))
+       (catch Exception _ ::unreadable)))
+
 (defn- parse-log
   "The text of a stored anchor log as `{:log entries}`, oldest first, when every line is an
    AnchorEntry and the log is legal — one `started`, first, and nothing after a `closed` — or
@@ -386,7 +386,7 @@ consequence of a chat message.")))
   [text]
   (let [lines (remove str/blank? (str/split-lines (str text)))
         entries (map-indexed (fn [i line]
-                               (let [e (try (edn/read-string line) (catch Exception _ ::unreadable))]
+                               (let [e (read-entry line)]
                                  (if (m/validate AnchorEntry e) e {::bad (inc i)})))
                              lines)]
     (if-let [{n ::bad} (some #(when (::bad %) %) entries)]
@@ -399,13 +399,22 @@ consequence of a chat message.")))
           (some #(= :closed (:event %)) (butlast log))   {:refused "the log goes on after its close"}
           :else                                          {:log log})))))
 
+(defonce ^:private refusals-said
+  ;; chat id -> why its stored log was refused, as last written to the error log, so a refused chat
+  ;; is reported once and not at every panel drawn.
+  (atom {}))
+
 (defn- stored
   "Chat `id` as the store holds it — `{:log entries}`, `{:refused why}` for a stored log that does
-   not parse, which nothing shows and nothing writes to again — or nil for no such chat."
+   not parse, which nothing shows and nothing writes to again — or nil for no such chat. A refusal
+   is written to the error log, naming the chat and why, the first time it is met."
   [id]
   (let [f (log-file id)]
     (when (and (valid-id? id) (fs/exists? f))
-      (parse-log (slurp (str f))))))
+      (let [{why :refused :as parsed} (parse-log (slurp (str f)))]
+        (when (and why (not= why (get (first (swap-vals! refusals-said assoc id why)) id)))
+          (binding [*out* *err*] (println "side chat" id "· not shown: its anchor log is refused:" why)))
+        parsed))))
 
 (defn- read-log
   "Chat `id`'s trusted anchor log, oldest first, or nil for a chat with none or one refused."
@@ -416,19 +425,24 @@ consequence of a chat message.")))
 
 (defn- append!
   "Append one AnchorEntry, `event` at `anchor` (nil for none) — with `more`, a started entry's
-   role — to chat `id`'s log. A write that fails throws, failing the action that asked for it; the
-   line is written whole or not at all as far as the parse can tell, since a torn line refuses the
-   log rather than misreading it. Any entry but a start is written only while the chat is live,
+   role — to chat `id`'s log. The log is replaced whole, by a rename of a copy holding the new line, so a
+   write that fails throws, failing the action that asked for it, and leaves the stored log as it was.
+   The entry gets a line of its own, whether or not the stored log ends its last one.
+   Any entry but a start is written only while the chat is live,
    decided under the store's lock — a request that found it live before a close was written writes
    nothing after it."
   ([id event anchor] (append! id event anchor nil))
   ([id event anchor more]
    (locking store-lock
      (when (or (= :started event) (live-chat? id))
-       (fs/create-dirs (fs/parent (log-file id)))
-       (spit (str (log-file id))
-             (str (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n")
-             :append true)))))
+       (let [f    (log-file id)
+             next (fs/path (fs/parent f) "anchor.log.next")
+             kept (if (fs/exists? f) (slurp (str f)) "")]
+         (fs/create-dirs (fs/parent f))
+         (spit (str next)
+               (str kept (when-not (or (= "" kept) (str/ends-with? kept "\n")) "\n")
+                    (pr-str (merge {:event event :anchor anchor :at (System/currentTimeMillis)} more)) "\n"))
+         (fs/move next f {:replace-existing true :atomic-move true}))))))
 
 (defn- explore-anchor
   "The anchor of project `p`'s Explore tab, where every Explorer on `p` is pinned."
@@ -438,14 +452,16 @@ consequence of a chat message.")))
 (defn- start!
   "Begin chat `id` at `anchor` (nil to follow the person) in `role`, the person having it open,
    answering whether it began. It begins only in a role the panel offers at `anchor` (`roles-at`);
-   a role not offered begins nothing and is written to the error log, naming the role and the
-   clutch. An Explorer's started entry names the project its page shows, and it is pinned to that
+   a role not offered, a word that names no role (a string, as it was asked for), or nil for a request
+   whose role could not be read, begins nothing and is written to the error log, on one line naming
+   what was asked for and the clutch. An Explorer's started entry names the project its page shows, and it is pinned to that
    project's Explore tab whichever tab it was begun from."
   [id anchor role]
   (cond
-    (not (some #{(name role)} (map first (roles-at anchor))))
+    (not (some #{(some-> role name)} (map first (roles-at anchor))))
     (do (binding [*out* *err*]
-          (println "side chat" id "· not started: role" (name role) "is not offered here, in clutch"
+          (println "side chat" id "· not started: role"
+                   (cond (keyword? role) (name role) role (pr-str role) :else "unknown") "is not offered here, in clutch"
                    (clutch-named)))
         false)
 
@@ -813,11 +829,38 @@ consequence of a chat message.")))
   window.addEventListener('pageshow', function(e){ if (e.persisted) window.dispatchEvent(new Event('nido-location')); });
 })()")
 
+(defn- js-text
+  "`s` as a JavaScript expression reading back to it, holding no quote, `$`, `@` or semicolon."
+  [s]
+  (str "decodeURIComponent('"
+       (str/replace (java.net.URLEncoder/encode (str s) "UTF-8") "+" "%20") "')"))
+
+(defn- state-project-js
+  "Write `project`, the one the panel was drawn for, into the page's location as its `?scope=` when
+   the location does not name it already. No `$` or `@`, as in `follow-js`, and one expression, no
+   statements: Datastar splits an expression on semicolons."
+  [project]
+  (let [p (js-text project)]
+    (str "new URLSearchParams(location.search).get('scope') === " p
+         " || history.replaceState(history.state, '', location.pathname + '?'"
+         " + new URLSearchParams(Object.assign(Object.fromEntries(new URLSearchParams(location.search)), {scope: " p "}))"
+         " + location.hash)")))
+
+(defn- restate-project-js
+  "`state-project-js` for a panel redrawn for the location `path`: it writes only while the page is
+   still there, since a redraw can arrive after the location moved on. Each is worded uniquely:
+   Datastar runs a patched expression again only when its text changed, and the page can come back
+   to a location naming no project."
+  [project path]
+  (str "'" (random-uuid) "' && location.pathname + location.search === " (js-text path)
+       " && (" (state-project-js project) ")"))
+
 (defn- render-panel
   "The side panel showing the chats visible at `anchor`, open or closed as `open?` says: those that
    follow the person first, then those pinned here, each newest first, with the one the person
-   last had open, open."
-  [anchor open?]
+   last had open, open. `state-js`, given when the page shows one project, is the script writing
+   that project into the page's location (`state-project-js`, `restate-project-js`)."
+  [anchor open? state-js]
   (let [ids     (visible anchor)
         logs    (into {} (map (juxt identity read-log)) ids)
         states  (into {} (map (juxt identity read-state)) ids)
@@ -890,6 +933,9 @@ consequence of a chat message.")))
                      [:span {:hidden true
                              "data-effect" (str "$" open " ? @post('/_chat/shown/" open-id "', {filterSignals: {include: /^$/}})"
                                                 " : @post('/_chat/hidden/" open-id "', {filterSignals: {include: /^$/}})")}])
+                   ;; Ahead of the listener below: the panel is already drawn for that project.
+                   (when state-js
+                     [:span {:hidden true "data-init" state-js}])
                    ;; Every change of the location after the page was drawn — the pane's
                    ;; replaceState as its reading position moves, a step back or forward, a page
                    ;; restored from the browser's cache — has the panel ask again for the chats
@@ -921,7 +967,8 @@ consequence of a chat message.")))
    nil in a dashboard that is itself a preview, which drives no chat."
   [req open?]
   (when-not (preview/previewing?)
-    (render-panel (anchor-of (place/page-place req) (:headers req)) open?)))
+    (let [pl (place/page-place req)]
+      (render-panel (anchor-of pl) open? (some-> (get-in pl [:page :project]) state-project-js)))))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :map]]}
   unseen
@@ -936,9 +983,16 @@ consequence of a chat message.")))
         (chat-ids)))
 
 (defn- panel-patch
-  "The SSE event redrawing the panel for the place `req` was sent from."
+  "The SSE event redrawing the panel for the location `req` was sent from, as a page drawn there
+   would draw it: a location naming no project shows the one such a page is drawn for, which is
+   then written into the location, so a send from it is placed there too."
   [req]
-  (wire/patch-elements-event (host/html (render-panel (anchor-of (place/place req) (:headers req)) (open? req)))))
+  (let [path    (get-in (place/place req) [:page :path])
+        [uri q] (some-> path (str/split #"\?" 2))
+        pl      (place/page-place (assoc req :uri uri :query-string q))]
+    (wire/patch-elements-event
+     (host/html (render-panel (anchor-of pl) (open? req)
+                              (some-> (get-in pl [:page :project]) (restate-project-js path)))))))
 
 (defn- body-bytes [req]
   (when-let [b (:body req)] (if (string? b) (.getBytes ^String b "UTF-8") (.readAllBytes ^java.io.InputStream b))))
@@ -961,7 +1015,7 @@ consequence of a chat message.")))
       (host/sse)
       (let [id     (new-id)
             p      (place/place req)]
-        (if-not (start! id (anchor-of p (:headers req)) (role-asked req (:role fields)))
+        (if-not (start! id (anchor-of p) (role-asked req (:role fields)))
           (host/sse (panel-patch req))
           (do
             (seen! id)
@@ -975,15 +1029,19 @@ consequence of a chat message.")))
 (defn- role-asked
   "The role a start asks for, read one way on both start endpoints: `?role=` when the request
    carries it (the Explore tab's start), else `posted`, the choice the panel's decoder read; the
-   operator when neither names one."
+   operator when neither names one, and the word itself, a string, when it names no role, so a
+   refusal can say what was asked for."
   [req posted]
-  (role-named (or (some->> (:query-string req) (re-find #"(?:^|&)role=([a-z]+)") second)
-                  posted)))
+  (let [v (or (some->> (:query-string req) (re-find #"(?:^|&)role=([^&]*)") second)
+              posted)]
+    (or (role-named v) (str v))))
 
 (defn- new-role
-  "The role a New chat asks for."
+  "The role a New chat asks for, or nil when the panel's decoder refused the body: an unread choice
+   is not the operator's."
   [req]
-  (role-asked req (:role (:ok (host/decode :new-chat panel-id req)))))
+  (when-let [fields (:ok (host/decode :new-chat panel-id req))]
+    (role-asked req (:role fields))))
 
 (defn- preview-redirect
   "To the page chat `id`'s latest message was sent from, as its session's preview serves it: a
@@ -1072,7 +1130,7 @@ consequence of a chat message.")))
    dashboard that is itself a preview."
   [{:keys [uri request-method] :as req}]
   (let [[root verb id & more] (vec (remove str/blank? (str/split (str uri) #"/")))
-        now-at (fn [] (anchor-of (place/place req) (:headers req)))
+        now-at (fn [] (anchor-of (place/place req)))
         redraw (fn [] (host/sse (panel-patch req)))]
     (when (and (= "_chat" root) (not (preview/previewing?)))
       (if (and (= "new" verb) (#{"stream" "attach" "unattach" "image"} id))
