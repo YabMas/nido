@@ -3147,6 +3147,14 @@
     (do (tickets/mark! project slack-id :link-posted-at (clock/now-iso)) :posted)
     :else :failed))
 
+(defn- one-at-a-time
+  "Run `f` with no other `act` — :accept, :conclude or :filing — of workstream `ws-id` running, in
+   this process or another, so what `f` reads still holds when it writes. Each act has a lock of its
+   own beside the append lock, because `f` appends and a held lock is not taken again; an act that
+   runs inside another nests in that order, so no two can wait on each other."
+  [project ws-id act f]
+  (io/with-file-lock (fs/path (cstate/workstream-dir project ws-id) (str "." (name act) ".lock")) f))
+
 (defn- outcome-unknown?
   "Whether a failed create may still have made the page: the request never got a definite
    answer (:network, which covers a timeout) or Notion failed on its side (:server). An :auth
@@ -3159,7 +3167,8 @@
    so no workstream ever gets two: a :filing-started-at mark goes on the slack-keyed record
    BEFORE the create and is cleared only by a definite refusal, so a mark with no :notion ref
    means a create that may have made a page nobody recorded — that refuses rather than risk a
-   second one, and a person has to check Notion. The caller has already checked for a ref.
+   second one, and a person has to check Notion. The caller has already checked for a ref, under
+   the :filing lock (`one-at-a-time`) it still holds, so the check and the mark are one step.
    Returns {:br … :page-id … :url …} or {:error kw [:status n]}."
   [project ws-id slack-id fields]
   (let [record (tickets/read-meta project slack-id)]
@@ -3193,50 +3202,56 @@
    (tickets/held-by-gate?), so no triage or pickup starts on it before acceptance.
    Returns {:decision :filed|:already-filed :br … :url … :link :posted|:already|:failed} or
    {:decision :error :error kw [:status n]}."
-  [project ws-id proposal w]
-  (let [{:keys [slack-id] :as thread} (slack-thread w)
-        filed (wsv/notion-ref w)]
-    (cond
-      (nil? thread) {:decision :error :error :no-slack-ref}
-      filed         {:decision :already-filed :br (:id filed) :url (:url filed)
-                     :link (link-filed! project thread (:url filed))}
-      :else
-      (let [page (create-once! project ws-id slack-id
-                   {:title       (:title proposal)
-                    :type        (:ticket-type proposal)
-                    :priority    (:priority proposal)
-                    :status      "Needs verification"
-                    :lifecycle   "Development"
-                    :app-domain  (:app-domain proposal)
-                    :ball-holder (report/owner->user-id slack-ticket-owner)
-                    :children    [(notion/callout-block (report/product-page proposal))]})]
-        (if (:error page)
-          (error-decision page)
-          (do (tickets/open! project (:br page) {:notion-page-id (:page-id page) :url (:url page)
-                                                  :title (:title proposal) :opened-by :slack-proposal})
-              {:decision :filed :br (:br page) :url (:url page)
-               :link (link-filed! project thread (:url page))}))))))
+  [project ws-id proposal]
+  (one-at-a-time project ws-id :filing
+    (fn []
+      (let [w     (cws/read-ws project ws-id)
+            {:keys [slack-id] :as thread} (slack-thread w)
+            filed (wsv/notion-ref w)]
+        (cond
+          (nil? thread) {:decision :error :error :no-slack-ref}
+          filed         {:decision :already-filed :br (:id filed) :url (:url filed)
+                         :link (link-filed! project thread (:url filed))}
+          :else
+          (let [page (create-once! project ws-id slack-id
+                       {:title       (:title proposal)
+                        :type        (:ticket-type proposal)
+                        :priority    (:priority proposal)
+                        :status      "Needs verification"
+                        :lifecycle   "Development"
+                        :app-domain  (:app-domain proposal)
+                        :ball-holder (report/owner->user-id slack-ticket-owner)
+                        :children    [(notion/callout-block (report/product-page proposal))]})]
+            (if (:error page)
+              (error-decision page)
+              (do (tickets/open! project (:br page) {:notion-page-id (:page-id page) :url (:url page)
+                                                      :title (:title proposal) :opened-by :slack-proposal})
+                  {:decision :filed :br (:br page) :url (:url page)
+                   :link (link-filed! project thread (:url page))}))))))))
 
 (defn- file-legacy-proposal!
   "Accept a proposal written before :product/:doubt existed, as such proposals were accepted
    when written: one page at Not started carrying the gate card, linked in the thread — filed at
    most once, like every Slack page (create-once!)."
-  [project ws-id proposal w]
-  (let [{:keys [slack-id] :as thread} (slack-thread w)
-        filed (wsv/notion-ref w)
-        page  (cond
-                (nil? thread) {:error :no-slack-ref}
-                filed         {:br (:id filed) :url (:url filed)}
-                :else         (create-once! project ws-id slack-id
-                                {:title       (:title proposal)
-                                 :description (report/report->markdown proposal)
-                                 :type        (:ticket-type proposal)
-                                 :status      "Not started"
-                                 :priority    (:priority proposal)}))]
-    (if (:error page)
-      (error-decision page)
-      (do (link-filed! project thread (:url page))
-          {:decision :created :br (:br page)}))))
+  [project ws-id proposal]
+  (one-at-a-time project ws-id :filing
+    (fn []
+      (let [w     (cws/read-ws project ws-id)
+            {:keys [slack-id] :as thread} (slack-thread w)
+            filed (wsv/notion-ref w)
+            page  (cond
+                    (nil? thread) {:error :no-slack-ref}
+                    filed         {:br (:id filed) :url (:url filed)}
+                    :else         (create-once! project ws-id slack-id
+                                    {:title       (:title proposal)
+                                     :description (report/report->markdown proposal)
+                                     :type        (:ticket-type proposal)
+                                     :status      "Not started"
+                                     :priority    (:priority proposal)}))]
+        (if (:error page)
+          (error-decision page)
+          (do (link-filed! project thread (:url page))
+              {:decision :created :br (:br page)}))))))
 
 (defn- thread-workstream?
   "Whether `ws-id` came to exist for a Slack thread: it holds a unit a fire of a :slack-events
@@ -3261,9 +3276,9 @@
     ;; A thread's verdict is a :proposed-tickets; its own workstream files nothing.
     (thread-workstream? project ws-id) {:decision :error :error :wrong-kind}
     (:doubt proposal)          {:decision :error :error :doubted}
-    (nil? (:product proposal)) (file-legacy-proposal! project ws-id proposal w)
+    (nil? (:product proposal)) (file-legacy-proposal! project ws-id proposal)
     :else
-    (let [filed (ensure-filed! project ws-id proposal w)]
+    (let [filed (ensure-filed! project ws-id proposal)]
       (if (= :error (:decision filed))
         filed
         (let [w'   (cws/read-ws project ws-id)
@@ -3320,14 +3335,17 @@
       (if (post-in-thread! thread (str (report/slack-mention slack-ticket-owner) " " doubt))
         {:decision :doubted}
         {:decision :error :error :slack-failed})
-      (let [results (mapv (fn [t]
-                            (let [tw (ensure-ticket-workstream! project w t)]
-                              (merge {:key (:key t) :ws-id (:id tw)}
-                                     (select-keys (conclude! project (:id tw))
-                                                  [:decision :error :br :url]))))
-                          tickets)]
-        (cws/close! project ws-id :done nil :nido)
-        {:decision :fanned-out :tickets results}))
+      ;; One fan-out at a time: finding a ticket's workstream and minting it is one step.
+      (one-at-a-time project ws-id :conclude
+        (fn []
+          (let [results (mapv (fn [t]
+                                (let [tw (ensure-ticket-workstream! project w t)]
+                                  (merge {:key (:key t) :ws-id (:id tw)}
+                                         (select-keys (conclude! project (:id tw))
+                                                      [:decision :error :br :url]))))
+                              tickets)]
+            (cws/close! project ws-id :done nil :nido)
+            {:decision :fanned-out :tickets results}))))
     {:decision :error :error :no-slack-ref}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
@@ -3352,7 +3370,7 @@
             {:decision :doubted}
             {:decision :error :error :slack-failed})
           {:decision :error :error :no-slack-ref})
-        (:product proposal) (ensure-filed! project ws-id proposal w)
+        (:product proposal) (ensure-filed! project ws-id proposal)
         :else               {:decision :error :error :no-conclusion}))
     {:decision :error :error :no-workstream}))
 
@@ -3552,8 +3570,10 @@
                                                      :effort (:effort d)}))))))
               [] (map vector qs letters)))))
 
-(defn- accept!
-  "Execute the report the gate answers (`gate-report`) — the verdict a person owes an acceptance,
+(defn- accept-now!
+  "`accept!`, its caller holding the workstream's :accept lock.
+
+   Execute the report the gate answers (`gate-report`) — the verdict a person owes an acceptance,
    whatever was appended after it, else the latest — and record that a human accepted it.
 
    `at-seq`, when given, is the ledger position the click was rendered at, and the
@@ -3605,6 +3625,15 @@
                        (int? (:seq report)) (assoc :triage-seq (:seq report))
                        (seq answers)        (assoc :answers answers)))))
           outcome)))
+    {:decision :applied}))
+
+(defn- accept!
+  "Accept workstream `ws-id`'s verdict (`accept-now!`), one acceptance at a time: a second click
+   made while the first is being carried out reads the acceptance the first recorded."
+  [project ws-id at-seq letters checked?]
+  ;; Only a workstream there is gets a lock: taking one makes the directory it lies in.
+  (if (cws/read-ws project ws-id)
+    (one-at-a-time project ws-id :accept #(accept-now! project ws-id at-seq letters checked?))
     {:decision :applied}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? :map]] :any]}

@@ -3313,3 +3313,62 @@
            (:exclusive (limits :nido {:name :r :source {:type :session-failure} :skill :recover-session
                                       :exclusive ["recovery/{{event/cause}}"]} {:cause "jvm"})))
         "a trigger that declares one takes it")))
+
+;; ── Two at once: an act on a workstream is carried out one at a time ─────────
+
+(defn- both-at-once
+  "The answers of `f` called twice at once, the second begun while the first is inside `slow` — a
+   stub `f` reaches, which `f` is handed to call. The first is held there until the second has had
+   time to run into whatever holds it."
+  [f]
+  (let [inside (promise)
+        slow   (fn [] (when (deliver inside true) (Thread/sleep 400)))
+        one    (future (f slow))
+        _      (deref inside 5000 nil)
+        two    (future (f slow))]
+    [(deref one 20000 :timeout) (deref two 20000 :timeout)]))
+
+(deftest two-accepts-at-once-write-to-notion-once
+  (with-tmp
+    (fn [_]
+      (with-routed-ws :deep :jaap "Teacher" {:directions sample-directions}
+        (fn [w]
+          (let [writes (atom 0) slow! (atom nil)]
+            (with-redefs-fn (assoc (notion-write-redefs (atom nil) (atom nil))
+                                   #'notion-client/update-page-properties!
+                                   (fn [& _] (swap! writes inc) (@slow!) {:ok true}))
+              (fn []
+                (let [answers (both-at-once
+                               (fn [slow]
+                                 (reset! slow! slow)
+                                 (:decision (work/resolve-gate! :brian (:id w) :apply {:seq 1 :answers ["A"]}))))]
+                  (is (= [:applied :triage-stale] answers)
+                      "the second answers a question the first has settled")
+                  (is (= 1 @writes))
+                  (is (= 1 (count (workstream/entries-of :brian (:id w) :triage-accepted)))))))))))))
+
+(deftest two-conclusions-at-once-file-one-page
+  (with-tmp
+    (fn [_]
+      (let [ws      (slack-proposal-ws! product-proposal)
+            slow!   (atom nil)
+            answers (atom nil)
+            c       (with-slack-stubs {:create (fn [_] (@slow!) {:id "BR-4900" :page-id "pg" :url "https://notion/pg"})}
+                      (fn []
+                        (reset! answers (both-at-once (fn [slow]
+                                                        (reset! slow! slow)
+                                                        (:decision (work/conclude! :brian (:id ws))))))))]
+        (is (= 1 (count (:created c))))
+        (is (= [:filed :already-filed] @answers) "the second finds the page the first filed")))))
+
+(deftest two-fan-outs-at-once-mint-one-workstream-per-ticket
+  (with-tmp
+    (fn [_]
+      (let [ws     (slack-thread-ws! (thread-verdict "a"))
+            before (count (workstream/list-ids :brian))
+            create workstream/create!
+            slow!  (atom nil)]
+        (with-slack-stubs {:create (counting-create)}
+          #(with-redefs [workstream/create! (fn [& args] (@slow!) (apply create args))]
+             (both-at-once (fn [slow] (reset! slow! slow) (work/conclude! :brian (:id ws))))))
+        (is (= 1 (- (count (workstream/list-ids :brian)) before)))))))
