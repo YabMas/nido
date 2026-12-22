@@ -113,13 +113,30 @@
                              " and name the digest it prints")
                         {:missing (vec missing)}))))))
 
+(defn- spend-intent-grant!
+  "Spend the person's :intent grant on workstream `ws-id` once a unit's turn has appended the
+   intent it admitted, at ledger seq `n`: one grant admits one intent. `env` is the environment of
+   the process appending. Outside a unit's turn on this workstream there is no grant to spend, and
+   the core refuses where none is held. A core that does not answer leaves the grant held, and that
+   is said."
+  [project ws-id n env]
+  (let [k (wcore/ws-key project ws-id)]
+    (when (and (get env "NIDO_CORE_UNIT") (= k (get env "NIDO_CORE_WS")))
+      (let [o (try (wcore/act! project ws-id {:command :spend-grant :grant :intent}
+                               {:key (str "intent-grant/" k "/" n)})
+                   (catch Exception e {:error (ex-message e)}))]
+        (when (:error o)
+          (binding [*out* *err*]
+            (println "the intent is recorded, but its grant could not be spent:" (:error o))))))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   entry-add*
   "Append one entry. The body comes from :file when given, else :content — the
    same split nido:ticket:append makes, and for the same reason: a typed report
    is EDN, which does not survive a shell argument intact at any useful size.
 
-   An :intent that amends a goal something was already built on is followed by
+   An :intent appended in a unit's turn spends the person's grant that admitted it. One that
+   amends a goal something was already built on is followed by
    what the amendment still owes, so its author reads the whole chain at the
    append that started it rather than one refusal at a time."
   [{:keys [project kind content file] :as opts}]
@@ -129,7 +146,8 @@
         body  (if file (slurp (str file)) (or content ""))
         _     (check-walk-screenshots! k body)
         n     (ws/append-entry! p ws-id {:kind k} body)]
-    (when (= :intent (keyword kind))
+    (when (= :intent k)
+      (spend-intent-grant! p ws-id n (System/getenv))
       (run! println (owed-lines p ws-id n)))
     n))
 

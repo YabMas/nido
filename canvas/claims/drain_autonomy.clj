@@ -27,7 +27,7 @@
   {:evidence "round" :owner set-mode! :reads [set-mode!] :kind "guarantee" :source "judged"})
 
 (Claim drain-mode-is-the-persons-gate-refuses
-  "The commit gate refuses the verb that sets a drain's mode from any turn the core runs."
+  "The commit gate refuses the verb that sets a drain's mode, and a generic append of a mode's own ledger kind, from any turn the core runs — a workstream's or a background run's."
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim trust-is-of-the-claim

@@ -533,3 +533,25 @@
             (is (= :unbound (:reason (ex-data e))) "refused, never landed by the registry's default")
             (is (re-find #"bindings :backfill true" (ex-message e)) "naming the backfill"))
           (is (nil? @landed) "land! never ran"))))))
+
+(deftest an-intent-appended-under-a-grant-spends-it
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs []})
+            id    (:id w)
+            env   {"NIDO_CORE_WS" (str "brian/" id) "NIDO_CORE_UNIT" "u"}
+            spend (fn [n env] (#'task/spend-intent-grant! :brian id n env))]
+        (fake-core/with-fake-core
+          (fn [c]
+            (let [held? #(contains? (:grants (get @(:states c) (str "brian/" id))) :intent)]
+              (fake-core/seed! c :brian id [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                                            {:command :give-grant :grant :intent :by "person"}])
+              (spend 3 {})
+              (spend 3 (dissoc env "NIDO_CORE_UNIT"))
+              (spend 3 (assoc env "NIDO_CORE_WS" "brian/ws-other"))
+              (is (held?) "only a unit's turn on this workstream appended under the grant")
+              (spend 3 env)
+              (is (not (held?)) "one grant, one intent")
+              (fake-core/seed! c :brian id [{:command :give-grant :grant :intent :by "person"}])
+              (spend 3 env)
+              (is (held?) "the same append asked again spends no later grant"))))))))

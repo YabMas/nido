@@ -15,7 +15,7 @@
             [canvas.tasks.nido-workstream :refer [pr-land*]]))
 
 (Claim merge-grant-lands-own-pr
-  "In a unit turn the core runs, refusal admits nido:workstream:pr:land when the turn's workstream holds an unspent :merge grant in its core state, read through core-api, run where the task takes that workstream for its own, when the command names no PR or names one own-pr answers for that workstream; refusal reads no landing procedure — whether a landing needs a PR is pr-land*'s to decide [pr-land-lands-only-own]. Without that grant, when the core state cannot be read, in a conductor turn, run in another workstream's directory or one the gate cannot read, or naming a PR own-pr does not answer, refusal refuses it as the person's act; while that grant is unspent, refusal also refuses nido:workstream:ref:add in a turn the core runs; and refusal reads no ledger entry for the grant."
+  "In a unit turn the core runs, refusal admits nido:workstream:pr:land when the turn's workstream holds an unspent :merge grant in its core state, read through core-api, run in the unit's own working copy, when the command names no PR or names one own-pr answers for that workstream; refusal reads no landing procedure — whether a landing needs a PR is pr-land*'s to decide [pr-land-lands-only-own]. Without that grant, when the core state cannot be read, in a conductor turn, run in any other directory or one the gate cannot read, or naming a PR own-pr does not answer, refusal refuses it as the person's act; and refusal reads no ledger entry for the grant."
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim pr-land-lands-only-own
@@ -35,5 +35,5 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim grants-from-the-persons-words
-  "core-domain admits a grant into a workstream's state only from a core command [person-acts-by-command] carrying a person's act — their pick of an option carrying it, :grants they pass beside their words, the gate's Land, or a drain slice's Land through its drain (lane-drain's land!) — or, for a cleared slice of an autonomous drain, nido's drain pass (lane-drain's advance!) as [autonomous-pass-grants-cleared-landings] (canvas.claims.drain-autonomy) says; it reads no ledger entry and no text for a grant."
+  "core-domain admits a grant into a workstream's state only from a :give-grant core command naming a kind that workstream does not already hold; it reads no ledger entry and no text for a grant. Who may send that command is not the domain's to check: the commit gate refuses the verbs that send it in a turn the core runs, and nido's own passes send it only as [autonomous-pass-grants-cleared-landings] (canvas.claims.drain-autonomy) says."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide core-domain] :kind "guarantee" :source "judged"})

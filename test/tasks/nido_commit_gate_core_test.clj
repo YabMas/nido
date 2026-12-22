@@ -1,7 +1,9 @@
 (ns tasks.nido-commit-gate-core-test
   "A person's act run in a turn the core runs is refused unless an unspent grant in that
    workstream's core state admits it; a turn the core does not run is the person's."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [babashka.fs :as fs]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [nido.coordinator.record.workstream :as ws]
             [nido.test.fake-core :as fake-core]
             [tasks.nido-commit-gate :as gate]))
 
@@ -9,26 +11,42 @@
 
 (def ^:private land "bb --config /n/bb.edn nido:workstream:pr:land")
 
+;; The unit's working copy, a directory on disk: the gate follows links to where a command runs.
+(def ^:dynamic *wt* nil)
+
+(use-fixtures :each
+  (fn [t] (fs/with-temp-dir [d {}]
+            (binding [*wt* (str (fs/create-dirs (fs/path d "u")))] (t)))))
+
 (deftest a-persons-act-in-a-core-turn-needs-their-grant
   (fake-core/with-fake-core
     (fn [c]
       (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g"
-                                         :session-cwd "/wt/u"}])
+                                         :session-cwd *wt*}])
       (let [unit-env {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}
             conductor-env {"NIDO_CORE_WS" "brian/ws-1"}]
         (testing "outside any core turn, the person's own session may act"
-          (is (nil? (gate/refusal (bash land "/wt/u") {}))))
+          (is (nil? (gate/refusal (bash land *wt*) {}))))
         (testing "with no grant, a unit's turn may not land"
-          (is (re-find #"person's to do" (gate/refusal (bash land "/wt/u") unit-env))))
+          (is (re-find #"person's to do" (gate/refusal (bash land *wt*) unit-env))))
         (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
         (testing "under the person's :merge grant, the unit's turn lands from its own working copy"
-          (is (nil? (gate/refusal (bash land "/wt/u") unit-env)))
-          (is (some? (gate/refusal (bash land "/elsewhere") unit-env)) "not from another directory"))
+          (is (nil? (gate/refusal (bash land *wt*) unit-env)))
+          (is (some? (gate/refusal (bash land "/elsewhere") unit-env)) "not from another directory")
+          (let [other (str (fs/create-dirs (fs/path (fs/parent *wt*) "other" "sub")))
+                sub   (str (fs/create-dirs (fs/path *wt* "src")))
+                out   (str (fs/create-sym-link (fs/path *wt* "out") other))
+                in    (str (fs/create-sym-link (fs/path (fs/parent *wt*) "in") *wt*))]
+            (is (nil? (gate/refusal (bash land sub) unit-env)))
+            (is (some? (gate/refusal (bash land in) unit-env)) "a link leading in is not the working copy as written")
+            (is (some? (gate/refusal (bash land out) unit-env)) "a link out of it is another directory")
+            (is (some? (gate/refusal (bash (str "cd out && " land) *wt*) unit-env)))
+            (is (some? (gate/refusal (bash (str "cd gone && " land) *wt*) unit-env)) "nor one it cannot resolve")))
         (testing "the conductor is granted nothing, and a raw merge is never granted"
-          (is (some? (gate/refusal (bash land "/wt/u") conductor-env)))
-          (is (re-find #"even under their grant" (gate/refusal (bash "gh pr merge 12" "/wt/u") unit-env))))
+          (is (some? (gate/refusal (bash land *wt*) conductor-env)))
+          (is (re-find #"even under their grant" (gate/refusal (bash "gh pr merge 12" *wt*) unit-env))))
         (testing "pushing is not a person's act"
-          (is (nil? (gate/refusal (bash "jj git push -b feat" "/wt/u") conductor-env))))))))
+          (is (nil? (gate/refusal (bash "jj git push -b feat" *wt*) conductor-env))))))))
 
 (deftest a-drains-mode-is-never-set-from-a-turn
   ;; [drain-mode-is-the-persons]: the mode verb is a person's task, refused from a drain's
@@ -40,3 +58,39 @@
                  (gate/refusal (bash "bb nido:workstream:entry:add :kind autonomy-granted :content x" "/x")
                                {"NIDO_CORE_WS" "brian/ws-d"})))
     (is (nil? (gate/refusal (bash mode "/x") {})) "outside every turn it is the person's")))
+
+(deftest a-background-runs-turn-merges-nothing-and-sets-no-mode
+  (let [env {"NIDO_CORE_WORK" "work:brian/run-1"}]
+    (doseq [cmd ["gh pr merge 12 --squash" "gh pr \"$V\" 12" "gh api -X PUT repos/o/r/pulls/1/merge"
+                 "bb nido:drain:mode :drain ws-d :mode autonomous" "bb nido:drain:land :slice ws-s"
+                 "bb nido:workstream:blocker:answer :answer yes :grants merge"
+                 "bb nido:workstream:tell :words go :grants merge"
+                 "bb nido:workstream:entry:add :ws ws-d :kind autonomy-granted :content x"]]
+      (is (re-find #"person's to do" (gate/refusal (bash cmd "/x") env)) cmd))
+    (testing "what a run's skill is made to do still runs"
+      (doseq [cmd ["bb nido:recovery:restore" "bb nido:land" "jj git push -b fix" "gh pr create --title t"
+                   "bb nido:workstream:tell :words hello"]]
+        (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))))
+
+(deftest a-grant-admits-only-this-workstreams-own-act
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
+                                        {:command :give-grant :grant :merge :by "person"}
+                                        {:command :give-grant :grant :intent :by "person"}])
+      (with-redefs [ws/read-ws (fn [_ id] (when (= "ws-1" id)
+                                            {:id id :external-refs [{:adapter :github :id "o/r#7"}]}))]
+        (let [env     {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}
+              refused (fn [cmd] (gate/refusal (bash cmd *wt*) env))
+              intent  "bb nido:workstream:entry:add :project brian :kind intent :file /tmp/i.edn"]
+          (testing "a landing names no PR, or the workstream's own"
+            (is (nil? (refused land)))
+            (is (nil? (refused (str land " :pr 7"))))
+            (is (nil? (refused (str land " :pr o/r#7"))))
+            (is (some? (refused (str land " :pr 8"))))
+            (is (some? (refused (str land " :pr o/other#7")))))
+          (testing "an intent is appended to this workstream, by its id"
+            (is (nil? (refused (str intent " :ws-id ws-1"))))
+            (is (some? (refused (str intent " :ws-id ws-2"))))
+            (is (some? (refused (str intent " :ref BR-9"))) "a ref may name another workstream")
+            (is (some? (refused "bb nido:ticket:append :br BR-9 :kind intent :file /tmp/i.edn")))))))))
