@@ -9,7 +9,7 @@
             [canvas.ui.surface :refer [ui-tui]]))
 
 (Claim tick-rebuilds-only-on-change
-  "A TUI board tick rebuilds the board's rows when coordinator-work's board-stamp differs from the value the last rebuild took, or when 30s have passed since that rebuild, and otherwise leaves the rows as they are; every other screen re-reads its rows every tick."
+  "A TUI board tick rebuilds the board's rows when coordinator-work's board-stamp differs from the value the last tick to rebuild them took, or when 30s have passed since that tick, whatever else rebuilt them meanwhile, and otherwise leaves the rows as they are; every other screen re-reads its rows every tick."
   {:evidence "test" :owner ui-tui :reads [canvas.ui.surface/board-rows canvas.ui.surface/run-once] :kind "guarantee" :source "judged"})
 
 (Claim update-edn-writes-only-change

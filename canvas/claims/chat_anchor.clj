@@ -44,7 +44,7 @@
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim accordion-of-chats
-  "The panel lists the chats visible at a place as full-width rows stacked one under another, those that follow the person first, then those pinned there, each newest first; exactly one is open — the one the person last had open — showing its transcript and composer beneath its row, and each row carries its mark and a pin control drawn in the panel's icon form: a pin on a pinned chat, which unlinks it, and a struck pin on one that follows, which pins it to the place its request is sent from, or is refused where that place is unknown. With none visible, the panel offers a composer whose first message starts a chat, as [pinned-by-default] says."
+  "The panel lists the chats visible at a place as full-width rows stacked one under another, those that follow the person first, then those pinned there, each newest first; exactly one is open — the one the person last had open — showing its transcript and composer beneath its row, and each row carries its mark and a pin control drawn in the panel's icon form: a pin on a pinned chat, which unlinks it, and a struck pin on one that follows, which pins it to the place its request is sent from, or is refused where that place is unknown. An Explorer's row has no pin control, since it is neither moved nor unlinked. With none visible, the panel offers a composer whose first message starts a chat, as [pinned-by-default] says."
   {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim away-mark-on-the-board

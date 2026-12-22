@@ -2032,7 +2032,7 @@
    (when (seq excursions)
      [:p.meta "off the arc · "
       (str/join " · " (map (fn [{:keys [stage entries]}]
-                             (str (name stage) " ×" entries))
+                             (str (state/arc-name stage) " ×" entries))
                            excursions))])])
 
 (defn- pane-route
@@ -2400,7 +2400,7 @@
   [ws session-dev-states machine-facts]
   (mapv #(str (h/html %)) (page-regions ws session-dev-states machine-facts)))
 
-(def dock-assets
+(def ^:private dock-assets
   "Where the dashboard serves the dock frame's assets (`nido.libraries.dock.frame/asset`)."
   "/_dock")
 

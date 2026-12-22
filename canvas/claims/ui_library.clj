@@ -43,7 +43,7 @@
   {:evidence "round" :owner surface/ui-components-dialog :reads [surface/ui-components-dialog] :kind "guarantee" :source "judged"})
 
 (Claim one-token-contract
-  "The library emits the token map it is supplied as the single :root block, and every colour, font size, spacing, radius, shadow and duration in any rule nido emits reads a declared token through var(--…), checked by the library's CSS-parsing lint, which also fails on a var() naming an undeclared token and on a declared token nothing reads."
+  "The library emits the token map it is supplied as the single :root block, and every colour, font size, spacing, radius, shadow and duration in nido's assembled stylesheet reads a declared token through var(--…) or, with a fallback, a property the page sets at runtime. The library's lint over that stylesheet, run in nido's tests, fails on such a value written as a literal, on a var() with no fallback naming an undeclared token, and on a declared token nothing reads."
   {:evidence "round" :owner lib/libraries-ui-style :reads [lib/root-block lib/lint] :kind "guarantee" :source "judged"})
 
 (Claim one-token-contract-one-map
@@ -67,7 +67,7 @@
   {:evidence "round" :owner lib/libraries-ui-wire :reads [lib/script lib/patch-elements-event lib/patch-signals-event] :kind "guarantee" :source "judged"})
 
 (Claim library-owns-the-wire-catalog-chrome
-  "The catalog's chrome belongs to the UI library's catalog page: no namespace under nido.ui draws a catalog frame, label or selector."
+  "The catalog's chrome belongs to the UI library's catalog page: it alone draws the frame a scene sits in, that scene's title, and the selectors that choose what is shown. A scene may set several renderings side by side inside its frame, each under the value that produced it, which is the scene's content."
   {:evidence "round" :owner lib/libraries-ui-catalog-page :reads [lib/catalog-page lib/libraries-ui-catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-the-library-over-nidos-registry
@@ -103,11 +103,11 @@
   {:evidence "round" :owner surface/handle-request :reads [surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim presentation-frames-the-projects-app-relative-paths
-  "The catalog page the library returns writes its links and requests as relative paths, so it runs unchanged under a forward's prefix."
+  "The catalog page the library returns writes its own links as relative paths, and nido's scenes route theirs to paths relative to that page, so the catalog runs unchanged under a forward's prefix."
   {:evidence "round" :owner lib/catalog-page :reads [lib/catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim rows-say-states-through-marks
-  "A row says a workstream's state, the needs-you mark included, only by calling a function of nido.ui.components.state; no row writes a mark's glyph, class or wording itself."
+  "Where a row says what state a workstream is in — that it needs a person, is worked on, paused, stalled or winding down, or which stage or position it is at — it says it only by calling a function of nido.ui.components.state, the needs-you mark included; no row writes such a mark's glyph, class or wording itself. What a row words of its own is what its value counts or carries: records, visits, open findings, a gate's criterion, an error's message."
   {:evidence "round" :owner surface/ui-components-row :reads [surface/ui-components-row] :kind "guarantee" :source "judged"})
 
 (Claim page-query-names-shared-by-literal

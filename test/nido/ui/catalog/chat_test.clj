@@ -45,7 +45,7 @@
         (is (= 3 (count events)))
         (is (some #(str/includes? % "chat:catalog-chat:status") events))
         (is (some #(and (str/includes? % "datastar-patch-signals")
-                        (str/includes? % "{\"chat\":{\"catalog_chat\":{\"busy\":false}}}"))
+                        (str/includes? % "{\"chat\":{\"catalog_2dchat\":{\"busy\":false}}}"))
                   events))))
     (is (empty? (changed-events t3 t3)))))
 
@@ -81,7 +81,7 @@
                {"block" "chat-panel" "scene" "empty" "path" "section.chat:0" "text" "" "html" "<section>"}]
         body  (fn [ps] (java.io.ByteArrayInputStream.
                         (.getBytes (cheshire.core/generate-string
-                                    {"chat" {"catalog_chat" {"picks" (cheshire.core/generate-string ps)}}})
+                                    {"chat" {"catalog_2dchat" {"picks" (cheshire.core/generate-string ps)}}})
                                    "UTF-8")))
         posted (catalog-chat/handle! {:request-method :post :uri "/_catalog/chat/picks"
                                       :body (body picks)})]

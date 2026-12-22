@@ -8,7 +8,7 @@
                                        handle-request]]))
 
 (Claim page-hosts-the-pane
-  "GET /workstreams/<p>/<ws-id> answers workstream-page, which draws that workstream's content by calling workstream-pane with the screen selection's :ws, :dev-states and :machine — the same call workstreams-page makes — and draws no board (#workstreams) and no other workstream content of its own."
+  "GET /workstreams/<p>/<ws-id> answers workstream-page, which draws that workstream's content from the screen selection's :ws, :dev-states and :machine through the same pane regions workstream-pane composes for the board, with the Ask set in a panel of its own the person can move, and draws no board (#workstreams) and no other workstream content of its own."
   {:evidence "test" :owner ui-views :reads [workstream-page workstream-pane workstreams-page] :kind "guarantee" :source "judged"})
 
 (Claim page-is-live-through-its-own-poll
@@ -24,7 +24,7 @@
   {:evidence "test" :owner ui-views :reads [workstream-pane ui-views] :kind "guarantee" :source "judged"})
 
 (Claim page-full-width
-  "The workstream page lays the pane out as the only column of the shell's content area — no grid column beside it and no width rule narrower than the content area on the pane's container; prose inside keeps its reading measure."
+  "The workstream page gives the shell's whole content area to the dock frame under its way back to the board: no grid column beside it and no width rule narrower than the content area on the pane's container, the pane filling it until the person arranges the panels otherwise. Markdown prose and the Ask's words inside keep the reading measure."
   {:evidence "round" :owner workstream-page :reads [workstream-page] :kind "guarantee" :source "judged"})
 
 (Claim one-page-href

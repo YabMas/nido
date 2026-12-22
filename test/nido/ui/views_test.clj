@@ -204,7 +204,7 @@
     (is (str/includes? html "bug — reproduced."))
     (is (str/includes? html "/workstreams/brian/ws-1/gate/apply"))     ; one-click Apply button
     (is (str/includes? html "/workstreams/brian/ws-1/gate/dismiss"))
-    (is (str/includes? html "data-bind=\"ask_bar.ws_1.reply\""))         ; free-text reply still present
+    (is (str/includes? html "data-bind=\"ask_2dbar.ws_2d1.reply\""))         ; free-text reply still present
     (is (str/includes? html "/workstreams/brian/ws-1/gate/reply"))
     (is (str/includes? html "<textarea"))
     (is (not (str/includes? html "class=\"breadcrumb\"")))))
@@ -246,17 +246,17 @@
 (deftest a-verdict-of-several-questions-is-one-stepper-card
   (let [pane (gate-in-pane (two-question-gate))
         at   #(or (str/index-of pane %) (throw (ex-info (str "missing " %) {})))]
-    (is (str/includes? pane "Question <span data-text=\"$ask.ws_1.step + 1\">1</span> of 2")
+    (is (str/includes? pane "Question <span data-text=\"$ask.ws_2d1.step + 1\">1</span> of 2")
         "it says which of how many is shown")
     (is (= 2 (count (re-seq #"class=\"qbtn qbtn-icon qc-mark\"" pane))) "one marker per question")
-    (is (str/includes? pane "data-show=\"$ask.ws_1.step === 1\"") "only the shown question is visible")
+    (is (str/includes? pane "data-show=\"$ask.ws_2d1.step === 1\"") "only the shown question is visible")
     (is (str/includes? pane "◂ Previous"))
     (is (str/includes? pane "Next ▸"))
-    (is (str/includes? pane "{&quot;ask&quot;:{&quot;ws_1&quot;:{&quot;step&quot;:0,&quot;answers&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}}}}")
+    (is (str/includes? pane "{&quot;ask&quot;:{&quot;ws_2d1&quot;:{&quot;step&quot;:0,&quot;answers&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}}}}")
         "a choice is page state until Accept")
     (is (< (at "<strong>Round once</strong>") (at "On the total.") (at "Effort: S"))
         "an option's name in bold, then what it does, then its cost")
-    (is (str/includes? pane "$ask.ws_1.answers.q0 = ($ask.ws_1.answers.q0 === &apos;A&apos;) ? &apos;&apos; : &apos;A&apos;")
+    (is (str/includes? pane "$ask.ws_2d1.answers.q0 = ($ask.ws_2d1.answers.q0 === &apos;A&apos;) ? &apos;&apos; : &apos;A&apos;")
         "choosing marks it, and choosing it again leaves the question open")
     (is (not (re-find #"class=\"choice[^\"]*\"[^>]*data-on:click=\"@post" pane))
         "no choice submits on its own")
@@ -1793,7 +1793,7 @@
                                             [{:id :assert-gate :label "Assert gate" :kind :evidence
                                               :style :primary :criterion "a quiet week"}]
                                             nil)))]
-    (is (str/includes? html "data-bind=\"ask_bar.ws_1.evidence\""))
+    (is (str/includes? html "data-bind=\"ask_2dbar.ws_2d1.evidence\""))
     (is (str/includes? html "a quiet week"))
     (is (str/includes? html "/workstreams/nido/ws-1/gate/assert-gate"))
     (is (not (str/includes? html "Reply &amp; resume")) "no reply box without a resume action")))

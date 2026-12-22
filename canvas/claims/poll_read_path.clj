@@ -26,7 +26,7 @@
   {:evidence "round" :owner ui-server :reads [coalesce-polls start!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness
-  "With dashboard renders making no refresh, a held row shows a core commit to its workstream once the feed delivers it and the feed's selection refresh installs (or, while the feed is not connected, once a sweep run started after the commit installs), and everything else it reads — which finished workstreams the registry's live sessions place in the winding-down band, session event logs and files written with no core commit, a review claim's lease lapsing — once a sweep run started after the change installs [refresh-paths]: within the longer of sweep-period-ms (10 s) and one sweep run, plus one sweep run."
+  "With dashboard renders making no refresh, a held row shows a core commit to its workstream once the feed delivers it and the feed's selection refresh installs (or, while the feed is not connected, once a sweep run started after the commit installs), and everything else it reads — which finished workstreams the registry's live sessions place in the winding-down band, session event logs and files written with no core commit — once a sweep run started after the change installs [refresh-paths]: within the longer of sweep-period-ms (10 s) and one sweep run, plus one sweep run. A review claim shows as running until the core ends it [review-claim-in-core], which is a core commit like any other: a run that died shows as running until then, not only until its lease has passed."
   {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [sweep! refresh-selected! workstream] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness-read-per-call

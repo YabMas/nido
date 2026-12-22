@@ -388,10 +388,11 @@
    :unseen ["chat-dot" "Finished since you last looked"]})
 
 (defn- render-row
-  "One conversation of several: a full-width row naming it and its role, its mark, and its pin control — a pin
-   on one pinned here, which unlinks it, a struck pin on one that follows the person, which pins
-   it here — then, when it is the open one, its conversation beneath."
-  [{:keys [action]} {:keys [id label role where pinned? status open? body]}]
+  "One conversation of several: a full-width row naming it and its role, its mark, and its pin
+   control — a pin on one pinned here, which unlinks it, a struck pin on one that follows the
+   person, which pins it here, and none on one that `stays?` where it is — then, when it is the
+   open one, its conversation beneath."
+  [{:keys [action]} {:keys [id label role where pinned? stays? status open? body]}]
   (let [[mark words] (row-status status)]
     [:div.chat-row {:class (when open? "open") :data-chat id}
      [:div.chat-row-head
@@ -401,13 +402,14 @@
                       [:span.chat-row-label label]
                       [:span.chat-row-role role]
                       (when where [:span.chat-row-where where]))
-      (c/icon-button {:class "chat-pin"
-                      :aria-pressed (str (boolean pinned?))
-                      :title (if pinned? "Pinned to this place — unlink it to take it with you"
-                                 "Follows you — pin it to this place")
-                      :label (if pinned? "Unlink this chat" "Pin this chat here")
-                      "data-on:click" (action (if pinned? :unlink :pin) {:params {:chat id}})}
-                     (if pinned? pin-glyph pin-off-glyph))
+      (when-not stays?
+        (c/icon-button {:class "chat-pin"
+                        :aria-pressed (str (boolean pinned?))
+                        :title (if pinned? "Pinned to this place — unlink it to take it with you"
+                                   "Follows you — pin it to this place")
+                        :label (if pinned? "Unlink this chat" "Pin this chat here")
+                        "data-on:click" (action (if pinned? :unlink :pin) {:params {:chat id}})}
+                       (if pinned? pin-glyph pin-off-glyph)))
       (c/icon-button {:class "chat-close" :label "Close this chat"
                       "data-on:click" (action :close {:params {:chat id}})}
                      close-glyph)]
@@ -752,6 +754,7 @@ for the text and keep the tint, so it still reads as **yours** without competing
                                                      [:role :string]
                                                      [:where {:optional true} [:maybe :string]]
                                                      [:pinned? :boolean]
+                                                     [:stays? {:optional true} :boolean]
                                                      [:status [:maybe [:enum :busy :asking :unseen]]]
                                                      [:open? :boolean]
                                                      [:body {:optional true} :any]]]]
@@ -838,6 +841,16 @@ for the text and keep the tint, so it still reads as **yours** without competing
                                   :pinned? true :status nil :open? true
                                   :body [:section.chat [:div.chat-log [:p.meta "The open chat's conversation."]]]}
                                  {:id "c5" :label "What is this drain waiting on?" :role "Operator"
+                                  :pinned? true :status nil :open? false}])}
+     {:title "an Explorer among them"
+      :note  "An Explorer stays at its project's Explore tab, so its row offers no pin: the operator
+              chat beside it does."
+      :props (open-panel (transcript false)
+                         :roles [["operator" "Operator"] ["explorer" "Explorer"]]
+                         :chats [{:id "c6" :label "Where does a drain decide its next slice?" :role "Explorer"
+                                  :pinned? true :stays? true :status nil :open? true
+                                  :body [:section.chat [:div.chat-log [:p.meta "The open chat's conversation."]]]}
+                                 {:id "c7" :label "Which sessions are up?" :role "Operator"
                                   :pinned? true :status nil :open? false}])}
      {:title "a UI specialist's conversation"
       :note  "Beneath its row: the bar its host gives it (its unlanded change — see the change bar's

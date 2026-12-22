@@ -900,6 +900,9 @@ consequence of a chat message.")))
                           :where   (when-not (pinned? id) "follows you")
                           :role    (role-label role)
                           :pinned? (boolean (pinned? id))
+                          ;; An Explorer is neither moved nor unlinked (`handle!`), so its row
+                          ;; offers no control that would do nothing.
+                          :stays?  (= :explorer role)
                           :status  (status-of id t)
                           :open?   o?
                           :body    (when o?

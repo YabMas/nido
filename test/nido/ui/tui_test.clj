@@ -621,6 +621,20 @@
   (is (= 2 (tick-builds [:a :a] [0 30000]))
       "what no stamp sees — a released lock, a dead port — still shows"))
 
+(deftest a-rebuild-between-ticks-does-not-restart-the-backstop
+  (let [builds (atom 0)]
+    (with-redefs [work/board-stamp (constantly :a)
+                  tui/current-rows (fn [_] (swap! builds inc) [])
+                  tui/refresh-list (fn [s _] s)
+                  tui/rebuild-list (fn [s _] s)]
+      (let [ticked   (#'tui/tick-rows {:screen :board :project "brian"} 0)
+            filtered (#'tui/set-facet ticked "Type" "Bug")]
+        (is (= 2 @builds) "the filter change rebuilt the rows itself")
+        (let [early (#'tui/tick-rows filtered 29999)]
+          (is (= 2 @builds) "the stamp the last tick took still holds")
+          (#'tui/tick-rows early 30000)
+          (is (= 3 @builds) "30s after the last tick's rebuild, however recent the filter's"))))))
+
 (deftest a-board-not-yet-held-waits-for-the-sweep-instead-of-building
   ;; The first build of a project with thousands of workstreams takes a minute; made on
   ;; the TUI's loop it froze the whole TUI the moment the project was opened.

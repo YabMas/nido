@@ -414,7 +414,14 @@
    :implementation "Implementation"
    :qa             "QA"
    ;; Not a stage: the Land rung the pane draws past the arc's stages.
-   :land           "Land"})
+   :land           "Land"
+   ;; Not on the arc: what happened beside it, worded for the line that lists them.
+   :halt           "halt"
+   :retraction     "retraction"
+   :findings       "findings"
+   :analysis       "analysis"
+   :publication    "publication"
+   :shipping       "shipping"})
 
 (def ^:private arc-glyph
   "Stage state -> its mark. Five marks because there are five states, and no two
@@ -452,6 +459,13 @@
   "One arc stage's heading."
   [stage]
   (get arc-label stage (name stage)))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
+  arc-records-standing
+  "What became of the records of an arc stage in `state`, where that has to be said beside their
+   count: that they no longer stand, for a stale one. nil for every other state."
+  [state]
+  (when (= :stale state) "no longer stands"))
 
 (defn ^{:malli/schema [:=> [:cat [:? :string]] :any]}
   needs-mark
@@ -494,6 +508,14 @@
     (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "2"
                  :stroke-linecap "round" :stroke-linejoin "round" :aria-hidden "true"}]
           (map (fn [d] [:path {:d d}]) (get kind-paths kind)))]))
+
+(defn ^{:malli/schema [:=> [:cat] :any]}
+  unread-chat-mark
+  "The mark a row listing a workstream carries when a side chat pinned to it finished a turn, or
+   waits on a permission, since the person last had it open: the unread-chat kind's mark, titled
+   with what happened there."
+  []
+  (kind-mark :chat "A chat here finished, or waits on you, since you last looked"))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :keyword] [:? :string]] :any]}
   needs-kind-mark

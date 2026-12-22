@@ -19,9 +19,13 @@
   (is (= {:id "card:ws-1:title" "data-scope" "card" "data-part" "title"}
          (names/part-attrs :card "ws-1" :title)))
   (is (= "#card\\:ws-1\\:title" (names/selector :card "ws-1" :title)))
-  (is (= "card.ws_1.step" (names/signal :card "ws-1" :step)))
-  (is (= "card.ws_1.answers.q0" (names/signal :card "ws-1" [:answers :q0])))
-  (is (= "ask_bar.ws_1.reply" (names/signal :ask-bar "ws-1" :reply)) "a scope's - is no subtraction")
+  (is (= "card.ws_2d1.step" (names/signal :card "ws-1" :step)))
+  (is (= 4 (count (set (map #(names/signal :card % :draft) ["a-b" "a_b" "a.b" "a_2db"]))))
+      "ids that differ only in punctuation share no signal")
+  (is (= 4 (count (set (map #(names/signal :card % :draft) ["p-😀" "p-😁" "p-é" "p-ē"]))))
+      "nor do ids that differ only in a character outside ASCII, an emoji included")
+  (is (= "card.ws_2d1.answers.q0" (names/signal :card "ws-1" [:answers :q0])))
+  (is (= "ask_2dbar.ws_2d1.reply" (names/signal :ask-bar "ws-1" :reply)) "a scope's - is no subtraction")
   (testing "two instances share no name"
     (is (not= (names/part-id :card "a" :root) (names/part-id :card "b" :root)))
     (is (not= (names/signal :card "a" :x) (names/signal :card "b" :x)))))
@@ -39,11 +43,11 @@
   (let [e (action/expression reply router {:scope :card :id "ws-1" :params {:ws "w1"}
                                            :query {:entry 3}})]
     (is (str/includes? e "@post('/x/reply/w1?entry=3'"))
-    (is (str/includes? e "$card.ws_1.ev.target_value = evt.target.value"))
-    (is (str/includes? e "filterSignals: {include: /^card\\.ws_1(\\.|$)/}"))))
+    (is (str/includes? e "$card.ws_2d1.ev.target_value = evt.target.value"))
+    (is (str/includes? e "filterSignals: {include: /^card\\.ws_2d1(\\.|$)/}"))))
 
 (deftest a-body-is-decoded-only-against-the-declaration
-  (let [body (fn [m] (json/generate-string {:card {:ws_1 m} :other {:secret 1}}))
+  (let [body (fn [m] (json/generate-string {:card {:ws_2d1 m} :other {:secret 1}}))
         opts {:scope :card :id "ws-1"}]
     (is (= {:ok {:text "hi" :value "v"}}
            (action/decode reply (body {:reply "hi" :ev {:target_value "v"} :extra 1}) opts)))
@@ -63,7 +67,7 @@
       (is (some? (:why bad))))))
 
 (deftest every-decoded-answer-carries-what-its-outcome-owes
-  (let [body (fn [m] (json/generate-string {:card {:ws_1 m}}))
+  (let [body (fn [m] (json/generate-string {:card {:ws_2d1 m}}))
         opts {:scope :card :id "ws-1"}]
     (testing "each answer the decoder gives is an arm of Decoded"
       (doseq [b [(body {:reply "hi" :ev {:target_value "v"}}) "not json" nil
@@ -118,14 +122,14 @@
   (let [b      (block/block panel)
         [seed [_ root & kids]] (block/render b "p-1" {:title "Hi"} {} router)]
     (is (= "panel:p-1:root" (:id root)))
-    (is (= {"panel" {"p_1" {"count" 0}}} (json/parse-string (get (second seed) "data-signals__ifmissing")))
+    (is (= {"panel" {"p_2d1" {"count" 0}}} (json/parse-string (get (second seed) "data-signals__ifmissing")))
         "the signals are seeded before the root, so an expression on the root can read them")
     (is (true? (:hidden (second seed))))
     (is (nil? (get root "data-signals__ifmissing")))
     (is (= "open" (get root "data-preserve-attr")))
     (is (true? (get (second (last kids)) "data-ignore-morph")))
     (is (str/includes? (get (second (nth kids 1)) "data-on:click") "@post('/x/reply'"))
-    (is (= "$panel.p_1.count" (get (second (nth kids 2)) "data-text"))))
+    (is (= "$panel.p_2d1.count" (get (second (nth kids 2)) "data-text"))))
   (testing "signals shaped by the props"
     (let [b    (block/block (assoc-in panel [:morph :signals] (fn [p] {:n (count (:title p))})))
           seed (first (block/render b "p" {:title "abc"} {} router))]
@@ -142,14 +146,14 @@
         [_ [_ root & kids]] (block/render b "p-1" {:title "Hi"} {} router)]
     (is (= (:id (second (first kids))) (:id ((:part kit) :title)))
         "a part rendered alone lands where the whole render put it")
-    (is (= "panel.p_1.count" ((:signal kit) :count)))
+    (is (= "panel.p_2d1.count" ((:signal kit) :count)))
     (is (str/includes? ((:action kit) :reply) "@post('/x/reply'"))
     (is (= "panel:p-1:root" (:id root)))))
 
 (deftest a-block-decodes-its-own-actions
   (let [b (block/block panel)]
     (is (= {:ok {:text "x" :value "y"}}
-           (block/decode-action b :reply (json/generate-string {:panel {:p_1 {:reply "x" :ev {:target_value "y"}}}}) "p-1")))))
+           (block/decode-action b :reply (json/generate-string {:panel {:p_2d1 {:reply "x" :ev {:target_value "y"}}}}) "p-1")))))
 
 ;; ---------------------------------------------------------------------------
 ;; style
@@ -180,6 +184,11 @@
   (let [kinds (fn [css] (set (map :kind (style/lint css tokens))))]
     (is (contains? (kinds ".a { color: #fff; }") :literal-colour))
     (is (contains? (kinds ".a { color: rgb(1,2,3); }") :literal-colour))
+    (is (contains? (kinds ".a { color: red; }") :literal-colour) "a colour's name is a literal")
+    (is (not (contains? (kinds ".a { font-family: Tomato; color: transparent; }") :literal-colour)))
+    (is (contains? (kinds ".a { color: var(--set-by-script, red); }") :literal-colour)
+        "a fallback is written in the rule")
+    (is (contains? (kinds ".a { padding: 2vh; }") :literal-spacing) "in any unit")
     (is (contains? (kinds ".a { font-size: 12px; }") :literal-size))
     (is (contains? (kinds ".a { margin: 4px 0; }") :literal-spacing))
     (is (not (contains? (kinds ".a { margin: 0 auto; }") :literal-spacing)))

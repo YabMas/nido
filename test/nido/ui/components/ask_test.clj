@@ -31,13 +31,13 @@
 (deftest a-submitting-card-offers-every-question-an-answer
   (let [out (html (card two-questions [submit-action]))]
     (testing "an option-less question gets a words field under its own index"
-      (is (str/includes? out "data-bind=\"ask.ws_1.words.q1\""))
-      (is (not (str/includes? out "ask.ws_1.words.q0\"")) "a question with options is answered by them"))
+      (is (str/includes? out "data-bind=\"ask.ws_2d1.words.q1\""))
+      (is (not (str/includes? out "ask.ws_2d1.words.q0\"")) "a question with options is answered by them"))
     (testing "the card's state holds a letter and words per question, so a submit posts every index"
       (is (str/includes? out "&quot;answers&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}"))
       (is (str/includes? out "&quot;words&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}")))
     (testing "a question answered in words counts as answered in the stepper"
-      (is (str/includes? out "$ask.ws_1.words.q1")))))
+      (is (str/includes? out "$ask.ws_2d1.words.q1")))))
 
 (deftest a-card-that-does-not-submit-has-no-words-field
   (let [out (html (card (dissoc two-questions :submit) []))]
@@ -59,21 +59,21 @@
 (deftest a-card-that-records-notes-offers-every-question-a-note
   (let [out (html (card two-questions [notes-action]))]
     (testing "every question, with options or without, has a note field under its own index"
-      (is (str/includes? out "data-bind=\"ask.ws_1.notes.q0\""))
-      (is (str/includes? out "data-bind=\"ask.ws_1.notes.q1\""))
-      (is (= 2 (count (re-seq #"data-bind=\"ask\.ws_1\.notes\.q\d\"" out))) "one note field per question, no more"))
+      (is (str/includes? out "data-bind=\"ask.ws_2d1.notes.q0\""))
+      (is (str/includes? out "data-bind=\"ask.ws_2d1.notes.q1\""))
+      (is (= 2 (count (re-seq #"data-bind=\"ask\.ws_2d1\.notes\.q\d\"" out))) "one note field per question, no more"))
     (testing "no words field beside it: the note is the question's text field"
-      (is (not (str/includes? out "ask.ws_1.words."))))
+      (is (not (str/includes? out "ask.ws_2d1.words."))))
     (testing "the card's state holds a letter and a note per question, so Send posts each in question order"
       (is (str/includes? out "&quot;answers&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}"))
       (is (str/includes? out "&quot;notes&quot;:{&quot;q0&quot;:&quot;&quot;,&quot;q1&quot;:&quot;&quot;}")))
     (testing "a question with only a note counts as answered in the stepper"
-      (is (str/includes? out "$ask.ws_1.notes.q0")))))
+      (is (str/includes? out "$ask.ws_2d1.notes.q0")))))
 
 (deftest a-one-question-card-that-records-notes-chooses-then-sends
   (let [one (-> two-questions (update :questions (comp vec (partial take 1))))
         out (html (card one [notes-action]))]
-    (is (str/includes? out "data-bind=\"ask.ws_1.notes.q0\""))
+    (is (str/includes? out "data-bind=\"ask.ws_2d1.notes.q0\""))
     (is (not (str/includes? (subs out (str/index-of out "qc-opts") (str/index-of out "class=\"controls\"")) "@post"))
         "no option posts by itself: choosing is page state until Send")
     (is (str/includes? out "/a/answer-questions") "Send answers is the submit")))
@@ -147,7 +147,7 @@
     (is (str/includes? opts "see <span>the record</span>"))))
 
 (deftest a-gate-click-is-decoded-only-through-the-blocks
-  (let [body (fn [m] (cheshire.core/generate-string {:ask {:ws_1 m}}))]
+  (let [body (fn [m] (cheshire.core/generate-string {:ask {:ws_2d1 m}}))]
     (is (= {:ok {:answers {:q0 "A" :q1 ""}}}
            (block/decode-action ask/card :submit (body {:answers {:q0 "A" :q1 ""} :step 1}) "ws-1")))
     (is (= {:ok {}} (block/decode-action ask/card :submit (body {}) "ws-1"))
@@ -155,5 +155,5 @@
     (is (= :invalid (:failure (block/decode-action ask/card :submit (body {:answers {:q0 3}}) "ws-1"))))
     (is (= {:ok {:text "go"}}
            (block/decode-action ask/bar :reply
-                                      (cheshire.core/generate-string {:ask_bar {:ws_1 {:reply "go" :evidence ""}}})
+                                      (cheshire.core/generate-string {:ask_2dbar {:ws_2d1 {:reply "go" :evidence ""}}})
                                 "ws-1")))))

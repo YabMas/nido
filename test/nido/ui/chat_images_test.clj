@@ -60,7 +60,7 @@
     (testing "a send takes the staged images with the words, and clears them"
       (with-redefs [chat/send! (fn [_ text refs images] (reset! sent [text refs images]) true)]
         (host/handle! h {:request-method :post :uri (str "/" (str/join "/" (:prefix h)) "/send")
-                         :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_chat\":{\"text\":\"what is this?\"}}}"))}))
+                         :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_2dchat\":{\"text\":\"what is this?\"}}}"))}))
       (is (= "what is this?" (first @sent)))
       (is (= ["image/png"] (map :mime (nth @sent 2))))
       (is (empty? @(:staged h))))))
@@ -69,7 +69,7 @@
   (let [h    (fresh-host)
         sent (atom nil)
         send #(host/handle! h {:request-method :post :uri (str "/" (str/join "/" (:prefix h)) "/send")
-                               :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_chat\":{\"text\":\"  \"}}}"))})]
+                               :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_2dchat\":{\"text\":\"  \"}}}"))})]
     (with-redefs [chat/send! (fn [_ text _ images] (reset! sent [text images]) true)]
       (send)
       (is (nil? @sent) "no words and no images send nothing")
@@ -84,7 +84,7 @@
     (post-image h png-bytes)
     (with-redefs [chat/send! (fn [& _] nil)]
       (host/handle! h {:request-method :post :uri (str "/" (str/join "/" (:prefix h)) "/send")
-                       :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_chat\":{\"text\":\"hi\"}}}"))}))
+                       :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_2dchat\":{\"text\":\"hi\"}}}"))}))
     (is (= 1 (count @(:staged h))))))
 
 (deftest a-body-the-decoder-refuses-sends-nothing-and-keeps-the-staged-images
@@ -92,7 +92,7 @@
         sent (atom nil)]
     (post-image h png-bytes)
     (with-redefs [chat/send! (fn [& args] (reset! sent args) true)]
-      (doseq [body ["not json" "{\"chat\":{\"nido_chat\":{}}}"]]
+      (doseq [body ["not json" "{\"chat\":{\"nido_2dchat\":{}}}"]]
         (host/handle! h {:request-method :post :uri (str "/" (str/join "/" (:prefix h)) "/send")
                          :body (ByteArrayInputStream. (.getBytes ^String body))})))
     (is (nil? @sent))
@@ -164,7 +164,7 @@
       (with-redefs [chat/send! (fn [_ _ _ images] (deliver entered true) (deref release 2000 nil)
                                  (reset! sent images) true)]
         (let [sending   (future (host/handle! h {:request-method :post :uri (uri "/send")
-                                                 :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_chat\":{\"text\":\"hi\"}}}"))}))
+                                                 :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_2dchat\":{\"text\":\"hi\"}}}"))}))
               _         (deref entered 2000 nil)
               unattach  (future (host/handle! h {:request-method :post :uri (uri (str "/unattach/" d))}))]
           (Thread/sleep 100)
@@ -199,7 +199,7 @@
       (let [resetting (future (host/handle! h {:request-method :post :uri (uri "/reset")}))
             _         (deref entered 2000 nil)
             sending   (future (host/handle! h {:request-method :post :uri (uri "/send")
-                                               :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_chat\":{\"text\":\"hi\"}}}"))}))]
+                                               :body (ByteArrayInputStream. (.getBytes "{\"chat\":{\"nido_2dchat\":{\"text\":\"hi\"}}}"))}))]
         (Thread/sleep 100)
         (is (not (realized? sending)) "the send waits for the reset it raced")
         (deliver release true)

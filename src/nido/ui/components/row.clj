@@ -30,11 +30,6 @@
   [mark]
   [:span.row-st mark])
 
-(def ^:private chat-mark
-  "The mark a row listing a workstream carries when a side chat pinned to it finished a turn, or
-   waits on a permission, since the person last had it open: the unread-chat kind's mark."
-  (state/kind-mark :chat "A chat here finished, or waits on you, since you last looked"))
-
 (defn- tag-line
   "The workstream's stable identifier (wsv/tag — ticket id, else worktree name) on
    its own line under the generated title, which is what a person cannot search
@@ -57,7 +52,7 @@
     (status-slot (when-not (= :merge (:source (:doing row)))
                    (state/state-mark (:status row) (:doing row))))
     [:span.lbl label]
-    (when chat? chat-mark)
+    (when chat? (state/unread-chat-mark))
     (when (pos? (or open-findings 0))
       [:span.badge-findings (str "⚑ " open-findings " open findings")])]
    (tag-line tag)
@@ -88,7 +83,7 @@
                   {:keys [project stage label tag report ask note session resume-error pending? error-msg
                           doing status needs denials selected?]} :gate} :props}]
   [:a (merge (part :root) {:class (str "gate-card" (when selected? " sel")) :href href})
-   [:div.gate-top (status-slot (state/needs-kind-mark needs)) [:span.lbl label] (when chat? chat-mark)]
+   [:div.gate-top (status-slot (state/needs-kind-mark needs)) [:span.lbl label] (when chat? (state/unread-chat-mark))]
    (tag-line tag)
    [:div.gate-sub [:span project] (state/stage-chip stage)
     [:span (state/gate-standing {:pending? pending? :session session :needs needs})]
@@ -120,7 +115,7 @@
    self-clears the error."
   [{:keys [part action] {:keys [chat?] {:keys [project ws-id label outcome sessions rss-str pending? error-msg]} :row} :props}]
   [:div.gate-card.winddown (part :root)
-   [:div.gate-top (status-slot nil) [:span.lbl label] (when chat? chat-mark)]
+   [:div.gate-top (status-slot nil) [:span.lbl label] (when chat? (state/unread-chat-mark))]
    [:div.gate-sub
     [:span project]
     [:span.meta (state/winddown-words {:outcome outcome :session-count (count sessions) :rss-str rss-str})]
@@ -145,7 +140,7 @@
     ;; happened to it instead, because the records are still there and counting
     ;; them is exactly the reading that misleads.
     (= :stale state) (str entries " record" (when (not= 1 entries) "s")
-                          " · no longer stands")
+                          " · " (state/arc-records-standing state))
     (pos? entries) (str entries " record" (when (not= 1 entries) "s"))
     (= :skipped state) "no record"
     :else nil))

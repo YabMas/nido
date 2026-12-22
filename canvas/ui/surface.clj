@@ -244,6 +244,10 @@
     {:signature [:=> [:catn [:ctx :map] [:doing [:? [:maybe :map]]] [:status [:? [:maybe :map]]]] :any]})
   (Operation arc-name "One arc stage's heading."
     {:signature [:=> [:catn [:stage :any]] :any]})
+  (Operation arc-records-standing
+    "What became of an arc stage's records, where that is said beside their count: that a stale
+     stage's no longer stand, and nothing for any other."
+    {:signature [:=> [:catn [:state :any]] [:maybe :string]]})
   (Operation needs-mark
     "The needs-you mark: the dot that says the next move is a person's in no kind in particular
      — an aggregate such as a project's drop-down entry, or a category no kind names. Its title
@@ -276,6 +280,10 @@
      speech bubble — the only glyph any surface says that kind with, in the needs colour, titled
      with the kind's needs-words unless its caller words it."
     {:signature [:=> [:catn [:kind :keyword] [:title [:? :string]]] :any]})
+  (Operation unread-chat-mark
+    "The unread-chat kind's mark as a row listing a workstream carries it, titled with what
+     happened in the chat pinned there since the person last looked."
+    {:signature [:=> [:catn] :any]})
   (Operation needs-kind-mark
     "The mark a state is said with wherever the person is needed — a board row, a needs-you row,
      an arc stage: the kind's own mark when the category names one, the needs-you dot when none
@@ -309,13 +317,17 @@
    context and the page's router alone, on the workstream's id as its instance.
 
    HIDES how one Ask is offered — question order, which choice is primary, where consequence sits
-   relative to the button that carries it — and the layout rules of its own regions; its
-   options, stepper, reply and evidence fields and buttons are the control set's. Its interface
-   is the card and bar block registrations.
+   relative to the button that carries it — the key each question's answer is posted under, and the
+   layout rules of its own regions; its options, stepper, reply and evidence fields and buttons are
+   the control set's. Its interface is the card and bar block registrations, and `picks`.
 
    Each block declares its actions as data, and the server reads a gate's posted body only
-   through the decoder the same declaration derives, so no posted name is repeated on two
-   sides.")
+   through the decoder the same declaration derives, and a card's answers out of what that read
+   only through `picks`, so no posted name is repeated on two sides."
+  (Operation picks
+    "What a card's submit posted, as one pick per question in question order: its letter, the words
+     written about it, both, or neither for one left open, each question keeping its place."
+    {:signature [:=> [:catn [:decoded :map]] [:vector :map]]}))
 
 (Module ui-components-chat
   "A conversation with an agent, registered with the UI library as two blocks: `panel`, the side

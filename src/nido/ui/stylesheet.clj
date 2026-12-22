@@ -63,7 +63,7 @@
                      max-width: var(--measure); overflow-wrap: anywhere; }
         .action-err { color: var(--failed); background: var(--failed-bg); border: 1px solid var(--failed-border);
                       border-radius: var(--radius-4); padding: var(--space-8) var(--space-10); margin-top: var(--space-16);
-                      font-size:var(--fs-xs); }
+                      font-size:var(--fs-xs); max-width:var(--measure); overflow-wrap:anywhere; }
         .mono, code, pre, kbd { font-family: var(--font-mono); }
         td, .meta { font-variant-numeric: tabular-nums; }
         .badge { display:inline-flex; align-items:center; justify-content:center;

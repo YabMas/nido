@@ -8,8 +8,10 @@
 
    An instance id is any string the caller chooses — a workstream id, a panel's name. It appears
    verbatim in DOM ids, which allow anything but whitespace. In a signal path the scope and the id
-   both have every character a signal name cannot carry replaced by `_`: a `-` there would read
-   as a subtraction in a Datastar expression."
+   both have every character but a letter or a digit written as `_` and its code in hex — two digits,
+   or `u` and four for a character past them: a `-` there would read as a subtraction in a Datastar
+   expression, and one stand-in for them all would give two ids that differ only in punctuation the
+   same signals."
   (:require [clojure.string :as str]))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :string :keyword] :string]}
@@ -32,7 +34,12 @@
   [scope id part]
   {:id (part-id scope id part) "data-scope" (name scope) "data-part" (name part)})
 
-(defn- signal-segment [id] (str/replace (str id) #"[^A-Za-z0-9]" "_"))
+(defn- signal-segment
+  "`id` as one segment of a signal path, two different ids never the same one."
+  [id]
+  (str/replace (str id) #"[^A-Za-z0-9]"
+               ;; a match is one character, which is two chars for one outside the basic plane
+               (fn [s] (str/join (map #(let [c (int %)] (format (if (< c 256) "_%02x" "_u%04x") c)) s)))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :string [:or :keyword [:sequential :keyword]]] :string]}
   signal

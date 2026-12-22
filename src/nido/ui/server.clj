@@ -750,32 +750,6 @@
                (dev/clear-app-state! k)))))
         true))))
 
-(defn- card-answers
-  "The question card's `answers` signal — {:q0 \"A\" :q1 \"\" …} — as one letter or nil per
-   question, in question order. A gap in the indices is a question with no answer sent, so it
-   becomes nil rather than closing up and shifting every later answer onto the wrong question."
-  [answers]
-  (let [idx (into {} (keep (fn [[k v]]
-                             (when-let [[_ n] (re-matches #"q(\d+)" (name k))]
-                               [(parse-long n) (when-not (str/blank? (str v)) (str v))])))
-                  answers)]
-    (if (empty? idx) [] (mapv idx (range (inc (apply max (keys idx))))))))
-
-(defn- card-picks
-  "A question card's Send answers post — its `answers` letters, its `notes`, and its `words` on a
-   card whose submit records words — as one pick per question in question order: a map holding a
-   :letter, a :note, both, or neither for one left open. A note is the trimmed words the person
-   wrote about the question, its note field's or else its words field's; blank words are no note.
-   Indexed like `card-answers`, so a question with nothing sent stays in its place."
-  [{:keys [answers notes words]}]
-  (let [letters (card-answers answers)
-        noted   (card-answers notes)
-        said    (card-answers words)
-        note-of (fn [i] (some #(some-> (get % i) str/trim not-empty) [noted said]))]
-    (mapv (fn [i] (let [l (get letters i) n (note-of i)]
-                    (cond-> {} l (assoc :letter l) n (assoc :note n))))
-          (range (max (count letters) (count noted) (count said))))))
-
 (defn- gate-decoding
   "Which of the ask blocks' declared actions a gate click on `action-id` was sent by, as the
    block and the action's key — what its body is decoded against."
@@ -816,7 +790,7 @@
       (= :assert-gate action-id)               (:text decoded)
       ;; A card's questions are sent together, each as its letter, its note, both or neither.
       (= :answer-questions action-id)
-      (assoc source :answers (card-picks decoded))
+      (assoc source :answers (ask/picks decoded))
       ;; An option, Wake or Withdraw on a core ask's card names that ask.
       (and ask (or (work/option-action? action-id) (#{:wake :withdraw} action-id)))
       source
@@ -826,13 +800,13 @@
   "`click-payload` for every click that names no core ask."
   [req action-id decoded]
   (cond
-    ;; An Accept that submits questions also carries the card's choices, one `q<i>` per
-    ;; question, as the answers in order, a blank for a question left open. What each letter
+    ;; An Accept that submits questions also carries the card's choices, one letter
+    ;; per question, as the answers in order, a blank for a question left open. What each letter
     ;; means is the resolver's to read off the ledger; this only keeps the order. An Accept
     ;; from a card with no questions to submit carries none, and resolves on its position.
     (and (= :apply action-id) (:answers decoded))
     {:seq     (:entry (view-state/parse req))
-     :answers (card-answers (:answers decoded))}
+     :answers (mapv :letter (ask/picks (select-keys decoded [:answers])))}
     (work/position-carrying-action? action-id) (:entry (view-state/parse req))))
 
 (defn- decode-failure-msg

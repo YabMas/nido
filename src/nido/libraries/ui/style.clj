@@ -71,24 +71,47 @@
   (for [[_ prop value] (re-seq #"([a-zA-Z-]+)\s*:\s*([^;{}]+?)\s*(?=[;}])" css)]
     [(str/lower-case prop) value]))
 
-(defn- outside-var [value] (str/replace value #"var\([^)]*\)" ""))
+(defn- outside-var
+  "`value` without the tokens it reads: each var(--x) gone, and of one carrying a fallback, the
+   fallback left, which is written in the rule like any other literal."
+  [value]
+  (-> value (str/replace #"var\(\s*--[\w-]+\s*,?" " ") (str/replace ")" " ")))
 
 (def ^:private spacing-props
   #{"margin" "margin-top" "margin-right" "margin-bottom" "margin-left" "margin-block"
     "margin-inline" "padding" "padding-top" "padding-right" "padding-bottom" "padding-left"
     "padding-block" "padding-inline" "gap" "row-gap" "column-gap"})
 
-(def ^:private length #"(?<![\w.-])(?:\d*\.)?\d+(?:px|rem|em)\b")
+(def ^:private length
+  "A length in any unit CSS has. A percentage is not one: it is a share of the box it is in."
+  #"(?i)(?<![\w.-])((?:\d*\.)?\d+)(?:px|r?em|r?ex|r?cap|r?ch|r?ic|r?lh|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max)|cm|mm|q|in|pt|pc)\b")
 
 (defn- nonzero-length? [v]
-  (some #(not (re-matches #"(?:0*\.)?0+(?:px|rem|em)" %)) (re-seq length v)))
+  (some (fn [[_ n]] (not (re-matches #"(?:0*\.)?0+" n))) (re-seq length v)))
+
+(def ^:private colour-names
+  "Every colour CSS names. `transparent`, `currentColor` and the system colours are not among them:
+   they name no hue of their own."
+  (str/split "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen"
+             #" "))
+
+(def ^:private named-colour
+  (re-pattern (str "(?i)(?<![\\w-])(?:" (str/join "|" colour-names) ")(?![\\w-])")))
+
+(defn- literal-colour?
+  "Whether `value`, declared for `prop`, writes a colour. A colour's name is one only where the
+   property can hold a colour: a font family or a grid area may carry the same word."
+  [prop value]
+  (boolean (or (re-find #"(?i)#[0-9a-f]{3,8}\b|(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(" value)
+               (and (re-find #"color|background|border|outline|shadow|fill|stroke|decoration" prop)
+                    (re-find named-colour value)))))
 
 (defn- finding [kind prop value] {:kind kind :prop prop :value value})
 
 (defn- literal-findings [[prop value]]
   (let [bare (outside-var value)]
     (cond-> []
-      (re-find #"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(" bare)
+      (literal-colour? prop bare)
       (conj (finding :literal-colour prop value))
 
       (and (= "font-size" prop) (not (str/blank? (str/trim bare))))
@@ -114,7 +137,8 @@
    `{:kind :token}`: a literal colour, font size, spacing, radius, shadow or duration where a
    var(--…) belongs; a var() naming an undeclared token (:undeclared-token); a declared token
    nothing reads (:unread-token). A var() carrying a fallback, var(--x, 0px), reads a property
-   the page sets at runtime rather than a token, and is never undeclared. The :root block is where literals belong, and is not checked.
+   the page sets at runtime rather than a token, and is never undeclared; its fallback is checked
+   as any value is. The :root block is where literals belong, and is not checked.
    Empty when nothing is wrong."
   [css tokens]
   (let [css      (strip-comments css)

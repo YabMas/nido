@@ -6,7 +6,8 @@
    HIDES how a decision is offered — one question at a time or all at once, which control is
    primary, where a consequence sits relative to the button that carries it — and what a gate's
    click sends: each block declares its actions as data, and the server reads a posted body back
-   only through the decoder the same declaration derives.
+   only through the decoder the same declaration derives, and a card's answers out of it only
+   through `picks`.
 
    Reads nothing. Both blocks render over props, the context and a router of `:gate` and
    `{:project :ws-id :action}` the page supplies, so the card names no page's URL scheme — which
@@ -38,6 +39,35 @@
    :submit [:post :gate {:answers [:signal :answers choices {:optional true}]
                          :words   [:signal :words choices {:optional true}]
                          :notes   [:signal :notes choices {:optional true}]}]})
+
+(defn- q-key
+  "The key question `i`'s choice, words and note are each posted under."
+  [i]
+  (keyword (str "q" i)))
+
+(defn- in-order
+  "A posted field of the card — {:q0 \"A\" :q1 \"\" …} — as one string or nil per question, in
+   question order. A gap in the indices is a question with nothing sent, so it becomes nil rather
+   than closing up and shifting every later one onto the wrong question."
+  [posted]
+  (let [sent (keep #(some->> (re-matches #"q(\d+)" (name %)) second parse-long) (keys posted))]
+    (if (empty? sent)
+      []
+      (mapv (fn [i] (let [v (get posted (q-key i))] (when-not (str/blank? (str v)) (str v))))
+            (range (inc (apply max sent)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
+  picks
+  "What the card's submit posted, `decoded` by its own decoder, as one pick per question in question
+   order: a map holding a :letter, a :note, both, or neither for one left open. A note is the
+   trimmed words the person wrote about the question, its note field's or else its words field's;
+   blank words are no note. A question with nothing sent stays in its place."
+  [{:keys [answers notes words]}]
+  (let [[letters noted said] (map in-order [answers notes words])
+        note-of (fn [i] (some #(some-> (get % i) str/trim not-empty) [noted said]))]
+    (mapv (fn [i] (let [l (get letters i) n (note-of i)]
+                    (cond-> {} l (assoc :letter l) n (assoc :note n))))
+          (range (max (count letters) (count noted) (count said))))))
 
 (def ^:private bar-actions
   {:click    gate-click
@@ -125,8 +155,6 @@
   "What giving action `id` does, as the Ask words it."
   [ask id]
   (some #(when (= id (:action %)) (:does %)) (:answer-does ask)))
-
-(defn- q-key [i] (keyword (str "q" i)))
 
 (defn- answer-signal
   "The expression reading question `i`'s choice: a letter, or '' while open."

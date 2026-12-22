@@ -5,7 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.view.workstreams :refer [view-workstreams grouped-by-stage format-row]]
-            [canvas.coordinator.work :refer [coordinator-work gates all-gates]]
+            [canvas.coordinator.work :refer [read-gates]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
 (Claim newest-first-within-band
@@ -20,6 +20,6 @@
   "The dashboard row of a workstream that needs a person carries a mark saying so — the mark of the kind it needs them in, or the needs-you dot for a need nothing names — read from the row's status and never from its position."
   {:evidence "round" :owner canvas.ui.surface/workstreams-fragment :reads [canvas.ui.surface/workstreams-fragment] :kind "guarantee" :source "judged"})
 
-(Claim all-gates-docstring-true
-  "all-gates' docstring states the order gates come in as the code produces it, and claims no order nothing produces."
-  {:evidence "round" :owner all-gates :reads [all-gates] :kind "guarantee" :source "judged"})
+(Claim read-gates-order
+  "read-gates gives its gates project by project, in the order it is given the projects. Within one project come first the core's asks, in the order of their workstreams' ids; then its stalls; then the cards held rows need the person for; then the cards of its red scheduled triggers. A project that could not be read [unread-project-said] is left out, and the others keep their order."
+  {:evidence "test" :owner read-gates :reads [read-gates] :kind "guarantee" :source "judged"})

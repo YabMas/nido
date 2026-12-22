@@ -27,6 +27,7 @@
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.workstream :as workstream]
+   [nido.coordinator.view.schedules :as schedules]
    [nido.coordinator.view.workstreams :as wsv]
    [nido.notion.client :as notion-client]
    [nido.notion.views :as views]
@@ -978,6 +979,29 @@
           (is (empty? (:gates r)))
           (is (= ["brian"] (keys (:unavailable r))))
           (is (= ["brian"] (keys (:unavailable (work/screen {:scope "all"} r))))))))))
+
+(deftest gates-come-project-by-project-and-group-by-group
+  ;; The projects are listed out of name order, the core answers its asks out of id order, and the
+  ;; project between the two readable ones is not read: any two groups or projects changing places,
+  ;; or a sort of either, shows here.
+  (let [card (fn [project id] {:project (name project) :ws-id id})]
+    (with-redefs [nido.platform.project/list-projects (constantly (array-map "nido" {} "down" {} "brian" {}))
+                  wcore/asking            (fn [project]
+                                            (when (= "down" (name project))
+                                              (throw (ex-info "no core answers" {})))
+                                            (array-map "ws-2" {} "ws-1" {}))
+                  work/asking-gate        (fn [project ws-id _held] (card project ws-id))
+                  work/stall-gates        (fn [project _asked] [(card project "stall")])
+                  work/held-ledger-gates  (fn [project _asked] [(card project "held")])
+                  schedules/red           (fn [project] [{:project (name project) :trigger "nightly"}])]
+      (let [{:keys [gates unavailable]} (work/read-gates)
+            order (map (juxt :project :ws-id) gates)]
+        (is (= (for [project ["nido" "brian"]
+                     id      ["ws-1" "ws-2" "stall" "held" "schedule/nightly"]]
+                 [project id])
+               order))
+        (is (= {"down" "no core answers"} unavailable) "the project left out is named, with why")
+        (is (= gates (work/all-gates)) "all-gates gives the same gates in the same order")))))
 
 (deftest shared-rows-memo-does-not-outlive-its-render
   ;; Scoped, never global: the rows project the ledger on disk and nothing here

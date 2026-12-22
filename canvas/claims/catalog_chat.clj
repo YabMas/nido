@@ -23,7 +23,7 @@
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim picks-are-removable-context
-  "In select mode, which stays on until the person turns it off, presses Esc or closes the chat, clicking an element of a scene toggles it in or out of the picks; the picker's own controls and the scene's frame are never picked. Each pick is a numbered chip in the composer with a control that removes it, and the same element carries the same number as a mark on the frame for as long as it is picked. Removing a chip unmarks its element. A send carries every pick to the agent, with the person's words, and the sent message shows them as numbered chips, including after a replay. A send clears the picks and their marks."
+  "In select mode, which stays on until the person turns it off, presses Esc or closes the chat, clicking an element of a scene toggles it in or out of the picks; the picker's own controls and the scene's frame are never picked. Each pick is a numbered chip in the composer with a control that removes it, and the element it names carries that chip's number as a mark on the frame; the picks are numbered in the order they were made, so removing one renumbers those after it, chip and mark alike, and unmarks its element. A send carries every pick to the agent, with the person's words, and the sent message shows them as numbered chips, including after a replay. A send clears the picks and their marks."
   {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim one-acp-parse
@@ -43,7 +43,7 @@
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim panel-renders-a-value-scenes
-  "Every panel state has a scene over a literal value: the empty panel, the person's message with and without picks, a turn waiting, thinking, running a tool and writing, a finished reply, reasoning open and collapsed, a tool call collapsed, expanded and failed, a permission request, an error, the composer with picks, and the side panel open, closed, and closed while a turn runs."
+  "Every state the panel draws differently has a scene over a literal value: the empty panel, the person's message with and without picks, a turn waiting, thinking, running a tool and writing, a finished reply, reasoning, a tool call that finished, which is folded, and one that failed, which is open, a permission request, an error, the composer with picks, and the side panel open, closed, and closed while a turn runs."
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim chat-leads-the-catalog

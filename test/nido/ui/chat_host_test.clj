@@ -18,7 +18,7 @@
       (host/handle! h {:request-method :post :uri "/_t/send"
                        :headers {"referer" "http://localhost:8800/workstreams?sel=nido:ws-1"}
                        :body (java.io.ByteArrayInputStream.
-                              (.getBytes (json/generate-string {"chat" {"t_chat" {"text" "hello" "extra" 1}}})))}))
+                              (.getBytes (json/generate-string {"chat" {"t_2dchat" {"text" "hello" "extra" 1}}})))}))
     (is (= {:text "hello"} (:fields @seen)) "the decoded fields ride along, and only the declared ones")
     (is (= ["hello" [{:label "from" :detail "http://localhost:8800/workstreams?sel=nido:ws-1"}]] @sent))))
 

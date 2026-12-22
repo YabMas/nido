@@ -44,7 +44,7 @@
   {:evidence "round" :reads [ui-views ui-server ui-components-ask ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim every-block-has-a-scene
-  "Every function the component modules publish has at least one named scene in the catalog's registry, and the scenes cover every shape a block renders differently — for the question card one question, several questions, pending, a failed action, no recommendation, an evidence box, and a question too long to read in one line — with a published function that returns words or a key rather than markup given a scene that shows what it returns, so the rule carries no exception; a test renders every registered scene and fails on one that throws or whose markup has lost what identifies its block."
+  "Every function and block the component modules publish that answers markup or words has at least one named scene in the catalog's registry, a function answering words given a scene that shows them, and the question card's scenes cover one question, several questions, pending, a failed action, no recommendation, an evidence box, and a question too long to read in one line. A test holds the registry to every published one, renders every registered scene, and fails on one that throws or renders nothing, and on a registered block's that lost the scope the block's parts are named under."
   {:evidence "test" :owner ui-catalog-scenes :reads [ui-catalog-scenes canvas.ui.surface/groups] :kind "guarantee" :source "judged"})
 
 (Claim catalog-renders-what-the-app-renders
@@ -52,7 +52,7 @@
   {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-unlinked
-  "The catalog's scene page reads nothing but the registry and its query string, and of the catalog only its chat reaches a process: through its conversation, the preview, and the verbs that publish or throw away its session's change."
+  "The catalog's scene page reads nothing of nido's state: only the registry, its query string, and the clock its sample ages are told by. Of the catalog only its chat reaches a process: through its conversation, the preview, and the verbs that publish or throw away its session's change."
   {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page canvas.ui.surface/chat-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-unlinked-served-by-the-handler

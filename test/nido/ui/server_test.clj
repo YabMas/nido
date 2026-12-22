@@ -162,7 +162,7 @@
   (let [calls (atom [])]
     (with-redefs [nido.coordinator.work/resolve-gate! (fn [p w a & [in]] (swap! calls conj [p w a in]) {:resumed "auto"})
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
-      (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"do the fix\"}}}"))]
+      (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_2dbar\":{\"ws_2d1\":{\"reply\":\"do the fix\"}}}"))]
         (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})
         (settled!)
         (is (= [["brian" "ws-1" :reply "do the fix"]] @calls))))))
@@ -186,7 +186,7 @@
 
 (deftest post-gate-reply-returns-resuming-pane
   (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] {:resumed "auto"})]
-    (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"apply\"}}}"))
+    (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_2dbar\":{\"ws_2d1\":{\"reply\":\"apply\"}}}"))
           resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})]
       (settled!)
       (is (str/includes? (:body resp) "Resuming"))
@@ -711,7 +711,7 @@
   (let [calls (atom [])]
     (with-redefs [nido.coordinator.work/resolve-gate! (fn [p w a & [in]] (swap! calls conj [p w a in]) {:resumed "auto"})
                   nido.coordinator.work/read-gates    (fn [] {:gates [] :unavailable {}})]
-      (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_bar\":{\"ws_1\":{\"reply\":\"do the fix\"}}}"))]
+      (let [body (java.io.ByteArrayInputStream. (.getBytes "{\"ask_2dbar\":{\"ws_2d1\":{\"reply\":\"do the fix\"}}}"))]
         (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/reply" :body body})
         (settled!)
         (is (= [["brian" "ws-1" :reply "do the fix"]] @calls)
@@ -788,7 +788,7 @@
       (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-qc/gate/apply"
                               :query-string "entry=6"
                               :body (java.io.ByteArrayInputStream.
-                                     (.getBytes "{\"ask\":{\"ws_qc\":{\"step\":1,\"answers\":{\"q0\":\"B\",\"q1\":\"\",\"q2\":\"A\"}}}}"))})
+                                     (.getBytes "{\"ask\":{\"ws_2dqc\":{\"step\":1,\"answers\":{\"q0\":\"B\",\"q1\":\"\",\"q2\":\"A\"}}}}"))})
       (settled!)
       (is (= [["brian" "ws-qc" :apply {:seq 6 :answers ["B" nil "A"]}]] @calls)
           "the card's answers arrive one per question, in order, a blank kept as nil —
@@ -801,7 +801,7 @@
       (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-qc/gate/answer-questions"
                               :query-string "entry=8"
                               :body (java.io.ByteArrayInputStream.
-                                     (.getBytes (str "{\"ask\":{\"ws_qc\":{\"step\":2,"
+                                     (.getBytes (str "{\"ask\":{\"ws_2dqc\":{\"step\":2,"
                                                      "\"answers\":{\"q0\":\"A\",\"q1\":\"\",\"q2\":\"\"},"
                                                      "\"words\":{\"q0\":\"\",\"q1\":\"Yes, for now\",\"q2\":\"\"}}}}")))})
       (settled!)
@@ -816,7 +816,7 @@
       (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-qc/gate/answer-questions"
                               :query-string "entry=8"
                               :body (java.io.ByteArrayInputStream.
-                                     (.getBytes (str "{\"ask\":{\"ws_qc\":{\"step\":0,"
+                                     (.getBytes (str "{\"ask\":{\"ws_2dqc\":{\"step\":0,"
                                                      "\"answers\":{\"q0\":\"B\",\"q1\":\"\",\"q2\":\"A\",\"q3\":\"\"},"
                                                      "\"notes\":{\"q0\":\"  only after the demo \",\"q1\":\"the question misses the point\",\"q2\":\"   \",\"q3\":\"\"}}}}")))})
       (settled!)

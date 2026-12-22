@@ -33,9 +33,9 @@
    'nido.ui.components.drain 'nido.ui.components.domain])
 
 (def ^:private not-a-block
-  "Public vars of a component namespace that are not something to render: the control set's
-   rules, which every control scene is drawn in."
-  #{'nido.ui.components.control/css})
+  "Public vars of a component namespace that answer neither markup nor words: the control set's
+   rules, which every control scene is drawn in, and the reading of what a question card posted."
+  #{'nido.ui.components.control/css 'nido.ui.components.ask/picks})
 
 (defn- blocks []
   (mapcat :blocks (scenes/groups)))
@@ -59,6 +59,21 @@
         (is (string? html))
         (is (not (str/blank? html))
             "a scene that renders nothing at all has nothing to show a person")))))
+
+(deftest a-registered-blocks-scenes-carry-its-own-scope
+  ;; What identifies a registered block's markup is the scope its parts are named under: a render
+  ;; that lost it still draws something, but no patch or decoder reaches it.
+  (let [registered (into {} (for [ns-sym component-namespaces
+                                  [sym v] (ns-publics ns-sym)
+                                  :let [b @v]
+                                  :when (and (map? b) (:render b) (:id b))]
+                              [(clojure.core/name sym) (clojure.core/name (:id b))]))]
+    (is (<= 8 (count registered)) "the registered blocks were found")
+    (doseq [{:keys [name scenes]} (blocks)
+            :let [scope (registered name)] :when scope
+            {:keys [title] :as scene} scenes]
+      (testing (str name " · " title)
+        (is (str/includes? (render-str scene) (str "data-scope=\"" scope "\"")))))))
 
 (deftest a-scene-renders-the-same-markup-twice
   ;; A block that read anything outside its arguments — a clock, a registry, an atom — is most
@@ -190,7 +205,7 @@
     (is (str/includes? one "choice primary") "the recommended answer is the one primary")
     (is (not (str/includes? one "btn btn-primary"))
         "and nothing else on the card is primary beside it")
-    (is (str/includes? one "/_catalog/nowhere/") "every POST goes to the route the scene gave it")
+    (is (str/includes? one "_catalog/nowhere/") "every POST goes to the route the scene gave it")
     (is (not (str/includes? one "/workstreams/")) "and to no real route"))
   (let [many (html-of "card" "several questions")]
     (is (str/includes? many "qc-nav") "one stepper")
@@ -200,7 +215,7 @@
         "one submitting action, and no choice that submits on its own"))
   (let [pending (html-of "card" "pending")]
     (is (str/includes? pending "working…"))
-    (is (not (str/includes? pending "/_catalog/nowhere/"))
+    (is (not (str/includes? pending "_catalog/nowhere/"))
         "a pending card offers no control for any action"))
   (is (str/includes? (html-of "card" "a failed action") "action-err")))
 
@@ -272,7 +287,7 @@
                                    {} (fn [& _] "#"))))
                      "href=\"/x\""))
   (is (= "Status — Approved" (state/status-heading {:at :design-approved})))
-  (is (= "ask.ws_1.step" (nido.libraries.ui.names/signal (:id ask/card) "ws-1" :step))))
+  (is (= "ask.ws_2d1.step" (nido.libraries.ui.names/signal (:id ask/card) "ws-1" :step))))
 
 (deftest the-catalog-spans-the-shell-grid
   ;; The stylesheet makes body the dashboard shell's two-column grid (rail, content). The catalog

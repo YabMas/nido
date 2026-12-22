@@ -45,12 +45,13 @@
 
 (defn- nowhere-router
   "A block's router that goes nowhere: every action to the catalog's own dead end, its params
-   in the path so the URL is shaped like the real one — but an image, which is the stand-in
+   in the path so the URL is shaped like the real one, relative to the catalog's own page so it
+   stays under whatever prefix the page is served at — but an image, which is the stand-in
    picture, since a scene that showed a broken one would say nothing about how images read."
   [action params]
   (if (= :image action)
     scene-image
-    (str "/_catalog/nowhere/" (name action)
+    (str "_catalog/nowhere/" (name action)
          (apply str (for [[_ v] (sort-by key params)] (str "/" (if (keyword? v) (name v) v)))))))
 
 (defn- registered
@@ -200,6 +201,11 @@
     :scenes [{:title "each kind"
               :note "Hover each: the title is the kind's needs-words."
               :render #(rail str state/needs-kinds (fn [k] (state/kind-mark k)))}]}
+   {:name "unread-chat-mark"
+    :note "The mark a board row, a needs-you row and a winding-down row carry for a side chat pinned
+           to the workstream that finished, or waits on the person, since they last looked."
+    :scenes [{:title "the one mark"
+              :render #(state/unread-chat-mark)}]}
    {:name "needs-kind-mark"
     :note "The mark a board row, a needs-you row and an arc stage say the person is needed with:
            the kind's own mark, and the plain needs-you dot for a category no kind names."
@@ -317,6 +323,13 @@
                      written by a newer nido should degrade to something a person can act on."
               :render #(rail str [:intent :baseline :design :implementation :qa :land :rebaseline]
                              (fn [s] [:span (state/arc-name s)]))}]}
+   {:name "arc-records-standing"
+    :note "What a stale stage says of its records beside their count. Every other state says nothing."
+    :scenes [{:title "a stale stage, and a current one"
+              :render #(rail first [["stale" :stale] ["current" :current]]
+                             (fn [[_ s]] (if-let [w (state/arc-records-standing s)]
+                                           [:span w]
+                                           [:span.scene-empty "nothing"])))}]}
    {:name "arc-mark"
     :note "The mark for one arc stage. What is happening now outranks what the records say."
     :scenes [{:title "every record state"
