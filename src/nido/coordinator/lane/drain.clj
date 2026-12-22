@@ -19,10 +19,12 @@
    nil, :notice! (fn [project ws-id key text]) a notice to its conductor whose id is `key`,
    :open-slice! (fn [project slice-id unit brief]) the slice's unit opened with `brief` as its first
    turn, :grant! (fn [project slice-id by key]) the :merge grant given on the slice by `by` (\"person\"
-   or \"nido\"), :spend! (fn [project slice-id key]) the slice's held :merge grant spent — each
+   or \"nido\"), :spend! (fn [project slice-id key & [by]]) the slice's held :merge grant spent, only
+   while `by` gave it where one is named — each
    keyed by `key` when one is given, so the same request asked again is answered with what the core
-   recorded under it, and each answering the core's outcome — and :close! (fn [project ws-id]) the
-   workstream closed in the core, keyed so a retry closes it once}.
+   recorded under it, and each answering the core's outcome — and :close! (fn [project ws-id & [outcome]])
+   the workstream closed in the core, as `outcome` where one is named, keyed so a retry closes it
+   once}.
 
    WAKES. The coordinator is given a turn on its drain's charter while no recipe is approved or
    proposed, and on each census, landing, failed landing, misfit a slice records, and slice handed
@@ -463,16 +465,24 @@
   (let [st ((:state core) project drain-id)] (boolean (and st (not (:closed? st))))))
 
 (defn- retire!
-  "Close drain `drain-id`'s workstream in the core, through `core`'s keyed close, unless the core
-   holds it closed already. Refused (:core-refused) when the core does not admit it."
-  [core project drain-id]
+  "Close drain `drain-id`'s workstream in the core, through `core`'s keyed close — as `outcome`,
+   where one is named — unless the core holds it closed already. Refused (:core-refused) when the
+   core does not admit it."
+  [core project drain-id & [outcome]]
   (when (has-coordinator? core project drain-id)
-    (let [r ((:close! core) project drain-id)]
+    (let [r (if outcome ((:close! core) project drain-id outcome) ((:close! core) project drain-id))]
       (when-not (contains? r :events)
         (when-not (= :workstream-closed (get-in r [:refused :reason]))
           (refuse! (str "The core did not close " drain-id ": " (pr-str (or (:refused r) (:error r))))
                    :core-refused {:ws-id drain-id})))
       r)))
+
+(defn- given-up-in-core?
+  "Whether the core holds drain `drain-id` closed by anything but its close on its observed exit,
+   which alone closes it there as :done (`close-as!`): a Drop, whatever its ledger says yet."
+  [core project drain-id]
+  (let [st ((:state core) project drain-id)]
+    (boolean (and (:closed? st) (not= :done (:closed-as st))))))
 
 ;; ── the person's acts ───────────────────────────────────────────────────────
 
@@ -693,7 +703,9 @@
    while it cites the newest census and the exit still holds, and is observed again otherwise — then
    the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no
    more, and only then the drain closed done on its ledger, the one close record-workstream takes as
-   a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed.
+   a drain's :done. A close the core refuses is refused (:core-refused) before the ledger is closed,
+   and so is one of a drain the core holds closed as given up (:closed), whose drop the next wakes
+   pass records.
 
    THE GRADUATION (D9). A canvas drain whose claim has a computed generic owes, at its exit, a
    canvas-only commit on main naming the drain that replaces each such generic with a law
@@ -734,7 +746,10 @@
                         (refuse! (ex-message e) :graduation-owed (select-keys (ex-data e) [:ws-id :generics]))
                         (throw e)))))
            g (:graduated (ws/entry-at-seq project drain-id n))]
-       (retire! core project drain-id)
+       (retire! core project drain-id :done)
+       ;; Read after the close, so a drop that reached the core first is never recorded as done.
+       (when (given-up-in-core? core project drain-id)
+         (refuse! (str drain-id " was given up: the core closed it, not its exit") :closed {:ws-id drain-id}))
        (ws/append-entry! project drain-id {:kind :closed}
                          (pr-str {:format :closed :outcome :done :by by
                                   :note (str "the drain's exit was observed at entry " n
@@ -914,37 +929,85 @@
   [project]
   (into [] (filter drain/drain?) (ws/project-records project)))
 
-(defn- closed-in-core-only
-  "Each of drain `w`'s slices the core holds closed while its ledger does not: closed by a Done or a
-   Drop, which close in the core alone. The drain reads a slice's closure from its ledger (a slice
-   in flight, a plan's rests), so until it is written there the slice holds the drain's cap."
+(defn- core-open?
+  "Whether the core holds workstream `ws-id` open."
+  [core project ws-id]
+  (not (:closed? ((:state core) project ws-id))))
+
+(defn- withdraw-landings!
+  "Spend each :merge grant nido gave a slice of drain `w`, given up, that has not landed: the grant
+   was the drain's to give, and an open slice's conductor lands it for as long as it is held. One
+   the person gave stays, one given since this read the grant included: the spend names nido as its
+   giver, and the core refuses it for any other's. What a landing already handed to GitHub does is GitHub's. Keyed by the giving,
+   so asked again it is spent once. Throws when the core did not take one, the others spent."
   [core project w]
-  (for [{:keys [ws-id]} (drain/slices w)
-        :let [sw (ws/read-ws project ws-id)]
-        :when (and sw (nil? (ws/closure sw)) (:closed? ((:state core) project ws-id)))]
-    ws-id))
+  (let [failed (doall
+                (for [{:keys [ws-id]} (drain/slices w)
+                      :let  [g (drain/landing-grants project w ws-id)]
+                      :when (and (:granted? g) (= "nido" (:grant-by g))
+                                 (not (source-drain/landed? project ws-id))
+                                 (not (ws/shut? project ws-id)))
+                      :let  [why (try ((:spend! core) project ws-id
+                                       (str "drain-given-up/" (name project) "/" (:id w) "/" ws-id "/" (:occurrence g))
+                                       "nido")
+                                      nil
+                                      (catch Exception e (str ws-id ": " (ex-message e))))]
+                      :when why]
+                  why))]
+    (when (seq failed)
+      (throw (ex-info (str "landing grants not withdrawn — " (str/join "; " failed)) {:ws-id (:id w)})))))
+
+(defn- closed-in-core-only
+  "The workstreams of open drain `w` the core holds closed while their ledger does not — closed by a
+   Done or a Drop, which close in the core alone: the drain itself, else each such slice. A drain's
+   passes read closures from the ledger (a slice in flight, a plan's rests, whether nido still acts
+   on the drain), so until it is written there a slice holds the drain's cap, and an autonomous
+   drain given up keeps having its slices landed. Not one whose own close is still to reach its
+   ledger: a slice the core closed as a landing's, or a drain the core closed as :done, on its
+   observed exit (`close-as!`, which finishes it when asked again). An exit observed is not that
+   close: the core may have refused it, and the drain been dropped since."
+  [core project w]
+  (let [closed (fn [ws-id] (let [st ((:state core) project ws-id)] (when (:closed? st) st)))]
+    (cond
+      (not (closed (:id w)))
+      (for [{:keys [ws-id]} (drain/slices w)
+            :let [sw (ws/read-ws project ws-id)
+                  st (when (and sw (nil? (ws/closure sw))) (closed ws-id))]
+            :when (and st (not (#{:done :between-phases} (:closed-as st))))]
+        ws-id)
+      (given-up-in-core? core project (:id w)) [(:id w)])))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   wakes!
   "Post to each open drain's coordinator the wake for each event it has not been woken for, keyed by
    the event, so each is posted once; close in the core each drain whose ledger is closed while
-   the core still holds it open; and, first, close in its ledger each slice of an open drain that
-   the core alone holds closed (`closed-in-core-only`), as dropped unless it landed, so its
-   coordinator is woken for it on the same pass. Post too, to the conductor of each slice neither
-   landed nor closed, each event of its drain it is woken for (`slice-events`), once by the same
-   means. Answers what each close and post answered."
+   the core still holds it open; and, first, close in its ledger, as dropped, each open drain and
+   each slice of one that the core alone holds closed (`closed-in-core-only`), so a slice's
+   coordinator is woken for it, and nido's acts on a drain given up stop, on the same pass — the
+   grants nido gave to land its slices withdrawn before that (`withdraw-landings!`), so a pass cut
+   off between the two is made again. Post too, to the conductor of each slice neither landed nor
+   closed, each event of its drain it is woken for (`slice-events`), once by the same means. Answers what each close and post answered."
   [project core]
   (let [ds (drains project)]
     (vec
      (concat
+      ;; One given up on its ledger already, by a Dismiss: what nido granted it is withdrawn too.
+      (doall
+       (for [w ds
+             :when (#{:dropped :dismissed} (:outcome (ws/closure w)))]
+         (try (withdraw-landings! core project w)
+              (catch Exception e
+                (binding [*out* *err*]
+                  (println (str "nido drain: " (:id w) " was given up — " (ex-message e))))))))
       (doall
        (for [w ds
              :when (nil? (ws/closure w))
-             slice (closed-in-core-only core project w)]
-         (try (ws/close! project slice :dropped nil :nido)
+             id (closed-in-core-only core project w)]
+         (try (when (= id (:id w)) (withdraw-landings! core project w))
+              (ws/close! project id :dropped nil :nido)
               (catch Exception e
                 (binding [*out* *err*]
-                  (println (str "nido drain: recording " slice "'s close failed — " (ex-message e))))
+                  (println (str "nido drain: recording " id "'s close failed — " (ex-message e))))
                 nil))))
       (for [w ds
             :when (and (nil? (ws/closure w)) (has-coordinator? core project (:id w)))
@@ -954,7 +1017,7 @@
         (wake! core project (:id w) e))
       ;; a slice's own conductor: what its drain's coordinator decided about its batch
       (for [w ds
-            :when (nil? (ws/closure w))
+            :when (and (nil? (ws/closure w)) (core-open? core project (:id w)))
             {:keys [ws-id] :as s} (drain/slices w)
             :let [es (seq (slice-events w s))]
             :when (and es
@@ -1091,8 +1154,9 @@
 
 (defn- start-slice!
   "Start a slice from drain `drain-id`'s plan `plan-seq`: refused first, naming which, when the
-   drain holds no recipe or no census under it (:not-startable); then while the coordinator has not
-   heard its newest wake (:wake-pending), when an :on-top plan rests on an unlanded slice with no
+   drain is closed, by the core or on its ledger, and the plan has made no slice (:drain-closed);
+   then when it holds no recipe or no census under it (:not-startable); then while the coordinator
+   has not heard its newest wake (:wake-pending), when an :on-top plan rests on an unlanded slice with no
    session (:rests-unseated) or its work cannot be read or merged (:base-failed), and as
    record-drain refuses a start (no recipe, no census under it, the plan not open) — then the slice
    workstream is made and its unit opened, briefed from the recipe. Every refusal of the plan comes
@@ -1101,6 +1165,11 @@
    made, dispatched again — opens that slice's unit, keyed by the slice, rather than another
    slice. Answers {:slice :session}."
   [core project drain-id plan-seq & [cap]]
+  ;; The core closes a drain before its ledger says so, and a fire may have been waiting since before.
+  (let [dw (ws/read-ws project drain-id)]
+    (when (and (or (ws/closure dw) (not (core-open? core project drain-id)))
+               (not-any? #(= plan-seq (:plan %)) (drain/slices dw)))
+      (refuse! (str "No slice starts: " drain-id " is closed") :drain-closed {:ws-id drain-id :plan plan-seq})))
   ;; A drain that cannot start any slice says what it is missing before anything else is asked of
   ;; it [no-slice-without-recipe-and-census].
   (let [dw (ws/read-ws project drain-id)]
@@ -1129,15 +1198,15 @@
 
 (defn- definitive?
   "Whether refusal `e` of a fire is its answer — the drain's own records refusing the start (the
-   plan not open), or the plan's rested-on work that cannot be merged (:base-failed, recorded
-   refused below) — rather than something that may yet clear, which leaves the fire owed. An open
-   plan's start refused for want of a recipe or a census (:owed?) is no answer: a source fires a
-   start once, so one retired while a new recipe waits for its census would never start its plan,
-   nor any plan after it."
+   plan not open), the drain closed, or the plan's rested-on work that cannot be merged
+   (:base-failed, recorded refused below) — rather than something that may yet clear, which leaves
+   the fire owed. An open plan's start refused for want of a recipe or a census (:owed?) is no
+   answer: a source fires a start once, so one retired while a new recipe waits for its census
+   would never start its plan, nor any plan after it."
   [e]
   (let [d (ex-data e)]
     (and (not (:owed? d))
-         (or (= :drain (:refused d)) (#{:not-startable :base-failed} (:reason d))))))
+         (or (= :drain (:refused d)) (#{:not-startable :drain-closed :base-failed} (:reason d))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!
@@ -1246,13 +1315,15 @@
 
 (defn- grantable
   "The slices of drain `w` nido may act on the landing of: cleared, admitted by slice-unlandable,
-   neither landed nor closed — whether it may still request one is `landing-grants`' count's."
-  [project w]
+   neither landed nor closed, by the core or on its ledger — whether it may still request one is
+   `landing-grants`' count's."
+  [core project w]
   (for [{:keys [ws-id]} (drain/slices w)
         :let [sw (ws/read-ws project ws-id)]
         :when (and sw (drain/cleared? w ws-id)
                    (not (source-drain/landed? project ws-id))
                    (nil? (ws/closure sw))
+                   (core-open? core project ws-id)
                    (nil? (ws/slice-unlandable project sw)))]
     ws-id))
 
@@ -1292,7 +1363,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   advance!
-  "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest
+  "nido's acts on each of `project`'s autonomous drains open in the core and on its ledger, through `core`: complete the newest
    landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by
    making its keyed core writes again under the same keys, then grant the landing of each such
    slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
@@ -1311,11 +1382,15 @@
                         [])))]
     (vec
      (for [w (drains project)
-           :when (and (nil? (ws/closure w)) (= :autonomous (:mode (drain/autonomy w))))
+           :let  [open? (core-open? core project (:id w))]
+           ;; One the core holds closed is done with, whether or not a pass has written that on its
+           ;; ledger — save that a close on its observed exit, cut off between the two, is finished.
+           :when (and (nil? (ws/closure w)) (= :autonomous (:mode (drain/autonomy w)))
+                      (or open? (not (given-up-in-core? core project (:id w)))))
            r (concat
               (mapcat (fn [s] (logged (str "advancing " s " of " (:id w))
                                       #(advance-slice! core project (:id w) s)))
-                      (grantable project w))
+                      (when open? (grantable core project w)))
               (logged (str "closing " (:id w))
                       #(let [w' (ws/read-ws project (:id w))]
                          ;; A drain owing a graduation is not tried: its close would be refused

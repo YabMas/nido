@@ -524,7 +524,7 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."
   {:open?   (fn [project ws-id] (work/core-open? project ws-id))
-   :merged! (fn [project ws-id] (work/core-merged! project ws-id "github"))
+   :merged! (fn [project ws-id outcome] (work/core-merged! project ws-id "github" outcome))
    :close!  (fn [project ws-id outcome]
               (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
 

@@ -52,10 +52,11 @@
                                               (assoc-in [:notice-texts k] text)
                                               (assoc-in [:inbox k] {:kind :notice :notice k :text text}))))
                           {:events [:notice-posted]})))
-     :close!      (fn [_ ws-id]
+     :close!      (fn [_ ws-id & [outcome]]
                     (if (get-in @states [ws-id :closed?])
                       {:refused {:reason :workstream-closed}}
-                      (do (swap! states assoc-in [ws-id :closed?] true)
+                      (do (swap! states update ws-id
+                                 #(cond-> (assoc % :closed? true) outcome (assoc :closed-as outcome)))
                           {:events [:workstream-closed]})))
      :open-slice! (fn [proj slice unit brief]
                     (swap! opened conj [slice unit brief])
@@ -67,9 +68,9 @@
                                              {:command :give-grant :grant :merge :by by})]
                       (when (and (:events o) (= "person" by)) (swap! landed conj slice))
                       o))
-     :spend!      (fn [proj slice k]
+     :spend!      (fn [proj slice k & [by]]
                     (client/command! (client/ws-key proj slice) (or k (str (random-uuid)))
-                                     {:command :spend-grant :grant :merge}))}))
+                                     (cond-> {:command :spend-grant :grant :merge} by (assoc :by by))))}))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -190,6 +191,82 @@
           (lane/wakes! p *core*)
           (is (= 1 (count (filter #(= :closed (:kind %)) (:entries (ws/read-ws p slice))))))
           (is (= 1 (count (filter #(= (str "wake:dropped:" slice) (:id %)) (wakes d))))))))))
+
+(deftest a-slice-the-core-closed-as-landed-is-not-recorded-dropped
+  ;; the landing closes it in the core first, and its own records follow
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)]
+        (doseq [outcome [:done :between-phases]]
+          (swap! (:states *core*) update slice assoc :closed? true :closed-as outcome)
+          (lane/wakes! p *core*)
+          (is (nil? (ws/closure (ws/read-ws p slice)))))
+        (is (not-any? #(= (str "wake:dropped:" slice) (:id %)) (wakes d)))))))
+
+(deftest a-drain-dropped-in-the-core-alone-is-acted-on-no-more
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)]
+        (lane/set-mode! p d :autonomous)
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+        (swap! (:states *core*) assoc-in [d :closed?] true)
+        (lane/wakes! p *core*)
+        (is (= {:outcome :dropped :by :nido}
+               (select-keys (ws/closure (ws/read-ws p d)) [:outcome :by])))
+        (is (empty? (lane/advance! p *core*)) "nido neither lands its slices nor closes it as done")
+        (is (= :dropped (:outcome (ws/closure (ws/read-ws p d))))))
+      (testing "one whose close on its exit was cut off before its ledger is finished as done"
+        (let [[d _] (coordinated-drain)]
+          (lane/set-mode! p d :autonomous)
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+          (with-redefs [ws/append-entry! (let [real ws/append-entry!]
+                                           (fn [pr id e c]
+                                             (if (= :closed (:kind e)) (throw (ex-info "cut off" {})) (real pr id e c))))]
+            (lane/advance! p *core*))
+          (is (true? (:closed? ((:state *core*) p d))))
+          (lane/wakes! p *core*)
+          (is (nil? (ws/closure (ws/read-ws p d))))
+          (lane/advance! p *core*)
+          (is (= :done (:outcome (ws/closure (ws/read-ws p d))))))))))
+
+(deftest a-drain-the-core-closed-starts-no-slice
+  ;; between the core's close of a drain on its exit and its ledger's, a start fired before is refused
+  ;; for good: no slice is made for a drain that is over
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)]
+        (swap! (:states *core*) assoc-in [d :closed?] true)
+        (is (nil? (ws/closure (ws/read-ws p d))) "its ledger does not say so yet")
+        (is (= :drain-closed (refused #(start-slice! d plan))))
+        (is (nil? (lane/handle-fire! *core* {:kind "start-slice" :adapter :drain :id (str d "/start/" plan)
+                                             :project "brian" :drain d :plan plan}))
+            "an answer: the fire is not dispatched again")
+        (is (empty? (drain/slices (ws/read-ws p d))))
+        (is (empty? @(:opened *core*)))))))
+
+(deftest a-closed-drain-owes-no-start-while-a-new-recipe-waits-for-its-census
+  ;; an open plan's start waits for the census, but a closed drain gets none: owed, it would be
+  ;; dispatched on every pass for good
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            fire   {:kind "start-slice" :adapter :drain :id (str d "/start/" plan) :project "brian" :drain d :plan plan}]
+        (deliver-wakes! d)
+        (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe}))
+        (is (= :not-startable (refused #(lane/handle-fire! *core* fire))) "open, it is owed")
+        (swap! (:states *core*) assoc-in [d :closed?] true)
+        (is (nil? (ws/closure (ws/read-ws p d))) "its ledger does not say so yet")
+        (is (nil? (lane/handle-fire! *core* fire)) "closed, it is answered")
+        (is (empty? (drain/slices (ws/read-ws p d))))))))
 
 (deftest only-a-slice-records-a-misfit
   (with-tmp
@@ -673,7 +750,7 @@
         (let [[d _] (coordinated-drain)]
           (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
           (is (= :core-refused
-                 (refused #(lane/close! (assoc *core* :close! (fn [_ _] {:refused {:reason :units-not-landed}})) p d))))
+                 (refused #(lane/close! (assoc *core* :close! (fn [& _] {:refused {:reason :units-not-landed}})) p d))))
           (is (nil? (ws/closure (ws/read-ws p d))))
           (is (int? (lane/close! *core* p d)) "a retry takes the exit already observed")
           (is (= 1 (count (filter #(= :exit-observed (:kind %)) (:entries (ws/read-ws p d))))))))
@@ -869,6 +946,103 @@
             (is (= {:under-way? true :grant-by "person"} (select-keys (grants-of d s) [:under-way? :grant-by])))
             (is (= :landing-under-way (refused #(lane/land! *core* p s)))
                 "a landing under way is refused, not granted twice")))))))
+
+(deftest a-drain-given-up-lands-no-further-slice
+  ;; [a-drain-given-up-lands-no-further-slice]
+  (with-tmp
+    (fn []
+      (testing "a cleared slice nido had not granted yet is not granted"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (lane/set-mode! p d :autonomous)
+          (swap! (:states *core*) assoc-in [d :closed?] true)
+          (testing "on a pass that could not record the drop"
+            (with-redefs [ws/close! (fn [& _] (throw (ex-info "cut off" {})))]
+              (lane/wakes! p *core*))
+            (is (nil? (ws/closure (ws/read-ws p d))))
+            (is (empty? (lane/advance! p *core*))))
+          (testing "nor on the next, which records it"
+            (lane/wakes! p *core*)
+            (is (= :dropped (:outcome (ws/closure (ws/read-ws p d)))))
+            (lane/advance! p *core*))
+          (is (empty? (:requests (grants-of d s))))
+          (is (false? (:granted? (grants-of d s))))))
+      (testing "one whose landing was granted, its directive waiting for the conductor, loses the grant"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (is (:under-way? (grants-of d s)))
+          (swap! (:states *core*) assoc-in [d :closed?] true)
+          (testing "asked again by a later pass when the core did not take the spend"
+            (lane/wakes! p (assoc *core* :spend! (fn [& _] (throw (ex-info "no answer" {})))))
+            (is (:granted? (grants-of d s)))
+            (is (nil? (ws/closure (ws/read-ws p d))) "nor is the drop recorded before it is"))
+          (lane/wakes! p *core*)
+          (is (false? (:granted? (grants-of d s))) "no grant, so the commit gate refuses the landing verb")
+          (lane/advance! p *core*)
+          (lane/wakes! p *core*)
+          (lane/advance! p *core*)
+          (is (= 1 (count (:requests (grants-of d s)))) "and nothing asks for it again")
+          (is (false? (:granted? (grants-of d s))))))
+      (testing "one dropped after a close on its exit the core refused loses it the same way"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (is (:granted? (grants-of d s)))
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+          (is (= :core-refused
+                 (refused #(lane/close! (assoc *core* :close! (fn [& _] {:refused {:reason :units-not-landed}})) p d))))
+          (is (some? (drain/exit-observed (ws/read-ws p d))) "its exit stands observed")
+          (swap! (:states *core*) assoc-in [d :closed?] true)
+          (is (= :closed (refused #(lane/close! *core* p d))) "nor is it closed as done over the drop")
+          (is (empty? (lane/advance! p *core*)))
+          (is (nil? (ws/closure (ws/read-ws p d))))
+          (lane/wakes! p *core*)
+          (is (= :dropped (:outcome (ws/closure (ws/read-ws p d)))))
+          (is (false? (:granted? (grants-of d s))))))
+      (testing "one dismissed, so closed on its ledger first, loses it the same way"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "no"}))
+          (lane/wakes! p *core*)
+          (is (false? (:granted? (grants-of d s))))))
+      (testing "one the person renewed between the pass's reading and its spend stays theirs"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)
+              spend (:spend! *core*)
+              renewed? (atom false)]
+          (lane/set-mode! p d :autonomous)
+          (lane/advance! p *core*)
+          (swap! (:states *core*) assoc-in [d :closed?] true)
+          (lane/wakes! p (assoc *core* :spend! (fn [proj slice k & by]
+                                                 (when (compare-and-set! renewed? false true)
+                                                   (spend proj slice nil)
+                                                   ((:grant! *core*) proj slice "person" nil))
+                                                 (apply spend proj slice k by))))
+          (is @renewed?)
+          (is (= [true "person"] ((juxt :granted? :grant-by) (grants-of d s))))))
+      (testing "a landing the person granted stays theirs"
+        (let [[d c] (coordinated-drain)
+              s     (cleared-slice d c)]
+          (lane/land! *core* p s)
+          (swap! (:states *core*) assoc-in [d :closed?] true)
+          (lane/wakes! p *core*)
+          (is (= {:granted? true :grant-by "person"} (select-keys (grants-of d s) [:granted? :grant-by]))))))))
+
+(deftest a-slice-the-core-closed-is-no-slice-in-flight-before-its-ledger-says-so
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)
+            in?   #(boolean (some #{s} (map :ws-id (#'nido.coordinator.source.drain/in-flight p (ws/read-ws p d)))))]
+        (is (in?))
+        (is (:events (slice-cmd! s "drop" {:command :close-workstream :stop? true})))
+        (is (nil? (ws/closure (ws/read-ws p s))))
+        (is (not (in?)) "so a pass that failed to write the close holds no cap for it")))))
 
 (deftest a-failed-turn-of-any-unit-of-a-slice-fails-its-landing
   ;; [failed-landing-renewed-to-a-cap]: the :merge grant is the slice's, held over every unit of it

@@ -19,3 +19,15 @@
          (fold/row-events {:f :running-release :ws "core:release" :tx 1 :i 0 :release "r1"})))
   (is (= [{:event :session-named :unit "u" :name "feat"}]
          (fold/row-events {:f :session-name :ws "p/w" :tx 1 :i 0 :unit "u" :name "feat"}))))
+
+(deftest a-closes-outcome-is-kept-by-its-fact
+  (is (= [{:event :workstream-closed :outcome :between-phases}]
+         (fold/row-events {:f :ws-lifecycle :ws "p/w" :tx 1 :i 0 :how :closed :outcome :between-phases})))
+  (is (= [{:event :workstream-closed}] (fold/row-events {:f :ws-lifecycle :ws "p/w" :tx 1 :i 0 :how :closed}))
+      "a row an older release wrote names none"))
+
+(deftest a-close-is-folded-from-the-log-with-the-outcome-its-entry-names
+  (let [row  {:f :ledger-entry :ws "p/w" :tx 1 :i 0 :seq 1 :kind :closed :at "t" :row {} :content "digest"}
+        read (fn [content] (binding [fold/*fetch* {"digest" content}] (:state (fold/apply-row nil row))))]
+    (is (= :between-phases (:closed-as (read "{:format :closed :outcome :between-phases}"))))
+    (is (nil? (:closed-as (read "closed, in words"))) "an entry that is no record names none")))

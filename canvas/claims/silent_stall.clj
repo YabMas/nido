@@ -17,7 +17,7 @@
   {:evidence "test" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim recorded-events-fold-as-before
-  ":entry-appended's fold changes only the ledger index, whatever the entry's kind, but for one: a :landing entry recording a landing step refused or ejected while the :merge grant is held also marks every open unit :landing-refused-under that grant's occurrence and adds the step to its :landing-refusals, in the same fold — the other half of a failed landing. The inbox item a blocker answer carries comes from a separate event that only new decisions yield, so folding events recorded before this change gives the state it gave before, inbox ids included."
+  ":entry-appended's fold changes only the ledger index, whatever the entry's kind, but for one: a :landing entry recording a landing step refused or ejected while the :merge grant is held also marks every open unit :landing-refused-under that grant's occurrence and adds the step to its :landing-refusals, in the same fold — the other half of a failed landing — and but for what a close says it was for: a :closed entry records the outcome it names as :closed-as, a :reopened or a :phase-gate clears it, and a :closed one naming a dismissal on a workstream the core holds closed marks what its conductor had not heard as quiet, for entries recorded before this rule as well. The inbox item a blocker answer carries comes from a separate event that only new decisions yield, so folding events recorded before this change gives the state it gave before but for :closed-as and those quiet marks, inbox ids included."
   {:evidence "test" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error

@@ -9,7 +9,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.pipeline :as position]
-            [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode!]]
+            [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode! wakes!]]
             [canvas.coordinator.record.drain :refer [approve-claim! autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable units]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
@@ -49,6 +49,10 @@
 (Claim autonomous-pass-grants-cleared-landings
   "advance!, run by the intake host's drain pass after wakes!, acts only on autonomous drains and withdraws no grant given before one turned supervised. nido may grant a slice of an autonomous drain that the coordinator cleared, that record-workstream's slice-unlandable admits, that has neither landed nor closed and that has fewer than three :landing-granted on the drain. advance! first gives again, under its key, each :landing-granted of an autonomous drain the core holds no outcome for whose slice is still cleared, admitted, unlanded and unclosed; one the core answered, granted or refused, is done. It then grants each slice nido may grant holding no :merge grant: a :landing-granted naming it, then nido's :merge grant keyed by it, whose directive names nido as giver."
   {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
+
+(Claim a-drain-given-up-lands-no-further-slice
+  "Once a drain is dropped or dismissed, by the core or on its ledger, nido grants and renews no landing of its slices, whatever the passes before failed to record. wakes! spends each :merge grant nido gave an open slice of it that has not landed, before it writes on the drain's ledger a close the core alone holds and again on each later pass until the core answered the spend; a grant the person gave stays, one given after the pass read nido's included, since the spend names nido as the giver and the core refuses it for another's. A landing already handed to GitHub is not taken back."
+  {:evidence "round" :owner lane-drain :reads [advance! wakes!] :kind "guarantee" :source "judged"})
 
 (Claim failed-landing-renewed-to-a-cap
   "On an autonomous drain, advance! renews the failed landing of a slice nido may grant, as [autonomous-pass-grants-cleared-landings] says, once no unit turn of that slice runs: a :landing-granted, then the held grant spent and given again by nido under that entry's key, which queues the slice's conductor the :landing-granted directive naming nido as its giver. nido requests one slice's landing at most three times — three :landing-granted, one the core refused among them; a slice whose three are spent is granted nothing more by nido, and once its landing is neither under way nor landed it is the person's to land."

@@ -520,6 +520,45 @@
                               {:format :closed :outcome outcome})))
     @closed?))
 
+(defn- core-act!
+  "Send the person's `command` on `ws-id` to the core and answer nil once it stands: admitted, or
+   refused for a reason in `already`, which says it stood before. Any other refusal, or a command
+   the core gave no answer, throws {:reason :core-refused :because <why>}."
+  [project ws-id command already]
+  (let [k (client/ws-key project ws-id)
+        o (client/command! k (str "person/" k "/" (random-uuid)) command {:input? true})]
+    (when-not (or (contains? o :events) (already (get-in o [:refused :reason])))
+      (let [why (str (or (some-> (get-in o [:refused :reason]) name) (:error o) "refused"))]
+        (throw (ex-info (str "The core refused to " (name (:command command)) " " ws-id ": " why)
+                        {:reason :core-refused :because why :ws-id ws-id}))))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Workstream]}
+  dismiss!
+  "Take a workstream off the radar for a person: close it in the core — which stops every turn still
+   running on it, retracts its open units, withdraws what it asked and gives its sessions up — and,
+   once the core has, settle it :dismissed on its ledger. A core that refuses throws
+   {:reason :core-refused} and the ledger is left as it was. Both happen under the ledger's append
+   lock. One already dismissed on its ledger is still closed in a core that holds it open, and gets
+   no second entry. Returns the record."
+  [project ws-id]
+  (record-status! project ws-id
+                  (fn [w]
+                    (core-act! project ws-id {:command :close-workstream :stop? true :outcome :dismissed} #{:workstream-closed})
+                    (when-not (= :dismissed (:outcome (closure w)))
+                      {:format :closed :outcome :dismissed :by :person}))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Workstream]}
+  restore!
+  "Undo a dismissal for a person: reopen the workstream in the core, where that wakes nobody, and,
+   once the core has, on its ledger at :triaging. A core that refuses throws
+   {:reason :core-refused} and the ledger is left as it was. Returns the record."
+  [project ws-id]
+  (record-status! project ws-id
+                  (fn [w]
+                    (core-act! project ws-id {:command :reopen-workstream} #{:workstream-not-closed})
+                    (when-not (and (nil? (closure w)) (= :triaging (:stage (newest-choice w))))
+                      {:format :reopened :stage :triaging :by :person}))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :Workstream]}
   reopen!
   "Un-settle a workstream at `stage`: append a :reopened entry naming it — the close it follows
@@ -1757,6 +1796,15 @@
   (when-let [w (read-ws project ws-id)]
     (boolean (or (some #(= :merged (:kind %)) (:entries w))
                  (= :done (:outcome (closure w)))))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
+  shut?
+  "Whether workstream `ws-id` of `project` is closed, by the core or on its ledger (`closure`). A
+   Done or a Drop closes it in the core alone, and a pass that has still to write that on the ledger
+   may have failed to, so a reader deciding what a drain starts asks both."
+  [project ws-id]
+  (boolean (or (:closed? (core-state project ws-id))
+               (some-> (read-ws project ws-id) closure))))
 
 (defn- slice-batch-here
   "The instances slice `w`'s batch holds now: its plan's instances on its drain's ledger, less those

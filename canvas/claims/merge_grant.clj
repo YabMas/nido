@@ -39,5 +39,5 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim grants-from-the-persons-words
-  "core-domain admits a grant into a workstream's state only from a :give-grant core command naming a kind that workstream does not already hold; it reads no ledger entry and no text for a grant. Who may send that command is not the domain's to check: the commit gate refuses the verbs that send it in a turn the core runs, and nido's own passes send it only as [autonomous-pass-grants-cleared-landings] (canvas.claims.drain-autonomy) says."
+  "core-domain admits a grant into a workstream's state only from a :give-grant core command naming a kind that workstream does not already hold; it reads no ledger entry and no text for a grant. Who may send that command is not the domain's to check: the commit gate refuses the verbs that send it in a turn the core runs, and nido's own passes send it only as [autonomous-pass-grants-cleared-landings] and, for a landing that failed, [failed-landing-renewed-to-a-cap] (canvas.claims.drain-autonomy) say."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide core-domain] :kind "guarantee" :source "judged"})

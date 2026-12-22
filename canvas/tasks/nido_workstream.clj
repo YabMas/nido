@@ -69,6 +69,10 @@
   (Operation stage-advance
     "The `stage-advance` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation settle-closed-cmd
+    "bb nido:workstream:settle-closed [:project <p>] [:apply true]"
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [work/closed-with-asks work/settle-closed!]})
   (Operation close-cmd
     "The `close-cmd` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

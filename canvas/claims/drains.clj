@@ -38,6 +38,14 @@
   "A slice start on a drain whose ledger holds no :recipe, or no :census entry citing its current :recipe entry, is refused, naming which is missing, before any workstream or session is made."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
+(Claim a-closed-drain-starts-no-slice
+  "lane-drain makes no slice for a start on a drain the core or its ledger holds closed: it refuses the start as :drain-closed, for good, whenever it was fired."
+  {:evidence "test" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
+
+(Claim a-reopened-drains-starts-are-asked-for-anew
+  "poll-once! fires a plan's start under one event id for as long as the drain is not reopened, and under another after each :reopened entry, so a start refused for good while the drain was closed does not keep its plan, or any plan after it, from starting."
+  {:evidence "test" :owner canvas.coordinator.source.drain/poll-once! :reads [canvas.coordinator.source.drain/poll-once!] :kind "guarantee" :source "judged"})
+
 (Claim recipe-versioned-by-amendment
   "A drain's recipe is its newest :recipe entry, and its version is that entry's seq. The coordinator prepares every recipe and every change to one as a :recipe-proposed naming its reason, and a :recipe entry is appended only by the person's approval of such a proposal. That approval joins the person's acts the commit gate refuses, so it is refused from the coordinator's own turns and from every turn nido gives a slice's session for no Run."
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
@@ -83,7 +91,7 @@
   {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/plan-slice! canvas.coordinator.record.drain/graduation-claim] :kind "guarantee" :source "judged"})
 
 (Claim overview-bands-derived-from-origin-and-position
-  "An open workstream's band on the overview is the one its origin, its position and the recorded stage choice give, with overrides, in this order: a workstream the core reads stuck is :in-progress, whatever else would place it, so no undrawn band hides a process that will not exit; an Establish workstream whose proposal awaits the person is :in-progress, whatever closed it; a workstream the core holds closed is :done; and one the core has placed at work while its ledger reads intake is :in-progress where that band is :triage or :ready. A workstream closed between phases and open in the core is placed on :awaiting-gate, and a closed one on :done or :dismissed from its closure. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns, save one the core reads stuck, which the first override draws in progress."
+  "A workstream's band on the overview is the one its origin, its position and the recorded stage choice give, with overrides, in this order: a workstream the core reads stuck is :in-progress, whatever else would place it, so no undrawn band hides a process that will not exit; an Establish workstream whose proposal awaits the person is :in-progress, whatever closed it; one its ledger closed is on :awaiting-gate where that close is between phases, on :dismissed where it is a dismissal, and else on :done, whether or not the core holds it closed; any other the core holds closed is :done; and one the core has placed at work while its ledger reads intake is :in-progress where that band is :triage or :ready. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns, save one the core reads stuck, which the first override draws in progress."
   {:evidence "round" :owner view-workstreams :reads [canvas.coordinator.view.workstreams/workstream-rows canvas.coordinator.view.workstreams/grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row

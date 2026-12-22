@@ -157,13 +157,24 @@
   [project]
   ;; Off this process's copy of the core (`replica/project`), not the core's `:asking`, which
   ;; sent every asking state whole on every dashboard poll. The same reading as the summary's
-  ;; :asking?: an open ask on a workstream that is not closed.
+  ;; :asking? (`d/asks-the-person?`).
   (into {}
         (for [[k st] (:states (replica/project project []))
               :let  [[_ ws-id] (split-key k)
-                     awaiting (when-not (:closed? st) (seq (d/awaiting-person st)))]
+                     awaiting (when (d/asks-the-person? st) (d/awaiting-person st))]
               :when (and ws-id awaiting)]
           [ws-id {:state st :awaiting (vec awaiting)}])))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:map-of :string [:vector :map]]]} closed-asking
+  "The open asks of every workstream of `project` the core holds closed, by ws-id: what `asking`
+   leaves out, since nobody is shown them. Throws as `asking` does."
+  [project]
+  (into {}
+        (for [[k st] (:states (replica/project project []))
+              :let  [[_ ws-id] (split-key k)
+                     asks (when (and (:closed? st) (not (d/asks-the-person? st))) (seq (d/awaiting-person st)))]
+              :when (and ws-id asks)]
+          [ws-id (vec asks)])))
 
 ;; ── what a surface shows ─────────────────────────────────────────────────────
 

@@ -925,6 +925,12 @@
    :doc "Close a workstream. :project <p> (:ws-id <id> | :ref <BR-####>) :outcome <done|dropped>"
    :task (apply nido-workstream/close-cmd *command-line-args*)}
 
+  nido:workstream:settle-closed
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
+   :doc "List the closed workstreams an ask is still open on: [:project <p>], else every project of the clutch. :apply true withdraws those asks and ends the turns waiting on them; it answers nothing and wakes nobody."
+   :task (apply nido-workstream/settle-closed-cmd *command-line-args*)}
+
   nido:workstream:screenshot:add
   {:admission :light
    :requires ([tasks.nido-workstream :as nido-workstream])

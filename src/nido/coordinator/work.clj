@@ -3060,28 +3060,37 @@
           {:decision :advanced}))
     {:decision :no-workstream}))
 
+(defn- or-refused
+  "{:decision `decision`} once `act` ran, or why the core refused it."
+  [act decision]
+  (try (act)
+       {:decision decision}
+       (catch clojure.lang.ExceptionInfo e
+         (if (= :core-refused (:reason (ex-data e)))
+           {:decision :core-refused :because (:because (ex-data e))}
+           (throw e)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   dismiss!
-  "Take a workstream off the triage radar: settle it :dismissed — which frees its trigger's
-   in-flight slot, removes it from the queue and is what makes its ticket read :dismissed, so
-   auto-re-triage skips it — then dismiss its ticket, if it has one.
+  "Take a workstream off the triage radar (`cws/dismiss!`): closed in the core, whatever runs on it
+   stopped, and settled :dismissed — which frees its trigger's in-flight slot, removes it from the
+   queue and is what makes its ticket read :dismissed, so auto-re-triage skips it.
 
-   Returns {:decision :dismissed}, or {:decision :no-workstream} for a workstream-less ws-id."
+   Returns {:decision :dismissed}, {:decision :core-refused :because why} with nothing written when
+   the core refuses, or {:decision :no-workstream} for a workstream-less ws-id."
   [project ws-id]
-  (if-let [w (cws/read-ws project ws-id)]
-    (do
-      (cws/close! project ws-id :dismissed nil :person)
-      (when-let [br (:id (wsv/ledger-ref w))]
-        (tickets/dismiss! project br))
-      {:decision :dismissed})
+  (if (cws/read-ws project ws-id)
+    (or-refused #(cws/dismiss! project ws-id) :dismissed)
     {:decision :no-workstream}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   restore!
-  "Undo a dismiss: reopen the workstream, by a person. The reopen is what returns its ticket to
+  "Undo a dismiss (`cws/restore!`): reopen the workstream in the core and on its ledger, by a
+   person; one the core refuses is {:decision :core-refused :because why}, nothing written. It wakes
+   no conductor. The reopen is what returns its ticket to
    triage — nothing recorded before the dismissal counts toward the ticket's status any more
    (`standing/restored-at`), so the auto-triage gate treats it as never triaged and the row lands
-   in the triage queue. Dismiss lets the daemon sweep tear the parked triage session down, so the
+   in the triage queue. Dismiss gives the triage session up, so the
    verdict it left is deliberately not revived: it would name a conversation that no longer
    exists.
 
@@ -3097,10 +3106,32 @@
   (if-let [w (cws/read-ws project ws-id)]
     (if (= :between-phases (:outcome (cws/closure w)))
       {:decision :between-phases}
-      (do
-        (cws/reopen! project ws-id :triaging :person)
-        {:decision :restored}))
+      (or-refused #(cws/restore! project ws-id) :restored))
     {:decision :no-workstream}))
+
+(declare core-decision)
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
+  closed-with-asks
+  "Every workstream of `project` the core holds closed with an ask still open on it — one closed
+   before a close settled its asks — as {:ws-id :label :questions}, by id. One its ledger holds
+   closed :between-phases is marked :between-phases?: its next phase is still to come."
+  [project]
+  (->> (wcore/closed-asking project)
+       (mapv (fn [[ws-id asks]]
+               (let [w (cws/read-ws project ws-id)]
+                 (cond-> {:ws-id ws-id :label (or (some-> w (wsv/label nil) str not-empty) ws-id)
+                          :questions (mapv #(get-in % [:content :question]) asks)}
+                   (= :between-phases (:outcome (some-> w cws/closure))) (assoc :between-phases? true)))))
+       (sort-by :ws-id) vec))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
+  settle-closed!
+  "Settle what is still open on workstream `ws-id`, which the core holds closed: every open ask
+   withdrawn and every turn waiting on one ended, answered by nobody and waking nobody. Closes
+   nothing: {:decision :core-refused :because why} for one open again, or with nothing left."
+  [project ws-id]
+  (core-decision (wcore/act! project ws-id {:command :close-workstream :settle-only? true}) :settled))
 
 (defn- slack-ref-of
   "The workstream's :slack-message external-ref map, or nil."
@@ -3712,6 +3743,14 @@
          (println "nido: the notice of the phase opened on" (str (name project) "/" ws-id)
                   "was not posted yet —" (ex-message e)))))
 
+(defn- tell-conductor!
+  "Post `text` to `ws-id`'s conductor as nido's notice `id`, which wakes it. Nil once the core holds
+   it, else why it does not."
+  [project ws-id id text]
+  (let [o (wcore/act! project ws-id {:command :post-notice :notice id :text text})]
+    (when-not (wcore/admitted? o)
+      (str (or (some-> (get-in o [:refused :reason]) name) (:error o) "refused")))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
   advance-phase!
   "Assert a phased workstream's gate with `evidence` and open its next phase.
@@ -4299,14 +4338,15 @@
   [project ws-id]
   (contains? (:grants (wcore/state project ws-id)) :merge))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :keyword]] :boolean]}
   core-merged!
   "Tell the core that what `ws-id`'s open units built has landed — `landing` names the landing, so
-   a retry is answered rather than repeated — and close it. Whether it is closed. Inside a bound
+   a retry is answered rather than repeated — and close it as `outcome`, what its ledger's close is
+   about to say. Whether it is closed. Inside a bound
    write key each command is keyed from it instead, and the units recorded merged are the ones
    `chosen-targets` answers — chosen once, before any is acted on — not the ones open now — and a
    refused command throws (`wcore/act!`) rather than answering false."
-  [project ws-id landing]
+  [project ws-id landing outcome]
   (let [k (wcore/ws-key project ws-id)]
     (doseq [u (cws/chosen-targets ws-id :record-merge
                                   #(->> (vals (:units (wcore/state project ws-id)))
@@ -4314,7 +4354,8 @@
                                         (map :id)))]
       (wcore/act! project ws-id {:command :record-merge :unit u}
                   {:key (str "merged/" k "/" u "/" landing)}))
-    (wcore/admitted? (wcore/act! project ws-id {:command :close-workstream}
+    (wcore/admitted? (wcore/act! project ws-id (cond-> {:command :close-workstream}
+                                                 outcome (assoc :outcome outcome))
                                  {:key (str "merged/" k "/close/" landing)}))))
 
 (defn- click-ask
@@ -4357,8 +4398,9 @@
    the one recovery an error offers; Land grants the landing; Promote is
    the person's start, opening the workstream's unit; Done and Drop retract its open units — a job
    of theirs that was never admitted cancelled first — and close it. On one waiting between phases,
-   which its landing closed in the core already, they end the plan: the ledger is closed by the
-   person as done or dropped, and no gate is owed."
+   which its landing closed in the core already, they end the plan: a question still open there is
+   withdrawn, as any close withdraws it, then the ledger is closed by the person as done or dropped,
+   and no gate is owed."
   [project ws-id action-id payload]
   (let [w     (wcore/state project ws-id)
         open  (sort-by :id (filter #(= :open (:status %)) (vals (:operator-asks w))))
@@ -4474,9 +4516,9 @@
                              o))
             p        (keyword (name project))
             between? (= :between-phases (:outcome (some-> (cws/read-ws p ws-id) cws/closure)))
-            closed   (if (and between? (:closed? w))
-                       {:events []}
-                       (act! {:command :close-workstream}))]
+            closed   (let [o (act! {:command :close-workstream})]
+                       ;; its landing closed it already, and nothing on it waited on an answer
+                       (if (and between? (= :workstream-closed (get-in o [:refused :reason]))) {:events []} o))]
         (when (and between? (wcore/admitted? closed))
           (cws/close! p ws-id (if (= :done action-id) :done :dropped) nil :person))
         ;; A unit that could not be retracted is why the close was refused, so its reason is told.
@@ -5038,7 +5080,8 @@
                            w (when runtime-key (try (cws/read-ws p runtime-key) (catch Exception _ nil)))]
                        (cond
                          (nil? w)          nil
-                         (cws/closure w)   nil
+                         ;; the core closes it before its ledger says so; one that cannot be read is owed nothing
+                         (try (cws/shut? p runtime-key) (catch Exception _ true)) nil
                          (rdrain/slice? w) nil
                          :else
                          (when-let [s (try (person-session p runtime-key (:session c))
@@ -5253,13 +5296,20 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   file-findings!
   "File a staging findings round on a shipped workstream. `opts` = {:items […] :staging-ref?
-   :note? :session?}. Appends the event, seeds the tracker, reopens to :in-progress, and — for a
-   ticket it started again — reopens it in the core and opens its unit there."
+   :note? :session?}. Appends the event, seeds the tracker, reopens to :in-progress, on the ledger
+   and in the core, and then says what is to hear of it: for a ticket it started again its unit is
+   opened, whose session coming up wakes the conductor; any other activated workstream's conductor
+   is told of the round. One never activated has no conductor, and waits for the person."
   [project ws-id opts]
   (let [r (findings/file! project ws-id opts)]
-    (when (= :started (get-in r [:start :decision]))
-      (wcore/act! project ws-id {:command :reopen-workstream})
-      (core-resolve! project ws-id :promote nil))
+    (wcore/act! project ws-id {:command :reopen-workstream})
+    (cond
+      (= :started (get-in r [:start :decision]))
+      (core-resolve! project ws-id :promote nil)
+
+      (= :activated (cws/activation (cws/read-ws project ws-id)))
+      (tell-conductor! project ws-id (str "findings/" (:round r))
+                       (str "The person filed findings round " (:round r) " on this workstream.")))
     r))
 
 ;; ── drains ──────────────────────────────────────────────────────────────────
@@ -5393,8 +5443,9 @@
                           (throw e))))))
    ;; A close retried — by the person, or by a wakes pass finding the ledger closed and the core
    ;; open — over the same state closes it once.
-   :close!      (fn [project ws-id]
-                  (wcore/act! project ws-id {:command :close-workstream}
+   :close!      (fn [project ws-id & [outcome]]
+                  (wcore/act! project ws-id (cond-> {:command :close-workstream}
+                                              outcome (assoc :outcome outcome))
                               {:key (str "drain/" (name project) "/" ws-id "/close@"
                                          (hash (wcore/state project ws-id)))}))
    :open-slice! (fn [project slice-id unit brief & [limits]]
@@ -5416,8 +5467,8 @@
                   (cond-> (wcore/act! project slice-id {:command :give-grant :grant :merge :by by}
                                       (if k {:key k} {}))
                     k wcore/committed!))
-   :spend!      (fn [project slice-id k]
-                  (cond-> (wcore/act! project slice-id {:command :spend-grant :grant :merge}
+   :spend!      (fn [project slice-id k & [by]]
+                  (cond-> (wcore/act! project slice-id (cond-> {:command :spend-grant :grant :merge} by (assoc :by by))
                                       (if k {:key k} {}))
                     k wcore/committed!))})
 

@@ -236,6 +236,15 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:outcome :keyword]
                             [:decide [:=> [:cat Workstream] :any]]] :boolean]
      :delegates [read-ws append-lock-path]})
+  (Operation dismiss!
+    "Take a workstream off the radar for a person: closed in the core, what runs on it stopped, and
+     then settled :dismissed on its ledger."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Workstream]
+     :delegates [closure append-lock-path]})
+  (Operation restore!
+    "Undo a dismissal for a person: reopened in the core, then on its ledger at :triaging."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Workstream]
+     :delegates [closure newest-choice append-lock-path]})
   (Operation reopen!
     "Un-settle a workstream: append a :reopened entry naming the stage chosen for it, after which
      its close no longer stands."
@@ -497,6 +506,11 @@
      says a workstream stands settled, read off its entries and never off a stored field."
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]
      :delegates [standing-reading/closure]})
+  (Operation shut?
+    "Whether a workstream is closed, by the core or on its ledger — for a reader that must not take
+     one the core closed as open because its ledger does not say so yet."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]
+     :delegates [read-ws closure]})
   (Operation find-or-mint-by-ref!
     "The workstream carrying this external id, minting a minimal one when none does — the spine
      every ticket-keyed write shares, so intake-triage and pickup-drive land on one workstream.

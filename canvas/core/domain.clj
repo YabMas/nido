@@ -113,6 +113,10 @@
   (Operation awaiting-person
     "The asks awaiting the person: exactly the open operator asks."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation asks-the-person?
+    "Whether an open ask is the person's to answer now: on a workstream that is open, or closed
+     only between the phases of its plan."
+    {:signature [:=> [:catn [:state :map]] :boolean] :delegates [awaiting-person]})
   (Operation concerns-open-ask?
     "Whether an open operator ask holds a UnitOfWork still: one naming it, one naming none, or one
      binding a call of its Jobs."
@@ -133,7 +137,7 @@
      between Jobs named as well as the Job running. An ask carries a stuck Attempt it outranks, set
      independently of :failed?: a reader of an ask accepts both."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]
-     :delegates [awaiting-person machine-ask? stuck-attempt]})
+     :delegates [asks-the-person? awaiting-person machine-ask? stuck-attempt]})
   (Operation attempt-awaited?
     "Whether the core still awaits the end of a Job's current Attempt: the Job runs or was
      cancelled, and no end of that Attempt is recorded — every recorded outcome records one."
@@ -229,7 +233,7 @@
      refs, facets, birth, closure, ledger position, liveness and the asks awaiting the person, and
      whether a person owes it a move now — and, only when there is one, its refused sessions."
     {:signature [:=> [:catn [:state :map]] :map]
-     :delegates [awaiting-person refused-sessions]})
+     :delegates [asks-the-person? awaiting-person refused-sessions]})
   (Operation exhausted?
     "Whether an Attempt's ending detail says the host refused it resources. Such an Attempt of a
      conductor's Dispose Job is no failure — it counts toward no stop ask — but defers the next

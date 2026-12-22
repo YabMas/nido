@@ -11,6 +11,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.core.client :as client]
+   [nido.core.domain :as d]
    [nido.core.replica :as replica]
    [nido.platform.core :as core]
    [nido.platform.config]
@@ -2409,6 +2410,119 @@
         (is (= :triaging (:stage (workstream/newest-choice (workstream/read-ws :brian (:id w)))))
             "stored OUTSIDE lifecycle-stages so it never becomes a manual override")))))
 
+(deftest dismiss-and-restore-act-on-the-core-before-the-ledger
+  (with-tmp
+    (fn [_]
+      (let [mint    (fn [br] (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id br}]})))
+            command (fn [id k c] (client/command! (client/ws-key :brian id) (str id "/" k) c))
+            closes  (fn [id] (count (filter #(= :closed (:kind %)) (:entries (workstream/read-ws :brian id)))))
+            settled (fn [id] (:outcome (workstream/closure (workstream/read-ws :brian id))))]
+        (testing "a dismissed workstream is closed in the core, its unit, its turn and its question with it"
+          (let [id (mint "BR-501")]
+            (is (:events (command id "open" {:command :open-unit :unit id :project "brian" :goal "g"})))
+            (raise-person-ask! id "ask-501" "Go on?")
+            (is (= {:decision :dismissed} (work/dismiss! :brian id)))
+            (let [st (core-state* id)]
+              (is (:closed? st))
+              (is (empty? (d/awaiting-person st)))
+              (is (= #{:retracted} (set (map :status (vals (:units st)))))))
+            (is (= :dismissed (settled id)))
+            (testing "restored, it is open in both, asks nothing again, and a new triage may start on it"
+              (is (= {:decision :restored} (work/restore! :brian id)))
+              (is (not (:closed? (core-state* id))))
+              (is (nil? (settled id)))
+              (is (nil? (work/gate :brian id)))
+              (is (:events (command id "again" {:command :open-unit :unit (str id "-1") :project "brian" :goal "g"}))))))
+        (testing "one the core refuses is told so, and nothing is written"
+          (let [id (mint "BR-502")]
+            (with-redefs [client/command! (fn [& _] {:refused {:reason :not-now}})]
+              (is (= {:decision :core-refused :because "not-now"} (work/dismiss! :brian id))))
+            (is (nil? (settled id)))
+            (is (not (:closed? (core-state* id))))
+            (work/dismiss! :brian id)
+            (with-redefs [client/command! (fn [& _] {:error "no answer"})]
+              (is (= {:decision :core-refused :because "no answer"} (work/restore! :brian id))))
+            (is (= :dismissed (settled id)))))
+        (testing "one dismissed on its ledger alone is closed in the core by the ticket verb"
+          (let [id (mint "BR-503")]
+            (workstream/close! :brian id :dismissed nil :person)
+            (is (not (:closed? (core-state* id))))
+            (tickets/dismiss! :brian "BR-503")
+            (is (:closed? (core-state* id)))
+            (is (= 1 (closes id)) "with no second entry")))))))
+
+(deftest every-reopen-but-an-undone-dismissal-leaves-its-conductor-something-to-wake-on
+  (with-tmp
+    (fn [_]
+      (let [command (fn [id k c] (client/command! (client/ws-key :brian id) (str id "/" k) c))
+            owed?   (fn [id] (nido.core.buffer/wake-owed? (core-state* id) 3))
+            up      (fn [id unit] (command id (str "up/" unit) {:command :record-provision-outcome :unit unit :attempt "a"
+                                                                :want :up :outcome :done :cwd "/wt"}))
+            shipped (fn [identity]
+                      (let [id (:id (workstream/create! :brian identity))]
+                        (command id "close" {:command :close-workstream})
+                        (workstream/close! :brian id :done)
+                        id))
+            round   {:items [{:summary "broken" :severity :blocker}]}]
+        (testing "findings on a ticket: its unit is opened, and its session coming up wakes"
+          (let [id (shipped {:external-refs [{:adapter :notion :id "BR-601"}]})]
+            (with-redefs [nido.coordinator.lane.start/start-ticket! (fn [& _] {:decision :started :ws-id id})]
+              (work/file-findings! :brian id round))
+            (is (not (:closed? (core-state* id))))
+            (is (:events (up id id)))
+            (is (owed? id))))
+        (testing "findings on any other activated workstream: a notice of the round wakes"
+          (let [id (shipped {:external-refs [] :activated? true})]
+            (work/file-findings! :brian id round)
+            (is (not (:closed? (core-state* id))))
+            (is (owed? id))))
+        (testing "findings on one never activated: open again, and the person's own words wake"
+          (let [id (shipped {:external-refs []})]
+            (work/file-findings! :brian id round)
+            (is (not (:closed? (core-state* id))))
+            (is (not (owed? id)))
+            (work/person-says! :brian id "fix it" [])
+            (is (owed? id))))
+        (testing "a message sent while it was closed is heard once a fire reopens it"
+          (let [id (shipped {:external-refs [{:adapter :notion :id "BR-602"}]})]
+            (work/person-says! :brian id "look again" [])
+            (is (not (owed? id)))
+            (is (= :opened (:result (work/open-reaction!
+                                     {:project :brian :event-id "e-602"
+                                      :trigger {:name :triage :skill :triage-bug :session-profile :full :payload "x"}
+                                      :payload {:adapter :notion :id "BR-602" :title "T"}}))))
+            (is (not (:closed? (core-state* id))))
+            (is (owed? id))))
+        (testing "undoing a dismissal wakes nobody"
+          (let [id (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-603"}]}))]
+            (work/person-says! :brian id "hello" [])
+            (work/dismiss! :brian id)
+            (is (= :dismissed (:closed-as (core-state* id))))
+            (work/restore! :brian id)
+            (is (not (:closed? (core-state* id))))
+            (is (not (owed? id)))))))))
+
+(deftest a-closed-workstream-with-an-ask-is-listed-and-settled
+  (with-tmp
+    (fn [_]
+      (let [id   (:id (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-504" :title "Old one"}]}))
+            open (:id (workstream/create! :brian {:external-refs []}))
+            st*  (atom nil)]
+        (raise-person-ask! id "ask-504" "Go on?")
+        (raise-person-ask! open "ask-505" "And this?")
+        (is (empty? (work/closed-with-asks :brian)) "an open workstream's ask is the person's, not a leftover")
+        (is (= {:decision :core-refused :because "workstream-not-closed"} (work/settle-closed! :brian open)))
+        (is (seq (d/awaiting-person (core-state* open))))
+        ;; closed as it was before a close settled its asks
+        (reset! st* (d/evolve (core-state* id) {:event :workstream-closed}))
+        (with-redefs [nido.core.replica/project (fn [& _] {:states {(client/ws-key :brian id) @st*}})]
+          (is (= [{:ws-id id :label "Old one" :questions ["Go on?"]}]
+                 (map #(select-keys % [:ws-id :label :questions]) (work/closed-with-asks :brian))))
+          (let [[st2 _ r] (d/step @st* {:command :close-workstream :settle-only? true})]
+            (is (nil? r))
+            (reset! st* st2)
+            (is (empty? (work/closed-with-asks :brian)) "settled, it is listed no more")))))))
+
 (deftest restore-leaves-the-row-free-to-progress-past-triage
   ;; stage-projection honors a stored lifecycle stage as a manual override on any
   ;; open workstream, and :triage IS one — so reopening there stops the projection
@@ -2730,6 +2844,56 @@
               (is (empty? (:awaiting-gate (work/grouped :brian #{}))))
               (is (empty? (filter #(= id (:ws-id %)) (work/gates :brian)))))))))))
 
+(defn- asked-between-phases!
+  "`landed-between-phases!`, closed in fake core `core` as its landing closes it while a turn still
+   runs, which then asks the person."
+  [core]
+  (let [id   (landed-between-phases!)
+        asks (drop 1 fake-core/asking)]
+    (fake-core/seed! core :brian id
+                     (concat [{:command :open-unit :unit "u" :project "brian" :goal "g"}
+                              (first asks)
+                              {:command :record-merge :unit "u"}
+                              {:command :close-workstream :outcome :between-phases}]
+                             (rest asks)))
+    id))
+
+(deftest done-or-drop-at-the-gate-withdraws-a-question-still-open
+  ;; [awaiting-gate-on-the-board-done-ends-the-plan] [a-close-leaves-nothing-waiting-on-an-answer]
+  (doseq [[action outcome] [[:done :done] [:drop :dropped]]]
+    (with-tmp
+      (fn [_]
+        (fake-core/with-fake-core
+          (fn [core]
+            (let [id  (asked-between-phases! core)
+                  st  #(get @(:states core) (str "brian/" id))
+                  act! wcore/act!]
+              (is (d/asks-the-person? (st)))
+              (with-redefs [wcore/act! (fn [& _] {:error "no answer"})]
+                (is (= :core-refused (:decision (work/resolve-gate! :brian id action)))))
+              (is (= :between-phases (:outcome (workstream/closure (workstream/read-ws :brian id))))
+                  "a core that did not settle it leaves the plan open")
+              (with-redefs [wcore/act! act!]
+                (is (= action ({:done :done :dropped :drop} (:decision (work/resolve-gate! :brian id action))))))
+              (is (= outcome (:outcome (workstream/closure (workstream/read-ws :brian id)))))
+              (is (= :withdrawn (get-in (st) [:operator-asks "a1" :status])))
+              (is (= :cancelled (get-in (st) [:jobs "c1" :status])) "nothing waits on an answer nobody can give"))))))))
+
+(deftest a-question-open-between-phases-outlives-the-gate
+  ;; [a-question-between-phases-reaches-the-person]
+  (with-tmp
+    (fn [_]
+      (fake-core/with-fake-core
+        (fn [core]
+          (let [id (asked-between-phases! core)
+                st #(get @(:states core) (str "brian/" id))]
+            (is (= :phase-opened (:decision (work/resolve-gate! :brian id :assert-gate "quiet for a week"))))
+            (is (not (:closed? (st))))
+            (is (= :open (get-in (st) [:operator-asks "a1" :status])))
+            (is (d/asks-the-person? (st)))
+            (is (= :answered (:decision (work/core-resolve! :brian id :reply {:text "Yes"}))))
+            (is (not= :asked (get-in (st) [:jobs "c1" :status])) "its answer reaches the job that asked")))))))
+
 (deftest restore-refuses-a-workstream-between-phases
   (with-tmp
     (fn [_]
@@ -2981,6 +3145,9 @@
                  Run's beside it, nor the conductor it was registered under; a Run's workstream, a
                  closed one, a drain's slice, one with two candidates and none to choose by, and one
                  naming no readable workstream are owed nothing"))
+          (with-redefs [nido.coordinator.record.workstream/core-state (constantly {:closed? true})]
+            (is (empty? (:casualties (work/owed-revivals)))
+                "nor is one the core closed whose ledger does not say so yet"))
           (with-redefs [nido.session.lifecycle/session-coords (fn [& _] (throw (ex-info "no such project" {})))]
             (is (empty? (:casualties (work/owed-revivals)))
                 "a session whose own worktree cannot be told is offered under no other's"))

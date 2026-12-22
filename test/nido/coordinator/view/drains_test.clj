@@ -265,6 +265,23 @@
           (is (= [] (:needs r)) "no Close, nor anything else, once closed")
           (is (not= :person (get-in r [:next :owner]))))))))
 
+(deftest a-drain-closed-in-the-core-alone-still-owes-its-close
+  ;; the person's close of a supervised drain cut off before its ledger: the page keeps offering it
+  (with-tmp
+    (fn []
+      (let [{:keys [d v]} (drain-with ["a.x"])
+            real @#'ws/core-state]
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
+        (drain/observe-exit! p d :person)
+        (with-redefs-fn {#'ws/core-state (fn [project ws-id]
+                                           (cond-> (real project ws-id) (= d ws-id) (assoc :closed? true)))}
+          (fn []
+            (is (= [d] (map :ws-id (view/drains p))))
+            (let [r (view/drain p d)]
+              (is (false? (:closed? r)))
+              (is (= [:close] (map :kind (:needs r))))
+              (is (= :person (get-in r [:next :owner]))))))))))
+
 (deftest a-landed-slice-still-open-keeps-its-escalation
   (with-tmp
     (fn []

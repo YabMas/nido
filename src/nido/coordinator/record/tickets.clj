@@ -208,13 +208,11 @@
   dismiss!
   "Take a ticket off the triage radar: settle the workstream carrying it :dismissed — minting one
    by its ref when none does, so a never-triaged ticket can be dismissed. The gate then skips it
-   (no auto-re-triage). A workstream already standing dismissed is left as it is. No-op for a
-   nil/blank br-id."
+   (no auto-re-triage). The same act as the dashboard's Dismiss (`record-workstream/dismiss!`),
+   refusals included. No-op for a nil/blank br-id."
   [project br-id]
   (when-not (blank-br? br-id)
-    (let [w (cws/find-or-mint-by-ref! project br-id)]
-      (when-not (= :dismissed (:outcome (cws/closure w)))
-        (cws/close! project (:id w) :dismissed nil :person)))))
+    (cws/dismiss! project (:id (cws/find-or-mint-by-ref! project br-id)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :map]]}
   latest-triage-report

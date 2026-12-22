@@ -96,7 +96,7 @@
     "Take a ticket off the triage radar: settle the workstream carrying it :dismissed, minting one
      when none does."
     {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :any]
-     :delegates [workstream/find-or-mint-by-ref! workstream/closure workstream/close!]})
+     :delegates [workstream/find-or-mint-by-ref! workstream/dismiss!]})
   (Operation latest-triage-report
     "The newest triage report on the workstream this ticket raised, or nil."
     {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] [:maybe :map]]

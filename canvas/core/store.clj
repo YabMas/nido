@@ -98,7 +98,7 @@
     {:signature [:=> [:catn [:store :map] [:project :string]] [:map-of :string :int]]})
   (Operation asking
     "The committed state of every workstream of a project a person owes a move now — an open ask
-     on a workstream not closed — by key."
+     on a workstream not closed, or closed only between phases — by key."
     {:signature [:=> [:catn [:store :map] [:project :string]] [:map-of :string :map]]})
   (Operation project-states
     "Every workstream of a project: the states, optionally their summaries, optionally only the

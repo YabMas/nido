@@ -671,12 +671,12 @@
   1)
 
 (defn- record-merge-in-core!
-  "Tell the core the landing at `tip` merged `ws-id`'s open units, and close it there; keyed by the
+  "Tell the core the landing at `tip` merged `ws-id`'s open units, and close it there as `outcome`; keyed by the
    commit, so a re-run is answered rather than repeated. Said and not thrown when the core is not
    running: the work records above are written either way."
-  [project ws-id tip]
+  [project ws-id tip outcome]
   (try
-    (when-not (work/core-merged! project ws-id tip)
+    (when-not (work/core-merged! project ws-id tip outcome)
       (println "land:record · the core did not close the workstream"))
     (catch Exception e
       (println (str "land:record · the core was not told of the merge (" (ex-message e) ")")))))
@@ -773,7 +773,7 @@
                       (rf/fold-design! project delta)
                       (println (str "land:record · the design nido holds for " project
                                     " now carries this landing's")))
-                    (record-merge-in-core! project ws-id tip)
+                    (record-merge-in-core! project ws-id tip outcome)
                     (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
                     (println (str "land:record ok · " ws-id " is closed "
                                   (name outcome) ", and its landing at "

@@ -38,7 +38,7 @@
                      :opening [:maybe :map] :payload [:maybe :blob] :spec [:maybe :blob]}
    ;; one identity attribute set; a nil value unsets it
    :ws-identity     {:attr :keyword :value :any}
-   :ws-lifecycle    {:how :keyword}
+   :ws-lifecycle    {:how :keyword :outcome [:maybe :keyword]}
    :conductor-input {:how :keyword :summary [:maybe :string] :arrival :any :by :any :seq [:maybe :int]}
    :ledger-entry    {:seq :int :kind :keyword :at :any :ext [:maybe :string] :row :map
                      :content :blob :step [:maybe :keyword] :unit [:maybe :string]

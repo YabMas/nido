@@ -18,6 +18,10 @@
   "plan-holds reads an open plan's hold as the first that applies of :refused (lane-drain refused its start), :unstartable (the drain could start no slice), :rests and :cap, and as nil when none applies."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
+(Claim a-closed-drain-holds-its-plans
+  "plan-holds reads every open plan of a drain the core or its ledger holds closed as held, so none of them is started."
+  {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "test" :source "judged"})
+
 (Claim rests-hold-names-unmet-rests
   "A :rests hold names each rested-on plan whose slice does not stand as the plan's :start asks: started and not closed without landing for :on-top, landed for :after-landing."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})

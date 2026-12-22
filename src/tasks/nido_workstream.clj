@@ -528,6 +528,38 @@
   run-record-cmd [& args] (run* run-record* args #{:file :note}))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  settle-closed-cmd
+  "bb nido:workstream:settle-closed [:project <p>] [:apply true] — list the workstreams the core
+   holds closed with an ask still open on them, of `:project` or of every project of the clutch.
+   With :apply true each is settled: its asks withdrawn and the turns waiting on them ended. It
+   answers no ask and wakes nobody, and leaves one closed between phases as it is. Run again, it
+   finds nothing to settle."
+  [& args]
+  (let [[_ {:keys [project] :as opts}] (task-args/split-args args)
+        found   (vec (for [p (if project [(keyword (name project))] (map keyword (keys (nido.platform.project/list-projects))))
+                           w (work/closed-with-asks p)]
+                       (assoc w :project p)))
+        {kept true owed false} (group-by (comp boolean :between-phases?) found)
+        line    (fn [{:keys [project ws-id label questions]}]
+                  (str (name project) "/" ws-id "  " label "\n    asks: " (str/join " | " questions)))]
+    (println (str (count owed) " closed workstream(s) with an open ask"))
+    (doseq [w owed] (println (line w)))
+    (when (seq kept)
+      (println (str (count kept) " left as they are, closed between phases"))
+      (doseq [w kept] (println (line w))))
+    (if-not (true? (:apply opts))
+      (when (seq owed) (println "Nothing was changed. Pass :apply true to settle them."))
+      (let [refused (doall (for [{:keys [project ws-id]} owed
+                                 :let [r (work/settle-closed! project ws-id)]
+                                 :when (not= :settled (:decision r))]
+                             (str (name project) "/" ws-id ": " (:because r))))]
+        (println (str "Settled " (- (count owed) (count refused))))
+        (when (seq refused)
+          (println (str "The core refused " (count refused)))
+          (run! println refused)
+          (System/exit 1))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   close-cmd     [& args] (run* close* args))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   ref-add       [& args] (run* ref-add* args ref-raw-string-keys))

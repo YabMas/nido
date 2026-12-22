@@ -47,7 +47,7 @@
         :operator     [(ev :operator-opened {:operator (:opening r)})])
       :ws-identity  [(ev :identity-revised {:changes {(:attr r) (:value r)}})]
       :ws-lifecycle [(ev (case (:how r) :closed :workstream-closed :reopened :workstream-reopened
-                               :discarded :workstream-discarded) {})]
+                               :discarded :workstream-discarded) {:outcome (:outcome r)})]
       :conductor-input
       (case (:how r)
         :handed-over      [(ev :handed-over {:summary (:summary r)})]
@@ -65,8 +65,11 @@
          (ev :entry-appended
              {:row row
               ;; all evolve reads of an entry's content is a landing step's outcome, which its row
-              ;; carries: the content itself is never read
-              :content (when (= :landing (:kind r)) (pr-str {:step (:step r)}))})))
+              ;; carries, and a close's, which only its content does
+              :content (case (:kind r)
+                         :landing (pr-str {:step (:step r)})
+                         :closed  (g (:content r))
+                         nil)})))
       ;; all evolve reads of a record is its kind, which its row carries
       :record       [(ev :record-appended {:record {:kind (:kind r)} :seq (:seq r)})]
       :loop-ended   [(ev :loop-ended (select-keys r [:status :at :rounds]))]

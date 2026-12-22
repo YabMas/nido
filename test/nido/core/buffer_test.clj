@@ -188,6 +188,73 @@
           (is (not-any? provisioning? (b/decisions opts "ws" closed 9))
               "a destroy is the reaper's to make, once nothing of the workstream runs"))))))
 
+(deftest a-question-asked-between-phases-reaches-the-person
+  (let [ask    {:question "Is the first phase healthy?" :explored "it landed"
+                :options [{:option "Yes" :consequence "The gate may open."} {:option "No" :consequence "It waits."}]}
+        closed (fn [outcome]
+                 (-> (state-after [{:command :create-workstream :identity {:project :p :created-at "2026-12-22T00:00:00Z"}}
+                                   {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                                   {:command :start-job :job "k" :unit nil :spec spec}
+                                   {:command :start-job :job "t" :unit "u" :spec spec}
+                                   {:command :record-merge :unit "u"}
+                                   {:command :close-workstream}])
+                     (d/evolve {:event :entry-appended :row {:seq 1 :kind :closed}
+                                :content (pr-str {:format :closed :outcome outcome})})))
+        asks   (fn [s job] (state-after-from s [{:command :record-outcome :job job :outcome :asked :call (assoc ask :id "c")}]))
+        raised (fn [s] (keep #(when (= :raise-operator-ask (:command (:command %))) (:command %)) (b/decisions opts "ws" s 9)))]
+    (doseq [[job what] [["k" "the conductor's turn"] ["t" "the unit's turn that landed it"]]]
+      (testing what
+        (let [s  (asks (closed :between-phases) job)
+              [r & more] (raised s)
+              s2 (state-after-from s [r])]
+          (is (= :asked (get-in s [:jobs job :status])))
+          (is (and r (nil? more)))
+          (is (= ["Is the first phase healthy?"] (map #(get-in % [:content :question]) (d/awaiting-person s2))))
+          (is (:asking? (d/summary s2)) "the core answers it as asking")
+          (let [s3 (state-after-from s2 [{:command :answer-operator-ask :ask (:ask r) :answer "Yes" :by :person}])]
+            (is (some #(= {:command :resume-job :job job} (:command %)) (b/decisions opts "ws" s3 10))
+                "and the answer resumes it"))))
+      (testing (str what ", on a workstream closed for good")
+        (let [s (asks (closed :done) job)]
+          (is (= :cancelled (get-in s [:jobs job :status])))
+          (is (= "Is the first phase healthy?" (get-in s [:jobs job :detail :asked :question])))
+          (is (empty? (raised s)))
+          (is (not (:asking? (d/summary s)))))))))
+
+(deftest only-an-undone-dismissal-reopens-quietly
+  (let [step!  (fn [s c] (let [[s2 _ r] (d/step s c)] (assert (nil? r) (pr-str r c)) s2))
+        chat   (fn [id] {:command :post-chat :message id :text id})
+        notice (fn [id] {:command :post-notice :notice id :text id})
+        entry  (fn [s outcome] (d/evolve s {:event :entry-appended :row {:seq 1 :kind :closed}
+                                            :content (pr-str {:format :closed :outcome outcome})}))
+        open   (reduce step! d/empty-state
+                       [{:command :create-workstream :identity {:project :p :created-at "2026-12-22T00:00:00Z"}}
+                        (chat "m1")])
+        shut   (step! open {:command :close-workstream :stop? true})
+        reopen #(step! % {:command :reopen-workstream})]
+    (is (b/wake-owed? open 3))
+    (testing "undoing a dismissal wakes nobody, and the next item has the whole inbox heard"
+      (let [back  (reopen (entry shut :dismissed))
+            again (step! back (notice "n1"))]
+        (is (= 1 (count (:inbox back))) "what it had not heard is kept")
+        (is (not (b/wake-owed? back 3)))
+        (is (b/wake-owed? again 3))
+        (is (= 2 (count (:inbox again))))))
+    (testing "and so does one whose ledger was dismissed before the core closed"
+      (is (not (b/wake-owed? (reopen (step! (entry open :dismissed) {:command :close-workstream})) 3))))
+    (testing "what nido put there while it was dismissed wakes nobody either"
+      (is (not (b/wake-owed? (reopen (d/evolve (entry shut :dismissed) {:event :notice-posted :notice "n" :text "n"})) 3))))
+    (testing "what the person said since the dismissal does"
+      (is (b/wake-owed? (reopen (step! (entry shut :dismissed) (chat "m2"))) 3)))
+    (testing "any other reopen leaves every item owed a hearing"
+      (doseq [outcome [:done :between-phases :dropped]]
+        (is (b/wake-owed? (reopen (entry shut outcome)) 3) outcome))
+      (is (b/wake-owed? (reopen shut) 3)))
+    (testing "an item after the reopen in its own commit is never quieted"
+      (is (b/wake-owed? (reduce d/evolve (entry shut :dismissed)
+                                [{:event :workstream-reopened} {:event :notice-posted :notice "n" :text "n"}])
+                        3)))))
+
 (deftest a-stopped-conductor-asks-the-person-and-their-answer-wakes-it
   (let [s (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
                                 {:command :start-job :job "t" :unit "u" :spec spec}

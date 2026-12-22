@@ -79,7 +79,7 @@
     "How many of a state's Dispose Jobs run hearing no person's input."
     {:signature [:=> [:catn [:state :map]] :int]})
   (Operation wake-owed?
-    "Whether a state owes its conductor a wake: its inbox holds items, it is not closed, no
+    "Whether a state owes its conductor a wake: its inbox holds an item an undone dismissal did not quiet, it is not closed, no
      Dispose Job runs or waits to resume, and it is not stopped."
     {:signature [:=> [:catn [:state :map] [:max-failures :int]] :boolean]})
   (Operation queues

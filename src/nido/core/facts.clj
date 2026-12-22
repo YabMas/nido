@@ -91,7 +91,7 @@
       ;; the workstream
       :identity-revised (vec (for [[a v] (sort-by (comp str key) (:changes e))]
                                [:ws-identity {:attr a :value v}]))
-      :workstream-closed    [[:ws-lifecycle {:how :closed}]]
+      :workstream-closed    [[:ws-lifecycle {:how :closed :outcome (:outcome e)}]]
       :workstream-reopened  [[:ws-lifecycle {:how :reopened}]]
       :workstream-discarded [[:ws-lifecycle {:how :discarded}]]
       :recipe-bound [[:recipe-bound {:qa (:qa e) :landing (:landing e) :by (:by e)}]]

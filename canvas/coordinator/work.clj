@@ -234,10 +234,14 @@
      :delegates [workstream/advance-stage!]})
   (Operation dismiss! "Take a workstream off the radar, recording that it was dismissed."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
-     :delegates [workstream/close!]})
+     :delegates [workstream/dismiss!]})
   (Operation restore! "Undo a dismissal, making the ticket re-triable."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
-     :delegates [workstream/reopen!]})
+     :delegates [workstream/restore!]})
+  (Operation closed-with-asks "The workstreams of a project the core holds closed with an ask still open on them."
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]})
+  (Operation settle-closed! "Withdraw what a closed workstream still asks and end the turns waiting on it."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})
   (Operation apply!
     "Accept a triage verdict — execute its writes, then record the acceptance on the ledger,
      and only then start any drive the verdict begins. Resumes nobody. `opts` is what a gate click carries and a CLI apply does not: the ledger position
@@ -404,11 +408,12 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation core-merged!
     "Tell the core that what a workstream's open units built has landed, keyed by the landing so a
-     retry is answered rather than repeated, and close it. Whether it is closed. Inside a bound
+     retry is answered rather than repeated, and close it as the outcome its ledger's close is about
+     to say. Whether it is closed. Inside a bound
      write key (record-workstream's with-write-key) each core command it issues is keyed from that
      key, the workstream and the write instead, and the units it records merged are the ones
      record-workstream's chosen-targets answers, not the ones open now."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:landing :string]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:landing :string] [:outcome [:maybe :keyword]]] :boolean]})
   (Operation person-says!
     "What a person said to a workstream outside a gate — from a bb verb, or passed on by the
      workstream's side chat — as their commands to the core: words answer the oldest question

@@ -189,6 +189,46 @@
           (poll!)
           (is (= [a2] (map :plan @fired)) "the replacing plan is a new one"))))))
 
+(deftest a-drain-the-core-closed-is-started-no-slice
+  ;; its ledger has still to say so — its close on its exit was cut off, or is between its two writes —
+  ;; so it stays among the open drains, where the person closes it again, and no plan of it starts
+  (with-tmp
+    (fn [_]
+      (let [d     (with-recipe)
+            c     (:census (sd/take-census! p d (counting 1)))
+            plan  (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            fired (atom [])
+            poll! #(sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (counting 1))
+            real  @#'ws/core-state]
+        (with-redefs-fn {#'ws/core-state (fn [project ws-id]
+                                           (cond-> (real project ws-id) (= d ws-id) (assoc :closed? true)))}
+          (fn []
+            (poll!)
+            (is (empty? @fired))
+            (is (= {plan {:hold :unstartable :reason "the drain is closed"}}
+                   (sd/plan-holds p (ws/read-ws p d) nil)))
+            (is (= [d] (sd/open-drains p)) "still listed: its ledger is open")))
+        (poll!)
+        (is (= [plan] (map :plan @fired)) "open in the core, its plan starts")))))
+
+(deftest a-reopened-drains-plan-is-fired-under-a-key-of-its-own
+  ;; a start answered while the drain was closed keeps its key taken for good, so after a reopen the
+  ;; plan would never start, nor, being the oldest, would any after it
+  (with-tmp
+    (fn [_]
+      (let [d     (with-recipe)
+            c     (:census (sd/take-census! p d (counting 1)))
+            plan  (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            fired (atom [])
+            poll! #(sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (counting 1))]
+        (poll!) (poll!)
+        (is (= 1 (count (set (map :id @fired)))) "one key while nothing reopened it")
+        (ws/close! p d :dropped)
+        (ws/reopen! p d :triaging :person)
+        (poll!)
+        (is (= #{plan} (set (map :plan @fired))))
+        (is (= 2 (count (set (map :id @fired)))) "reopened, it is asked for again")))))
+
 (deftest a-newly-unbound-instance-is-fired-once
   ;; CR: an instance that left its role while holding wakes the coordinator, once
   (with-tmp

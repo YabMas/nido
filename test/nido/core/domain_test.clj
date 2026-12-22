@@ -220,6 +220,46 @@
     (is (= :order-has-a-cycle
            (refusal s {:command :set-landing-order :pairs [["babel" "brian"] ["brian" "babel"]]})))))
 
+(deftest a-close-says-what-it-is-for-from-its-own-commit
+  (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                  {:command :start-job :job "k" :unit nil :spec {:instructions "x"}}
+                  {:command :record-merge :unit "u"}
+                  {:command :close-workstream :outcome :between-phases}])
+        [s2]  (d/step s {:command :record-outcome :job "k" :outcome :asked
+                         :call {:id "c" :question "Healthy?"}})]
+    (is (= :between-phases (:closed-as s)))
+    (is (= :asked (get-in s2 [:jobs "k" :status])) "asked before the ledger's entry, it still waits on the person")
+    (is (= :close-outcome-is-a-keyword
+           (:reason (nth (d/step d/empty-state {:command :close-workstream :outcome "done"}) 2))))))
+
+(deftest a-session-lost-between-phases-comes-back-for-the-answer
+  ;; [a-question-between-phases-reaches-the-person] the answer resumes the job, which needs its session
+  (let [at      {:now 9000}
+        [s]     (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                      {:command :start-job :job "k" :unit "u" :spec spec}
+                      {:command :record-merge :unit "u"}
+                      {:command :close-workstream :outcome :between-phases}
+                      {:command :record-outcome :job "k" :outcome :asked :call {:id "c" :question "Healthy?"}}
+                      {:command :raise-operator-ask :ask "a" :binds ["k"] :content ready}])
+        wants   (fn [st] (mapv (juxt :unit :want) (d/sessions-owed st)))
+        [lost _ no] (d/step s {:command :record-session-lost :unit "u"})]
+    (is (nil? no))
+    (is (empty? (wants s)) "up, it stays up while the question waits")
+    (is (= [["u" :up]] (wants lost)))
+    (let [[up]    (d/step lost (merge at {:command :record-provision-outcome :unit "u" :attempt "u up 1" :want :up :outcome :done :cwd "/w"}))
+          [ans _ r1] (d/step up (merge at {:command :answer-operator-ask :ask "a" :answer "yes"}))
+          [on _ r2]  (d/step ans (merge at {:command :resume-job :job "k"}))]
+      (is (= [nil nil] [r1 r2]))
+      (is (= :running (get-in on [:jobs "k" :status])))
+      (let [[over] (d/step on (merge at {:command :record-outcome :job "k" :outcome :completed}))]
+        (is (= [["u" :destroyed]] (wants over)) "its job over, the session goes")))))
+
+(deftest a-spend-naming-its-giver-takes-no-one-elses-grant
+  (let [[s] (run [{:command :give-grant :grant :merge :by "person"}])]
+    (is (= :granted-by-another (refusal s {:command :spend-grant :grant :merge :by "nido"})))
+    (is (nil? (refusal s {:command :spend-grant :grant :merge :by "person"})))
+    (is (nil? (refusal s {:command :spend-grant :grant :merge})) "one naming none spends it whoever gave it")))
+
 (deftest a-close-settles-what-waits-on-the-person
   (let [asked  (fn [job call] {:command :record-outcome :job job :outcome :asked :call {:id call :question "Go?"}})
         merged (conj two-units
@@ -254,7 +294,12 @@
     (testing "a conductor turn that asks once its workstream is closed ends there"
       (let [[s] (run [{:command :start-job :job "k1" :unit nil :spec spec} {:command :close-workstream} (asked "k1" "c")])]
         (is (= :cancelled (get-in s [:jobs "k1" :status])))
+        (is (= {:reason :asked-on-a-closed-workstream :asked {:id "c" :question "Go?"}} (get-in s [:jobs "k1" :detail]))
+            "what it asked is kept in its outcome")
         (is (settled? s))))
+    (testing "what an ended job had asked is kept in its outcome too"
+      (let [[s] (run (conj merged {:command :close-workstream}))]
+        (is (= {:reason :workstream-closed :asked {:id "c1" :question "Go?"}} (get-in s [:jobs "t1" :detail])))))
     (testing "one closed before a close settled its asks is settled by closing it again"
       (let [[s]  (run (conj merged {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
             old  (d/evolve s {:event :workstream-closed})
@@ -267,6 +312,39 @@
       (let [[s] (run (conj two-units {:command :start-job :job "t1" :unit "brian" :spec spec} (asked "t1" "c1")
                            {:command :raise-operator-ask :ask "a1" :binds ["t1"] :content ready}))]
         (is (= :units-not-landed (refusal s {:command :close-workstream})))))))
+
+(deftest a-close-told-to-stop-ends-what-runs-in-one-commit
+  (let [at    {:now 100}
+        [s]   (run (conj two-units
+                         {:command :start-job :job "t1" :unit "brian" :spec spec}
+                         {:command :start-job :job "k1" :unit nil :spec spec}
+                         {:command :start-job :job "t2" :unit "babel" :spec spec}
+                         {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
+                         {:command :raise-operator-ask :ask "a1" :binds ["t2"] :concerns "babel" :content ready}))
+        [s2 _ r] (d/step s (merge at {:command :close-workstream :stop? true}))]
+    (is (= :units-not-landed (refusal s {:command :close-workstream})) "a close told nothing is refused over them")
+    (is (nil? r))
+    (is (:closed? s2))
+    (is (empty? (d/violations s2)))
+    (is (= #{:cancelled} (set (map :status (vals (:jobs s2))))))
+    (is (= #{:retracted} (set (map :status (vals (:units s2))))))
+    (is (empty? (d/awaiting-person s2)))
+    (testing "a turn that ran is a store cancel: its process is still to end, and its late report changes nothing"
+      (doseq [j ["t1" "k1"] :let [t (get-in s2 [:jobs j])]]
+        (is (d/attempt-awaited? t) j)
+        (is (:ended-by t) (str j ": the runner ends it"))
+        (let [[s3 _ r] (d/step s2 {:command :record-outcome :job j :attempt 1 :outcome :completed})]
+          (is (nil? r))
+          (is (= :cancelled (get-in s3 [:jobs j :status])))
+          (is (not (d/attempt-awaited? (get-in s3 [:jobs j])))))))
+    (testing "told to stop on a workstream closed already, it settles what waits and stops nothing"
+      (let [[s3 _ r] (d/step (d/evolve s {:event :workstream-closed}) (merge at {:command :close-workstream :stop? true}))]
+        (is (nil? r))
+        (is (empty? (d/awaiting-person s3)))
+        (is (= {"t1" :running "k1" :running "t2" :cancelled} (update-vals (:jobs s3) :status)))
+        (is (= :workstream-closed (refusal s3 {:command :close-workstream :stop? true})) "nothing waits any more")))
+    (is (= :workstream-not-closed (refusal s {:command :close-workstream :settle-only? true}))
+        "one told only to settle never closes an open workstream")))
 
 ;; ── generated command sequences ──────────────────────────────────────────────
 

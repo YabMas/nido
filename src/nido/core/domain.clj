@@ -206,12 +206,18 @@
   [state unit]
   (boolean (and (:unit-of-work state) (command-spec? (get-in unit [:first-job :spec])))))
 
+(declare active-jobs)
+
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :keyword]]} session-want
   "What unit `unit`'s session should be in `state`: :up, :stopped or :destroyed — or nil for a
-   UnitOfWork whose first Job runs on the command executor, which owes no session."
+   UnitOfWork whose first Job runs on the command executor, which owes no session. Between phases a
+   job may still wait on the person's answer, which resumes it in its session: one lost meanwhile
+   is wanted up until that job ends."
   [state unit]
   (cond
     (command-unit? state unit)  nil
+    (and (:closed? state) (not (:discarded? state)) (= :between-phases (:closed-as state))
+         (seq (active-jobs state (:id unit)))) :up
     (or (:closed? state) (:discarded? state)) :destroyed
     (= :open (:status unit))    :up
     ;; A UnitOfWork is over once its unit is: nothing will run in its session again.
@@ -221,8 +227,6 @@
 (def ^:private reached
   "The session status each want is reached at."
   {:up :ready :stopped :stopped :destroyed :destroyed})
-
-(declare active-jobs)
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} sessions-owed
   "Every unit of `state` whose session is not what it should be, with the want: [{:unit :want}],
@@ -363,6 +367,15 @@
   [state]
   (filter #(= :open (:status %)) (vals (:operator-asks state))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} asks-the-person?
+  "Whether an open ask of `state` is the person's to answer now: on a workstream that is open, or
+   closed only between the phases of its plan — where the turn that landed the phase may still run
+   and ask. On one closed for good nobody is shown it."
+  [state]
+  (boolean (and (seq (awaiting-person state))
+                (not (:discarded? state))
+                (or (not (:closed? state)) (= :between-phases (:closed-as state))))))
+
 (def machine-ask-kinds
   "The operator-ask kinds the machine raises about itself — a failure no decision was waiting on.
    The person answering one is what recovers it, but nothing in it asks them to decide anything:
@@ -428,7 +441,8 @@
    Between a job ending and the next starting, the core is owed a move it has not made yet;
    these kinds name that move, so a surface never reads a handover as nothing happening. A
    failed bring-up is not :starting: the conductor hears the failure, which is :deciding while
-   it is owed. A closed workstream does nothing, except that a stuck Attempt on it is still :stuck:
+   it is owed. A closed workstream does nothing, except that a question asked between its phases is
+   :asking (`asks-the-person?`), and a stuck Attempt on it is still :stuck:
    closing ends no process, and only its recorded exit clears the reading. An ask outranks a stuck
    Attempt, which it then carries as :stuck {:job :unit}: an Attempt cancelled because an ask about its
    unit opened is stuck still, and reads so beside the ask. :stuck and :failed? are set
@@ -439,7 +453,7 @@
         of    (fn [k t] (cond-> {:kind k :job (:id t)} (:unit t) (assoc :unit (:unit t))))
         units (filter #(= :open (:status %)) (sort-by :id (vals (:units state))))
         stuck (some-> (stuck-attempt state) (select-keys [:job :unit]) (assoc :kind :stuck))]
-    (if (or (:closed? state) (:discarded? state))
+    (if (and (or (:closed? state) (:discarded? state)) (not (asks-the-person? state)))
       stuck
       (cond
         (seq (awaiting-person state))
@@ -1129,14 +1143,26 @@
 
 (declare terminal-machine?)
 
+(defn- stopped-by-close?
+  "Whether the end `detail` gives of job `t` is a close stopping it while it runs: a store cancel,
+   whose Attempt's process has yet to be ended, not the end of an Attempt."
+  [t detail]
+  (and (= :running (:status t)) (= :workstream-closed (:reason detail))))
+
 (defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown? at] :as e}]
   (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
-        disposed? (= :completed outcome)]
+        disposed? (= :completed outcome)
+        stopped?  (stopped-by-close? t detail)]
     (cond-> (-> state
-                (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
+                (update-in [:jobs job] #(cond-> (-> (if stopped?
+                                                      ;; its Attempt's exit is still to come, and
+                                                      ;; the runner ends its process on reading this
+                                                      (assoc % :status outcome :ended-by :workstream-closed)
+                                                      (assoc % :status outcome :exited attempt))
                                                     ;; one that asked ends with its call unsettled
                                                     (dissoc :call)
-                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail])))
+                                                    (cond-> (not stopped?)
+                                                      (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail]))))
                                                     ;; one still waiting to be admitted has no
                                                     ;; Attempt to end, so its machine refuses that
                                                     ;; end: it is cancelled, and ends with the job
@@ -1374,9 +1400,29 @@
 (defmethod evolve :workstream-discarded [state _]
   (assoc state :discarded? true))
 
+(defn- quieted
+  "`state` with every inbox item `quiet?` holds of marked `:quiet?`: kept, but no reason by itself to
+   wake the conductor, and heard with the next item that is (`nido.core.buffer/wake-owed?`)."
+  [state quiet?]
+  (cond-> state
+    (seq (:inbox state)) (update :inbox update-vals #(cond-> % (quiet? %) (assoc :quiet? true)))))
+
+(defn- closed-as
+  "`state` with :closed-as read off ledger entry `row`: the outcome its newest close names, which the
+   core's own close may not have said, and none once the ledger reopens. What the conductor had not
+   heard at a dismissal is quieted once the entry and the core's close both stand."
+  [state row content]
+  (case (:kind row)
+    :closed (let [outcome (try (:outcome (edn/read-string content)) (catch Exception _ nil))]
+              (cond-> (if outcome (assoc state :closed-as outcome) (dissoc state :closed-as))
+                (and (= :dismissed outcome) (:closed? state)) (quieted (constantly true))))
+    (:reopened :phase-gate) (dissoc state :closed-as)
+    state))
+
 (defmethod evolve :entry-appended [state {:keys [row content]}]
   (-> state
       (update :ledger (fnil conj []) row)
+      (closed-as row content)
       (landing-refused-under row content)))
 
 ;; A blocker answer's wake is its own event, so an :entry-appended recorded before it existed
@@ -1387,12 +1433,18 @@
 (defmethod evolve :conductor-woken [state {:keys [by]}]
   (hear-later state {:kind :woken :by by}))
 
-(defmethod evolve :workstream-closed [state _]
+(defmethod evolve :workstream-closed [state {:keys [outcome]}]
   ;; Its watches end with it, delivered to nobody: a closed workstream's conductor is woken by nothing.
-  (-> state (assoc :closed? true) (dissoc :watches)))
+  (let [state (cond-> (-> state (assoc :closed? true) (dissoc :watches))
+                outcome (assoc :closed-as outcome))]
+    (cond-> state
+      (= :dismissed (:closed-as state)) (quieted (constantly true)))))
 
 (defmethod evolve :workstream-reopened [state _]
-  (assoc state :closed? false))
+  ;; Undoing a dismissal wakes nobody by itself: only what the person said since the dismissal is a
+  ;; reason to. Any other reopen leaves the inbox as it stands, every item of it owed a hearing.
+  (cond-> (-> state (assoc :closed? false) (dissoc :closed-as))
+    (= :dismissed (:closed-as state)) (quieted (complement (comp person-input-kinds :kind)))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] :map]} fold
   "The state `events` fold to, from the empty workstream."
@@ -2351,9 +2403,11 @@
       (accept (cond-> {:event :job-ended :job job :outcome :failed
                        :detail {:reason :ask-malformed :problems (ask-problems call)}}
                 now (assoc :at now)))
-      ;; Nobody answers on a closed workstream: a job that asks once it is closed ends there.
-      (and (= outcome :asked) (:closed? state))
-      (accept (cond-> {:event :job-ended :job job :outcome :cancelled :detail {:reason :workstream-closed}}
+      ;; Nobody answers on a workstream closed for good: a job that asks once it is ends there, what
+      ;; it asked kept in its outcome. One closed between phases still has the person's ear.
+      (and (= outcome :asked) (:closed? state) (not= :between-phases (:closed-as state)))
+      (accept (cond-> {:event :job-ended :job job :outcome :cancelled
+                       :detail {:reason :asked-on-a-closed-workstream :asked call}}
                 now (assoc :at now)))
       (= outcome :asked)
       (accept (cond-> {:event :job-asked :job job :call call} now (assoc :at now)))
@@ -2633,10 +2687,13 @@
     (contains? (:grants state) grant)      (refuse :already-granted :grant grant)
     :else (accept {:event :grant-given :grant grant :by by})))
 
-(defmethod decide :spend-grant [state {:keys [grant]}]
-  (if (contains? (:grants state) grant)
-    (accept {:event :grant-spent :grant grant})
-    (refuse :not-granted :grant grant)))
+(defmethod decide :spend-grant [state {:keys [grant by]}]
+  ;; One naming its giver spends no other's: what it read may have been replaced since.
+  (let [held (get-in state [:grants grant])]
+    (cond
+      (not (contains? (:grants state) grant)) (refuse :not-granted :grant grant)
+      (and by (not= by (:by held)))           (refuse :granted-by-another :grant grant :by (:by held))
+      :else (accept {:event :grant-spent :grant grant}))))
 
 (defn- images-malformed
   "Why `images` cannot be a chat message's images, or nil: at most `max-message-images`, each a
@@ -2804,6 +2861,18 @@
     (accept {:event :unit-merged :unit unit})
     (refuse :unit-not-open :unit unit)))
 
+(defn- stops-of
+  "The events that stop everything still under way on the workstream: every running job of its
+   units and of its conductor cancelled, and every open unit's goal retracted. A client Job ends
+   with its Owner (`owner-ended-events`)."
+  [state now]
+  (concat (for [t (sort-by :id (vals (:jobs state)))
+                :when (and (= :running (:status t)) (not (client-job? t)))]
+            (cond-> {:event :job-ended :job (:id t) :outcome :cancelled :detail {:reason :workstream-closed}}
+              now (assoc :at now)))
+          (for [u (sort-by :id (vals (:units state))) :when (= :open (:status u))]
+            {:event :unit-goal-retracted :unit (:id u)})))
+
 (defn- settled-by-close
   "The events a close settles what waits on an answer with: every job that asked — or whose call was
    settled and that waits to be resumed — cancelled, since nothing resumes it on a closed
@@ -2812,21 +2881,28 @@
   [state now]
   (concat (for [t (sort-by :id (vals (:jobs state)))
                 :when (#{:asked :resolved} (:status t))]
-            (cond-> {:event :job-ended :job (:id t) :outcome :cancelled :detail {:reason :workstream-closed}}
+            (cond-> {:event :job-ended :job (:id t) :outcome :cancelled
+                     :detail (cond-> {:reason :workstream-closed} (:call t) (assoc :asked (:call t)))}
               now (assoc :at now)))
           (for [a (sort (map :id (awaiting-person state)))]
             {:event :operator-ask-withdrawn :ask a :reason :workstream-closed})))
 
 ;; Accepted on a closed workstream too while something on it still waits on the person — one closed
-;; before a close settled its asks — and then settles that alone.
-(defmethod decide :close-workstream [state {:keys [now]}]
+;; before a close settled its asks — and then settles that alone. With `:stop? true`, a person
+;; giving the work up, what is still under way is stopped in the same commit instead of refused; with
+;; `:settle-only? true` it closes nothing: a workstream still open is refused. `:outcome` is what the
+;; close is for, as its ledger entry will name it, from a caller that knows: a question asked before
+;; that entry is written is then already the person's when the close is between phases.
+(defmethod decide :close-workstream [state {:keys [now stop? settle-only? outcome]}]
   (let [open    (for [u (vals (:units state)) :when (= :open (:status u))] (:id u))
-        settled (settled-by-close state now)]
+        settled (concat (settled-by-close state now) (when (and stop? (not (:closed? state))) (stops-of state now)))]
     (cond
+      (not (or (nil? outcome) (keyword? outcome))) (refuse :close-outcome-is-a-keyword :outcome outcome)
+      (and settle-only? (not (:closed? state))) (refuse :workstream-not-closed)
       (and (:closed? state) (empty? settled)) (refuse :workstream-closed)
-      (seq open)                              (refuse :units-not-landed :units (vec (sort open)))
+      (and (seq open) (not stop?))            (refuse :units-not-landed :units (vec (sort open)))
       (:closed? state)                        (apply accept settled)
-      :else (apply accept (concat settled [{:event :workstream-closed}])))))
+      :else (apply accept (concat settled [(cond-> {:event :workstream-closed} outcome (assoc :outcome outcome))])))))
 
 (defmethod decide :reopen-workstream [state _]
   (if (:closed? state)
@@ -2872,7 +2948,7 @@
       :last-seq      (or (:seq last-e) 0)
       :last-at       (:at last-e)
       :asks          asks
-      :asking?       (boolean (and (seq asks) (not closed?)))
+      :asking?       (asks-the-person? state)
       :running?      (boolean (some #(= :running (:status %)) (vals (:jobs state))))
       :held?         (boolean (and (seq open-us) (every? :held? open-us)))}
       (seq refused) (assoc :refused-sessions refused)

@@ -15,7 +15,7 @@
   {:evidence "test" :owner core-store :reads [canvas.core.store/commit! canvas.core.store/summaries canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim asking-is-open-ask-not-closed
-  "asking answers, for a project, exactly the workstreams whose state holds an open operator ask and is not closed, with their whole states, reading no other workstream's state."
+  "asking answers, for a project, exactly the workstreams whose state holds an open operator ask and is neither discarded nor closed — one closed between the phases of its plan counting as open here — with their whole states, reading no other workstream's state."
   {:evidence "round" :owner asking :reads [asking] :kind "guarantee" :source "judged"})
 
 (Claim asking-serves-the-cards-in-time

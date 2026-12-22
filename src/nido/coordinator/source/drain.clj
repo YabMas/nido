@@ -119,7 +119,7 @@
   "The drain's slices started and not landed, nor closed some other way."
   [project w]
   (filterv #(let [sw (ws/read-ws project (:ws-id %))]
-              (and sw (not (landed? project (:ws-id %))) (nil? (ws/closure sw))))
+              (and sw (not (landed? project (:ws-id %))) (not (ws/shut? project (:ws-id %)))))
            (drain/slices w)))
 
 (defn- unmet-rests
@@ -131,7 +131,7 @@
              (not (when-let [slice (:slice (by-seq r))]
                     (or (landed? project slice)
                         (and (= :on-top (:start plan))
-                             (nil? (some-> (ws/read-ws project slice) ws/closure)))))))
+                             (not (ws/shut? project slice)))))))
            (:rests-on plan)))
 
 (defn- drain-states
@@ -158,7 +158,8 @@
   "What holds each open plan of drain `w` from starting now, keyed by plan seq — every open plan
    and no other. The first that applies of:
      {:hold :refused}                     lane-drain refused its start (`drain/refused-plans`)
-     {:hold :unstartable :reason r}       the drain could start no slice (`drain/startable`)
+     {:hold :unstartable :reason r}       the drain could start no slice: it is closed, by the core or
+                                          on its ledger (`ws/shut?`), or as `drain/startable` says
      {:hold :rests :plans [seq …]}        each rested-on plan whose slice does not stand as the
                                           plan's :start asks (`unmet-rests`)
      {:hold :cap :cap n :slices [ws-id …]} at least `n` of the drain's slices are in flight, every
@@ -170,12 +171,14 @@
   (let [by-seq  (into {} (map (juxt :seq identity)) (drain/plans w))
         refused (drain/refused-plans w)
         n       (or cap (configured-cap project (:id w)))
+        ;; the core closes a drain on its exit before its ledger does, so both are asked
+        shut    (delay (when (ws/shut? project (:id w)) "the drain is closed"))
         flying  (delay (mapv :ws-id (in-flight project w)))]
     (into {}
           (map (fn [{s :seq :as plan}]
                  [s (if (refused s)
                       {:hold :refused}
-                      (if-let [why (drain/startable w s)]
+                      (if-let [why (or @shut (drain/startable w s))]
                         {:hold :unstartable :reason why}
                         (let [unmet (unmet-rests project by-seq plan)]
                           (cond
@@ -304,7 +307,11 @@
 
       :else
       (when-let [p (next-start project w cap)]
-        {:adapter adapter :id (str ws-id "/start/" (:seq p))
+        ;; A start answered while the drain was closed keeps its key taken for good: one asked for
+        ;; since a reopening is another, or its plan would never start, nor any after it.
+        {:adapter adapter :id (str ws-id "/start/" (:seq p)
+                                   (when-let [r (last (filter #(= :reopened (:kind %)) (:entries w)))]
+                                     (str "/reopened/" (:seq r))))
          :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)
          ;; the cap the slice's unit is admitted under in the core
          :cap (or cap (configured-cap project ws-id))}))))

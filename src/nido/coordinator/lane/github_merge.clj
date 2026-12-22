@@ -190,7 +190,7 @@
 
 (defn- react-to-merge!
   "Correlate one merged PR to a workstream and react. Returns nil. `core`, when given, is where
-   coordination lives: {:open? (fn [project ws-id]) :merged! (fn [project ws-id])} — whether the
+   coordination lives: {:open? (fn [project ws-id]) :merged! (fn [project ws-id outcome])} — whether the
    core still holds the workstream open, and telling it the merge."
   [project on-merge base repo {:keys [number] :as pr} core]
   (let [id (pr-id repo number)
@@ -232,7 +232,7 @@
               ;; The core hears the merge before the ledger closes: a :between-phases close is
               ;; what lets `open-phase!` open the next phase's unit, so the units this merge
               ;; settles are chosen — and recorded under the write key — while none can be.
-              (when core ((:merged! core) project (:id w)))
+              (when core ((:merged! core) project (:id w) outcome))
               (ws/close! project (:id w) outcome (when (= :between-phases outcome) d))
               (if-let [page-id (when (= :done outcome) (notion-sync/ref-page-id ref))]
                 (ws/outbound-once! (str "nudge/" page-id) #(nudge-notion! page-id on-merge))

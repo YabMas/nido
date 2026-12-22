@@ -71,7 +71,7 @@
   {:evidence "test" :owner advance-phase! :reads [advance-phase!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board-done-ends-the-plan
-  "The person's Done or Drop on a workstream waiting between phases ends its plan: its ledger is closed by them as done or dropped, whether or not the core had closed it, and no gate is owed any more."
+  "The person's Done or Drop on a workstream waiting between phases ends its plan: a question a turn left open on it is withdrawn, its ledger is closed by them as done or dropped, whether or not the core had closed it, and no gate is owed any more."
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board-row-progress

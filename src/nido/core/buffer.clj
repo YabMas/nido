@@ -59,10 +59,10 @@
   (boolean (some #(d/person-input-kinds (:kind %)) (vals (:inbox state)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :boolean]} wake-owed?
-  "Whether `state` owes its conductor a wake: its inbox holds items, it is not closed, no conductor
-   job runs or waits to resume, and it is not stopped."
+  "Whether `state` owes its conductor a wake: its inbox holds an item not quieted by a
+   dismissal that was undone, it is not closed, no conductor job runs or waits to resume, and it is not stopped."
   [state max-failures]
-  (boolean (and (seq (:inbox state))
+  (boolean (and (some (complement :quiet?) (vals (:inbox state)))
                 (not (:closed? state))
                 (not (:conductor-stopped? state))
                 (< (:conductor-failures state 0) max-failures)
@@ -102,7 +102,9 @@
   [{:keys [max-failures wakes?] :as opts} ws state pos]
   (let [cts (conductor-jobs state)]
     (concat
-     (for [t cts
+     ;; The conductor's own call goes to the person — and, closed between phases, a unit's too: no
+     ;; conductor is woken there to dispose of it.
+     (for [t (if (and (:closed? state) (= :between-phases (:closed-as state))) (sort-by :id (vals (:jobs state))) cts)
            :when (and (= :asked (:status t)) (not (call-bound? state (:id t))))
            :let [call (:call t)]]
        {:key (str "buffer/raise/" (:id t) "/" (:id call))

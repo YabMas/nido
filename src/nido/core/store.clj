@@ -693,8 +693,8 @@
     (into {} (map (fn [ws] [ws (get st ws)])) (of-project store project))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :map]]} asking
-  "The committed state of every stream of `project` a person owes a move now — an open ask on a
-   workstream that is not closed — by key."
+  "The committed state of every stream of `project` a person owes a move now
+   (`domain/asks-the-person?`), by key."
   [store project]
   (let [sts (:states @(:db store))]
     (into (sorted-map) (keep (fn [ws] (when (:asking? (summary-of store ws)) [ws (get sts ws)])))
