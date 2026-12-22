@@ -21,15 +21,15 @@
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim effects-go-through-the-desk
-  "Opening a terminal tab, opening a URL and posting a notification are Effects requested of platform-desk, which performs them."
+  "A terminal tab, a URL or a notification nido opens for the person in the course of its work is an Effect requested of platform-desk, which performs it or hands it to the desk where the person is. The notifier's installer alone posts directly, one test notification, since what it tests is whether this machine lets nido post."
   {:evidence "round" :owner platform-desk :reads [canvas.platform.desk/request! canvas.platform.desk/perform! Effect] :kind "guarantee" :source "judged"})
 
 (Claim desk-performs-where-the-person-is
-  "When nido's host is the person's machine, an effect is performed in place, as today. Otherwise it is performed by the desk on the person's machine, and a terminal effect opens a local tab that runs `ssh -t <nido's host>` into the requested directory and command."
+  "When nido's host is the person's machine, an effect is performed in place. Otherwise the desk on the person's machine performs it, and a terminal effect opens a tab that runs the requested command in the requested directory on nido's host: in the tab's own shell only where the machine that shell runs on is nido's host, by the name the host gave over the desk's connection, as when Warp opens a tab from an ssh session, and through `ssh -t <nido's host>` everywhere else, whatever directories the machine holds, and whenever the host's name is not known or is the person's machine's too."
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim desk-parses-every-request
-  "The desk performs an effect only after it parses as an Effect — a closed map of the terminal, url or notify kind, a url effect's URL being http or https — and drops, logging, any request that does not. A terminal effect's command runs on nido's host: in place when nido's host is the person's machine, inside the ssh session the desk opens otherwise; a desk never runs a requested command in a local shell of a machine that is not nido's host."
+  "The desk performs an effect only after it parses as an Effect — a closed map of the terminal, url or notify kind, a url effect's URL being http or https — and drops, logging, any request that does not. A terminal effect's command runs on nido's host; a desk never runs a requested command in a local shell of a machine that is not nido's host [desk-performs-where-the-person-is]."
   {:evidence "round" :owner platform-desk :reads [platform-desk Effect] :kind "guarantee" :source "judged"})
 
 (Claim no-stale-tabs
@@ -57,7 +57,7 @@
   {:evidence "round" :owner session-commands :reads [session-commands] :kind "guarantee" :source "judged"})
 
 (Claim clone-is-cheap-where-the-filesystem-allows
-  "clone-pgdata! clones a stopped cluster's directory with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere) and falls back to a full copy only where the filesystem has none, saying so in the session's log; the clone never fails because copy-on-write is missing."
+  "clone-pgdata! clones a stopped cluster's directory with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere); where that copy fails, for want of copy-on-write or for any other reason, it takes a full copy and says so, with the reason, in the session's log. So a clone fails only when a full copy does."
   {:evidence "round" :owner canvas.session.postgres/clone-pgdata! :reads [canvas.session.postgres/clone-pgdata!] :kind "guarantee" :source "judged"})
 
 (Claim pg-found-on-linux

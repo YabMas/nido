@@ -97,7 +97,7 @@
   "ssh() { shift 2; printf %s \"$1\"; }; ")
 
 (deftest a-remote-terminal-effect-runs-its-command-on-nidos-host
-  (let [e     (desk/localize "devbox" {:kind :terminal :dir "/home/me/w it's" :command "claude --resume x"})
+  (let [e     (desk/localize "devbox" "nidos-own-name" {:kind :terminal :dir "/home/me/w it's" :command "claude --resume x"})
         ;; Unwrap it as the two shells would: the local one hands ssh one argument, and the
         ;; remote login shell gets the command inside `exec $SHELL -lc`.
         sent  (sh-eval (str fake-ssh (:command e)))
@@ -111,19 +111,34 @@
     (testing "the directory is one word to the remote cd"
       (is (= "/home/me/w it's" (sh-eval (str/replace-first cd "cd " "printf %s "))))))
   (testing "without a command the remote side gets a login shell"
-    (let [cmd (:command (desk/localize "devbox" {:kind :terminal :dir "/w"}))]
+    (let [cmd (:command (desk/localize "devbox" "nidos-own-name" {:kind :terminal :dir "/w"}))]
       (is (= "exec $SHELL -lc 'cd '\\''/w'\\'' && exec $SHELL -l'"
              (sh-eval (str fake-ssh cmd))))))
-  (testing "a tab that opens on nido's host itself stays there instead of ssh'ing to it"
+  (testing "a directory of the same path on a machine that is not nido's host never takes the command"
     (let [d (str (fs/create-temp-dir))]
       (try
-        (is (= (str d "\n")
-               (sh-eval (str fake-ssh (:command (desk/localize "devbox" {:kind :terminal :dir d :command "pwd"}))))))
-        (is (= "" (sh-eval (str fake-ssh (:command (desk/localize "devbox" {:kind :terminal :dir d}))))))
+        (doseq [host-name ["nidos-own-name" nil]]
+          (is (str/starts-with?
+               (sh-eval (str fake-ssh (:command (desk/localize "devbox" host-name {:kind :terminal :dir d :command "pwd"}))))
+               "exec $SHELL -lc ")
+              "it goes through ssh"))
         (finally (fs/delete-tree d)))))
+  (testing "a tab that opens on nido's host itself stays there instead of ssh'ing to it"
+    (let [d (str (fs/create-temp-dir))
+          here (str/trim (sh-eval "hostname"))]
+      (try
+        (is (= (str d "\n")
+               (sh-eval (str fake-ssh (:command (desk/localize "devbox" here {:kind :terminal :dir d :command "pwd"}))))))
+        (is (= "" (sh-eval (str fake-ssh (:command (desk/localize "devbox" here {:kind :terminal :dir d}))))))
+        (finally (fs/delete-tree d)))))
+  (testing "the host's end says its name on a line the desk reads"
+    (is (= (str/trim (sh-eval "hostname"))
+           (#'desk/read-host-line (str/trim (sh-eval @#'desk/name-host)))))
+    (is (nil? (#'desk/read-host-line ";; beat")))
+    (is (nil? (#'desk/read-host-line ";; host "))))
   (testing "other kinds pass through"
     (is (= {:kind :url :url "http://localhost:8800"}
-           (desk/localize "devbox" {:kind :url :url "http://localhost:8800"})))))
+           (desk/localize "devbox" "nidos-own-name" {:kind :url :url "http://localhost:8800"})))))
 
 (deftest the-desk-performs-only-lines-that-parse
   (let [read-line-effect @#'desk/read-line-effect]

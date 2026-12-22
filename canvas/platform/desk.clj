@@ -65,9 +65,11 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [requests-since]})
   (Operation localize
-    "An effect as the person's machine performs it when nido runs on `host`: a terminal effect
-     becomes a local tab running `ssh -t host` into the requested directory and command."
-    {:signature [:=> [:catn [:host :string] [:effect Effect]] Effect]})
+    "An effect as the person's machine performs it when nido runs on `host`, which calls itself
+     `host-name`, nil when unknown: a terminal effect becomes a local tab running `ssh -t host`
+     into the requested directory and command, or running it in the tab's own shell where that
+     shell's machine goes by `host-name`."
+    {:signature [:=> [:catn [:host :string] [:host-name [:maybe :string]] [:effect Effect]] Effect]})
   (Operation run!
     "On the person's machine: hold an ssh connection to nido's host that streams its effects and
      forwards the dashboard's loopback port and every port the stream announces; perform each

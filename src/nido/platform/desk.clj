@@ -209,10 +209,27 @@
     (apply str (for [[k v] (sort (clutch/child-env {:home (clutch/home-of m name) :machine m}))]
                  (str k "=\"" (str/replace v #"[\\\"`]" #(str "\\" %)) "\" ")))))
 
-(defn ^{:malli/schema [:=> [:cat :string :Effect] :Effect]}
+(def ^:private name-host
+  "The shell prefix that makes the host's end of the connection say its own name first, as a comment
+   line of the stream. The desk sends it, so a host on an older release says it too."
+  "printf ';; host %s\\n' \"$(hostname)\"; ")
+
+(defn- read-host-line
+  "The name nido's host gave itself in `line`, or nil for any other line."
+  [line]
+  (some-> (re-matches #";; host (\S+)\s*" line) second))
+
+(defn- this-machine
+  "The name this machine's shells answer `hostname` with, or nil when it cannot be read."
+  []
+  (let [r (launch/sh! {:timeout-ms 5000} "hostname")]
+    (when (zero? (:exit r)) (not-empty (str/trim (str (:out r)))))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :string] :Effect] :Effect]}
   localize
-  "`e` as the person's machine performs it when nido runs on `host`: a terminal
-   effect becomes a local tab running `ssh -t host` into the requested
+  "`e` as the person's machine performs it when nido runs on `host`, a machine that calls itself
+   `host-name` (nil when that is not known): a terminal effect
+   becomes a local tab running `ssh -t host` into the requested
    directory and command, so the command runs on nido's host and never in a
    local shell. It runs under the host user's login shell, because the PATH a
    person's tools are on (~/.local/bin, runtime shims) is set up at login and a
@@ -221,8 +238,10 @@
    The tab may open on nido's host after all: Warp opens a new tab from an
    ssh session on the remote host, and there `ssh host` fails — a host rarely
    reaches itself by the name the person's machine knows it by. So the command
-   first tries the directory where it stands, and ssh's only when it is absent."
-  [host e]
+   runs in the tab's own shell where `hostname` answers `host-name` there, and
+   through ssh everywhere else: a directory of the same path on another machine
+   says nothing about whose machine it is."
+  [host host-name e]
   (if (= :terminal (:kind e))
     (let [dir    (sh-quote (:dir e))
           cmd    (:command e)
@@ -231,9 +250,11 @@
                       (sh-quote (str "exec $SHELL -lc " (sh-quote remote))))]
       (cond-> {:kind    :terminal
                :dir     (str (fs/home))
-               :command (str "if cd " dir " 2>/dev/null; then "
-                             (if (str/blank? cmd) ":" cmd)
-                             "; else " ssh "; fi")}
+               :command (if (str/blank? host-name)
+                          ssh
+                          (str "if [ \"$(hostname)\" = " (sh-quote host-name) " ]; then cd " dir
+                               (when-not (str/blank? cmd) (str " && " cmd))
+                               "; else " ssh "; fi"))}
         (:title e) (assoc :title (:title e))))
     e))
 
@@ -314,7 +335,7 @@
    attempts; returns only when interrupted."
   [{:keys [host remote-dir remote-clutch remote-machine dashboard-port local-port]
     :or   {remote-dir "~/Code/nido" dashboard-port 8800}}]
-  (let [remote (str "cd " remote-dir " && "
+  (let [remote (str name-host "cd " remote-dir " && "
                     (when remote-clutch (remote-env remote-clutch remote-machine))
                     "bash -lc 'bb nido:desk:stream'")
         local  (or local-port dashboard-port)
@@ -338,16 +359,20 @@
             ;; Ending with the desk, so a desk that is stopped takes its connection and the
             ;; port it forwards down with it instead of leaving an orphan holding both.
             conn    (connect! cmd)
-            fwd     (atom #{})]
+            fwd     (atom #{})
+            ;; what nido's host calls itself; a name this machine goes by too tells neither apart
+            named   (atom nil)]
         (if-not (:started conn)
           (log! "could not start the connection to " host ": " (:because conn))
           (with-open [r (jio/reader (:out conn))]
             (doseq [line (line-seq r)]
               (if-let [want (read-forward-line line)]
                 (swap! fwd #(apply-forwards! ctl host % want #{local}))
-                (when-let [e (read-line-effect line)]
-                  (log! (if (perform! (localize host e)) "performed " "refused by this machine: ")
-                        (name (:kind e))))))))
+                (if-let [n (read-host-line line)]
+                  (reset! named (when (not= n (this-machine)) n))
+                  (when-let [e (read-line-effect line)]
+                    (log! (if (perform! (localize host @named e)) "performed " "refused by this machine: ")
+                          (name (:kind e)))))))))
         (let [exit (when (:started conn) (exit-of-connection conn))
               wait (if (> (- (System/currentTimeMillis) started) 60000) 1000 (min 30000 (* 2 wait)))]
           (log! "connection to " host " ended (exit " exit "); retrying in " (quot wait 1000) "s")
