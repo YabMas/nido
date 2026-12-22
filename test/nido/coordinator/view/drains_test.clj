@@ -307,3 +307,39 @@
             (is (int? (:lapsed-from n)))
             (drain/revoke-autonomy! p d)
             (is (not (contains? (kinds) :autonomy)) "staying supervised settles it")))))))
+
+(deftest a-reading-that-reported-no-exemptions-says-so
+  ;; [census-keeps-the-exempt-list-in-readings-perspectives-word-not-reported]
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (drain-with ["a.x"])
+            newest      drain/newest-census]
+        (with-redefs [drain/newest-census #(some-> (newest %) (dissoc :exempt))]
+          (is (= :not-reported (get-in (view/drain p d) [:progress :exempt])) "never a count of zero"))))))
+
+(deftest an-instance-moved-out-and-drained-since-is-still-known
+  ;; [coverage-sites-by-area]: the plan that named it still does, whatever its batch holds now
+  (with-tmp
+    (fn []
+      (let [{:keys [d v c]} (drain-with ["a.x" "c.r"])
+            pl (drain/plan-slice! p d {:instances ["g@a.x" "g@c.r"] :rests-on [] :census c})]
+        (drain/move-instance! p d {:instance "g@c.r" :from pl :to :out})
+        (drain/record-census! p d {:recipe v :remaining 1 :due ["g@a.x"]})
+        (let [r (view/drain p d)
+              i (first (filter #(= "g@c.r" (:instance %)) (:instances r)))]
+          (is (= :live (:status i)))
+          (is (= :out (:moved i)))
+          (is (= {:plans [] :slices []} (:by i)) "no batch holds it")
+          (is (= 2 (get-in r [:tally :total]))))))))
+
+(deftest a-closed-slice-owes-nido-no-landing
+  ;; [next-move-derived-from-the-value]: a closed slice is in no row, whatever position it was at
+  (let [base  {:ws-id "ws-d" :version 1 :readings [{:recipe 1}]}
+        owner (fn [column] (:owner (#'view/next-move
+                                    (assoc base :slices [{:ws-id "ws-s" :position :slice-autonomous :column column}]))))]
+    (is (= :nido (owner :awaiting-land)))
+    (is (= :slice (:owner (#'view/next-move
+                           (assoc base :slices [{:ws-id "ws-s" :position :slice-landing :column :landing}]))))
+        "a landing under way is the slice's own")
+    (is (= :coordinator (owner :closed)))
+    (is (= :coordinator (owner :landed)))))

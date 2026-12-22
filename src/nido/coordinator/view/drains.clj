@@ -14,7 +14,7 @@
    one with its diff against the current recipe), :census (newest: :bound :remaining :due :exempt
    :generics, and :laws — the fabric laws main's reading breaks or could not decide — when any), :readings (every reading, each :seq :at :remaining :recipe :exempt — its exempt
    count, nil where it reported none), :start, :progress (:remaining :start :drained :rise
-   :in-flight :untouched :exempt :since-previous :since-start :rose?), :poll (the source's last
+   :in-flight :untouched :exempt (a count, or :not-reported) :since-previous :since-start :rose?), :poll (the source's last
    read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe
    changes, by time), :plans, :slices (each :ws-id :plan :instances — its batch as it holds it —
    :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable :cleared?
@@ -217,7 +217,7 @@
   "The drain's progress under its current recipe from `readings` (oldest first, current recipe
    only), the newest reading `census`, and the instances `in-flight` and `planned` batches hold:
    start is the first reading, and covered counts each due instance a slice in flight or an open
-   plan holds, once."
+   plan holds, once; exempt is :not-reported where the reading carries no exempt list."
   [census readings in-flight planned]
   (when census
     (let [start     (:remaining (first readings))
@@ -231,7 +231,7 @@
        :rise           (max 0 (- remaining start))
        :in-flight      (count (filter due (distinct in-flight)))
        :untouched      (max 0 (- remaining covered))
-       :exempt         (count (:exempt census))
+       :exempt         (if (contains? census :exempt) (count (:exempt census)) :not-reported)
        :since-previous (when prev (- remaining prev))
        :since-start    (- remaining start)
        :rose?          (boolean (and prev (> remaining prev)))})))
@@ -241,18 +241,18 @@
   [:exempt :live :in-slice :planned :unbatched])
 
 (defn- instances
-  "Every instance the drain knows — the newest reading's due and exempt ones and every plan's — each
-   once, with its generic and element, the first status that holds, and what names it: :exempt
+  "Every instance the drain knows — the newest reading's due and exempt ones and every one of
+   `planned`, what each plan was written over, wherever a move sent it since — each once, with its generic and element, the first status that holds, and what names it: :exempt
    (an open rebuttal disputes it), :live (the reading no longer reads it due), :in-slice (a slice
    in flight holds it), :planned (an open plan names it), else :unbatched — residue, wherever a move
    sent it. A closed slice holds no instance."
-  [census plans slices moved]
+  [census plans planned slices moved]
   (let [due       (set (:due census))
         exempt    (into {} (map (juxt #(or (:instance %) (:site %)) :why)) (:exempt census))
         open      (filter #(= :open (:state %)) plans)
         in-flight (filter in-flight? slices)
         held-by   (fn [xs i] (filter #(some #{i} (:instances %)) xs))
-        all       (distinct (concat (:due census) (keys exempt) (mapcat :instances plans)))]
+        all       (distinct (concat (:due census) (keys exempt) planned))]
     (vec
      (for [i all
            :let [[g e] (str/split (str i) #"@" 2)
@@ -332,15 +332,18 @@
 
 (defn- next-move
   "Who owes the drain's next move, read from the value alone: the owner of the first row that
-   holds — (1) the person while :needs holds an item; (2) the coordinator while its conductor
-   works, it is chartered, a misfit is open, a slice is ready to clear or the last poll of its
-   census failed; nido while it is an autonomous drain at :drain-closing, or a slice of it is at
-   :slice-autonomous; (3) the slices in flight; (4) nido awaiting the first census under the recipe;
-   (5) nido awaiting the start of the plan the source would start; (6) else the coordinator."
+   holds — (1) the person while :needs holds an item; (2) what stands before any slice's own
+   progress: the coordinator while its conductor works, it owes a claim or a recipe, a misfit is
+   open, the newest reading holds an unbound instance, a slice is ready to clear or the last poll
+   of its census failed, the person while its claim awaits approval, and nido while it closes the
+   drain or lands a slice in flight; (3) the slices in flight; (4) nido awaiting the first census
+   under the recipe; (5) nido awaiting the start of the plan the source would start; (6) else the
+   coordinator, naming the instances moved out of every batch and still due when there are any."
   [{:keys [ws-id needs position slices misfits poll next-start readings version observed moved-out census]}]
   (let [conductor (get observed ws-id)
         flying    (filter in-flight? slices)
-        ready     (filter #(= :ready-to-clear (:column %)) slices)]
+        ready     (filter #(= :ready-to-clear (:column %)) slices)
+        nidos     (filter #(= :slice-autonomous (:position %)) flying)]
     (cond
       (seq needs)
       {:owner :person :why (str (count needs) " decision" (when (< 1 (count needs)) "s") " owed you")}
@@ -368,9 +371,8 @@
       (= :drain-closing position)
       {:owner :nido :why "nido closes the drain: every instance of its claim is live or exempt"}
 
-      (seq (filter #(= :slice-autonomous (:position %)) slices))
-      {:owner :nido :why (str "nido lands "
-                              (str/join ", " (map :ws-id (filter #(= :slice-autonomous (:position %)) slices))))}
+      (seq nidos)
+      {:owner :nido :why (str "nido lands " (str/join ", " (map :ws-id nidos)))}
 
       (seq flying)
       {:owner :slice :why (str (count flying) " slice" (when (< 1 (count flying)) "s") " in flight")
@@ -437,6 +439,7 @@
       (let [version   (drain/version w)
             recipe    (:recipe (drain/recipe w))
             plans     (mapv #(assoc % :instances (drain/batch-held w %)) (drain/plans w))
+            planned   (mapcat :instances (drain/plans w))
             by-seq    (into {} (map (juxt :seq identity)) plans)
             slices    (mapv #(let [s (slice-of project w by-seq observed %)]
                                    (assoc s :checks (slice-checks s (gates-of project w (:version s)))))
@@ -451,7 +454,7 @@
                                 (= :pending (:standing p)) (assoc :diff (recipe-diff recipe (:recipe p)))))
                             (drain/proposals w))
             escs      (escalations project w slices)
-            inst-list (instances census plans slices moved)
+            inst-list (instances census plans planned slices moved)
             value     {:project     (name project)
                        :ws-id       drain-id
                        :charter     (select-keys (drain/charter w) [:exit :established-by :at])

@@ -89,7 +89,7 @@
             [:span.meta "no census under its recipe"])]
      [:td (c/sparkline {:values (mapv :remaining current) :label "census under the current recipe"})]
      [:td (str flying) [:div.meta "in flight"]]
-     [:td (exempt-words (or (:exempt progress) :not-reported)) [:div.meta "exempt"]]
+     [:td (let [x (:exempt progress)] (if (int? x) (str x) "not reported"))]
      [:td (when (seq needs) (list (state/owner-tag :person) " " (str (count needs))))
       (when (:rose? progress)
         [:div.meta.meta-failed (str "rose " (:since-previous progress) " since the last reading")])]]))
@@ -248,12 +248,13 @@
   (if pr [:a {:href pr} pr] [:span.meta "no PR recorded"]))
 
 (defn- moved-words
-  "Where a move sent an instance: a plan, the closing batch, or out of every batch."
-  [to]
+  "Where a move sent an instance: a plan, the closing batch, or out of every batch — still due only
+   where `due?` says it is, since one moved out can have drained."
+  [to due?]
   (cond
     (map? to)     (str "moved to plan #" (:plan to))
     (= :closing to) "moved to the closing batch"
-    (= :out to)   "moved out of every batch — still due"
+    (= :out to)   (str "moved out of every batch" (when due? " — still due"))
     :else         "in no batch"))
 
 (defn- land-card [d tab {:keys [ws-id checks instances pr moved-off]}]
@@ -481,7 +482,7 @@
           [:td (if (:answer m) "no" "yes")]])
        (for [r residue]
          [:tr [:td.mono (:instance r)] [:td ""] [:td "residue"] [:td ""]
-          [:td (moved-words (:moved r))]
+          [:td (moved-words (:moved r) true)]
           [:td "yes — due, in no started batch"]])]]]))
 
 (defn- overview-tab [d tab]
@@ -502,7 +503,7 @@
    [:h3.drain-section-h instance " " (state/site-state-tag status)]
    (when element [:p.meta (str "element " element)])
    (when why [:p (str "Exempt: " why)])
-   (when moved [:p (moved-words moved)])
+   (when moved [:p (moved-words moved (not (#{:live :exempt} status)))])
    (when (seq (:plans by)) [:p "Batches naming it: " (str/join ", " (map #(str "plan #" %) (:plans by)))])
    (when (seq (:slices by))
      [:p "Slices holding it: " (interpose ", " (for [s (:slices by)] [:a.mono {:href (ws-href d s)} s]))])])

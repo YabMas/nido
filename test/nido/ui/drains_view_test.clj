@@ -217,3 +217,23 @@
         (let [html (frag d :overview)]
           (is (str/includes? html "Needs you"))
           (is (str/includes? html "Stay supervised")))))))
+
+(deftest the-index-words-a-reading-with-no-exempt-list-as-not-reported
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            row (fn [x] (views/drains-fragment [(assoc-in (view/drain p d) [:progress :exempt] x)]))]
+        (is (str/includes? (row :not-reported) "<td>not reported</td>"))
+        (is (str/includes? (row 7) "<td>7</td>"))))))
+
+(deftest a-moved-out-instance-is-said-to-be-due-only-while-it-is
+  (with-tmp
+    (fn []
+      (let [{:keys [d]} (a-drain)
+            detail (fn [status]
+                     (views/drain-fragment
+                      (assoc (view/drain p d) :instances [{:instance "g@a" :generic "g" :element "a" :status status
+                                                           :by {:plans [] :slices []} :moved :out}])
+                      :coverage nil))]
+        (is (str/includes? (detail :unbatched) "moved out of every batch — still due"))
+        (is (str/includes? (detail :live) "<p>moved out of every batch</p>"))))))
