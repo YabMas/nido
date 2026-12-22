@@ -409,41 +409,139 @@
               (is (= (rows-of twin) (rows-of cold))))
             (finally (groups/close-store! g))))))))
 
-(deftest a-start-past-a-step-that-failed-misses-only-a-key-no-row-names-and-a-read-of-it-answers-all-the-same
-  ;; [incremental-equals-recompute] A start steps the log until a step fails, then folds the rest as
-  ;; one batch, where a later fact may mend it. A claim replaced within that batch names its first
-  ;; target to no step, so the key is not read. `twin` steps the same log without the failing facts.
-  (let [v    (fn [d] (:ok (vocab/vocabulary (assoc d :admission {:attr :s :admits `admits?} :residency {}))))
-        side {:key [:s :n] :attrs {:s :string :n :int :v :int}}
-        with-sides (v (-> decl
-                          (update :base assoc :p side :q side)
-                          (assoc-in [:derived :both] {:union [:p :q] :key [:s :n]})))
-        put  (fn [rel n] {:op :assert :rel rel :key ["w1" n] :row {:s "w1" :n n :v 1}})
-        told [[(ev "x1" 1 5) (ev "x2" 2 6)] [(claim "w1" 3 "x1")] [(claim "w1" 4 "x2")]]
-        lg   (log/in-memory with-sides)
-        tlg  (log/in-memory with-sides)
-        g    (groups/open-store (str (tmp) "/store.db"))
-        read #(:ok (engine/read-rel %1 %2 %3))]
+;; ── a start past a step that failed ─────────────────────────────────────────
+;; [incremental-equals-recompute] A start steps on past a step that failed without the relations it
+;; broke, so the keys the others name at each position are read as by an engine that never met the
+;; failing facts, `twin`, stepping the same log without them. :both fails while its inputs :p and :q
+;; hold one key, :pair while :c and :d do; nothing else reads them, so neither names a key.
+
+(def ^:private with-sides
+  (let [side {:key [:s :n] :attrs {:s :string :n :int :v :int}}]
+    (:ok (vocab/vocabulary
+          (-> decl
+              (update :base assoc :p side :q side :c side :d side)
+              (assoc-in [:derived :both] {:union [:p :q] :key [:s :n]})
+              (assoc-in [:derived :pair] {:union [:c :d] :key [:s :n]})
+              (assoc :admission {:attr :s :admits `admits?} :residency {}))))))
+
+(defn- side-put [rel] {:op :assert :rel rel :key ["w1" 9] :row {:s "w1" :n 9 :v 1}})
+(defn- side-drop [rel] {:op :retract :rel rel :key ["w1" 9]})
+
+(defn- started-past
+  "What a start over the transactions `txs` answers, and the twin over `told`, those without the
+   failing facts: `(f start twin store log)`."
+  [txs told f]
+  (let [lg (log/in-memory with-sides)
+        tlg (log/in-memory with-sides)
+        g (groups/open-store (str (tmp) "/store.db"))]
     (try
-      (let [[facts first-claim second-claim] told]
-        ;; one row key in both inputs of a union fails its step, until one of them is retracted
-        (doseq [tx [facts [(put :p 9) (put :q 9)] first-claim second-claim [{:op :retract :rel :q :key ["w1" 9]}]]]
-          (log/append! lg tx))
-        (run! #(log/append! tlg %) told))
-      (let [twin  (engine/engine {:log tlg :vocab with-sides})
-            _     (engine/step! twin)
-            start (:ok (store/cold-start {:log lg :vocab with-sides :store g}))]
-        (is (some? start) "the later fact mended the step that failed")
-        (is (= 5 (get-in (engine/value start) [:state :pos])))
-        (testing "read whole, a relation lacks the rows of the key missed, and of no other"
-          (is (= (dissoc (read twin :st {}) ["x1"]) (read start :st {})))
-          (is (contains? (read twin :st {}) ["x1"])))
-        (testing "read by key, every reader is answered as the stepped engine answers"
-          (doseq [rel [:st :target-sum :claim-target :progress] k ["w1" "x2" "x1"]]
-            (is (= (read twin rel {:s k}) (read start rel {:s k})) (pr-str rel k))))
-        (testing "and once a read has named the key, whole reads agree too"
-          (is (= (read twin :st {}) (read start :st {})))))
+      (run! #(log/append! lg %) txs)
+      (run! #(log/append! tlg %) told)
+      (let [twin (engine/engine {:log tlg :vocab with-sides})]
+        (engine/step! twin)
+        (f (store/cold-start {:log lg :vocab with-sides :store g}) twin g lg))
       (finally (groups/close-store! g)))))
+
+(deftest a-start-past-a-step-that-failed-reads-every-key-stepping-would
+  (let [facts [(ev "x1" 1 5) (ev "x2" 2 6) (ev "x3" 3 7)]
+        one [(claim "w1" 4 "x1")] two [(claim "w1" 5 "x2")] three [(claim "w1" 6 "x3")]
+        bad [(side-put :p) (side-put :q)]]
+    (doseq [[what txs told]
+            [["a key a claim named between the failure and its mend"
+              [facts bad one two [(side-drop :q)]] [facts one two]]
+             ["a key the step that failed names itself"
+              [facts (into bad one) two [(side-drop :q)]] [facts one two]]
+             ["a key named after the mend, and replaced before the log's end"
+              [facts bad [(side-drop :q)] one two] [facts one two]]
+             ["two relations failing at different positions, their stretches overlapping"
+              [facts [(side-put :p) (side-put :q)] one [(side-put :c) (side-put :d)] two
+               [(side-drop :q)] three [(side-drop :d)]]
+              [facts one two three]]]]
+      (testing what
+        (started-past txs told
+          (fn [{start :ok :as r} twin g lg]
+            (is (some? start) (pr-str r))
+            (when start
+              (is (= (count txs) (get-in (engine/value start) [:state :pos])))
+              (is (contains? (:st (rows-of twin)) ["x1"]))
+              (is (= (rows-of twin) (rows-of start)) "every relation read whole")
+              (testing "and a checkpoint past the failure keeps them for the starts after it"
+                (engine/flush! start)
+                (is (= (rows-of twin)
+                       (rows-of (:ok (store/cold-start {:log lg :vocab with-sides :store g}))))))))))))
+  (testing "a failure nothing mends fails the start, named at the step that met it"
+    (started-past [[(ev "x1" 1 5)] [(side-put :p) (side-put :q)] [(claim "w1" 4 "x1")]] []
+      (fn [r _ _ _]
+        (is (= [:both :duplicate-key 2] ((juxt :rel :rule :pos) (:failed r))) (pr-str r)))))
+  (testing "and still at that step where a later one moved the group without mending it"
+    (started-past [[(ev "x1" 1 5)] [(side-put :p) (side-put :q)] [(assoc-in (side-put :q) [:row :v] 2)]] []
+      (fn [r _ _ _]
+        (is (= [:both :duplicate-key 2] ((juxt :rel :rule :pos) (:failed r))) (pr-str r)))))
+  (testing "but one mended and met again is named at the step that brought it back"
+    (started-past [[(side-put :p) (side-put :q)] [(side-drop :q)] [(side-put :q)] [(ev "x1" 1 5)]] []
+      (fn [r _ _ _]
+        (is (= [:both :duplicate-key 3] ((juxt :rel :rule :pos) (:failed r))) (pr-str r))))))
+
+;; Random stretches: :both and :pair fail while two inputs hold one key, :few — which :over reads,
+;; so it goes and comes back with it — while a slice of :p is over its bound.
+
+(defn few [{:keys [s]} {:keys [p]}] [{:s s :total (reduce + (map :v (vals p)))}])
+(defn over [{:keys [s]} {:keys [few]}] (for [r (vals few)] {:s s :twice (* 2 (:total r))}))
+
+(def ^:private with-dependents
+  (let [side {:key [:s :n] :attrs {:s :string :n :int :v :int}}]
+    (:ok (vocab/vocabulary
+          (-> decl
+              (update :base assoc :p side :q side :c side :d side)
+              (update :derived assoc
+                      :both {:union [:p :q] :key [:s :n]}
+                      :pair {:union [:c :d] :key [:s :n]}
+                      :few  {:group [:s] :key [:s] :fn `few :reads {:p {:rel :p :bounded 1}}}
+                      :over {:group [:s] :key [:s] :fn `over :reads {:few {:rel :few :bounded 1}}})
+              (assoc :admission {:attr :s :admits `admits?} :residency {}))))))
+
+(def ^:private side-gen
+  (gen/tuple (gen/elements [:p :q :c :d]) (gen/elements ["w1" "w2"]) (gen/elements [1 2]) gen/boolean))
+
+(def ^:private stretch-gen
+  (gen/vector (gen/tuple (gen/vector fact-gen 0 2) (gen/vector side-gen 0 2)) 1 18))
+
+(defn- a-start-reads-as-the-twin? [g cut]
+  ;; `cut` is where a running engine stopped and flushed: the start goes on from its checkpoint
+  (let [facts (txs-of (map (fn [[fs _]] [fs nil]) g))
+        sides (mapv (fn [[_ ss]] (vals (into {} (for [[rel s n put?] ss]
+                                                  [[rel s n] (if put?
+                                                               {:op :assert :rel rel :key [s n] :row {:s s :n n :v n}}
+                                                               {:op :retract :rel rel :key [s n]})]))) ) g)
+        ;; the sides end as they stand save the failing ones, dropped in the last transaction
+        ends  (for [s ["w1" "w2"] [rel n] [[:q 1] [:q 2] [:d 1] [:d 2] [:p 2]]] {:op :retract :rel rel :key [s n]})
+        lg (log/in-memory with-dependents) tlg (log/in-memory with-dependents)
+        rels (into compared [:both :pair :few :over])
+        rows (fn [e] (into {} (for [rel rels] [rel (:ok (engine/read-rel e rel {}))])))
+        g* (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (let [e (:ok (store/cold-start {:log lg :vocab with-dependents :store g*}))]
+        (doseq [[i f s] (map vector (range) facts sides)]
+          (log/append! lg (into (vec f) s))
+          ;; a running engine stops at the first step that fails, and is flushed where it stands
+          (when (< i cut) (engine/step! e)))
+        (engine/flush! e))
+      (log/append! lg (vec ends))
+      (run! #(log/append! tlg %) facts)
+      (log/append! tlg (vec (remove (fn [{:keys [rel key]}] (some #(= [rel key] [(:rel %) (:key %)]) ends))
+                                    (vals (into {} (map (juxt (juxt :rel :key) identity)) (apply concat sides))))))
+      (let [twin (engine/engine {:log tlg :vocab with-dependents})
+            stepped (engine/step! twin)
+            start (store/cold-start {:log lg :vocab with-dependents :store g*})]
+        (or (and (:ok stepped) (:ok start) (= (rows twin) (rows (:ok start))))
+            (do (println "differs" (:failed start) (:failed stepped) "\n twin " (rows twin)
+                         "\n start" (some-> (:ok start) rows)) false)))
+      (finally (groups/close-store! g*)))))
+
+(deftest a-start-past-any-stretch-of-failures-reads-as-one-that-met-none
+  (let [r (tc/quick-check 300 (prop/for-all [g stretch-gen cut (gen/choose 0 18)] (a-start-reads-as-the-twin? g cut))
+                          :seed 20261222)]
+    (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))
 
 (defn admits-all? [_] true)
 
@@ -711,3 +809,106 @@
     (let [before (engine/value e)]
       (engine/halt! e)
       (is (= :unavailable (get-in (engine/read-value e before :st {}) [:failed :rule]))))))
+
+(deftest an-out-of-order-row-is-tried-once-however-long-the-log-after-it
+  ;; an ordered fold's input is append-only, so nothing later mends it: trying it again at every
+  ;; position that reaches its group would cost the square of the log after it
+  (let [lg (log/in-memory with-dependents) tried (atom 0) repaired @#'engine/repaired-whole
+        g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (run! #(log/append! lg [%]) [(ev "w1" 100 5) (ev "w1" 1 5)])
+      (dotimes [i 200] (log/append! lg [(ev "w1" (+ 200 i) 1)]))
+      (with-redefs [engine/repaired-whole (fn [& a] (swap! tried inc) (apply repaired a))]
+        (is (= {:rel :st :rule :out-of-order :pos 2}
+               (select-keys (:failed (store/cold-start {:log lg :vocab with-dependents :store g})) [:rel :rule :pos]))))
+      (is (<= @tried 1))
+      (finally (groups/close-store! g)))))
+
+;; An ordered fold whose groups span keys: its :add refuses a 13 before the group's sum reached 5, so
+;; a row ordered before the 13 mends it.
+(defn tally-add [acc {:keys [v]}]
+  (if (and (= 13 v) (< acc 5)) (throw (ex-info "13 too early" {})) (+ acc v)))
+(defn tally-extract [acc [k]] {:k k :sum acc})
+
+(def ^:private with-tally
+  (:ok (vocab/vocabulary
+        (-> decl
+            (assoc-in [:base :mark] {:key [:s :n] :attrs {:s :string :n :int :k :string :v :int} :append-only true})
+            (assoc-in [:derived :tally] {:group [:k] :key [:k] :reads {:m {:rel :mark}}
+                                         :fold {:init 0 :add `tally-add :extract `tally-extract :order `by-n}})
+            (assoc :admission {:attr :s :admits `admits?} :residency {})))))
+
+(defn- mark [s n v] {:op :assert :rel :mark :key [s n] :row {:s s :n n :k "a" :v v}})
+
+(deftest a-key-admitted-while-an-ordered-fold-is-out-brings-it-its-older-rows
+  (let [lg (log/in-memory with-tally) g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (run! #(log/append! lg %)
+            [[(ev "x1" 1 5) (mark "x1" 5 1)] [(mark "w1" 10 1)] [(mark "w1" 30 13)]
+             [(claim "w1" 31 "x1")] [(mark "w1" 20 9)]])
+      (let [r (store/cold-start {:log lg :vocab with-tally :store g})]
+        (is (:ok r) (pr-str r))
+        (when-let [e (:ok r)]
+          (is (= {["a"] {:k "a" :sum 24}} (:ok (engine/read-rel e :tally {}))))))
+      (finally (groups/close-store! g)))))
+
+(deftest a-row-an-ordered-fold-refuses-is-tried-again-only-for-one-ordered-before-it
+  (let [lg (log/in-memory with-tally) tried (atom 0) repaired @#'engine/repaired-whole
+        g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (run! #(log/append! lg [%]) [(mark "w1" 10 1) (mark "w1" 30 13)])
+      (dotimes [i 200] (log/append! lg [(mark "w1" (+ 100 i) 1)]))
+      (log/append! lg [(mark "w1" 20 9)])
+      (with-redefs [engine/repaired-whole (fn [& a] (swap! tried inc) (apply repaired a))]
+        (is (= {["a"] {:k "a" :sum 223}}
+               (:ok (engine/read-rel (:ok (store/cold-start {:log lg :vocab with-tally :store g})) :tally {})))))
+      (is (= 2 @tried) "once when it failed, once when an earlier row came")
+      (finally (groups/close-store! g)))))
+
+;; Random stretches over folds whose groups span streams: every row before the last transaction is
+;; worth nothing, so a 13 refuses its group from where it lands until that transaction mends it, and
+;; the x streams a claim names meanwhile bring the group rows older than its newest.
+(def ^:private span-gen
+  (gen/vector (gen/tuple (gen/vector fact-gen 0 2)
+                         (gen/vector (gen/tuple (gen/one-of [w-gen x-gen]) (gen/elements ["a" "b"])
+                                                (gen/frequency [[4 (gen/return 0)] [1 (gen/return 13)]]))
+                                     0 3))
+              1 18))
+
+(defn- spanning-start-reads-as-the-twin? [g cut]
+  (let [facts (txs-of (map (fn [[fs _]] [fs nil]) g))
+        marks (map-indexed (fn [p [_ ms]]
+                             (map-indexed (fn [i [s k v]]
+                                            (let [n (+ (* 10 p) i (if (= 13 v) 1000 0))]
+                                              {:op :assert :rel :mark :key [s n] :row {:s s :n n :k k :v v}}))
+                                          ms))
+                           g)
+        refused? #(= 13 (:v (:row %)))
+        ends (for [k ["a" "b"]] {:op :assert :rel :mark :key [(str "w-" k) 900] :row {:s (str "w-" k) :n 900 :k k :v 5}})
+        lg (log/in-memory with-tally) tlg (log/in-memory with-tally)
+        rows (fn [e] (into {} (for [rel (conj compared :tally)] [rel (:ok (engine/read-rel e rel {}))])))
+        store (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      ;; `cut` is where a running engine stopped and flushed: the start goes on from its checkpoint,
+      ;; the streams read by then away in the store
+      (let [e (:ok (store/cold-start {:log lg :vocab with-tally :store store}))]
+        (doseq [[i f ms] (map vector (range) facts marks)]
+          (log/append! lg (into (vec f) ms))
+          (when (< i cut) (engine/step! e)))
+        (engine/flush! e))
+      (log/append! lg (vec ends))
+      (doseq [[f ms] (map vector facts marks)] (log/append! tlg (into (vec f) (remove refused?) ms)))
+      (log/append! tlg (into (vec ends) (comp cat (filter refused?)) marks))
+      (let [twin (engine/engine {:log tlg :vocab with-tally})
+            stepped (engine/step! twin)
+            start (store/cold-start {:log lg :vocab with-tally :store store})]
+        (or (and (:ok stepped) (:ok start) (= (rows twin) (rows (:ok start))))
+            (do (println "differs" (:failed start) (:failed stepped) "\n twin " (rows twin)
+                         "\n start" (some-> (:ok start) rows))
+                false)))
+      (finally (groups/close-store! store)))))
+
+(deftest a-start-past-failures-of-a-fold-that-spans-streams-reads-as-one-that-met-none
+  (let [r (tc/quick-check 300 (prop/for-all [g span-gen cut (gen/choose 0 18)] (spanning-start-reads-as-the-twin? g cut))
+                          :seed 20261222)]
+    (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))

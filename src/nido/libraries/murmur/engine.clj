@@ -90,6 +90,12 @@
    rebuild then answers :admit naming them all, at once."
   nil)
 
+(def ^:private ^:dynamic *moved*
+  "An atom while a start steps past a relation that failed (`past-failure`): what each application
+   of changes moved, base and derived, composed under :moved, and of it what keys admitted late
+   brought, under :late too; or nil."
+  nil)
+
 (declare settle! run-pending! ^:private owner-index)
 
 (def ^:private empty-state {:pos 0 :base {} :rels {} :idx {} :moved {} :hot {} :maintained #{}})
@@ -397,6 +403,25 @@
       (-> g (update :n dec) (assoc :ms ms) (assoc :acc (retract (:acc g) row ms))))
     (-> g (update :n dec) (assoc :acc (retract (:acc g) row)))))
 
+(defn- handed
+  "The fold group `g` of `rel` handed the operations `ops`, in the fold's order. A failure at an
+   addition to an ordered fold says where in that order it was, under :murmur/at: what comes after
+   it there cannot mend it."
+  [rel {:keys [order] :as fold} g ops]
+  (reduce (fn [g [op k row]]
+            (try
+              (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row))
+              (catch Exception e
+                (if (and order (= op :add))
+                  (let [data (ex-data e)]
+                    (throw (ex-info (if (:murmur/rule data) (ex-message e)
+                                        (str rel "'s derivation threw: " (if data (ex-message e) e)))
+                                    (merge {:murmur/rule :threw :murmur/rel rel} data
+                                           {:murmur/at (ms-key order row k)})
+                                    e)))
+                  (throw e)))))
+          g (in-order fold ops)))
+
 (defn- fresh-fold
   "A fold group holding no row; only a :needs-rows fold keeps its rows, sorted, under :ms."
   [{:keys [init needs-rows]}]
@@ -483,8 +508,7 @@
                        {})}
          :fold (let [[n {:keys [rows]}] (first rs)
                      _ (record n rows)
-                     g (reduce (fn [g [_ k row]] (fold-add fold g k row)) (fresh-fold fold)
-                               (in-order fold (map (fn [[k row]] [:add k row]) rows)))]
+                     g (handed rel fold (fresh-fold fold) (map (fn [[k row]] [:add k row]) rows))]
                  (assoc g :out (into {} (filter val) (extract-at plan gkey g (touched-keys plan gkey (vals rows))))))))}))))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -569,10 +593,7 @@
                         ;; leave the slice in memory
                         _ (within-bound! rel n (get-in plan [:reads n]) vals
                                          (reduce (fn [held [op]] (if (= op :add) (inc held) (dec held))) (:n prior 0) ops))
-                        g (reduce (fn [g [op k row]]
-                                    (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
-                                  (or prior (fresh-fold fold))
-                                  (in-order fold ops))
+                        g (handed rel fold (or prior (fresh-fold fold)) ops)
                         at (extract-at plan gkey g (touched-keys plan gkey (map peek ops)))
                         out (reduce-kv (fn [out k row] (if row (assoc out k row) (dissoc out k))) old-out at)]
                     (when (and (zero? (:n g)) (seq out))
@@ -817,7 +838,10 @@
                    (cond-> pending (seq delta) (assoc rel delta))
                    (cond-> out (seq delta) (assoc rel delta))
                    (+ repaired (count touched)))))))
-        [state {:pos pos :deltas out :repaired repaired}]))))
+        (do (when *moved* (let [all (merge base-delta out)]
+                          (swap! *moved* #(cond-> (update % :moved composed all)
+                                            *admitting* (update :late composed all)))))
+            [state {:pos pos :deltas out :repaired repaired}])))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Filling relations whole
@@ -1426,13 +1450,15 @@
   "State `state` with the evicted key `k` resident again from the store `g`: its base rows and moved
    positions, then its groups in the vocabulary's order — each with its rows in every index — then
    the hot sets and, for a fold keeping its rows, those rows. A group the engine holds already
-   (pinned) is not restored, nor is one of a relation not maintained: it is computed when read; nor
+   (pinned) is not restored, nor is one of a relation not maintained: it is computed when read — but
+   one let go of past a failure is, since it is mended from what it last held (`past-failure`); nor
    is anything the next flush replaces, base rows read since among them (`unwritten?`). Answers nil when a stored group was computed under another definition
    key: the key is then recomputed from the log instead."
   [vocab g state k]
   (let [entries (remove (fn [{:keys [rel] :as entry}]
                           (or (unwritten? state entry)
-                              (and (contains? (:plans vocab) rel) (not (contains? (:maintained state) rel)))))
+                              (and (contains? (:plans vocab) rel) (not (contains? (:maintained state) rel))
+                                   (not (contains? (:broken state) rel)))))
                         (groups/of-owner g k))
         state (returned state [k])]
     (when-not (some (fn [{:keys [rel defkey]}] (and (contains? (:plans vocab) rel) (not= defkey (get-in vocab [:hashes rel]))))
@@ -1618,7 +1644,10 @@
                   ;; trace, so the groups of relations not maintained are dropped, to be computed again
                   state (if (empty? changes)
                           state
-                          (reduce drop-rel state (remove (:maintained state) (keys (:rels state)))))]
+                          (reduce drop-rel state (remove #(or (contains? (:maintained state) %)
+                                                                  ;; kept as it last held (`past-failure`)
+                                                                  (contains? (:broken state) %))
+                                                             (keys (:rels state)))))]
               [(assoc v :state state) (:deltas out)])))))))
 
 (defn- admitted-entries
@@ -1736,13 +1765,193 @@
   [engine]
   (batch-to! engine nil))
 
+;; ---------------------------------------------------------------------------------------------
+;; A start past a step that failed
+
+(defn- reading-rels
+  "The derived relations among `rels` that read `rel`, directly or through others, and `rel`."
+  [vocab rels rel]
+  (reduce (fn [acc r]
+            (let [{:keys [reads tier pass-through]} (get-in vocab [:plans r])]
+              (cond-> acc
+                (and (contains? rels r) (some acc (concat (map :rel (vals reads)) pass-through (when tier [tier]))))
+                (conj r))))
+          #{rel} (:order vocab)))
+
+(defn- netted
+  "The fold operations `net` holds of a group ({row key [row before, row after]}) with `ops` after them."
+  [net ops]
+  (reduce (fn [net [op k row]]
+            (let [[b] (get net k [(when (= :retract op) row) nil])]
+              (assoc net k [b (when (= :add op) row)])))
+          net ops))
+
+(defn- net-ops [net]
+  (mapcat (fn [[k [b a]]] (when (not= b a) (cond-> [] b (conj [:retract k b]) a (conj [:add k a])))) net))
+
+(defn- mendable?
+  "Whether what now moved — the operations `touched` holds by group, `late` those of them keys
+   admitted late reached, `wide?` one every group may read — may mend the broken relation `o` stands
+   for, on the group it failed on: any of it, but for an ordered fold's addition. One out of order
+   stays so, its input being append-only, unless the group is to be computed whole, for older rows
+   admitted late; one its :add refused is handed the same rows until one ordered before it moves."
+  [{{:keys [order]} :fold} {:keys [failing at failed]} touched late wide?]
+  (cond
+    (nil? failing)                  true
+    (= :out-of-order (:rule failed)) (contains? late failing)
+    at (boolean (some (fn [[op k row]] (or (= :retract op) (neg? (compare (ms-key order row k) at))))
+                      (get touched failing)))
+    :else (or (boolean wide?) (contains? touched failing))))
+
+(defn- owing
+  "The scratch `{:v :owed}` with what `pending` moved owed to each broken relation that reads it:
+   by group, the operations since the relation last held — by row key, for a pass-through union —
+   and under :again whether the group it failed on may answer otherwise now; the groups the part of
+   it keys admitted late brought reached, under :late. The derived part of what moved is kept under
+   :deltas, which the start emits."
+  [{:keys [v owed] :as scratch} {pending :moved late :late}]
+  (let [{:keys [vocab state]} v]
+    (assoc scratch
+           :deltas (composed (:deltas scratch) (select-keys pending (:order vocab)))
+           :owed
+           (reduce (fn [owed rel]
+                     (let [{:keys [reads tier pass-through] :as plan} (get-in vocab [:plans rel])
+                           touched (if pass-through
+                                     (into {} (for [in pass-through [k {:keys [op before after change]}] (get pending in)
+                                                    :let [[b a] (case op :added [nil after] :removed [before nil] :changed change)]]
+                                                [k (cond-> [] b (conj [:retract [in k] b]) a (conj [:add [in k] a]))]))
+                                     (touched-groups vocab state rel plan pending))
+                           ;; a group is listed for a broadcast only where it held, so any may be moved by one
+                           lates (when (and late (not pass-through)) (keys (touched-groups vocab state rel plan late)))
+                           wide? (some #(seq (get pending %)) (cons tier (map :rel (filter :broadcast (vals reads)))))]
+                       (update owed rel
+                               (fn [o] (-> o
+                                           (update :nets #(reduce-kv (fn [m g ops] (update m g netted ops)) % touched))
+                                           (update :late (fnil into #{}) lates)
+                                           (update :again #(or % (mendable? plan o touched (set lates) wide?))))))))
+                   owed (keys owed)))))
+
+(defn- repaired-whole
+  "The broken relation `rel` repaired in the scratch's state over everything owed it, the group it
+   failed on first: `{:state :delta}`, or at the first that fails `{:failing group :failed Failure :at}`, :at where in
+   an ordered fold's order."
+  [engine {:keys [v owed]} rel]
+  (let [{:keys [vocab state]} v
+        pos (:pos state)
+        {:keys [nets failing late]} (get owed rel)
+        plan (get-in vocab [:plans rel])
+        groups (cond->> (keys nets) (contains? nets failing) (cons failing) true distinct)]
+    (reduce (fn [acc g]
+              (try
+                (if-let [inputs (:pass-through plan)]
+                  (let [pending (reduce-kv (fn [m [in k] [b a]]
+                                             (update m in merge (zset/diff (if b {k b} {}) (if a {k a} {}))))
+                                           {} (get nets g))]
+                    (update acc :delta into (pass-through-delta state rel inputs pending)))
+                  (let [[state d] (binding [*admitting* (contains? late g)
+                                              ;; such a group is computed whole, evicted keys' rows too
+                                              *away-slice* (when (contains? late g) (away-slices engine v))]
+                                    (repair vocab (:state acc) pos rel plan g (net-ops (get nets g))))]
+                    {:state state :delta (into (:delta acc) d)}))
+                (catch clojure.lang.ExceptionInfo e
+                  (if-let [f (when-not (:murmur/admit (ex-data e)) (failure-of e pos rel))]
+                    (reduced {:failing g :failed f :at (:murmur/at (ex-data e))})
+                    (throw e)))))
+            {:state state :delta {}} groups)))
+
+(defn- moving
+  "`(f)`, answering a value and more, with what it moved: `[answer moved]`."
+  [f]
+  (let [moved (atom {:moved {}})]
+    [(binding [*moved* moved] (f)) @moved]))
+
+(defn- since-met
+  "Failure `failed`, met repairing group `failing` at `at` in its order, stamped with the position the
+   broken relation `o` stands for first met it at: a repair that meets the failure it stands on again
+   has mended nothing, and the step to name is the one that brought it."
+  [o failing failed at]
+  (cond-> failed
+    (and (contains? o :failing) (= failing (:failing o)) (= at (:at o))
+         (= (select-keys failed [:rel :rule]) (select-keys (:failed o) [:rel :rule])))
+    (assoc :pos (:pos (:failed o)))))
+
+(defn- mended
+  "The scratch with every broken relation that holds again maintained again, in the vocabulary's
+   order, so one mended is there for those that read it. What it names that is not resident is
+   admitted — for good only where it then holds."
+  [engine {:keys [v owed] :as scratch}]
+  (reduce
+   (fn [{:keys [v owed] :as scratch} rel]
+     (let [{:keys [vocab]} v
+           {:keys [reads tier pass-through]} (get-in vocab [:plans rel])
+           ready? (and (get-in owed [rel :again])
+                       (not-any? #(contains? owed %) (concat (map :rel (vals reads)) pass-through (when tier [tier]))))]
+       (if-not ready?
+         scratch
+         (loop [trial scratch]
+           (let [{:keys [state delta failing failed at admit]}
+                 (try (repaired-whole engine trial rel)
+                      (catch clojure.lang.ExceptionInfo e
+                        (if-let [ks (:murmur/admit (ex-data e))] {:admit ks} (throw e))))]
+             (cond
+               admit (let [[[v'] moved] (moving #(admitted-value engine (:v trial) admit))]
+                       (recur (owing (assoc trial :v v') moved)))
+               failed (update-in scratch [:owed rel]
+                                 #(assoc % :failing failing :failed (since-met % failing failed at) :at at :again false))
+               :else (let [state (-> (if (seq delta) (index-delta (:vocab v) state rel delta (:pos state)) state)
+                                     (update :maintained conj rel)
+                                     (update :broken disj rel))]
+                       (-> trial
+                           (assoc-in [:v :state] state)
+                           (update :owed dissoc rel)
+                           (owing {:moved {rel delta}})))))))))
+   scratch (filter #(contains? owed %) (:order (:vocab v)))))
+
+(defn- past-failure
+  "The engine's value once the log after it, up to `to`, holds again past a step that fails, as
+   `[value out]`, or `[nil Failure]` with the failure still standing where the log ends. A relation
+   that fails, and every one reading it, is let go of and the rest stepped on, one position at a
+   time, so each key they name is admitted at the position it is named at, as `(admit v pos)`
+   admits those reads had named there; a broken relation is computed again, over what has moved
+   since it last held, when something it reads moved. What only a relation that fails would name
+   is not known: it has no value there. Nothing is the engine's until every relation holds again."
+  [engine to admit]
+  ;; a :stale key's groups are computed whole when it comes back, which a broken relation's cannot
+  ;; be, so every one comes back while all hold
+  (loop [scratch (let [v @(:db engine)
+                       [[v'] moved] (moving #(admitted-value engine v (:stale (:state v))))]
+                   (owing {:v v' :owed {} :deltas {}} moved))]
+    (let [{:keys [v owed]} scratch
+          pos (get-in v [:state :pos])
+          tx (when (or (nil? to) (< pos to)) (first (log/read-from (:log engine) pos {:limit 1})))]
+      (if-not tx
+        [nil (:failed (first (filter :failed (map #(get owed %) (:order (:vocab v))))))]
+        (let [[[v' out] moved] (moving #(apply-one engine v tx))]
+          (if-not v'
+            (let [rel (:rel out)
+                  lost (when (contains? (get-in v [:state :maintained]) rel)
+                         (reading-rels (:vocab v) (get-in v [:state :maintained]) rel))]
+              (if-not lost
+                [nil out]
+                (recur (-> scratch
+                           (update-in [:v :state :maintained] #(apply disj % lost))
+                           (update-in [:v :state :broken] (fnil into #{}) lost)
+                           (update :owed into (map (fn [r] [r (cond-> {:nets {} :again true} (= r rel) (assoc :failed out))])) lost)))))
+            (let [[v'' named] (moving #(admit v' (:pos tx)))
+                  scratch (->> (-> scratch (assoc :v v'') (owing moved) (owing named))
+                               (mended engine))]
+              (if (seq (:owed scratch))
+                (recur scratch)
+                [(update (:v scratch) :state dissoc :broken)
+                 {:pos (:pos tx) :deltas (:deltas scratch) :repaired 0}]))))))))
+
 (defn- replay-to!
   "Bring an engine from its store's cut to the position `to`, or the log's end when it is nil, reading
    the keys one that stepped there would: `named` holds those reads have named, each with the
    position it was named at. Under an :admission the log is stepped, each named key admitted at its
    position — a step admits the keys its derivations name there, and a batch, netting the steps,
-   would never see one a later fact names no more. Without one it is folded as one batch; so is
-   what follows a step that fails, since a later fact may mend what it failed on. With `stepped?`
+   would never see one a later fact names no more — and past a step that fails, since a later fact
+   may mend what it failed on (`past-failure`). Without one it is folded as one batch. With `stepped?`
    every position is a step whatever the vocabulary, and the first that fails ends it, the engine
    left at the position before. `note` is called
    with what each position emitted, once it is published, and with nil once named keys were
@@ -1767,11 +1976,18 @@
                                             out)))
                                       txs)
                                 (recur))))))
-          step? (or stepped? (:admission vocab))
-          step-failed (when step? (step-all!))
-          failed (if (or stepped? (and step? (nil? step-failed)))
-                   step-failed
-                   (let [{:keys [ok failed]} (batch-to! engine to)] (run! note ok) failed))]
+          admit-at (fn [v p]
+                     (if-let [ks (seq (for [[k] (get at p) :when (not (admitted-key? vocab (:state v) k))] k))]
+                       (first (admitted-value engine v ks))
+                       v))
+          failed (cond
+                   stepped? (step-all!)
+                   (:admission vocab)
+                   (loop []
+                     (when (step-all!)
+                       (let [[v out] (past-failure engine to admit-at)]
+                         (if v (do (publish-value! engine v) (note out) (recur)) out))))
+                   :else (let [{:keys [ok failed]} (batch-to! engine to)] (run! note ok) failed))]
       (or failed (do (admit-named! named) nil)))))
 
 (defn- cold-away-noted
