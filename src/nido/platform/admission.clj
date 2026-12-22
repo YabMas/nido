@@ -157,7 +157,8 @@
    command with it, and needs no such wait."
   (* 2 wrapper-end-grace-ms))
 
-(defn- job-cap-bytes
+(defn ^{:malli/schema [:=> [:cat] [:maybe :int]]}
+  job-cap-bytes
   "What a start of a kind the cost table lacks requests when its caller names no cap of its own:
    the memory cap an allocation of the :job class is placed under on this host, as the Enclosure
    port gives it (`enclosure/make`, its driver's caps for the class) — the cap a Job's Enclosure

@@ -4,6 +4,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.design.check]
@@ -226,6 +227,16 @@
       (is (str/includes? doc (str "`" (@#'launcher/nido-task "nido:test") " -- <command>`"))
           "pinned to the session's clutch, as every command the briefing gives [session-home-names-its-clutch]")
       (is (not (str/includes? doc "`nido test")) "never the bare wrapper, which reads the agent's NIDO_HOME"))))
+
+(deftest render-context-says-what-memory-a-job-may-hold
+  ;; Reported from clutch brian: two slices each lost a job to its cap by running checks in parallel.
+  (with-redefs [admission/job-cap-bytes (constantly (* 12 1024 1024 1024))]
+    (let [doc (@#'launcher/render-context base-ctx)]
+      (is (str/includes? doc "share one memory cap of 12 GiB"))
+      (is (str/includes? doc "one at a time, never in parallel"))))
+  (with-redefs [admission/job-cap-bytes (constantly nil)]
+    (is (not (str/includes? (@#'launcher/render-context base-ctx) "## Memory"))
+        "a host that caps no job is not said to")))
 
 (deftest render-context-omits-section-when-briefing-absent
   (let [doc (@#'launcher/render-context (assoc base-ctx :project-briefing nil))]

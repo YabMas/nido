@@ -15,6 +15,7 @@
    [clojure.java.io :as jio]
    [clojure.string :as str]
    [nido.design.check :as design]
+   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
@@ -858,6 +859,19 @@
          "slot instead of oversubscribing the machine beside another suite.\n"
          "\n")))
 
+(defn- job-memory-instructions
+  "What an agent is told about the memory its job may hold: the cap this host puts a job under
+   (`admission/job-cap-bytes`), which everything the job starts shares. nil where the host sets none."
+  []
+  (when-let [cap (admission/job-cap-bytes)]
+    (str "## Memory\n"
+         "\n"
+         "A job nido starts, and every command it runs, share one memory cap of "
+         (quot cap (* 1024 1024 1024)) " GiB. Past it\n"
+         "the job is killed and its unfinished work is lost. Run heavy commands — a full check, a\n"
+         "design check, an integration run — one at a time, never in parallel.\n"
+         "\n")))
+
 (defn- render-context
   [{:keys [project-name session-name worktree source-dir runtime-dir checkout
            app-port app-url nrepl-port pg-port jvm-on-demand?
@@ -926,6 +940,7 @@
      "- `" (nido-task "nido:session:destroy") " <name>` — stop and remove the worktree\n"
      "\n"
      (test-suite-instructions)
+     (job-memory-instructions)
      (render-links-section links)
      (add-link-instructions))))
 

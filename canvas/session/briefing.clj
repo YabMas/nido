@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.design.check :as design]
+            [canvas.platform.admission :as admission]
             [canvas.platform.clutch :as clutch]
             [canvas.session.commit-gate :as commit-gate]
             [canvas.session.state :as sstate :refer []]
@@ -65,7 +66,7 @@
      the clutch this process acts for, the session's."
     {:signature [:=> [:catn [:ctx :map] [:session-edn :map] [:run-dir [:maybe Path]]] :any]
      :delegates [claude-md-path agents-md-path mcp-path write-session-mcp!
-                 read-project-briefing design/describe
+                 read-project-briefing design/describe admission/job-cap-bytes
                  clutch/child-env clutch/shell-env commit-gate/with-gate]})
   (Operation live-services-prompt
     "What is already RUNNING for a worktree, as a system-prompt block — nil when nothing is.

@@ -206,6 +206,11 @@
      container has a process, so admission writes no end of a start the kernel holds
      [held-is-read-off-the-kernel]."
     {:signature [:=> [:catn [:lease Lease]] :nil]})
+  (Operation job-cap-bytes
+    "The memory cap this host puts a :job allocation under, everything it starts included — what an
+     unmeasured start requests, and what a briefing tells an agent its job may hold. nil where the
+     host sets none."
+    {:signature [:=> [:catn] [:maybe :int]]})
   (Operation wrap-command
     "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
      command's life — what a caller prefixes a launch with so the wait happens inside the
