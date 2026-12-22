@@ -59,6 +59,18 @@
                                {"NIDO_CORE_WS" "brian/ws-d"})))
     (is (nil? (gate/refusal (bash mode "/x") {})) "outside every turn it is the person's")))
 
+(deftest a-landing-is-sent-back-from-no-turns-command
+  ;; [sent-back-restarts-gate-refuses]: the conductor's send_back tool runs the verb itself
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
+                                        {:command :give-grant :grant :merge :by "person"}])
+      (let [back (bash "bb --config /n/bb.edn nido:workstream:send-back :project brian :ws-id ws-1 :words rework" *wt*)]
+        (doseq [env [{"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "brian/ws-1"}
+                     {"NIDO_CORE_WORK" "work:brian/run-1"}]]
+          (is (re-find #"person's to do" (or (gate/refusal back env) "")) (pr-str env)))
+        (is (nil? (gate/refusal back {})) "outside every turn it is the person's")))))
+
 (deftest a-background-runs-turn-merges-nothing-and-sets-no-mode
   (let [env {"NIDO_CORE_WORK" "work:brian/run-1"}]
     (doseq [cmd ["gh pr merge 12 --squash" "gh pr \"$V\" 12" "gh api -X PUT repos/o/r/pulls/1/merge"

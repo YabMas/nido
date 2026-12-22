@@ -17,6 +17,7 @@
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.buffer :refer [core-buffer brief]]
+            [canvas.tasks.nido-commit-gate :refer [refusal]]
             [canvas.tasks.nido-land :as nido-land]
             [canvas.tasks.nido-workstream :refer [pr-land* send-back*]]))
 
@@ -49,8 +50,12 @@
   {:evidence "round" :owner lane-reentry :reads [canvas.coordinator.lane.reentry/restart canvas.coordinator.lane.reentry/trail-standing] :kind "guarantee" :source "judged"})
 
 (Claim sent-back-restarts-written-on-the-persons-words
-  "A :sent-back is written only from :release-candidate, :published, :land-granted or :landing-refused, by the conductor's send_back tool on the person's words, and in the same core commit it spends the :merge grant the core held."
+  "A :sent-back is written only from :release-candidate, :published, :land-granted or :landing-refused, by the send-back verb carrying the person's words — which the conductor's send_back tool runs when it hears them, and the person may run in a shell of their own; run as a command in a turn of nido's it is refused [sent-back-restarts-gate-refuses] — and in the same core commit it spends the :merge grant the core held."
   {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [send-back* canvas.tasks.nido-workstream/nido-workstream] :kind "guarantee" :source "judged"})
+
+(Claim sent-back-restarts-gate-refuses
+  "The commit gate refuses the send-back verb as a Bash command in every turn nido runs — a unit's, the conductor's own, a background run's — whatever grant is held; outside every such turn it is the person's, and allowed."
+  {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim refusal-heard-by-the-conductor
   "An :ejected that on-queue-step! records on a workstream whose core holds the :merge grant, which no unit turn's end follows, posts a notice to the workstream's core keyed by GitHub's event id for the step, waking the conductor with no person's action."

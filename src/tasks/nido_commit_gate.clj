@@ -54,6 +54,9 @@
     "nido:drain:start" "nido:drain:approve" "nido:drain:reject" "nido:drain:land" "nido:drain:close"
     "nido:drain:mode"
     "nido:establish:start" "nido:establish:confirm" "nido:establish:reject"
+    ;; sending a landing back for rework: the conductor does it through its send_back tool, which
+    ;; runs the verb itself, never as a command of its turn
+    "nido:workstream:send-back"
     ;; a landing of the workstream — a unit's turn's only under a :merge grant (`granted?`)
     "nido:workstream:pr:land"
     ;; the other landing verbs: never granted under any grant
@@ -96,12 +99,13 @@
 
 (defn- never-a-runs?
   "Whether the person's act `act` is refused a background run's turn: merging a pull request,
-   giving a grant — an ask's answer, words passed on with one, a drain slice's Land — or setting a
-   drain's mode. The other person's acts are not refused there, because a run's skill is made to do
+   giving a grant — an ask's answer, words passed on with one, a drain slice's Land — taking one back
+   by sending a landing back, or setting a drain's mode. The other person's acts are not refused there, because a run's skill is made to do
    them — a recovery restores the sessions it repaired, a nido defect's fix lands."
   [{:keys [kind task args]}]
   (or (= :gh-pr kind)
-      (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"} task)
+      (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
+        "nido:workstream:send-back"} task)
       (and (generic-appends task) (appends-kind? drain-mode-kinds args))))
 
 (defn- under?
