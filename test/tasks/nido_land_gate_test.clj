@@ -212,6 +212,70 @@
               (is (= before (rev wt "main@origin"))))
           (is (:landed result)))))))
 
+(deftest an-objection-has-the-check-run-again-unless-nothing-checked-rests-on-its-claim
+  (doseq [[about again?] [["theirs" false] ["ours" true] ["ours/its-old-id" true]]]
+    (testing about
+      (let [wt     (repo!)
+            newest (atom {:outcome nil :objections {"f0" "ours"}})
+            events (atom [])
+            {:keys [result out]}
+            (run-gate wt nil
+                      :review   (fn [_ _] @newest)
+                      :on-check (fn [dir] (swap! events conj :check)
+                                  (spit (#'land/elsewhere-file dir) (pr-str #{"theirs"})))
+                      :on-test  (fn [_] (swap! events conj :test)
+                                  (swap! newest assoc-in [:objections "f1"] about) 0))]
+        (is (:landed result) out)
+        (is (= (cond-> [:check :test] again? (conj :check)) @events))))))
+
+(deftest an-objection-that-arrives-while-the-check-runs-has-it-run-again
+  ;; the check may have read the ledger before the objection was written, so it is new to it
+  (doseq [[about again?] [["ours" true] ["theirs" false]]]
+    (testing about
+      (let [wt     (repo!)
+            newest (atom {:outcome nil :objections {}})
+            events (atom [])
+            {:keys [result out]}
+            (run-gate wt nil
+                      :review   (fn [_ _] @newest)
+                      :on-check (fn [dir] (swap! events conj :check)
+                                  (swap! newest assoc-in [:objections "f1"] about)
+                                  (spit (#'land/elsewhere-file dir) (pr-str #{"theirs"})))
+                      :on-test  (fn [_] (swap! events conj :test) 0))]
+        (is (:landed result) out)
+        (is (= (cond-> [:check :test] again? (conj :check)) @events))))))
+
+(deftest what-a-check-leaves-unread-or-unwritten-excuses-no-objection
+  (let [dir (str (fs/create-temp-dir))]
+    (is (= #{} (#'land/take-elsewhere! dir)) "nothing written")
+    (spit (#'land/elsewhere-file dir) "#{\"a\"")
+    (is (= #{} (#'land/take-elsewhere! dir)) "cut short")
+    (spit (#'land/elsewhere-file dir) "#{\"a\"}")
+    (is (= #{"a"} (#'land/take-elsewhere! dir)))
+    (is (not (fs/exists? (#'land/elsewhere-file dir))) "taken once")
+    (is (#'land/spoken-since? {:objections {}} (Object.) #{}) "a reading that could not be made")
+    (is (#'land/spoken-since? {:outcome 1 :objections {}} {:outcome 2 :objections {}} #{}) "a review ended")))
+
+(deftest a-claim-rests-on-everything-its-arguments-reach
+  (let [j       (fn [id target & ps] {:node id :kind :justification :target target :premises (vec ps)})
+        c       (fn [id & {:as m}] (merge {:node id :kind :claim :status :live} m))
+        reading {:nodes [(c "a") (c "b") (c "deep") (c "lays") (c "inst" :instance-of "gen") (c "other") (c "above")
+                         (c "waits" :why [{:because :premise-not-met :justification "jw" :premises ["w"]}]) (c "w")
+                         (j "j1" "a" "b") (j "j2" "b" "deep") (j "jo" "link⊗lays" "w") (j "up" "above" "a")]}
+        apart   #(#'land/elsewhere reading %)]
+    (is (= #{"lays" "inst" "other" "above" "waits" "w" "jo" "up"} (apart ["a"]))
+        "through every argument, however deep, and never up to what rests on it")
+    (is (not-any? (apart ["lays"]) ["lays" "jo" "w"]) "through an obligation it lays")
+    (is (not-any? (apart ["waits"]) ["waits" "w"]) "through what it is said to wait for")
+    (is (= (set (map :node (:nodes reading))) (apart [])) "a check of nothing rests on nothing")
+    (let [ob      "part⊗unit"
+          reading (update reading :nodes conj {:node ob :kind :obligation :status :due})
+          apart   (#'land/elsewhere reading ["a"])]
+      (is (not (contains? apart ob)) "an obligation is neither a claim nor an argument")
+      (is (#'land/spoken-since? {:objections {}} {:objections {"r" ob}} apart)
+          "so an objection to one has the check run again")
+      (is (not (#'land/spoken-since? {:objections {}} {:objections {"r" "other"}} apart))))))
+
 (deftest what-reviews-have-said-changes-with-an-objection-and-not-with-an-approval
   (let [records (atom [{:id "e1" :subject "c" :verdict :holds}])
         seen    (fn []
@@ -223,7 +287,7 @@
                                 rf/read-records          (constantly [])]
                     (#'land/review-seen "/w" "/w")))
         before  (seen)]
-    (is (= {:outcome nil :objections #{}} before))
+    (is (= {:outcome nil :objections {}} before))
     (swap! records conj {:id "e2" :subject "d" :verdict :holds})
     (is (= before (seen)) "an approval refuses no landing")
     (doseq [r [{:id "e3" :subject "c" :verdict :fails} {:id "f1" :aim "c" :against :truth}]]

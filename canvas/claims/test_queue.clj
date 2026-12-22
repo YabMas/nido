@@ -72,7 +72,7 @@
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim land-checks-before-slot
-  "gate! runs the landing check over a copy of the arc on origin's main before it queues for the slot, so a landing the check refuses neither waits for the slot nor runs a suite; holding the slot it runs the check again, before the suite, only when origin's main is no longer the commit the first was run on, and before its push it asks the workstream's ledger again whether the design stands and a slice may land, and runs the check again when, since it was last read, a review of the change ended or any review recorded an objection in a fabric ledger the check reads."
+  "gate! runs the landing check over a copy of the arc on origin's main before it queues for the slot, so a landing the check refuses neither waits for the slot nor runs a suite; holding the slot it runs the check again, before the suite, only when origin's main is no longer the commit the first was run on, and before its push it asks the workstream's ledger again whether the design stands and a slice may land, and runs the check again when, since it was last read, a review of the change ended or any review recorded, in a fabric ledger the check reads, an objection to anything but a claim or an argument which that check read and nothing it checked rests on."
   {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim land-holds-slot

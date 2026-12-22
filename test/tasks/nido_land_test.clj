@@ -3,6 +3,7 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -26,7 +27,7 @@
 (defn- run
   "Drive the gate with both halves stubbed. `structure` defaults to nil = the cwd belongs to no
    registered project, which is what every standing-only case wants."
-  [{:keys [session? design standing structure activation owed fabric outcome base]}]
+  [{:keys [session? design standing structure activation owed fabric outcome base args]}]
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
@@ -51,7 +52,7 @@
                     impl/change (constantly {:base "b" :tip "t" :files []})
                     impl/outcome-of (constantly (if (contains? (or fabric {}) ::no-review) nil
                                                     (or outcome {:lens :answered :gaps []})))]
-        [(land/check ":cwd" "/wt") (str out)]))))
+        [(apply land/check ":cwd" "/wt" args) (str out)]))))
 
 ;; ── Recording a landing ─────────────────────────────────────────────────────
 
@@ -350,6 +351,26 @@
                                  :agenda {:claims ["c"] :unaccounted []}})]
     (is (zero? code) out)
     (is (str/includes? out "land:check ok · the fabric holds every claim this change put at stake (1 — 0 failing on main already)"))))
+
+(deftest a-passed-check-leaves-what-nothing-it-checked-rests-on
+  (let [f    (str (fs/path (fs/create-temp-dir) "elsewhere.edn"))
+        live (fn [id] {:node id :kind :claim :status :live})
+        tip  (fabric-reading (live "at-stake") (live "premise") (live "moved/new-id") (live "theirs")
+                             {:node "why" :kind :justification :status :holds :target "at-stake"
+                              :premises ["premise"]})
+        ask  (fn [tip]
+               (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                     :fabric {:tip tip :agenda {:claims ["at-stake" "moved/new-id"] :unaccounted []}}
+                     :args [":elsewhere" f]}))]
+    (is (zero? (first (ask tip))))
+    (is (= #{"theirs"} (edn/read-string (slurp f)))
+        "never the claims at stake, the arguments for them, or their premises")
+    (is (not (contains? (edn/read-string (slurp f)) "moved/old-id"))
+        "nor a claim under an id the tree no longer holds")
+    (fs/delete f)
+    (is (= 1 (first (ask (update-in tip [:nodes 0] assoc :status :due :root-cause true
+                                    :why [{:because :no-valid-evidence}])))))
+    (is (not (fs/exists? f)) "a check that refuses leaves nothing")))
 
 (deftest a-fabric-law-the-change-breaks-is-a-note-never-a-refusal
   (let [law {:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :offenders [["c"] ["d"]]}
