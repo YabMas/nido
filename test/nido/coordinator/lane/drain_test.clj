@@ -362,6 +362,41 @@
                   (start-slice! d b2))
                 (is (= [] @calls))))))))))
 
+(deftest a-slice-hears-each-move-on-its-batch-and-each-answer-to-its-misfit
+  ;; [a-slice-hears-what-its-drain-decided]
+  ;; Reported from clutch brian: a slice whose review waited on a move sat idle after the move was
+  ;; made, because it is written on the drain and nothing told the slice's conductor.
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            c     (:seq (drain/newest-census (ws/read-ws p d)))
+            one   (drain/plan-slice! p d {:instances ["g@a" "g@a2" "g@b"] :rests-on [] :census c})
+            other (drain/plan-slice! p d {:instances ["g@c"] :rests-on [] :census c})
+            _     (drain/move-instance! p d {:instance "g@a2" :from one :to :out})
+            s     (drain/start-slice! p d one :nido)
+            s2    (drain/start-slice! p d other :nido)
+            keys-of #(mapv :id (wakes %))]
+        (lane/wakes! p *core*)
+        (is (empty? (keys-of s)) "a move from before it started is in its brief")
+        (let [off    (drain/move-instance! p d {:instance "g@a" :from one :to :closing})
+              on     (drain/move-instance! p d {:instance "g@a2" :to {:plan one}})
+              misfit (drain/record-misfit! p d {:slice s :instance "g@b" :note "needs a door"})
+              out    (drain/move-instance! p d {:instance "g@b" :from one :to :out})]
+          (drain/answer-misfit! p d misfit {:as :moved :move out})
+          (lane/wakes! p *core*)
+          (is (= (set (conj (map #(str "slice:moved:" %) [off on out]) (str "slice:misfit-answered:" misfit)))
+                 (set (keys-of s))))
+          (is (empty? (keys-of s2)) "another batch's moves are not its")
+          (let [text (fn [n] (:text (first (filter #(= (str "slice:moved:" n) (:id %)) (wakes s)))))]
+            (is (str/includes? (text off) "moved g@a off your batch"))
+            (is (str/includes? (text on) "moved g@a2 onto your batch")))
+          (lane/wakes! p *core*)
+          (is (= 4 (count (wakes s))) "each posted once"))
+        (landed! s2)
+        (drain/move-instance! p d {:instance "g@c" :from other :to :out})
+        (lane/wakes! p *core*)
+        (is (empty? (keys-of s2)) "a landed slice is not woken")))))
+
 (deftest a-newer-census-wakes-even-after-a-landing-was-delivered
   (with-tmp
     (fn []

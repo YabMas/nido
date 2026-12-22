@@ -7,7 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drain :refer [slice-brief!]]
+            [canvas.coordinator.lane.drain :refer [slice-brief! wakes!]]
             [canvas.coordinator.record.drain :refer [batch-held census-of exit-holds?]]
             [canvas.coordinator.record.workstream :refer [slice-review-passed?]]
             [canvas.tasks.nido-envision :refer [review-cmd]]))
@@ -27,6 +27,10 @@
 (Claim a-slice-is-briefed-on-its-batch
   "slice-brief! lists exactly what batch-held answers for the slice's plan — each instance with its element and its generic's statement — beside the recipe verbatim, and names the instances moved off it as not the slice's."
   {:evidence "test" :owner slice-brief! :reads [slice-brief!] :kind "guarantee" :source "judged"})
+
+(Claim a-slice-hears-what-its-drain-decided
+  "wakes! posts to the conductor of each slice of an open drain that has neither landed nor closed, once each, every :moved naming its plan recorded after the slice started, whether it took the instance off the batch or put it on, and every answer to a misfit the slice recorded."
+  {:evidence "test" :owner wakes! :reads [wakes!] :kind "guarantee" :source "judged"})
 
 (Claim an-unbatched-instance-keeps-the-drain-open
   "A due instance in no started batch — unbatched, a new match among them, or one moved out of every batch — stays due in the drain's reading, so exit-holds? does not hold while one exists."

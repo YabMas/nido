@@ -91,7 +91,7 @@
     "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census, a landing or a failed landing: a wake not posted, or posted and still in its conductor's inbox. While one is pending, no slice of the drain starts."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:core :map]] :any]})
   (Operation wakes!
-    "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Answers what each post and close answered."
+    "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Post likewise, to the conductor of each slice neither landed nor closed, each move of an instance onto or off its batch since it started and each answer to a misfit it recorded. Answers what each post and close answered."
     {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]})
   (Operation reject!
     "The person rejecting a recipe proposal with their reason; the drain's coordinator is woken with it. Answers the :recipe-rejected seq."

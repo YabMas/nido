@@ -168,9 +168,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slices
-  "The drain's slices, from its own :slice-started entries: `{:ws-id :plan :started-at}`."
+  "The drain's slices, from its own :slice-started entries: `{:ws-id :plan :started-at :seq}`, :seq
+   the entry's own."
   [w]
-  (mapv (fn [s] {:ws-id (:ws-id s) :plan (:plan s) :started-at (:at s)}) (starts w)))
+  (mapv (fn [s] {:ws-id (:ws-id s) :plan (:plan s) :started-at (:at s) :seq (:seq s)}) (starts w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   misfits

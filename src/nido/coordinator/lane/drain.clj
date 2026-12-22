@@ -830,6 +830,32 @@
                  (if (= :ejected step) "ejected from the merge queue" "refused")
                  " while its landing was granted.")})))
 
+(defn- slice-events
+  "The events on drain `w`'s ledger that slice `s` (`{:ws-id :plan :seq}`) is woken for, each
+   {:key :text}: every move that took an instance off its batch or put one on it since it started —
+   one from before is in its brief — and every answer to a misfit it recorded. Both are written on
+   the drain, by another workstream's conductor, so nothing on the slice's own ledger says them."
+  [w {:keys [ws-id plan seq]}]
+  (concat
+   (for [{:keys [instance from to] n :seq} (drain/moves w)
+         :let [on? (= {:plan plan} to)]
+         :when (and (> n seq) (or on? (= plan from)))]
+     {:key  (str "slice:moved:" n)
+      :text (str "The drain's coordinator moved " instance (if on? " onto" " off") " your batch (drain "
+                 (:id w) ", entry " n
+                 (when-not on? (str ", to " (if (map? to) (str "plan " (:plan to)) (name to)))) "). "
+                 (if on?
+                   "It is your slice's to establish now, and its review holds it to it."
+                   "It is not your slice's any more: its review no longer holds it to it.")
+                 " Go on with what waited on this.")})
+   (for [{:keys [slice instance answer] n :seq} (drain/misfits w)
+         :when (and answer (= ws-id slice))]
+     {:key  (str "slice:misfit-answered:" n)
+      :text (str "The drain's coordinator answered your misfit " n " (" instance ") on drain " (:id w)
+                 ": " (name (:as answer)) "."
+                 (when (= :escalated (:as answer))
+                   " The person is asked; go on with whatever of your batch does not wait on their answer."))})))
+
 (defn- posted
   "The event keys drain state `st` holds as posted: every notice id, and every chat message id — a
    wake posted as chat before notices existed is posted already."
@@ -843,7 +869,8 @@
   (set (keep #(case (:kind %) :notice (:notice %) :chat (:message %) nil) (vals (:inbox st)))))
 
 (defn- wake!
-  "Post wake `e` to drain `drain-id`'s coordinator as a notice whose id is its event's key."
+  "Post wake `e` to the conductor of `drain-id` — a drain, or a slice of one — as a notice whose id
+   is its event's key."
   [core project drain-id {:keys [key text]}]
   ((:notice! core) project drain-id key text))
 
@@ -868,7 +895,9 @@
    the event, so each is posted once; close in the core each drain whose ledger is closed while
    the core still holds it open; and, first, close in its ledger each slice of an open drain that
    the core alone holds closed (`closed-in-core-only`), as dropped unless it landed, so its
-   coordinator is woken for it on the same pass. Answers what each close and post answered."
+   coordinator is woken for it on the same pass. Post too, to the conductor of each slice neither
+   landed nor closed, each event of its drain it is woken for (`slice-events`), once by the same
+   means. Answers what each close and post answered."
   [project core]
   (let [ds (drains project)]
     (vec
@@ -888,6 +917,19 @@
             e (wake-events core project w)
             :when (not (done (:key e)))]
         (wake! core project (:id w) e))
+      ;; a slice's own conductor: what its drain's coordinator decided about its batch
+      (for [w ds
+            :when (nil? (ws/closure w))
+            {:keys [ws-id] :as s} (drain/slices w)
+            :let [es (seq (slice-events w s))]
+            :when (and es
+                       (has-coordinator? core project ws-id)
+                       (not (source-drain/landed? project ws-id))
+                       (nil? (some-> (ws/read-ws project ws-id) ws/closure)))
+            :let [done (posted ((:state core) project ws-id))]
+            e es
+            :when (not (done (:key e)))]
+        (wake! core project ws-id e))
       (for [w ds
             :when (and (ws/closure w) (has-coordinator? core project (:id w)))]
         (try (retire! core project (:id w))
