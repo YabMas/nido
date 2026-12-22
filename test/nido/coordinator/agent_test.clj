@@ -165,12 +165,17 @@
                                                         {:command :record-outcome :job "review-1"
                                                          :attempt 1 :outcome :failed}))
                                      (real k job outcome launched output m))]
-        (let [r (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
-                                     :job-type :review-judge))
-              t (job stream "review-judge-")]
+        (let [out (str (fs/path tmp "out.json"))
+              ev  (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
+                                         :structured_output {:findings []}})
+              r   (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
+                                       :job-type :review-judge :schema "{}" :out-path out
+                                       :bin (script tmp (str "echo '" ev "'"))))
+              t   (job stream "review-judge-")]
           (is (= :cancelled (:status t)) "the owner's end committed first")
           (is (= :ended (:answer r)))
           (is (= :cancelled (:state r)) "the Job's committed end, not :succeeded")
+          (is (not (fs/exists? out)) "and no answer is left for a reader to take as its verdicts")
           (is (= (:id t) (:job r))))))))
 
 (deftest a-failed-call-whose-job-ended-first-answers-the-job-s-end

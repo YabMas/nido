@@ -792,8 +792,12 @@
                                           (measured reading kept))
                                     ;; a completion is no success where the Job had already ended —
                                     ;; cancelled or aborted — before it was recorded: its committed
-                                    ;; state is the Job's word
-                                    (as-committed stream job answer outcome))))))))
+                                    ;; state is the Job's word, and its answer is not kept where a
+                                    ;; caller would read it as one
+                                    (let [said (as-committed stream job answer outcome)]
+                                      (when (and (:out-path call) (not= :succeeded (:answer said)))
+                                        (fs/delete-if-exists (:out-path call)))
+                                      said))))))))
                       ;; Whatever throws once the Job is open — a spec platform-launch could not
                       ;; write, a log it could not read — ends the Job and is said as a value.
                       (catch Throwable e
