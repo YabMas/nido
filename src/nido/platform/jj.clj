@@ -234,18 +234,30 @@
                                  (re-pattern mark) -1)))))
       (finally (fs/delete-if-exists out)))))
 
+(defn- names-nothing?
+  "Whether a jj that exited non-zero with `err` answered that the revision names nothing — no such
+   revision, or a revset that resolves to none. Any other failure answers nothing about it."
+  [err]
+  (boolean (re-find #"(?m)^Error: Rev(ision `.*` doesn't exist|set `.*` didn't resolve to any revisions)" (str err))))
+
 (defn- materialize!
   "Write the files under `dirs` that `keep?` admits, and every file `paths` names, as they stood at
    `rev`, into a fresh directory named with `prefix`, beside a link to every other top-level entry
    of `worktree`, and answer it — nil when the revision names nothing. `flags` are handed to every
    jj call. A top-level directory holding a named file is the revision's, never linked, so it holds
-   only the files named; a named file the revision does not hold is left out."
+   only the files named; a named file the revision does not hold is left out. A file it does hold
+   that jj could not read throws, naming it as `:unreadable`, and leaves no directory: a tree
+   missing it would read as a smaller revision. So does a listing jj did not answer, naming the
+   revision: it would read as one that names nothing."
   [worktree rev dirs prefix keep? flags paths]
   ;; each path NUL-terminated and read untrimmed: a path is the revision's exactly, whatever
   ;; whitespace it ends in
-  (let [{:keys [exit out]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms}
-                                  "jj" "file" "list" "-r" rev "-T" "path ++ \"\\0\"" flags)]
-    (when (zero? (long exit))
+  (let [{:keys [exit out err]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms}
+                                      "jj" "file" "list" "-r" rev "-T" "path ++ \"\\0\"" flags)]
+    (if-not (zero? (long exit))
+      (when-not (names-nothing? err)
+        (throw (ex-info (str "the files of " rev " could not be listed: " (str/trim (str err)))
+                        {:unreadable rev :rev rev :exit exit})))
       (let [named  (set paths)
             top    #(first (str/split % #"/"))
             under? (fn [f] (some #(str/starts-with? f (str % "/")) dirs))
@@ -260,19 +272,25 @@
                          (into (map top) dirs)
                          (into (map top) (filter #(str/includes? % "/") paths))
                          (into (map top) wanted))]
-        (doseq [entry (fs/list-dir worktree)
-                :let [nm (str (fs/file-name entry))]
-                :when (not (or (unlinked nm) (named nm)))]
-          (fs/create-sym-link (fs/path dir nm) (fs/absolutize entry)))
-        (doseq [batch (partition-all files-per-show wanted)
-                :let [written (write-batch! worktree rev dir flags batch)]
-                f (remove written batch)]
-          (let [target (fs/path dir f)]
-            (fs/create-dirs (fs/parent target))
-            (let [{:keys [exit]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms :out-file (str target)}
-                                        "jj" "file" "show" "-r" rev (exact-file f) flags)]
-              (when-not (zero? (long exit)) (fs/delete-if-exists target)))))
-        (str dir)))))
+        (try
+          (doseq [entry (fs/list-dir worktree)
+                  :let [nm (str (fs/file-name entry))]
+                  :when (not (or (unlinked nm) (named nm)))]
+            (fs/create-sym-link (fs/path dir nm) (fs/absolutize entry)))
+          (doseq [batch (partition-all files-per-show wanted)
+                  :let [written (write-batch! worktree rev dir flags batch)]
+                  f (remove written batch)]
+            (let [target (fs/path dir f)]
+              (fs/create-dirs (fs/parent target))
+              ;; `f` is one the revision lists, and jj answers 0 for a symlink or a conflicted file
+              ;; too, so any other exit is a read that failed
+              (let [{:keys [exit err]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms :out-file (str target)}
+                                              "jj" "file" "show" "-r" rev (exact-file f) flags)]
+                (when-not (zero? (long exit))
+                  (throw (ex-info (str f " could not be read at " rev ": " (str/trim (str err)))
+                                  {:unreadable f :rev rev :exit exit}))))))
+          (str dir)
+          (catch Throwable e (fs/delete-tree dir) (throw e)))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:vector :string] [:vector :string]] [:maybe :string]]}
   materialize-files!
@@ -281,7 +299,7 @@
    `worktree` holds. A top-level directory holding a named file or under `dirs` is the revision's,
    not linked, so it holds only those files — a reading handed them reads nothing else from it. A
    named file the revision does not hold is left out: at the base, a file the change adds does not
-   exist yet. The implementation review's base reading is the caller: the change's files at its
+   exist yet. Throws when its files could not be listed, or one it does hold could not be read. The implementation review's base reading is the caller: the change's files at its
    base, the spec dirs and every classpath root as `dirs` — its code and the resources it reads."
   [worktree rev dirs paths]
   (materialize! worktree rev dirs "nido-design-base-" (constantly true) [] paths))
@@ -305,7 +323,8 @@
    File by file rather than a second workspace: a workspace costs a checkout of the whole repo
    and has to be forgotten afterwards, and what is wanted is a few dozen small files. nil when
    the revision names nothing, which is the caller's cue to say so rather than to diff against
-   an empty design and report the whole declaration as new."
+   an empty design and report the whole declaration as new. Throws when its files could
+   not be listed, or one of them could not be read."
   [worktree rev spec-dirs]
   (materialize! worktree rev spec-dirs "nido-design-base-" #(str/ends-with? % ".clj") [] []))
 
@@ -313,7 +332,7 @@
   materialize-tree!
   "Write every file under `dirs` as it stood at `rev` into a fresh directory, beside a link to
    everything else `worktree` holds, and answer it — nil when the revision names nothing. The
-   caller deletes it.
+   caller deletes it. Throws when its files could not be listed, or one of them could not be read.
 
    `materialize-spec-dirs!` for a reading that needs the code as well as the declaration: fukan's
    domain readings, and its explorer drawing a plane its producers read from the source, read

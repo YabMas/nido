@@ -103,6 +103,16 @@
       (:scope (cws/latest-entry project ws-id :baseline)))
     (catch Throwable _ nil)))
 
+(defn- spec-dirs-at
+  "`project`'s spec dirs at `from`, as `jj/materialize-spec-dirs!` writes them; or nil once `verb`
+   has said why there are none: the revision names nothing, or a file it holds could not be read."
+  [verb project worktree from spec-dirs]
+  (try (or (jj/materialize-spec-dirs! worktree from spec-dirs)
+           (println (str verb " · could not read " project " at " from " — does that revision exist?")))
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (:unreadable (ex-data e)) (throw e))
+         (println (str verb " UNDECIDABLE · " (ex-message e))))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   diff
   "Print what this branch changes about the project's declared design. Returns the exit code.
@@ -124,11 +134,9 @@
         ;; The middle one is the point: a session briefed with one part of the declaration is
         ;; shown its change at the same width.
         (let [scope    (or (:scope opts) (workstream-scope cwd) select)
-              base-dir (jj/materialize-spec-dirs! worktree from spec-dirs)]
+              base-dir (spec-dirs-at "design:diff" project worktree from spec-dirs)]
           (if-not base-dir
-            (do (println (str "design:diff · could not read " project " at " from
-                              " — does that revision exist?"))
-                1)
+            1
             (try
               (let [{:keys [status diff digest error]}
                     (design/diff project worktree base-dir scope)]
@@ -182,7 +190,7 @@
         dry?     (contains? #{true "true"} (:dry-run opts))]
     (if-let [[project worktree] (coords cwd)]
       (if-let [{:keys [spec-dirs]} (design/design-of project worktree)]
-        (if-let [base-dir (jj/materialize-spec-dirs! worktree from spec-dirs)]
+        (if-let [base-dir (spec-dirs-at "fabric:retrace" project worktree from spec-dirs)]
           (try
             (let [renames (design/claim-renames (str base-dir) (str worktree) spec-dirs)
                   ws-id   (second (try (rcwd/project+ws-from-cwd cwd) (catch Throwable _ nil)))
@@ -211,7 +219,7 @@
                                         " (the rest were carried already)"))))
                       0)))))
             (finally (fs/delete-tree base-dir)))
-          (do (println (str "fabric:retrace · could not read " project " at " from)) 2))
+          2)
         (do (println (str "fabric:retrace · " (design/unmodelled-line project) " — nothing to carry")) 0))
       (do (println (str "fabric:retrace · " cwd " belongs to no registered project")) 0))))
 

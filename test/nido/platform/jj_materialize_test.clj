@@ -176,3 +176,87 @@
             (is (= "" (slurp (str (fs/path dir "src/empty.txt")))))
             (finally (fs/delete-tree dir)))))
       (finally (fs/delete-tree repo)))))
+
+(defn- failing-on
+  "`launch/sh!` as it is, but for a `jj file show` that names `f`, which jj fails."
+  [f]
+  (let [real launch/sh!]
+    (fn [o & args]
+      (if (and (= ["jj" "file" "show"] (take 3 args)) (some #(str/includes? (str %) f) (flatten args)))
+        {:exit 1 :out "" :err "the store is unreadable"}
+        (apply real o args)))))
+
+(deftest a-file-the-revision-holds-that-cannot-be-read-is-refused-never-left-out
+  (let [{:keys [dir commit]} (repo!)
+        before (set (map str (fs/glob (fs/temp-dir) "nido-{tree,design-base}-*")))]
+    (try
+      (doseq [[what f] {"a tree" #(jj/materialize-tree! dir commit ["src" "canvas"])
+                        "a base" #(jj/materialize-files! dir commit ["src"] ["src/a.clj"])}]
+        (testing what
+          (let [e (with-redefs [launch/sh! (failing-on "src/a.clj")]
+                    (try (f) (catch clojure.lang.ExceptionInfo e e)))]
+            (is (instance? clojure.lang.ExceptionInfo e) "a smaller tree is no answer")
+            (is (= "src/a.clj" (:unreadable (ex-data e))))
+            (is (str/includes? (str (ex-message e)) "the store is unreadable") "and says why"))))
+      (testing "the spec dirs"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"canvas/d.clj"
+                              (with-redefs [launch/sh! (failing-on "canvas/d.clj")]
+                                (jj/materialize-spec-dirs! dir commit ["canvas"])))))
+      (testing "what was written before the failure is not left behind"
+        (is (= before (set (map str (fs/glob (fs/temp-dir) "nido-{tree,design-base}-*"))))))
+      (finally (fs/delete-tree dir)))))
+
+(deftest a-symlink-and-a-conflicted-file-are-no-failed-read
+  ;; jj answers 0 for each: nothing for a symlink, the conflict's markers for a conflicted file
+  (let [repo (str (fs/create-temp-dir {:prefix "jj-materialize"}))
+        at   #(sh! repo "jj" "log" "--no-graph" "-r" % "-T" "commit_id")]
+    (try
+      (sh! repo "jj" "git" "init")
+      (write! repo "src/a.clj" "(ns a)\n")
+      (write! repo "src/both.clj" "base\n")
+      (fs/create-sym-link (fs/path repo "src/link") "a.clj")
+      (fs/create-sym-link (fs/path repo "src/dangling") "nowhere")
+      (sh! repo "jj" "commit" "-m" "base")
+      (let [base (at "@-")
+            side (fn [text]
+                   (sh! repo "jj" "new" base)
+                   (if text (write! repo "src/both.clj" text) (fs/delete (fs/path repo "src/both.clj")))
+                   (sh! repo "jj" "commit" "-m" (str text))
+                   (at "@-"))
+            left (side "left\n") right (side "right\n") gone (side nil)]
+        (doseq [other [right gone]]
+          (sh! repo "jj" "new" left other)
+          (let [dir (jj/materialize-tree! repo (at "@") ["src"])]
+            (try
+              (is (= "(ns a)\n" (slurp (str (fs/path dir "src/a.clj")))))
+              (is (str/includes? (slurp (str (fs/path dir "src/both.clj"))) "<<<<<<<")
+                  "a conflicted file is written as jj shows it")
+              (is (fs/exists? (fs/path dir "src/link")))
+              (is (fs/exists? (fs/path dir "src/dangling")))
+              (finally (fs/delete-tree dir))))))
+      (finally (fs/delete-tree repo)))))
+
+(deftest a-listing-jj-did-not-answer-is-no-revision-that-names-nothing
+  (let [{:keys [dir commit]} (repo!)
+        real   launch/sh!
+        listed (fn [answer]
+                 (with-redefs [launch/sh! (fn [o & args]
+                                            (if (= ["jj" "file" "list"] (take 3 args)) answer (apply real o args)))]
+                   (try (jj/materialize-tree! dir commit ["src"]) (catch clojure.lang.ExceptionInfo e e))))]
+    (try
+      (doseq [[what answer] {"a call past its deadline"      {:exit 124 :out "" :err "jj did not end within 1 ms" :timed-out true}
+                             "a call that was never started" {:exit 127 :out "" :err "no Enclosure is bound"}
+                             "a jj that failed"              {:exit 1 :out "" :err "Error: the store is unreadable"}}]
+        (testing what
+          (let [e (listed answer)]
+            (is (instance? clojure.lang.ExceptionInfo e))
+            (is (= commit (:unreadable (ex-data e))))
+            (is (str/includes? (str (ex-message e)) (:err answer))))))
+      (testing "a revset that resolves to no revision names nothing"
+        (is (nil? (jj/materialize-tree! dir "none()" ["src"]))))
+      (testing "a revision that holds no file is an empty tree, not a failure and not nothing"
+        (let [out (jj/materialize-tree! dir "root()" ["src"])]
+          (try (is (some? out))
+               (is (not (fs/exists? (fs/path out "src"))))
+               (finally (when out (fs/delete-tree out))))))
+      (finally (fs/delete-tree dir)))))

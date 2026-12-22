@@ -27,7 +27,8 @@
    other view is a pick in the page away, and stays in its address."
   "embed=1&nest=child&link=may-depend&unplaced=1&select=%5B(Band%20%3Fn)%5D")
 
-;; project name → {:commit :dir :handle}; :handle is nil when that commit declares no design
+;; project name → {:commit :dir :handle :unread}; :handle is nil when that commit declares no
+;; design, or when its files could not be read, which `:unread` then says as the failure it is
 (defonce ^:private held (atom {}))
 
 (defn- main-commit
@@ -48,7 +49,7 @@
    one of `{:status :starting|:serving|:failed …}` as `nido.design.explorer/address` answers, or
    `{:status :unmodelled}` when `main` declares no design, or `{:status :no-main}` when the project
    has no `main` to read. An explorer that failed is started again, since the visit that asks is
-   the only retry there is."
+   the only retry there is, and so is reading a `main` whose files could not be read."
   [project]
   (locking held
     (let [dir    (:directory (project/get-project project))
@@ -59,16 +60,20 @@
         {:status :no-main}
 
         (and (= commit (:commit cur))
+             (nil? (:unread cur))
              (or (nil? (:handle cur))
                  (not= :failed (:status (explorer/address (:handle cur))))))
         (if (:handle cur) (explorer/address (:handle cur)) {:status :unmodelled})
 
         :else
         (do (when cur (release! cur))
-            (let [base   (jj/materialize-spec-dirs! dir commit (design/spec-dirs project))
+            (let [[base why] (try [(jj/materialize-spec-dirs! dir commit (design/spec-dirs project)) nil]
+                                  (catch Exception e [nil {:status :failed :error (ex-message e)}]))
                   handle (when base (explorer/start! project base))]
-              (swap! held assoc project {:commit commit :dir base :handle handle})
-              (if handle (explorer/address handle) {:status :unmodelled})))))))
+              (swap! held assoc project {:commit commit :dir base :handle handle :unread why})
+              (cond why    why
+                    handle (explorer/address handle)
+                    :else  {:status :unmodelled})))))))
 
 (defn- notice
   "A page standing in for the explorer while it cannot answer, in the dashboard's own stylesheet so
@@ -89,7 +94,8 @@
    a notice while it is starting or after it failed. Reads the held explorer only: what starts
    one is a visit to the slice, so a page left open never restarts anything."
   [project path query-string]
-  (let [{:keys [status port error]} (some-> (get-in @held [project :handle]) explorer/address)]
+  (let [{:keys [status port error]} (let [{:keys [handle unread]} (get @held project)]
+                                    (or unread (some-> handle explorer/address)))]
     (case status
       :serving
       (try

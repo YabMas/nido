@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.record.drain :as drain]
             [nido.design.check]
+            [nido.platform.jj]
             [nido.review.envision :as ev]))
 
 (def ^:private ws "ws-1")
@@ -716,3 +717,17 @@
                 {:id "top" :statement "At top level." :owner "address"}]
                (ev/rested-on :brian nil (str dir) design))))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-base-file-that-could-not-be-read-leaves-the-base-undecidable
+  ;; a base missing a file would read as a smaller design, and what it lacks as the change's own
+  (let [read? (atom false)]
+    (with-redefs-fn {#'ev/home                                (constantly :canvas)
+                     #'ev/with-standing                       (constantly {})
+                     #'nido.design.check/liveness             (fn [& _] (reset! read? true) {:status :read :nodes []})
+                     #'nido.platform.jj/materialize-files!
+                     (fn [& _] (throw (ex-info "src/a.clj could not be read" {:unreadable "src/a.clj"})))}
+      (fn []
+        (let [r (ev/read-base! :p "/wt" "9a9a" ["src/a.clj"] [] "base")]
+          (is (= :undecidable (:status r)))
+          (is (str/includes? (str (:error r)) "src/a.clj could not be read"))
+          (is (false? @read?) "nothing is read in its place"))))))

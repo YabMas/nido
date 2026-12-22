@@ -1245,6 +1245,10 @@
           (is (= "9a9a9a9a" (:graduated (last (ws/entries-of p d :exit-observed)))))
           (is (str/includes? (str (:note (last (ws/entries-of p d :closed)))) "9a9a9a9a")))))))
 
+(deftest a-canvas-that-could-not-be-read-lists-no-elements-and-says-so
+  (with-redefs [lane/materialize-canvas! (fn [& _] (throw (ex-info "canvas/d.clj could not be read" {:unreadable "canvas/d.clj"})))]
+    (is (re-find #"canvas/d.clj could not be read" (str (:unread (#'lane/canvas-elements :p "9a9a")))))))
+
 (deftest a-graduation-is-checked-on-the-element-reading
   ;; [a-computed-generic-graduates-at-exit]: fukan's reading of the canvas decides the generic is
   ;; gone and its graduation claim declared; whether a law enforces it is the graduation claim's,

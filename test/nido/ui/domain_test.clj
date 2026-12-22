@@ -122,6 +122,15 @@
         (domain/ensure! "p" {:reread? true})
         (is (= 2 @calls) "a reading that answered is not read again on asking")))))
 
+(deftest a-main-whose-files-could-not-be-read-is-undecidable
+  (with-redefs-fn (assoc (world (atom "c1") (atom nil) (promise) (atom []) (atom []))
+                         #'jj/materialize-tree!
+                         (fn [& _] (throw (ex-info "src/a.clj could not be read" {:unreadable "src/a.clj"}))))
+    (fn []
+      (let [a (domain/ensure! "p")]
+        (is (= :undecidable (:status a)))
+        (is (str/includes? (:error a) "src/a.clj could not be read"))))))
+
 (deftest a-project-without-main-says-so
   (with-redefs [project/get-project (constantly {:directory "/repo"})
                 jj/jj!              (fn [& _] {:exit 1 :out "" :err "no such revision"})]

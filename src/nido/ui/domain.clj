@@ -102,13 +102,14 @@
 
          :else
          (do (when cur (release! @(:entry cur)))
-             (let [base  (jj/materialize-tree! dir commit (source-dirs project dir))
+             (let [[base why] (try [(jj/materialize-tree! dir commit (source-dirs project dir)) nil]
+                                   (catch Exception e [nil (ex-message e)]))
                    entry (atom {:dir base :reading {:status :reading}})]
                (swap! held assoc project {:commit commit :entry entry})
                (if base
                  (future (read! project base entry))
                  (swap! entry assoc :reading {:status :undecidable :cause :unanswered
-                                              :error (str "main (" commit ") could not be written out")}))
+                                              :error (str "main (" commit ") could not be written out" (when why (str ": " why)))}))
                (answer entry))))))))
 
 (defn- notice

@@ -620,13 +620,18 @@
         ;; never read as code: a vocabulary in `src` lists shapes from namespaces it requires,
         ;; which fukan reads where their files are. deps.edn is the base's in both trees: the
         ;; roots, and the classpath fukan reads them on, are the base's
-        dir   (when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
-                (let [roots (try (cond-> (design/source-dirs d)
-                                   (nil? src) (-> (into (remove #(re-find #"^(/|\.\.)" %)) (source-roots d))
-                                                  distinct vec))
-                                 (finally (fs/delete-tree d)))]
-                  (jj/materialize-files! worktree base (-> (vec (design/spec-dirs project)) (into roots) (into src))
-                                         (vec (concat src ["deps.edn"])))))
+        ;; a base file jj could not read leaves the base unread, never read as a smaller one
+        [dir why] (try [(when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
+                          (let [roots (try (cond-> (design/source-dirs d)
+                                             (nil? src) (-> (into (remove #(re-find #"^(/|\.\.)" %)) (source-roots d))
+                                                            distinct vec))
+                                           (finally (fs/delete-tree d)))]
+                            (jj/materialize-files! worktree base
+                                                   (-> (vec (design/spec-dirs project)) (into roots) (into src))
+                                                   (vec (concat src ["deps.edn"])))))
+                        nil]
+                       (catch clojure.lang.ExceptionInfo e
+                         (if (:unreadable (ex-data e)) [nil (ex-message e)] (throw e))))
         src   (if (and dir (nil? src)) (tip-src dir) src)
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
@@ -638,7 +643,7 @@
                                   :facts  (into {} (for [[plane nodes] (merge own (probe-facts (probed-nss dir probe)))]
                                                      [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))}))
                :names (names-in-facts own))
-        {:status :undecidable :error (str "the base " base " could not be read")})
+        {:status :undecidable :error (str "the base " base " could not be read" (when why (str ": " why)))})
       (finally
         (when dir (fs/delete-tree dir))
         (fs/delete-if-exists empty)))))

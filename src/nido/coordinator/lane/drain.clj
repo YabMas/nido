@@ -594,15 +594,17 @@
    answer or the revision could not be read. Read, never parsed: whatever form declares an element
    at load, it is one, and whatever does not, is not."
   [project rev]
-  (if-let [{:keys [dir done!]} (materialize-canvas! project rev)]
-    (try
-      (let [r (design/elements (name project) dir)]
-        (case (:status r)
-          :listed     (into {} (map (juxt (comp str :id) #(select-keys % [:sort :doc]))) (:elements r))
-          :unmodelled {}
-          {:unread (str "fukan did not list its elements: " (or (:error r) (name (or (:cause r) :unanswered))))}))
-      (finally (done!)))
-    {:unread (str "the revision " rev " could not be read")}))
+  (let [{:keys [dir done! unread]} (try (materialize-canvas! project rev)
+                                        (catch Exception e {:unread (ex-message e)}))]
+    (if-not dir
+      {:unread (str "the revision " rev " could not be read" (when unread (str ": " unread)))}
+      (try
+        (let [r (design/elements (name project) dir)]
+          (case (:status r)
+            :listed     (into {} (map (juxt (comp str :id) #(select-keys % [:sort :doc]))) (:elements r))
+            :unmodelled {}
+            {:unread (str "fukan did not list its elements: " (or (:error r) (name (or (:cause r) :unanswered))))}))
+        (finally (done!))))))
 
 (defn- statement
   "A generic's statement as a graduation claim is compared with it: whitespace collapsed, no

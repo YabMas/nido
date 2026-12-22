@@ -53,6 +53,21 @@
         (is (= {:status :unmodelled} (structure/ensure! "p")))
         (is (= {:status :unmodelled} (structure/ensure! "p")))))))
 
+(deftest a-main-whose-files-could-not-be-read-is-a-failure-and-is-read-again
+  (let [started (atom [])
+        world   (world (atom "c1") (atom {:status :serving :port 1}) started (atom []))]
+    (with-redefs-fn (assoc world #'jj/materialize-spec-dirs!
+                           (fn [& _] (throw (ex-info "canvas/d.clj could not be read" {:unreadable "canvas/d.clj"}))))
+      (fn []
+        (is (= {:status :failed :error "canvas/d.clj could not be read"} (structure/ensure! "p"))
+            "never that main declares no design")
+        (is (str/includes? (:body (structure/forward "p" "" nil)) "canvas/d.clj could not be read")
+            "and the frame says why")))
+    (with-redefs-fn world
+      (fn []
+        (is (= {:status :serving :port 1} (structure/ensure! "p")) "the next visit reads it again")
+        (doseq [d @started] (fs/delete-tree d))))))
+
 (deftest a-project-without-main-says-so
   (with-redefs [project/get-project (constantly {:directory "/repo"})
                 jj/jj!              (fn [& _] {:exit 1 :out "" :err "no such revision"})]
