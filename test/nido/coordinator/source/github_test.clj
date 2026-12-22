@@ -88,20 +88,62 @@
         (is (every? (fn [[since until]] (and since until)) @asked)
             "every listing bounded by merge time at both ends")))))
 
+(deftest merges-of-one-second-that-fill-the-search-cap-are-read-from-the-whole-listing
+  ;; More merges in one second than a search answers: no narrower interval exists, so they are
+  ;; picked out of the unsearched listing, asked for again with more while it fills its limit.
+  (let [all (into [(pr 9 "2026-11-26T09:00:00Z")]
+                  (map #(pr % "2026-11-26T12:00:00Z")) (range 1 6))]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r"})
+                  clock/now-iso           (constantly "2026-11-26T15:00:00Z")
+                  src/merged-page-limit   2
+                  src/whole-listing-limit 4
+                  gh/list-merged-prs      (fn [_ limit & [since until]]
+                                            {:status :ok
+                                             :prs (->> all
+                                                       (filter #(or (nil? since) (>= (compare (:merged-at %) since) 0)))
+                                                       (filter #(or (nil? until) (<= (compare (:merged-at %) until) 0)))
+                                                       (take limit) vec)})]
+      (let [out (atom [])
+            {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z"}
+                                             (collecting out :delivered))]
+        (is (= :ok result))
+        (is (= #{"o/r#1" "o/r#2" "o/r#3" "o/r#4" "o/r#5"} (set (map :event-id @out)))
+            "every merge of that second, and none from before the cursor")
+        (is (= 5 (count @out)))
+        (is (= "2026-11-26T12:00:00Z" (:merged-cursor state)))))))
+
+(deftest an-assigned-listing-that-fills-its-limit-is-asked-for-again-with-more
+  (let [asked (atom [])]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  src/whole-listing-limit 2
+                  gh/list-assigned-issues (fn [_ _ limit]
+                                            (swap! asked conj limit)
+                                            {:status :ok
+                                             :issues (vec (take limit (for [n (range 1 6)]
+                                                                        {:number n :url (str "u" n) :title "t"
+                                                                         :updated-at "2026-11-26T12:00:00Z"})))})]
+      (let [out (atom [])
+            s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {}} (collecting out :delivered)))]
+        (is (= [2 4 8] @asked))
+        (is (= 5 (count @out)))
+        (is (= #{1 2 3 4 5} (set (keys (:assigned s)))))))))
+
 (deftest assignments-diff-a-complete-listing-and-view-what-departed
-  ;; The listing is asked for whole (no limit: gh reads it page by page until it ends), and the
+  ;; The listing is asked for whole (gh reads it page by page until it ends), and the
   ;; issue that left it is viewed, so its unassignment carries the update time of that change.
   (let [asked (atom [])]
     (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
                   gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
-                  gh/list-assigned-issues (fn [& args] (swap! asked conj (count args))
+                  gh/list-assigned-issues (fn [_ _ limit] (swap! asked conj limit)
                                             {:status :ok :issues [{:number 2 :url "u2" :title "b" :updated-at "2026-11-26T12:02:00Z"}]})
                   gh/view-issue           (fn [_ n] {:status :ok :issue {:number n :url "u1" :title "a" :state "OPEN"
                                                                          :assignees [] :updated-at "2026-11-26T12:09:00Z"}})]
       (let [out (atom [])
             s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T12:01:00Z"}}}
                                   (collecting out :delivered)))]
-        (is (and (seq @asked) (every? #{2} @asked)) "every listing asked for whole")
+        (is (and (seq @asked) (every? #{1000000} @asked))
+            "every listing asked for whole, once: it came back short")
         (is (= #{"issue-assigned:o/r#2@2026-11-26T12:02:00Z" "issue-unassigned:o/r#1@2026-11-26T12:09:00Z"} (set (map :event-id @out))))
         (is (= "2026-11-26T12:09:00Z" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
         (is (every? #(m/validate src/events (assoc (:payload %) :project "brian")) @out)

@@ -52,6 +52,22 @@
    half, until every listing comes back short."
   1000)
 
+(def ^:private whole-listing-limit
+  "How many items a listing meant to be whole asks for at first. gh stops paging where the listing
+   ends, so asking for this many costs only the pages there are."
+  1000000)
+
+(defn- whole-listing
+  "What `(list-up-to limit)` answers once it comes back short of its limit, and so is the whole
+   listing: one that fills its limit is asked for again with twice as much. Its items are under
+   `k`; an error is answered as it is."
+  [k list-up-to]
+  (loop [limit whole-listing-limit]
+    (let [res (list-up-to limit)]
+      (if (or (:error res) (< (count (k res)) limit))
+        res
+        (recur (* 2 limit))))))
+
 (defn- pr-id [repo number] (str repo "#" number))
 
 (defn- issue-on [issues]
@@ -67,8 +83,9 @@
    time, so one that comes back short holds every merge of its interval whatever order gh lists
    them in; one that fills the cap is split in two at the interval's midpoint, each half listed
    the same way, so no merge of the interval is left out however many there were — and none
-   relies on the listing's order. Answers {:prs} or {:error}; an interval one second wide that
-   still fills the cap cannot be split, and is said so, the cursor kept."
+   relies on the listing's order. An interval one second wide that still fills the cap cannot be
+   split, so its merges are picked out of the repository's whole listing of merged pull requests,
+   which no search caps. Answers {:prs} or {:error}."
   [repo cursor]
   (letfn [(listed [lo hi]
             (let [res (gh/list-merged-prs repo merged-page-limit lo hi)]
@@ -79,7 +96,13 @@
                 (let [a (instant lo) b (instant hi)
                       secs (.getSeconds (java.time.Duration/between a b))]
                   (if (< secs 2)
-                    {:error :merged-unpageable :detail (str lo ".." hi)}
+                    (let [all (whole-listing :prs #(gh/list-merged-prs repo %))]
+                      (if (:error all)
+                        all
+                        {:prs (filterv (fn [{:keys [merged-at]}]
+                                         (let [at (.truncatedTo (instant merged-at) java.time.temporal.ChronoUnit/SECONDS)]
+                                           (not (or (.isBefore at a) (.isAfter at b)))))
+                                       (:prs all))}))
                     (let [mid   (iso-seconds (.plusSeconds a (quot secs 2)))
                           older (listed lo mid)]
                       (if (:error older)
@@ -145,7 +168,8 @@
    a departed issue is assigned again on a second listing, read after the departures were viewed:
    its view saw the reassignment, not the unassignment, so nothing is delivered from that pass."
   [repo assignee prior deliver]
-  (let [res (gh/list-assigned-issues repo assignee)]
+  (let [listing #(whole-listing :issues (fn [limit] (gh/list-assigned-issues repo assignee limit)))
+        res     (listing)]
     (if (:error res)
       res
       (let [now   (issue-on (:issues res))
@@ -166,7 +190,7 @@
             ;; change: deliver nothing, advance nothing, and diff again on the next pass.
             gone  (if (or (map? gone) (empty? gone))
                     gone
-                    (let [again (gh/list-assigned-issues repo assignee)]
+                    (let [again (listing)]
                       (cond
                         (:error again) again
                         (some (set (keys (issue-on (:issues again)))) (map :number gone))
