@@ -41,3 +41,15 @@
           (is (str/includes? head "Held fires (1)"))
           (doseq [part ["brian/watch" "BR-1" "page-1@E1" "2026-12-01T10:00:00Z" "held" "breaker OPEN"]]
             (is (str/includes? row part) part)))))))
+
+(deftest source-health-test
+  (let [health #'sut/source-health
+        down   {:state :closed :since "2026-12-01T10:00:00Z" :last-connected-at "2026-12-01T09:00:00Z"}]
+    (is (= "OK" (health {:connection {:state :open}})))
+    (is (str/includes? (health {:connection down}) "last connected 2026-12-01T09:00:00Z"))
+    (testing "an open breaker is said beside the connection that is down, never instead of it"
+      (let [h (health {:breaker :open :last-poll-result {:error :auth} :connection down})]
+        (is (str/includes? h "breaker OPEN: auth"))
+        (is (str/includes? h "not connected (closed) since 2026-12-01T10:00:00Z"))
+        (is (str/includes? h "last connected 2026-12-01T09:00:00Z"))))
+    (is (= "breaker OPEN: unknown" (health {:breaker :open})))))

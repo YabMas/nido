@@ -15,19 +15,28 @@
    [nido.coordinator.work.core :as wcore]
    [nido.platform.task-args :as task-args]))
 
-(defn- source-health [s]
+(defn- not-connected
+  "What a source holding a connection says while it is not open: its state, since when, and when it
+   last was — or nil, open or holding none."
+  [{:keys [connection]}]
+  (when (and connection (not= :open (:state connection)))
+    (let [{:keys [state since last-connected-at]} connection]
+      (str "not connected (" (name state) ") since " since
+           "; last connected " (or last-connected-at "never")))))
+
+(defn- source-health
+  "One source's health, as intake status prints it. An open breaker is said beside a connection
+   that is down, never instead of it: what happened meanwhile is not recovered."
+  [s]
   (cond
     (= :open (:breaker s)) (str "breaker OPEN: "
-                                (name (or (-> s :last-poll-result :error) :unknown)))
+                                (name (or (-> s :last-poll-result :error) :unknown))
+                                (some->> (not-connected s) (str "; ")))
     (:live-messages-missing s)
     (str "live message events are not reaching it — message " (-> s :live-messages-missing :ts)
          " was read back by catch-up while the connection was open; subscribe the Slack app's bot"
          " to message.channels and message.groups")
-    (and (:connection s) (not= :open (-> s :connection :state)))
-    (let [{:keys [state since last-connected-at]} (:connection s)]
-      (str "not connected (" (name state) ") since " since
-           "; last connected " (or last-connected-at "never")))
-    :else                  "OK"))
+    :else (or (not-connected s) "OK")))
 
 (defn- refused-dispatch-lines
   "The lines intake status prints for each claimed envelope whose dispatch keeps throwing: its
