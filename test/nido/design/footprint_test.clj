@@ -176,6 +176,10 @@
     (testing "alone, it is Surface-only"
       (is (= {:surface-only? true :tests '[app.ui.page-test]}
              (fp/footprint t ["canvas/ui/page.clj"]))))
+    (testing "a Module under the name a :rename gives it is still a Module"
+      (let [t (tree! (assoc base "canvas/ui/part.clj"
+                            "(ns canvas.ui.part (:require [fukan.common.vocab.code.module :refer [Module] :rename {Module Part}]))\n(Part ui-page \"p\")"))]
+        (is (true? (:surface-only? (fp/footprint t ["canvas/ui/part.clj"]))))))
     (testing "its path below canvas/ plays no part: one outside canvas/ui/ is Surface-only too"
       (is (true? (:surface-only? (fp/footprint t ["canvas/other/style.clj"])))))))
 
@@ -205,8 +209,22 @@
             "(ns canvas.ui.clause3 (:require [fabric.vocab :as c]))\n(Module ui-page \"p\" {}\n  (c/Claim page-renders \"it renders\" {:source \"judged\"}))"]
            ["a Decision written in a Surface module's form" "canvas/ui/clause4.clj"
             "(ns canvas.ui.clause4)\n(Module ui-page \"p\" {}\n  (Decision page-first \"the page first\" {}))"]
+           ["a Band written in a Surface module's form" "canvas/ui/band3.clj"
+            "(ns canvas.ui.band3)\n(Module ui-page \"p\" {}\n  (Band Extra \"x\" {:prefix [\"app.x.\"]}))"]
+           ["a Stratum nested deeper in a Surface module's form, through an alias" "canvas/ui/stratum.clj"
+            "(ns canvas.ui.stratum (:require [fabric.vocab :as c]))\n(Module ui-page \"p\" {}\n  (Operation render \"r\" {:x [(c/Stratum low \"l\" {})]}))"]
+           ["a Fulfilment written in a Surface module's form" "canvas/ui/fulfil.clj"
+            "(ns canvas.ui.fulfil)\n(Module ui-page \"p\" {}\n  (Fulfilment page-meets \"m\" {}))"]
            ["a nested Module reached through an alias, realized outside Surface" "canvas/ui/nest2.clj"
             "(ns canvas.ui.nest2 (:require [fabric.vocab :as c]))\n(Module ui-page \"p\" (c/Module core-model \"m\"))"]
+           ["a Band nested under the name a :rename gives it" "canvas/ui/renamed.clj"
+            "(ns canvas.ui.renamed (:require [fukan.common.vocab.code.band :refer [Band] :rename {Band Layer}]))\n(Module ui-page \"p\" {}\n  (Layer Extra \"x\" {}))"]
+           ["a claim nested under the name a :use's :rename gives it" "canvas/ui/renamed2.clj"
+            "(ns canvas.ui.renamed2 (:use [fabric.vocab :only [Claim] :rename {Claim Note}]))\n(Module ui-page \"p\" {}\n  (Operation render \"r\" {:x [(Note page-renders \"it renders\" {})]}))"]
+           ["a Band renamed to Module" "canvas/ui/renamed3.clj"
+            "(ns canvas.ui.renamed3 (:require [fukan.common.vocab.code.band :refer [Band] :rename {Band Module}]))\n(Module ui-page \"p\")"]
+           ["a renamed nested Module realized outside Surface" "canvas/ui/renamed4.clj"
+            "(ns canvas.ui.renamed4 (:require [fukan.common.vocab.code.module :refer [Module] :rename {Module Part}]))\n(Part ui-page \"p\" (Part core-model \"m\"))"]
            ["no Module" "canvas/ui/empty.clj" "(ns canvas.ui.empty)"]
            ["a Kind no Module holds" "canvas/ui/loose.clj"
             "(ns canvas.ui.loose)\n(Kind Stray \"s\")\n(Module ui-page \"p\")"]

@@ -19,6 +19,7 @@
   (:require [babashka.fs :as fs]
             [clojure.set :as set]
             [clojure.string :as str]
+            [clojure.walk :as walk]
             [edamame.core :as e]))
 
 (def ^:private roots
@@ -191,6 +192,29 @@
   [form]
   (when (and (seq? form) (symbol? (first form))) (symbol (name (first form)))))
 
+(defn- renames
+  "{local-name original-name} for every name the ns form `nsf` refers under another, by a
+   libspec's :rename."
+  [nsf]
+  (into {}
+        (for [spec  (tree-seq coll? seq nsf)
+              :when (sequential? spec)
+              [k m] (partition 2 1 spec)
+              :when (and (= :rename k) (map? m))
+              [original local] m]
+          [local original])))
+
+(defn- under-original-names
+  "`decls` with every form headed by a name `nsf` renames headed by the original name instead, at
+   any depth, so a form is known by the structure it declares and not by what the file calls it."
+  [nsf decls]
+  (let [original (renames nsf)]
+    (walk/postwalk (fn [f]
+                     (if (and (seq? f) (contains? original (first f)))
+                       (cons (original (first f)) (rest f))
+                       f))
+                   decls)))
+
 (defn- module-forms
   "Every Module form in `form`, itself included, at any depth."
   [form]
@@ -208,10 +232,17 @@
   (filter (comp statement-heads head)
           (tree-seq coll? seq form)))
 
+(defn- structure-forms
+  "Every form in `form`, at any depth, that declares the structure Modules sit in — a Band, a
+   Stratum or a Fulfilment — which no Surface module's form may carry."
+  [form]
+  (filter (comp '#{Band Stratum Fulfilment} head)
+          (tree-seq coll? seq form)))
+
 (defn- canvas-attribution
   "How a changed canvas/ file stands, read from its forms at `tree`: {:ok true} when it
    declares at least one Module, holds after its ns form only Module forms and Kind forms some
-   Module form in it holds as :child, no claim at any depth, and every Module form, at any depth,
+   Module form in it holds as :child, no claim, Band, Stratum or Fulfilment at any depth, and every Module form, at any depth,
    pairs with exactly one
    src namespace and that namespace is a Surface one; else {:why \"…\"} naming the path. Its
    path below canvas/ plays no part."
@@ -226,7 +257,7 @@
       (not (and (seq? (first forms)) (= 'ns (ffirst forms))))
       (no "does not open with an ns form")
       :else
-      (let [decls   (rest forms)
+      (let [decls   (under-original-names (first forms) (rest forms))
             others  (remove (comp '#{Module Kind} head) decls)
             modules (mapcat module-forms decls)
             held    (set (for [m modules
@@ -245,11 +276,13 @@
                                  :let [n (first (filter #(pairs-with? (second m) %) srcs))]
                                  :when (not (src-surface? n))]
                              [(second m) n]))
-            clause  (first (mapcat statement-forms decls))]
+            clause  (first (mapcat statement-forms decls))
+            structure (first (mapcat structure-forms decls))]
         (cond
           (seq others) (let [other (first others)]
                          (no (str "holds a top-level " (if (seq? other) (str "(" (first other) " …) form") "form other than a Module or a Kind"))))
           clause   (no (str "declares the claim " (second clause) " in an element's form"))
+          structure (no (str "declares the " (head structure) " " (second structure) " in an element's form"))
           (empty? modules) (no "declares no Module")
           (seq looses) (no (str "declares the Kind " (second (first looses)) " no Module in it holds"))
           unpaired (no (str "declares the Module " (first unpaired) ", which pairs with "
