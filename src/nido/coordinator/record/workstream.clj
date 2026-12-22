@@ -2336,7 +2336,8 @@
                 _     (check-append! project w :sent-back payload)
                 after (or (:seq (peek (vec (:entries w)))) 0)
                 k     (client/ws-key project ws-id)
-                o     (client/command! k (str "send-back/" k "/" (random-uuid))
+                ck    (command-key k :sent-back ws-id (str "send-back/" k "/" (random-uuid)))
+                o     (client/command! k (:key ck)
                                        {:command          :send-back
                                         :after            after
                                         :row              (index-row {:kind :sent-back} payload ext)

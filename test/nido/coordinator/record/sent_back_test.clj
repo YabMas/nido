@@ -11,6 +11,7 @@
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.client :as client]
    [nido.platform.core :as core]))
 
 (use-fixtures :each old-records/writes-old-records)
@@ -128,6 +129,20 @@
             (is (= :withdrawn (get-in st [:operator-asks "a1" :status])))
             (is (not (contains? (:grants st) :merge)))
             (is (= :sent-back (:kind (last (:ledger st)))))))))))
+
+(deftest a-send-back-under-a-write-key-is-keyed-from-it
+  (with-tmp
+    (fn [_]
+      (let [[id] (candidate!)
+            keys* (atom [])
+            send! client/command!]
+        (with-redefs [client/command! (fn [k key command]
+                                        (when (= :send-back (:command command)) (swap! keys* conj key))
+                                        (send! k key command))]
+          (ws/with-write-key "lane/x/ev-1" {:refusals (constantly 0) :refused! (fn [_])}
+            #(send-back! id)))
+        (is (= 1 (count @keys*)))
+        (is (re-find #"^w/" (first @keys*)) "the write key's, never a fresh one a replay could not repeat")))))
 
 (deftest a-sent-back-spends-the-merge-grant-on-the-ledger
   (with-tmp

@@ -920,3 +920,63 @@
                          #(workstream/append-entry! :brian ws-id {:kind :stage-set}
                                                     (pr-str {:format :stage-set :stage :incoming :by :nido})))))
           (is (= 0 @refused) "nor is an append the core gave no answer"))))))
+
+(defn- choices-store
+  "An applied store for one write key that keeps the choices made under it, and refuses nothing."
+  []
+  (let [choices (atom {})]
+    {:refusals (constantly 0) :refused! (fn [_])
+     :choice   (fn [target kind] (get @choices [target kind]))
+     :choose!  (fn [target kind ids] (swap! choices assoc [target kind] (vec ids)))}))
+
+(deftest a-promote-made-again-opens-the-unit-its-interrupted-dispatch-chose
+  (with-ws
+    (fn [c ws-id]
+      (let [store (choices-store)
+            asked (atom [])
+            act!  wcore/act!
+            again #(workstream/with-write-key "lane/x/ev-1" store
+                     (fn [] (work/core-resolve! :brian ws-id :promote nil)))]
+        (with-redefs [wcore/act! (fn [project ws command & more]
+                                   (swap! asked conj (:unit command))
+                                   (apply act! project ws command more)
+                                   (throw (ex-info "cut off once the unit was opened" {})))]
+          (is (thrown? Exception (again)))
+          (is (thrown? Exception (again))))
+        (is (= #{ws-id} (set @asked))
+            "made again it asks for the unit it chose, though that unit now counts among the workstream's")
+        (is (= #{ws-id} (set (keys (:units (core-state c ws-id))))) "so one start opens one unit")))))
+
+(deftest a-retry-or-a-wake-made-again-acts-on-what-its-interrupted-dispatch-chose
+  (testing "Retry hands back the start it chose, though another has failed before it is made again"
+    (with-ws
+      (fn [c ws-id]
+        (let [store  (choices-store)
+              again  #(workstream/with-write-key "lane/x/ev-1" store
+                        (fn [] (work/core-resolve! :brian ws-id :retry-start nil)))
+              failed (fn [u] [{:command :open-unit :unit u :project "brian" :goal "g"}
+                              {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want :up
+                               :outcome :failed :detail {:message "no"}}])]
+          (fake-core/seed! c :brian ws-id (failed "b"))
+          (with-redefs [wcore/act! (fn [& _] (throw (ex-info "cut off" {})))]
+            (is (thrown? Exception (again))))
+          (fake-core/seed! c :brian ws-id (failed "a"))
+          (is (= :retried (:decision (again))))
+          (is (= :none (get-in (core-state c ws-id) [:units "b" :session :status])))
+          (is (= :failed (get-in (core-state c ws-id) [:units "a" :session :status])))))))
+  (testing "Wake that chose no stop wakes the conductor, though a stop is asked since"
+    (with-ws
+      (fn [_ ws-id]
+        (let [store (choices-store)
+              sent  (atom [])
+              stop  {:id "s1" :status :open}
+              asks  (atom {})]
+          (with-redefs [wcore/state           (fn [& _] {:operator-asks @asks})
+                        d/machine-ask?        (constantly true)
+                        wcore/act!            (fn [_ _ command & _] (swap! sent conj (:command command)) {:events []})]
+            (let [again #(workstream/with-write-key "lane/x/ev-2" store
+                           (fn [] (work/core-resolve! :brian ws-id :wake nil)))]
+              (again)
+              (reset! asks {"s1" stop})
+              (again)
+              (is (= [:wake-conductor :wake-conductor] @sent)))))))))

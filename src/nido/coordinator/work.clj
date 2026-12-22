@@ -4314,11 +4314,12 @@
         ;; With none named, the oldest open ask is the choice, recorded under a bound write key
         ;; before anything acts on it (`chosen-targets`), so a dispatch made again acts on the ask
         ;; its interrupted one chose rather than on whichever is oldest now.
-        ask   (if named
-                (pick (remove domain/machine-ask? open))
-                (let [[id] (cws/chosen-targets ws-id :answer-operator-ask
-                                               #(some-> (first (remove domain/machine-ask? open)) :id str vector))]
-                  (when id (some #(when (= id (str (:id %))) %) (vals (:operator-asks w))))))
+        chosen (fn [kind asks]
+                 (if named
+                   (pick asks)
+                   (let [[id] (cws/chosen-targets ws-id kind #(some-> (first asks) :id str vector))]
+                     (when id (some #(when (= id (str (:id %))) %) (vals (:operator-asks w)))))))
+        ask   (chosen :answer-operator-ask (remove domain/machine-ask? open))
         act!  #(wcore/act! project ws-id %)
         text  (some-> (click-text payload) str str/trim not-empty)]
     (cond
@@ -4328,7 +4329,7 @@
       ;; Wake answers a stopped conductor's stop ask — how that one is woken — and otherwise wakes
       ;; a stalled conductor directly: the person's waking is put in its inbox.
       (= :wake action-id)
-      (if-let [stop (pick (filter domain/machine-ask? open))]
+      (if-let [stop (chosen :wake-conductor (filter domain/machine-ask? open))]
         (core-decision (act! {:command :answer-operator-ask :ask (:id stop) :answer "Wake it" :by :person})
                        :woken)
         (core-decision (act! {:command :wake-conductor :by :person}) :woken))
@@ -4384,14 +4385,17 @@
       ;; A session that failed to start, which nothing in the core retries, is the person's to hand
       ;; back to the core: its bring-up starts again.
       (= :retry-start action-id)
-      (if-let [u (wcore/failed-start w)]
-        (core-decision (act! {:command :retry-provision :unit (:id u)}) :retried)
+      (if-let [[u] (seq (cws/chosen-targets ws-id :retry-provision #(some-> (wcore/failed-start w) :id vector)))]
+        (core-decision (act! {:command :retry-provision :unit u}) :retried)
         {:decision :core-refused :because "no session failed to start"})
 
       ;; A workstream the pen held back starts as its fire would have.
       ;; The workstream's first unit is named for it; a later arc's, after its own count.
       (= :promote action-id)
-      (let [unit (if (contains? (:units w) ws-id) (str ws-id "-" (count (:units w))) ws-id)]
+      (let [[unit] (cws/chosen-targets ws-id :open-unit
+                                       #(vector (if (contains? (:units w) ws-id)
+                                                  (str ws-id "-" (count (:units w)))
+                                                  ws-id)))]
         (core-decision (act! (if-let [fire (penned-fire project ws-id)]
                                (fire-unit fire unit (intent-goal project ws-id))
                                {:command :open-unit :unit unit :project (name project)
