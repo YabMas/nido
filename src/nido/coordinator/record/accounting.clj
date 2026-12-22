@@ -12,58 +12,93 @@
    its loop ends — and how a row's owner chain names the workstream it was for. A reader gets facts
    and their sums, never a store."
   (:require [clojure.string :as str]
+            [malli.core :as m]
             [nido.core.client :as client]
             [nido.core.job :as job]
             [nido.coordinator.record.records :as records]))
 
-(defn- figures-ok?
-  "Whether `m` is a map each of whose values is a usage figure: {:value <int or nil> :partial
-   <boolean>}."
-  [m]
-  (and (map? m) (every? #(and (map? %) (or (nil? (:value %)) (int? (:value %))) (boolean? (:partial %))) (vals m))))
+(def ^:private Owner
+  [:map {:closed true}
+   [:kind [:enum :workstream :unit-of-work :job :session :operator]] [:id :string]])
 
-(defn- tokens-ok? [m]
-  (and (map? m) (every? string? (keys m)) (every? #(and (map? %) (every? int? (vals %))) (vals m))))
+(def ^:private Tokens [:map-of :string [:map-of :keyword :int]])
 
-(defn- owners-ok? [os]
-  (and (sequential? os) (every? #(and (keyword? (:kind %)) (string? (:id %))) os)))
+(def ^:private Usage
+  [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]])
 
-(defn- row-flaw
-  "Why `x`, a row as the core answered it, is no AccountingRow with its stream and end — nil where
-   it is one. A part a row may lack is judged only where it is there."
-  [{:keys [ws ended-at type owners conversations tokens usage outcome requests review] :as x}]
-  (let [job? (not (contains? #{:session :operator} type))
-        in?  (fn [k ok?] (or (not (contains? x k)) (ok? (get x k))))]
-    (cond
-      (not (string? ws))              "its stream is not named"
-      (not (int? ended-at))           "its end is not an integer time"
-      (not (keyword? type))           "its type is not a JobType, :session or :operator"
-      (not (string? (get x (if job? :job type)))) "it names no Job, Session or operator"
-      (not (owners-ok? owners))       "its owner chain does not read"
-      (not (and (in? :conversations #(and (map? %) (every? string? (keys %)) (every? tokens-ok? (vals %))))
-                (in? :tokens tokens-ok?)
-                (or conversations tokens)))
-      "its tokens do not read"
-      (not (figures-ok? usage))       "its usage does not read"
-      (= :operator type)              (when-not (string? (:day x)) "an operator row that names no day")
-      (not (keyword? outcome))        "it names no outcome"
-      (not (and (sequential? requests) (every? map? requests))) "its requests do not read"
-      (not (every? #(int? (get x %)) [:queue-ms :starved-ms :held-ms :running-ms :attempts]))
-      "one of its times, or its count of Attempts, is not an integer"
-      (not (and (in? :trigger string?) (in? :stage keyword?)
-                (in? :enclosures #(and (sequential? %) (every? string? %)))))
-      "its trigger, stage or Enclosures do not read"
-      (not (in? :review #(and (string? (:loop %)) (int? (:round %)) (keyword? (:role %)) (keyword? (:attempt %)))))
-      "the review loop it names does not read")))
+(def ^:private answered-entries
+  "What the core answers beside every row: the stream it was recorded on and when it ended."
+  [[:ws :string] [:ended-at :int]])
 
-(defn- enclosure-flaw
-  "Why `e`, an Enclosure as the core answered it, names no unit or not whose it is — nil where it
-   does."
-  [{:keys [enclosure job type owners]}]
-  (cond
-    (not (string? enclosure))                   "it has no id"
-    (not (and (string? job) (keyword? type)))   "it names no Job with its JobType"
-    (not (owners-ok? owners))                   "its owner chain does not read"))
+(def ^:private spent-entries
+  "What a Job's row and a Session's both say of what they spent."
+  [[:owners [:vector Owner]]
+   [:conversations {:optional true} [:map-of :string Tokens]]
+   [:tokens {:optional true} Tokens]
+   [:outcome [:enum :succeeded :failed :aborted :cancelled]]
+   [:requests [:vector [:map {:closed true} [:resource :string] [:amount :int]
+                        [:kind {:optional true} :keyword] [:cap-bytes {:optional true} :int]
+                        [:declared? {:optional true} :boolean]]]]
+   [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
+   [:usage Usage]])
+
+(defn- closed [& entries] (into [:map {:closed true}] cat entries))
+
+(def ^:private Row
+  "An AccountingRow as the core answers it — the three alternatives core-job folds, told apart by
+   :type, each whole and closed — with its stream and end."
+  [:multi {:dispatch #(get #{:session :operator} (:type %) :job)}
+   [:job (closed answered-entries
+                 [[:job :string] [:type :keyword]
+                  [:enclosures {:optional true} [:vector :string]]
+                  [:trigger {:optional true} :string]
+                  [:review {:optional true}
+                   [:map {:closed true} [:loop :string] [:round :int] [:role :keyword]
+                    [:attempt [:enum :first :retry :relaunch :stand-in]]]]
+                  [:stage {:optional true} :keyword]]
+                 spent-entries)]
+   [:session (closed answered-entries [[:session :string] [:type [:= :session]]] spent-entries)]
+   [:operator (closed answered-entries
+                      [[:operator :string] [:day :string] [:type [:= :operator]]
+                       [:owners [:vector Owner]] [:conversations [:map-of :string Tokens]]
+                       [:usage Usage]])]])
+
+(def ^:private Enclosure
+  "An Enclosure as the core answers it: its id, its Job's stream, JobType and owner chain, and when
+   that Job ended — absent while it is live."
+  [:map {:closed true}
+   [:enclosure :string] [:ws :string] [:job :string] [:type :keyword] [:owners [:vector Owner]]
+   [:ended-at {:optional true} :int]])
+
+(def ^:private flaws
+  "What a value that does not parse is said to lack, by the part of it that does not."
+  {:ws        "its stream is not named"
+   :ended-at  "its end is not an integer time"
+   :type      "it names no JobType"
+   :job       "it names no Job"
+   :session   "it names no Session"
+   :operator  "it names no operator"
+   :day       "it names no day"
+   :enclosure "it has no id"
+   :owners    "its owner chain does not read"
+   :outcome   "it names no terminal outcome"
+   :usage     "its usage does not read"})
+
+(defn- flaw-in
+  "A function of a value: why it is none of `schema`'s, by the first part of it that does not parse,
+   or nil where it is one."
+  [schema]
+  (let [valid?  (m/validator schema)
+        explain (m/explainer schema)]
+    (fn [x]
+      (when-not (valid? x)
+        (let [{[part] :in :keys [type]} (first (:errors (explain x)))]
+          (if (= :malli.core/extra-key type)
+            (str "it carries " (pr-str part) ", which none of its kind does")
+            (or (flaws part) (str "its " (if (keyword? part) (name part) "shape") " does not read"))))))))
+
+(def ^:private row-flaw (flaw-in Row))
+(def ^:private enclosure-flaw (flaw-in Enclosure))
 
 (defn- parsed
   "`xs` split into {:ok [..] :malformed [{:source :why} ..]}: those `flaw` finds nothing against, and

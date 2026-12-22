@@ -2827,6 +2827,16 @@
           (is (= :intake (:at (pipeline/of :brian (:id fired))))
               "activation is a status entry: the arc still starts at the intent"))))))
 
+(deftest a-pickup-whose-ticket-cannot-be-read-records-nothing
+  (with-tmp
+    (fn [_]
+      (with-redefs [work/resolve-ref (fn [& _] {:id "BR-79" :page-id "PG79" :url "u" :title "t"})
+                    nido.coordinator.lane.brief/ticket-brief (constantly {:unreadable "Notion answered 502"})]
+        (is (= {:decision :unresolved :error :ticket-unreadable}
+               (select-keys (work/pickup! :brian "BR-79" "tok") [:decision :error])))
+        (is (nil? (workstream/find-by-ref-id :brian "BR-79")) "no workstream is minted for it")
+        (is (nil? (nido.coordinator.record.tickets/read-meta :brian "BR-79")) "and no ticket record opened")))))
+
 (deftest a-stage-choice-takes-a-ticket-back-from-a-notion-settlement
   (with-tmp
     (fn [_]

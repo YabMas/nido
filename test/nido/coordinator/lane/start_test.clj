@@ -86,7 +86,12 @@
         (testing "an unreadable GitHub issue whose words are owed"
           (with-redefs [gh/view-issue (constantly {:error :not-found})]
             (let [w (ws/create! :nido {:external-refs [{:adapter :github-issue :id "o/r#4"}]})]
-              (is (= {:decision :ticket-unreadable} (start/start-ticket! :nido {:ws-id (:id w)})))))))))))
+              (is (= {:decision :ticket-unreadable} (start/start-ticket! :nido {:ws-id (:id w)}))))))
+        (testing "a ticket no workstream carries yet: the refusal leaves none behind"
+          (with-redefs [brief/ticket-brief (constantly {:unreadable "Notion answered 502"})]
+            (is (= {:decision :ticket-unreadable}
+                   (start/start-ticket! :brian {:ref {:adapter :notion :id "BR-12" :page-id "PG12"}})))
+            (is (nil? (ws/find-by-ref-id :brian "BR-12"))))))))))
 
 (deftest a-start-by-ref-mints-and-fills-the-page-id-from-the-caller
   (with-tmp
@@ -95,7 +100,27 @@
         (let [res (start/start-ticket! :brian {:ref {:adapter :notion :id "BR-11" :page-id "PG11"
                                                      :title "T"}})]
           (is (= :started (:decision res)))
-          (is (= "PG11" (:page-id (first @briefs))))))))))
+          (is (= "PG11" (:page-id (first @briefs))))
+          (is (= [:activated :ticket] (take 2 (kinds (:ws-id res)))))
+          (is (= [{:adapter :notion :id "BR-11" :page-id "PG11" :title "T"}]
+                 (:external-refs (ws/read-ws :brian (:ws-id res)))))))))))
+
+;; Another start of the same ticket mints and tells it while this one reads the page.
+(deftest a-start-uses-the-workstream-another-minted-while-the-ticket-was-read
+  (with-tmp
+    (fn []
+      (with-start (fn [_]
+        (let [ref   {:adapter :notion :id "BR-13" :page-id "PG13" :title "T"}
+              other (atom nil)]
+          (with-redefs [brief/ticket-brief
+                        (fn [& _]
+                          (let [w (ws/create! :brian {:external-refs [ref]})]
+                            (ws/append-entry! :brian (:id w) {:kind :ticket} "told by the other")
+                            (reset! other (:id w))
+                            {:brief "told by this one"}))]
+            (let [res (start/start-ticket! :brian {:ref ref})]
+              (is (= {:decision :started :ws-id @other} res))
+              (is (= 1 (count (filter #{:ticket} (kinds @other)))) "told once")))))))))
 
 (deftest a-github-issue-start-records-the-issue-as-the-brief
   (with-tmp

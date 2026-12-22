@@ -41,19 +41,24 @@
         op   {:ws "operator:c" :ended-at 6 :operator "c" :day "2026-12-01" :type :operator :owners []
               :conversations {"x" {"m" {:input 1}}} :usage {}}
         bad  [(dissoc good :ended-at) (assoc good :queue-ms nil) (assoc good :tokens {"m" 3})
-              (assoc good :usage {:mem-peak 7}) (dissoc good :job) (dissoc op :day) :nonsense]]
+              (assoc good :usage {:mem-peak 7}) (dissoc good :job) (dissoc op :day) :nonsense
+              (assoc good :tokens {"m" {"input" 1}}) (assoc good :outcome :running) (assoc good :requests [{}])
+              (assoc good :owners [{:kind :unit :id "u"}]) (assoc good :row {}) (assoc op :outcome :succeeded)]]
     (with-redefs [client/accounting (fn [& _] {:rows (into [good op] bad)})]
       (let [{:keys [rows malformed]} (sut/rows 0 10)]
         (is (= ["j" "c"] (map #(or (get-in % [:row :job]) (get-in % [:row :operator])) rows)))
         (is (= (count bad) (count malformed)))
         (is (= {:source "accounting row j of nido/ws-1" :why "its end is not an integer time"} (first malformed)))
         (is (every? (every-pred (comp string? :source) (comp string? :why)) malformed)))))
-  (with-redefs [client/enclosures (fn [& _] {:enclosures [{:enclosure "e" :job "j" :type :review-judge :owners []}
-                                                          {:enclosure "f" :job "k" :owners []}
-                                                          {:job "l" :type :review-judge :owners []}]})]
+  (with-redefs [client/enclosures (fn [& _] {:enclosures [{:enclosure "e" :ws "w" :job "j" :type :review-judge :owners []}
+                                                          {:enclosure "f" :ws "w" :job "k" :owners []}
+                                                          {:ws "w" :job "l" :type :review-judge :owners []}
+                                                          {:enclosure "g" :ws "w" :job "m" :type :review-judge
+                                                           :owners [{:kind :unit :id "u"}]}]})]
     (is (= {:enclosures {"e" {:class :job :owners [] :of {:job "j" :type :review-judge}}}
-            :malformed [{:source "enclosure f" :why "it names no Job with its JobType"}
-                        {:source "enclosure l" :why "it has no id"}]}
+            :malformed [{:source "enclosure f" :why "it names no JobType"}
+                        {:source "enclosure l" :why "it has no id"}
+                        {:source "enclosure g" :why "its owner chain does not read"}]}
            (sut/enclosures 0 10)))))
 
 (deftest every-enclosure-is-read-with-whose-it-is

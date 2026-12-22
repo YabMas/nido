@@ -4206,19 +4206,24 @@
         {:error :unrecognized-input}))))
 
 (defn- start-ticket!
-  "Start ticket `r` ({:id :page-id :url :title}) as the person's: its ticket record opened, its
-   work records written (`start/start-ticket!`), and its unit opened in the core, which provisions
-   its session. Answers {:decision :driving :ref :continuing? :ws-id} or {:decision :unresolved
+  "Start ticket `r` ({:id :page-id :url :title}) as the person's: its work records written
+   (`start/start-ticket!`, which makes its workstream where none carries it yet), its ticket record
+   opened, and its unit opened in the core, which provisions its session. A start refused there
+   records nothing. Answers {:decision :driving :ref :continuing? :ws-id} or {:decision :unresolved
    :error <why> :ref}."
   [project {:keys [id page-id url title] :as r}]
-  (let [existing (cws/find-by-ref-id project id)]
-    (tickets/open! project id {:notion-page-id page-id :url url :title title :opened-by :pickup})
-    (let [w (or existing (ensure-workstream! project {:id id :page-id page-id :url url :title title}))
-          s (start/start-ticket! project {:ws-id (:id w)})
-          d (when (= :started (:decision s)) (core-resolve! project (:id w) :promote nil))]
-      (if (= :promoted (:decision d))
-        {:decision :driving :ref r :continuing? (some? existing) :ws-id (:id w)}
-        {:decision :unresolved :error (or (when-not d (:decision s)) (:because d) :core-refused) :ref r}))))
+  (let [existing (cws/find-by-ref-id project id)
+        s        (start/start-ticket! project (if existing
+                                                {:ws-id (:id existing)}
+                                                {:ref {:adapter :notion :id id :page-id page-id
+                                                       :url url :title title}}))
+        ws-id    (:ws-id s)
+        d        (when (= :started (:decision s))
+                   (tickets/open! project id {:notion-page-id page-id :url url :title title :opened-by :pickup})
+                   (core-resolve! project ws-id :promote nil))]
+    (if (= :promoted (:decision d))
+      {:decision :driving :ref r :continuing? (some? existing) :ws-id ws-id}
+      {:decision :unresolved :error (or (when-not d (:decision s)) (:because d) :core-refused) :ref r})))
 
 (defn- penned-fire
   "The fire a workstream penned by queue-mode intake was held back from, rebuilt from what the pen

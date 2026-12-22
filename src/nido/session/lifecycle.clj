@@ -1373,7 +1373,10 @@
          (try
            (when (fs/exists? wt-path)
              (stop-kept! :destroy wt-path opts ctx))
-           (catch Exception e
+           ;; Throwable, not Exception: the session is going whatever its stop, or the restart its
+           ;; departure makes, throws — an Error no record could be kept of included
+           ;; [failed-start-kept].
+           (catch Throwable e
              (core/log-step (str "warning: stop-session error: " (ex-message e)))))
          ;; After the stop, which takes the session off a runtime others are still on — its
          ;; membership, registry entry and home go with it — and before anything is removed: a

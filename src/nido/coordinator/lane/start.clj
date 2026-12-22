@@ -100,6 +100,14 @@
 
 ;; ── a ticket start ──────────────────────────────────────────────────────────
 
+(defn- mint!
+  "A new workstream for the ticket `ref` names, born running the recipe and carrying what `ref`
+   says of the ticket."
+  [p ref]
+  (ws/create! p {:external-refs [(into {} (filter (comp some? val))
+                                       (select-keys ref [:adapter :id :title :url :page-id]))]
+                 :activated?    true}))
+
 (defn ^{:malli/schema [:=> [:cat :project/id
                              [:or [:map [:ws-id :workstream/id]]
                                   [:map [:ref [:map [:adapter [:enum :notion :github-issue]] [:id :string]]]]]]
@@ -113,34 +121,38 @@
    worked (`tickets/status-of`); write the project's start properties to a Notion ticket. The
    caller then opens the workstream's unit in the core.
 
-   Answers {:decision :started :ws-id}, or, before writing anything on the workstream, one
-   refusal: :no-such-workstream, :closed, or :ticket-unreadable (its words are owed to the ledger
-   and could not be read). A failed Notion property write never stops a start."
+   Answers {:decision :started :ws-id}, or, before recording anything, one refusal:
+   :no-such-workstream, :closed, or :ticket-unreadable (its words are owed to the ledger and could
+   not be read). A ref no workstream carries gets one only once the ticket was read, so a refused
+   start leaves none behind. A failed Notion property write never stops a start."
   [project start]
-  (let [p (keyword (name project))
-        w (if-let [id (:ws-id start)]
-            (ws/read-ws p id)
-            (ws/find-or-mint-by-ref! p (get-in start [:ref :id])))]
+  (let [p     (keyword (name project))
+        given (:ref start)
+        found (if-let [id (:ws-id start)]
+                (ws/read-ws p id)
+                (ws/find-by-ref-id p (:id given)))]
     (cond
-      (nil? w)        {:decision :no-such-workstream}
-      (ws/closure w)  {:decision :closed}
+      (and (nil? found) (nil? given)) {:decision :no-such-workstream}
+      (and found (ws/closure found))  {:decision :closed}
       :else
-      (let [ws-id   (:id w)
-            owed?   (brief/owed? w)
+      (let [;; Until it is minted, a ticket no workstream carries is told by the caller's ref alone.
+            carrier (or found {:external-refs [given]})
             ;; The caller's ref fills what the workstream's lacks: one minted from a bare BR id
             ;; carries no page id, which the ticket record behind the caller does.
-            ref     (merge (:ref start) (or (notion-ref w) (github-ref w)))
-            page-id (or (:page-id (notion-ref w)) (get-in start [:ref :page-id]))
-            ticket  (read-ticket w ref page-id owed?)]
+            ref     (merge given (or (notion-ref carrier) (github-ref carrier)))
+            page-id (or (:page-id (notion-ref carrier)) (:page-id given))
+            ticket  (read-ticket carrier ref page-id (brief/owed? carrier))]
         (if (nil? ticket)
           {:decision :ticket-unreadable}
-          (do ;; The ticket's own words first, so the entries below never read as its telling.
-              (when (:brief ticket)
-                (ws/append-entry! p ws-id {:kind :ticket} (:brief ticket)))
-              ;; A ticket already planning or being worked keeps its stage: a second start must not
-              ;; pull one with recorded work back to :planning.
-              (when-not (#{:planning :implementing} (tickets/status-of p (ws/read-ws p ws-id)))
-                (ws/advance-stage! p ws-id :in-progress :person))
-              (when (notion-ref w) (write-start-properties! p page-id))
-              {:decision :started :ws-id ws-id}))))))
-
+          (let [;; Looked for again: another start may have minted one while the ticket was read.
+                w     (or found (ws/find-by-ref-id p (:id given)) (mint! p given))
+                ws-id (:id w)]
+            ;; The ticket's own words first, so the entries below never read as its telling.
+            (when (and (:brief ticket) (brief/owed? w))
+              (ws/append-entry! p ws-id {:kind :ticket} (:brief ticket)))
+            ;; A ticket already planning or being worked keeps its stage: a second start must not
+            ;; pull one with recorded work back to :planning.
+            (when-not (#{:planning :implementing} (tickets/status-of p (ws/read-ws p ws-id)))
+              (ws/advance-stage! p ws-id :in-progress :person))
+            (when (notion-ref w) (write-start-properties! p page-id))
+            {:decision :started :ws-id ws-id}))))))

@@ -658,7 +658,13 @@
         (is (= [[:down "other" {:project "p" :profile {:services [:repl]}}]
                 [:destroy "other" {:project "p" :profile {:services [:repl]}}]]
                (mapv (juxt :verb :session :opts) @kept))
-            "a destroy goes on, and still keeps the failed restart"))
+            "a destroy goes on, and still keeps the failed restart")
+        (with-redefs [engine/stop-session!         (fn [_] (throw (StackOverflowError. "no JVM")))
+                      nido.session.failure/record! (constantly nil)]
+          (fs/create-dirs wt)
+          (lifecycle/destroy! "wt" {:project "p" :path wt})
+          (is (not (fs/exists? (nido.session.state/session-profile-path "p" "wt")))
+              "nor does an Error no record could be kept of stop it")))
       (finally (fs/delete-tree tmp)))))
 
 (deftest a-kept-failure-keeps-no-runtime-key
