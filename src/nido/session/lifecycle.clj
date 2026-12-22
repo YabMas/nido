@@ -1081,6 +1081,27 @@
         (attempt (assoc opts ::join-on-lease true))
         r))))
 
+(defn- stop-kept!
+  "Take the session in `wt-path` off its runtime for `verb` (down, or a destroy), whose locks hold
+   `ctx`. A departure that restarts the runtime for the sessions still on it is a start, kept like
+   any when it throws — under the member it restarts for, the one a restore brings back up
+   [failed-start-kept]."
+  [verb wt-path opts ctx]
+  (if-let [other (when (engine/departure-restarts? wt-path)
+                   (some-> (engine/resolve-instance-id wt-path) state/read-session state/members
+                           (dissoc (str wt-path)) first val))]
+    (keeping-failure verb other
+                     ;; the member it restarts for is restored as itself: none of the departing
+                     ;; session's own options (its worktree, branch, profile) is kept for it, and the
+                     ;; profile the member was brought up with is, so a restore does not start every
+                     ;; service for it [failed-start-kept]
+                     (let [kept (select-keys opts [:project :origin])]
+                       (if-let [p (engine/read-profile-for-session (:project-name ctx) other)]
+                         (assoc kept :profile p)
+                         kept))
+                     ctx true #(engine/stop-session! wt-path))
+    (engine/stop-session! wt-path)))
+
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   down!
   "Stop the named session. Worktree and on-disk state are preserved."
@@ -1090,24 +1111,7 @@
       (throw (ex-info "Worktree does not exist" {:path wt-path :name name})))
     (with-lifecycle-locks
      name opts :down
-     (fn [ctx]
-       ;; A departure that restarts the runtime for the sessions still on it is a start, kept
-       ;; like any when it throws — under the member it restarts for, the one a restore brings
-       ;; back up [failed-start-kept].
-       (if-let [other (when (engine/departure-restarts? wt-path)
-                        (some-> (engine/resolve-instance-id wt-path) state/read-session state/members
-                                (dissoc (str wt-path)) first val))]
-         (keeping-failure :down other
-                          ;; the member it restarts for is restored as itself: none of the
-                          ;; departing session's own options (its worktree, branch, profile) is kept
-                          ;; for it, and the profile the member was brought up with is, so a restore
-                          ;; does not start every service for it [failed-start-kept]
-                          (let [kept (select-keys opts [:project :origin])]
-                            (if-let [p (engine/read-profile-for-session (:project-name ctx) other)]
-                              (assoc kept :profile p)
-                              kept))
-                          ctx true #(engine/stop-session! wt-path))
-         (engine/stop-session! wt-path))))))
+     #(stop-kept! :down wt-path opts %))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :Path]]}
   sync!
@@ -1368,7 +1372,7 @@
             profile     (engine/read-profile-for-session project-name name)]
          (try
            (when (fs/exists? wt-path)
-             (engine/stop-session! wt-path))
+             (stop-kept! :destroy wt-path opts ctx))
            (catch Exception e
              (core/log-step (str "warning: stop-session error: " (ex-message e)))))
          ;; After the stop, which takes the session off a runtime others are still on — its

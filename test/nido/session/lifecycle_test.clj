@@ -625,6 +625,42 @@
           (is (= ["p--s" "p--ws-1"] @dropped) "the last session off the runtime drops the runtime's too")))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-departure-whose-restart-fails-is-kept-under-the-member-it-restarts-for
+  ;; A down and a destroy of the last session that wanted services both restart the runtime for the
+  ;; others: the failed start is the remaining member's, with none of the leaver's options.
+  (let [tmp  (fs/create-temp-dir)
+        wt   (str (fs/create-dirs (fs/path tmp "wt")))
+        kept (atom [])]
+    (try
+      (with-redefs [nido.platform.core/nido-home     (constantly (str tmp))
+                    nido.platform.core/log-step      (constantly nil)
+                    lifecycle/resolve-project        (constantly ["p" {}])
+                    lifecycle/with-context           (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path wt
+                                                                :name "wt" :own-path wt :worktrees-dir (str tmp)
+                                                                :branch "b" :instance-id "p--ws-1"})
+                    engine/departure-restarts?       (constantly true)
+                    engine/resolve-instance-id       (constantly "p--ws-1")
+                    engine/stop-session!             (fn [_] (throw (ex-info "no JVM" {})))
+                    engine/sessions-on               (constantly ["other"])
+                    engine/refuse-backing-worktree!  (fn [& _] nil)
+                    engine/read-session-edn          (constantly {:services []})
+                    engine/read-profile-for-session  (fn [_ n] (if (= "other" n)
+                                                                 {:services [:repl]}
+                                                                 {:worktree {:strategy :symlink}}))
+                    nido.session.state/read-session  (constantly {:members {wt "wt" "/w/other" "other"}})
+                    nido.session.failure/record!     (fn [m _] (swap! kept conj m) {:id "f1"})
+                    nido.platform.admission/admit!   (fn [kind _] {:id "l" :kind kind})
+                    nido.platform.admission/release! (constantly nil)
+                    lifecycle/remove-symlink-worktree! (fn [_] nil)
+                    nido.session.links/delete-links! (fn [_] nil)]
+        (is (thrown-with-msg? Exception #"no JVM" (lifecycle/down! "wt" {:project "p" :path wt})))
+        (lifecycle/destroy! "wt" {:project "p" :path wt})
+        (is (= [[:down "other" {:project "p" :profile {:services [:repl]}}]
+                [:destroy "other" {:project "p" :profile {:services [:repl]}}]]
+               (mapv (juxt :verb :session :opts) @kept))
+            "a destroy goes on, and still keeps the failed restart"))
+      (finally (fs/delete-tree tmp)))))
+
 (deftest a-kept-failure-keeps-no-runtime-key
   ;; Whoever restores a failed start asks nido which workstream holds the session then; a key kept
   ;; from the failed start could name a workstream that has since let it go.
