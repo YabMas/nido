@@ -117,12 +117,17 @@
    jobs, at MemoryMax its memory-cgroup OOM picks one among them."
   [["MemoryHigh" "40G"] ["MemoryMax" "48G"] ["MemorySwapMax" "0"]])
 
-(def ^:private job-heap-option
-  "The JVM option every process a capped :job Enclosure starts runs with, appended to any
-   JAVA_TOOL_OPTIONS it already has: a JVM sizes its default heap at a quarter of its cgroup's cap,
-   so under an 8G Enclosure that is 2 GB. At three quarters the heap fills the cap it is killed at;
-   an explicit -Xmx still wins. Only this driver sets it: only here does the JVM see the cap."
-  "-XX:MaxRAMPercentage=75")
+(defn- job-heap-option
+  "The JVM option every process a :job Enclosure with `caps` starts runs with, appended to any
+   JAVA_TOOL_OPTIONS it already has; an explicit -Xmx still wins. A caller that names its own
+   memory cap sizes it for the one command it starts, whose JVM takes three quarters of it. Under
+   the class's default cap runs a whole Job — an agent and every check and test suite it starts —
+   and each JVM grows its heap toward its limit whether or not it needs to, so there a JVM takes
+   30%, which lets two run beside the agent: any more, and what one leaves uncollected ends the
+   whole Job. Only this driver sets it: only here does the JVM see the cap."
+  [caps]
+  (str "-XX:MaxRAMPercentage="
+       (if (= (:memory caps) (:memory (default-caps :job))) 30 75)))
 
 (def ^:private pre-job-heap-var
   "Where a :job process keeps the JAVA_TOOL_OPTIONS it was started with, for a :session process
@@ -132,27 +137,26 @@
 
 (defn- rank-script
   "The shell that becomes the placed command: it sets its own oom_score_adj — which the command it
-   execs keeps — and its JVM options, then execs its arguments verbatim. A :job one appends the
-   heap option where its Enclosure is capped; a :session one started beneath a job puts back what
+   execs keeps — and its JVM options, then execs its arguments verbatim. A :job one appends its
+   `caps`' heap option where they cap its memory; a :session one started beneath a job puts back what
    preceded the job's, so the option sizes only JVMs a job's cap bounds. A rank the kernel refuses
    still runs it."
-  ([class] (rank-script class true))
-  ([class capped?]
-   (str (when-let [r (ranks class)] (str "echo " r " > /proc/self/oom_score_adj 2>/dev/null; "))
-        (case class
-          :job     (when capped?
-                     (str "if [ -z \"${" pre-job-heap-var "+x}\" ]; then "
-                          pre-job-heap-var "=\"${JAVA_TOOL_OPTIONS+x}${JAVA_TOOL_OPTIONS-}\"; "
-                          "export " pre-job-heap-var "; fi; "
-                          "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" job-heap-option "\"; "
-                          "export JAVA_TOOL_OPTIONS; "))
-          :session (str "if [ -n \"${" pre-job-heap-var "+x}\" ]; then "
-                        "if [ -n \"$" pre-job-heap-var "\" ]; then "
-                        "JAVA_TOOL_OPTIONS=\"${" pre-job-heap-var "#x}\"; export JAVA_TOOL_OPTIONS; "
-                        "else unset JAVA_TOOL_OPTIONS; fi; "
-                        "unset " pre-job-heap-var "; fi; ")
-          nil)
-        "exec \"$@\"")))
+  [class caps]
+  (str (when-let [r (ranks class)] (str "echo " r " > /proc/self/oom_score_adj 2>/dev/null; "))
+       (case class
+         :job     (when (:memory caps)
+                    (str "if [ -z \"${" pre-job-heap-var "+x}\" ]; then "
+                         pre-job-heap-var "=\"${JAVA_TOOL_OPTIONS+x}${JAVA_TOOL_OPTIONS-}\"; "
+                         "export " pre-job-heap-var "; fi; "
+                         "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" (job-heap-option caps) "\"; "
+                         "export JAVA_TOOL_OPTIONS; "))
+         :session (str "if [ -n \"${" pre-job-heap-var "+x}\" ]; then "
+                       "if [ -n \"$" pre-job-heap-var "\" ]; then "
+                       "JAVA_TOOL_OPTIONS=\"${" pre-job-heap-var "#x}\"; export JAVA_TOOL_OPTIONS; "
+                       "else unset JAVA_TOOL_OPTIONS; fi; "
+                       "unset " pre-job-heap-var "; fi; ")
+         nil)
+       "exec \"$@\""))
 
 (defn- wrap
   [{:keys [id class caps]} argv]
@@ -167,7 +171,7 @@
                                  (when-let [t (:tasks caps)] ["-p" (str "TasksMax=" t)]))
                     :session ["-p" "OOMPolicy=continue"]
                     :operator ["-p" "OOMPolicy=continue"])
-                  ["--" "sh" "-c" (rank-script class (some? (:memory caps))) "sh"]
+                  ["--" "sh" "-c" (rank-script class caps) "sh"]
                   argv))
      ;; systemd-run --user finds the user manager through these, so a start whose environment
      ;; is cleared still reaches it.

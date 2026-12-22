@@ -70,7 +70,7 @@
   {:evidence "test" :owner check/design-check :reads [check/check check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-jvm-sizes-to-its-cap
-  "Where the systemd driver encloses, a command started in a capped :job Enclosure runs with JAVA_TOOL_OPTIONS carrying -XX:MaxRAMPercentage=75 (appended to any it already has), so a JVM it starts with no explicit -Xmx sizes its heap to three quarters of the Enclosure's cap rather than the JVM's default quarter; an explicit -Xmx wins."
+  "Where the systemd driver encloses, a command started in a :job Enclosure with a memory cap runs with JAVA_TOOL_OPTIONS carrying a -XX:MaxRAMPercentage (appended to any it already has): 30 where the cap equals the :job class's default, which every process a Job starts shares, so two JVMs with no explicit -Xmx fit in it together, and 75 under any other memory cap, which its caller sizes for the one command it starts; an explicit -Xmx wins."
   {:evidence "test" :owner enclosure/platform-enclosure :reads [enclosure/make enclosure/wrap] :kind "guarantee" :source "judged"})
 
 (Claim placement-is-platforms

@@ -215,6 +215,8 @@
         wrapped (fn [e] (str/join " " (:argv ((:wrap systemd/driver) e ["prog"]))))]
     (is (str/includes? (wrapped job) "-XX:MaxRAMPercentage=75") "appended to the JAVA_TOOL_OPTIONS a job runs with")
     (is (not (str/includes? (wrapped (assoc job :caps {})) "MaxRAMPercentage")) "an uncapped one sizes nothing")
+    (is (str/includes? (wrapped (assoc job :caps ((:default-caps systemd/driver) :job))) "-XX:MaxRAMPercentage=30")
+        "under the default cap, shared by all a Job starts, two JVMs fit")
     (is (str/includes? (wrapped sess) "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS")
         "a session started beneath a job puts back what preceded the job's option")
     (testing "the script runs: a job appends, a session beneath it restores"
