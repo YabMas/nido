@@ -307,6 +307,18 @@
       (:session-id report) (assoc :conversation (str (:session-id report)))
       (seq usage)          (assoc :usage usage))))
 
+(defn- read-kept
+  "What `caller`'s adapter reads of an agent call's own output as the launcher kept it (`kept`
+   :stdout), or nil when nothing was kept or it does not read: a call that threw before its log
+   was read still ran, and its tokens are read here [every-attempt-is-metered]."
+  [caller kept]
+  (when-let [out (and caller (not-empty (:stdout kept)))]
+    (try (let [f (fs/create-temp-file {:prefix "nido-kept-" :suffix ".log"})]
+           (try (spit (str f) out)
+                ((:read-call caller) (str f) 0)
+                (finally (fs/delete-if-exists f))))
+         (catch Throwable _ nil))))
+
 (defn- ended-state
   "The JobState an ended Attempt's Outcome, as nido read it, leaves its Job in: :cancelled when its
    owner's end or its review claim's lapse stopped it, :aborted on a clock, else :failed — a stream
@@ -824,7 +836,7 @@
                                             (catch Throwable _ nil))]
                               ;; always measured — empty where nothing is known — never unmetered
                               (try (end! (if (= :cancelled state) :cancelled :failed)
-                                         (:outcome ran) nil (measured (or @readv {}) kept))
+                                         (:outcome ran) nil (measured (or @readv (read-kept caller kept) {}) kept))
                                    (catch Throwable _ nil))))
                           (if ran
                             ;; the Attempt ran: its Job ended, with the Outcome it ended with

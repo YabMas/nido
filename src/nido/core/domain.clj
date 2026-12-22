@@ -1083,7 +1083,8 @@
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
   ;; on reading it — and its unit hears it ended. An asked Job's pending call goes with it: every
   ;; open operator ask binding it is withdrawn, which resolves that ask's sibling calls with a
-  ;; refusal, as a hold's takeover does [buffer-answers-first].
+  ;; refusal, as a hold's takeover does [buffer-answers-first]. A conductor's Job never comes here:
+  ;; it opens with no clock (`job-opening`), so `:expire-job` refuses it.
   (let [t (get-in state [:jobs job])
         unit (:unit t)
         withdrawn (filter #(contains? (:binds %) job) (awaiting-person state))

@@ -772,7 +772,7 @@
   [{:keys [at stage mode person held-by project ws-id]} granted? pr-owed?]
   (let [at   (some-> at name)
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
-                                "direct nothing that would race it, and look again once it has let go."))]
+                                "direct nothing that would race it. To act once it lets go, set a watch {kind: review-claim-free} and end your job."))]
     (str
      (cond
        (nil? stage)

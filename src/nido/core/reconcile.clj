@@ -25,31 +25,6 @@
   (:import [java.lang ProcessHandle]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
-;; ── observations ─────────────────────────────────────────────────────────────
-
-(defn ^{:malli/schema [:=> [:cat :any :int :int] :map]} observed
-  "An observation of `value`, made at `at` (epoch ms), holding for `holds-ms`."
-  [value at holds-ms]
-  {::value value ::at at ::holds-ms holds-ms})
-
-(defn ^{:malli/schema [:=> [:cat :int :any] :map]} failed
-  "An observation whose observing failed at `at`, saying `why`. It reads as unknown."
-  [at why]
-  {::failed why ::at at ::holds-ms 0})
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :map] :int] :any]} fact
-  "What observation `o` says at `now`: its value while it holds, else `::unknown`. No observation
-   at all is unknown too."
-  [o now]
-  (if (and o (not (::failed o)) (< now (+ (::at o) (::holds-ms o))))
-    (::value o)
-    ::unknown))
-
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]} unknown?
-  "Whether `x`, a `fact`, is unknown."
-  [x]
-  (= ::unknown x))
-
 ;; ── the reaper ───────────────────────────────────────────────────────────────
 
 (def ^:private host-name
@@ -443,7 +418,9 @@
         (cond
           down?
           (do (when listed? (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
-              (when (or (not listed?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
+              ;; Ended whether listed or not: a listing can miss one it raced, and ending one
+              ;; that holds nothing answers it ended.
+              (when (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?)
                 (await! (submit (metered-command (service-outcome k t :completed {:reason :session-down} nil)
                                                  (constantly nil) enc)))))
 

@@ -1487,8 +1487,9 @@
    (`test-cluster?`) a :session-start lease is taken first, before any lock — what the destroy's
    stop freed is then free for it — and no start under a lock waits for memory
    [admission-at-process-entry]. `pending` holds `[:own key]` — the session's own database, dropped
-   while the session has not been created again — and `[:runtime instance-id]` — the runtime's,
-   dropped while no session is on it. Each is read again under the locks a destroy takes, in its
+   while the session has not been created again and none of its worktree is left — and
+   `[:runtime instance-id]` — the runtime's, dropped while no session is on it and, where the
+   runtime is the session's own, none of its worktree is left. Each is read again under the locks a destroy takes, in its
    order."
   [project-name name wt-path pending]
   (when (test-cluster? project-name)
@@ -1504,10 +1505,12 @@
             (case which
               :own     (when-not (fs/exists? wt-path)
                          (drop-test-databases! project-name db-key))
-              :runtime (with-session-lock
-                        db-key :destroy
-                        #(when (empty? (engine/sessions-on db-key))
-                           (drop-test-databases! project-name db-key)))))))))))
+              ;; a runtime of the session's own shares its key, and its worktree keeps the database too
+              :runtime (when-not (and (= db-key (state/session-key project-name name)) (fs/exists? wt-path))
+                         (with-session-lock
+                          db-key :destroy
+                          #(when (empty? (engine/sessions-on db-key))
+                             (drop-test-databases! project-name db-key))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   destroy!

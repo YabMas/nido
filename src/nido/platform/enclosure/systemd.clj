@@ -314,7 +314,7 @@
                                      "/org/freedesktop/systemd1" "org.freedesktop.systemd1.Manager"
                                      "StartTransientUnit" "ssa(sv)a(sa(sv))" unit "fail" "5"]
                                     (map str (concat ["PIDs" "au" (count live)] live
-                                                     ["Slice" "s" id "OOMPolicy" "s" "continue"
+                                                     ["Slice" "s" id "OOMPolicy" "s" (if (= :job class) "kill" "continue")
                                                       "CollectMode" "s" "inactive-or-failed"
                                                       "IOAccounting" "b" "true" 0])))
                               {:timeout-ms call-ms}))]

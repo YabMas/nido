@@ -1910,6 +1910,22 @@
     (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
     (is (empty? (d/violations s2)) "a state the store commits")))
 
+(deftest a-conductors-job-has-no-clock-to-run-out
+  ;; a conductor's Job opens with no clock whatever its workstream's units are limited to, so no
+  ;; budget ends it and `:job-expired` need not say what a conductor that expired leaves behind
+  (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"
+                   :limits {:budget-ms 1000}}
+                  {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                  {:command :start-job :job "k" :unit nil :spec spec :now 1000}
+                  {:command :admit-job :job "t" :now 1000}
+                  {:command :admit-job :job "k" :now 1000}])]
+    (is (= {:budget 1000} (get-in s [:jobs "t" :machine :timeouts])) "its unit's Job has one")
+    (is (= {} (get-in s [:jobs "k" :machine :timeouts])))
+    (is (nil? (refusal s {:command :expire-job :job "t" :clock :budget :now 9000000})))
+    (doseq [clock [:budget :schedule-to-start]]
+      (is (= :clock-not-run-out
+             (refusal s {:command :expire-job :job "k" :clock clock :now 9000000}))))))
+
 (deftest a-unit-with-an-unknown-admits-no-job
   ;; [effects-recorded-before-attempted-conductor-settles] a Job started before an unknown was
   ;; recorded on its unit is not admitted until the unknown is settled

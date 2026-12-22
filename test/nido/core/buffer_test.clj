@@ -316,6 +316,11 @@
         (is (re-find #":layer-completed" t))
         (is (re-find #":implementation-completed citing the design the :design-cleared names" t))
         (is (re-find #"nido:workstream:entry:add :project brian :ws-id ws-1" t))))
+    (testing "held by a run: it watches for the release rather than looking again later"
+      (let [t (brief (assoc (owed :implemented :review-implementation :mechanical) :held-by "impl-1"))]
+        (is (re-find #"A run holds the workstream \(impl-1\)" t))
+        (is (re-find #"set a watch \{kind: review-claim-free\} and end your job" t))
+        (is (not (re-find #"look again once" t)))))
     (testing "implemented: the implementation review is owed, run by the unit"
       (let [t (brief (owed :implemented :review-implementation :mechanical))]
         (is (re-find #"Owed now: the implementation review — at implemented" t))

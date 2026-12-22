@@ -492,12 +492,16 @@
                      #((:adopt! systemd/driver) (fn [argv _] (swap! calls conj argv) (answer argv)) enc [me]))
                    @calls]))
         ok    (constantly {:exit 0 :out "" :err ""})
-        set-property? #(= "set-property" (nth % 2 nil))]
+        set-property? #(= "set-property" (nth % 2 nil))
+        oom-policy (fn [calls] (some #(second (rest (drop-while (complement #{"OOMPolicy"}) %)))
+                                     (filter #(some #{"OOMPolicy"} %) calls)))]
     (let [[_ calls] (adopt job ok)
           sp (first (filter set-property? calls))]
       (is (= "nido-jobs-verb:x_0123456789abcdef.slice" (nth sp 4 nil)) "the Enclosure's slice is capped")
-      (is (every? (set sp) ["MemorySwapMax=0" "MemoryMax=100" "TasksMax=7"])))
+      (is (every? (set sp) ["MemorySwapMax=0" "MemoryMax=100" "TasksMax=7"]))
+      (is (= "kill" (oom-policy calls)) "an out-of-memory kill in it ends the whole scope [jobs-share-a-capped-slice]"))
     (let [[_ calls] (adopt sess ok)]
+      (is (= "continue" (oom-policy calls)))
       (is (not-any? set-property? calls) "a class its driver leaves uncapped is set nothing"))
     (let [[r _] (adopt job (fn [argv] (if (set-property? argv) {:exit 1 :out "" :err "refused"} {:exit 0 :out "" :err ""})))]
       (is (empty? (:adopted r)))

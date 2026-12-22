@@ -104,5 +104,5 @@
   {:evidence "round" :owner test-pg/session-test-pg :reads [test-pg/member-context test-pg/ensure-session-db!] :kind "guarantee" :source "judged"})
 
 (Claim test-db-own-on-shared-runtime-destroy-drops
-  "destroy! drops a session's own test database, and the runtime's only once no other session is on the runtime."
+  "destroy! drops a session's own test database once the session's worktree is gone — one whose worktree stays on disk keeps it [owned-destroy-unchanged] — and the runtime's only once no other session is on the runtime."
   {:evidence "round" :owner lifecycle/destroy! :reads [lifecycle/destroy!] :kind "guarantee" :source "judged"})

@@ -439,6 +439,14 @@
         (is (= :not-started (:answer r)))
         (is (str/includes? (:because r) "disk full"))))))
 
+(def ^:private await-outcome! nido.platform.launch/await-outcome!)
+
+(defn- once-ended
+  "An await that calls `f` in place of its answer once the Attempt has really ended, so its launcher
+   writes nothing into a home the test is removing."
+  [f]
+  (fn [& args] (apply await-outcome! args) (f)))
+
 (deftest an-attempt-that-ran-before-a-throw-is-still-metered
   ;; [every-attempt-is-metered] a throw after the Attempt ran — its output's last flush, say — ends
   ;; the Job with the usage its launcher kept, not with none
@@ -446,7 +454,7 @@
     (let [ends  (atom [])
           usage {:cpu-ms 7 :mem-peak-bytes 1024}
           real  @#'agent/end-job!]
-      (with-redefs [nido.platform.launch/await-outcome! (fn [& _] (throw (ex-info "flush failed" {})))
+      (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
                     nido.platform.launch/kept-record    (fn [& _] {:usage usage})
                     agent/end-job! (fn [k job outcome launched output & [m]]
                                      (swap! ends conj [outcome m])
@@ -459,13 +467,33 @@
     (testing "and with nothing kept, it is still measured — empty, never unmetered"
       (let [ends (atom [])
             real @#'agent/end-job!]
-        (with-redefs [nido.platform.launch/await-outcome! (fn [& _] (throw (ex-info "flush failed" {})))
+        (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
                       nido.platform.launch/kept-record    (fn [& _] nil)
                       agent/end-job! (fn [k job outcome launched output & [m]]
                                        (swap! ends conj [outcome m])
                                        (real k job outcome launched output m))]
           (agent/launch! (call tmp "r1" :out-file (str tmp "/l2.log")))
           (is (= [[:failed {:tokens {}}]] (take 1 @ends))))))))
+
+(deftest a-throw-before-its-output-was-read-meters-what-the-launcher-kept
+  ;; [every-attempt-is-metered] nothing read the call's log before the throw, but its output was
+  ;; kept: the tokens and the conversation it names are the Attempt's
+  (with-home [tmp "r1"]
+    (let [ends (atom [])
+          real @#'agent/end-job!
+          out  (->> [{:type "system" :subtype "init" :session_id "conv-9"}
+                     {:type "assistant" :message {:id "m1" :model "m" :content [{:type "text" :text "ok"}]
+                                                  :usage {:input_tokens 11 :output_tokens 5}}}]
+                    (map #(str (json/generate-string %) "\n"))
+                    (apply str))]
+      (with-redefs [nido.platform.launch/await-outcome! (once-ended #(throw (ex-info "flush failed" {})))
+                    nido.platform.launch/kept-record    (fn [& _] {:stdout out})
+                    agent/end-job! (fn [k job outcome launched output & [m]]
+                                     (swap! ends conj m)
+                                     (real k job outcome launched output m))]
+        (agent/launch! (call tmp "r1" :out-file (str tmp "/l3.log")))
+        (is (= "conv-9" (:conversation (first @ends))))
+        (is (seq (:tokens (first @ends))))))))
 
 (deftest a-throw-after-the-attempt-ran-answers-how-it-ended
   ;; [one-shot-call-seam] the Attempt ran out its clock and a later step threw: the call answers
@@ -474,7 +502,7 @@
     (let [ends (atom [])
           real @#'agent/end-job!
           clock {:ended :clock :clock :start-to-close}]
-      (with-redefs [nido.platform.launch/await-outcome! (fn [& _] clock)
+      (with-redefs [nido.platform.launch/await-outcome! (once-ended (constantly clock))
                     nido.platform.launch/kept-record    (fn [& _] (throw (ex-info "unreadable" {})))
                     agent/end-job! (fn [k job outcome launched output & [m]]
                                      (swap! ends conj [outcome launched])

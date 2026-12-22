@@ -78,23 +78,23 @@
   [(identity ?c "canvas.claims.factory/job-launch-only-seam") (not (factory-only-seam-breached ?c))])
 
 (Claim owned-before-it-exists
-  "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
+  "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. An allocation a wrapper makes for itself is bound as the Enclosure its calls are placed in, so each still waits on that answer; only a process already running inside an Enclosure, or inside an allocation, places what it starts there without asking again. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; the one call that command makes first, which opens the store and records there the operator Owner every later start of it is answered by; a call the recorder's own answer makes; the probe that learns, once per process, which driver encloses on this host, and so precedes the first Enclosure it makes [no-manager-no-scope]; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
   {:evidence "round" :owner launch/platform-launch :reads [launch/start-attempt! launch/start-owned! launch/Recorded] :kind "guarantee" :source "judged"})
 
 (Claim one-terminal-row
-  "Every Job reaches exactly one terminal state and yields exactly one AccountingRow, including a Job whose process was killed or whose launcher died; a session service's Job is bound to its Session instead and ends when the Session goes down."
+  "Every Job reaches exactly one terminal state and yields exactly one AccountingRow, including a Job whose process was killed, whose launcher died or whose admission was given back — it waits again and is admitted under a key of its own, never answered with the admission it gave up; a session service's Job is bound to its Session instead and ends when the Session goes down."
   {:evidence "round" :owner job/core-job :reads [job/AccountingRow job/TerminalState job/accounting-row] :kind "guarantee" :source "judged"})
 
 (Claim one-terminal-row-reconciler-terminates
-  "The reconciler moves a Job whose process was killed or, for any Job but a session service's, whose launcher died, to a terminal state on its next pass."
+  "The reconciler moves a Job, any but a session service's, whose launcher died to a terminal state on its next pass, save a conductor's Dispose Job whose Attempt ended :resource-exhausted: that Attempt's end is recorded on the pass, and the Job waits for a later Attempt [an-exhausted-conductor-backs-off]; a Job whose process was killed while its launcher lives is reported ended by that launcher, which awaits it, and a session service's by the reconciler as [service-launch-unawaited] says."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/launcher-alive?] :kind "guarantee" :source "judged"})
 
 (Claim owner-ends-enclosure-ends
-  "On every reconciler pass, and at core start, every live Enclosure whose Owner is terminal or no longer exists is ended through its driver, whatever the driver."
+  "On every reconciler pass, and at core start, every live Enclosure that an Attempt's record in the core's state names and whose Job has ended is ended through its driver, whatever the driver. No such record goes with a workstream: one with a Job still active, or an open unit, is not discarded, one discarded keeps its Jobs' records in the state, and no command drops a stream. A client Job's record leaves its stream's state once a hundred later client Jobs of that stream have settled, whether or not its Enclosure was confirmed ended, and no pass ends that Enclosure after. What a driver cannot see of an Enclosure it cannot end: darwin's finds a process by the tag it carries, or by the process group or the descent it shares with one that carries it. One no record in the state names is left alone: every Enclosure of this clutch's Jobs is recorded before it exists [owned-before-it-exists], so it is another clutch's or no Job's."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/start] :kind "guarantee" :source "judged"})
 
 (Claim owner-ends-state-ends
-  "The sessions a workstream's or a UnitOfWork's units hold — each one's worktree, session home and database clone — are removed by the first reconciler pass that finds that Owner ended (a workstream closed or discarded, a UnitOfWork over) with every Job of it ended and every Enclosure its Attempts ran in confirmed not live, through a removal port the core's composition root supplies over the session verb's destroy; each removal is recorded as a provisioning attempt before it is made and its outcome after, so a removal done is never made again, one a kill cut short is made again, and no other component destroys such a session. A Session Owner is never terminal — its downs stop it — so its session is removed only by a person's destroy; an Owner whose stream no longer exists, and test homes, which no Owner records, are outside this claim."
+  "The sessions a workstream's or a UnitOfWork's units hold — each one's worktree, session home and database clone — are removed by the first reconciler pass that finds that Owner ended (a workstream closed or discarded, a UnitOfWork over) with every Job of it ended and every Enclosure its Attempts ran in confirmed not live, and with the session's own Session down, every service Enclosure that Session holds confirmed ended, and every chat one it holds confirmed ended or not listed by that pass's answered live reading, through a removal port the core's composition root supplies over the session verb's destroy. What owes a removal is committed state, which keeps owing it until the removal's outcome is recorded, so a removal done is never made again and one a kill cut short is made again, destroying what is left; a removal under way is claimed in the core's process, so two are never made at once, and no other component destroys such a session. A Session Owner is never terminal — its downs stop it — so its session is removed only by a person's destroy; an Owner whose stream no longer exists, and test homes, which no Owner records, are outside this claim."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim one-job-machine
@@ -142,7 +142,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim host-protections-kept
-  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state, other than a run's owner read back from its scope's name and a detached service outliving its run's cancel, hold over the Enclosure and its drivers, kernel-enforced only where the systemd driver encloses [darwin-is-honest]: a Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
+  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state, other than a run's owner read back from its scope's name and a detached service outliving its run's cancel, hold over the Enclosure and its drivers, kernel-enforced only where the systemd driver encloses [darwin-is-honest], a scope a running process was adopted into included: a Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/Capabilities enclosure/make] :kind "guarantee" :source "judged"})
 
 (Claim accounting-is-the-read
@@ -150,7 +150,7 @@
   {:evidence "round" :owner spend/view-spend :reads [spend/view-spend spend/gather spend/model] :kind "guarantee" :source "judged"})
 
 (Claim accounting-is-the-read-at-machine
-  "Machine is a read model over the core's AccountingRows — one per Job that ended, one per Session down and one per operator day — read through record-accounting: it joins no owner, role, stage, trigger or token figure from a conversation series, a ledger, a loop's launch records or a unit's name, takes what a row carries as folded and derives the rest itself: the project from the stream's key read in today's form, a review loop's terminal status from that loop's stream at read time."
+  "Machine is a read model over the core's AccountingRows — one per Job that ended, one per Session down and one per operator day — read through record-accounting: every owner, role, trigger and token figure it shows of an ended Job, a down or an operator day is what a row carries as folded, never joined from a conversation series, a ledger, a loop's launch records or a unit's name; a measured unit, live or ended, is an Enclosure and no row, and has its owner from the Enclosure the core's state records, never from its name. What it says about a workstream a row names — its title, stage, sessions and landings — is read from that workstream's records, and it derives the rest itself: the project from the stream's key read in today's form, a review loop's terminal status from that loop's stream at read time."
   {:evidence "round" :owner machine/view-machine :reads [machine/view-machine machine/gather machine/model] :kind "guarantee" :source "judged"})
 
 (Claim accounting-is-the-read-metrology-knows-no-work
@@ -166,7 +166,7 @@
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/Capabilities enclosure/platform-enclosure] :kind "guarantee" :source "judged"})
 
 (Claim container-is-opt-in
-  "The container driver encloses a Job only when its JobType lists the container driver, and never encloses a Session's Enclosure."
+  "The container driver encloses only an Enclosure whose maker named it: none is given it by default, whatever the host or the Job's type, and none of a Session's is ever given it, since enclosure/make refuses the container driver for a :session Enclosure."
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container] :kind "guarantee" :source "judged"})
 
 (Claim session-enclosure
@@ -200,11 +200,6 @@
 (Claim status-agrees-with-machine
   "A Job's :status and its JobState machine agree on whether it has ended in every committed state: core-domain's violations name a Job where they disagree, so a machine transition core-job refused is visible, not silent, to the store's generated-sequence test, which commits generated commands — the Job machine's own moves among them — through the log and finds no such violation in any committed state."
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
-
-
-(Claim container-measured
-  "After this change lands, one judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to about which JobTypes the container driver is offered to, are recorded on this workstream; it is not a condition of the landing."
-  {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container] :kind "guarantee" :source "judged"})
 
 (Claim bounded-call-in-caller-enclosure
   "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure made once the launcher has loaded waits on, but one that names the container driver, the only driver a caller may name — refuses, as :unenclosed, to run anywhere else in none, and is ended at its deadline: its process tree, its process group and every descendant observed of it. Where the platform's Enclosure is not kernel-enforced (darwin, by watchdog) the descendants are sampled about every 250 ms, so one that leaves the group and is orphaned between two samples can outlive the deadline; ending the call's Enclosure is what reaches it."
@@ -251,7 +246,7 @@
   {:evidence "round" :owner job/core-job :reads [job/core-job job/Timeouts] :kind "guarantee" :source "judged"})
 
 (Claim service-launch-unawaited
-  "The reconciler ends a session service Job from committed state [reap-converges]: on the pass that finds a down of its Session committed since the Job was opened — a down being an event committed on the Session's :session Owner, without ending that Owner, before any of the Session's service processes is stopped — it ends the Enclosure, whatever it still holds, and, once end! has answered it ended, commits the Job :succeeded; on a pass whose reading of its Enclosure's members answers none while no such down is committed it commits the Job :failed, its Attempt carrying the exit exit-of reads, or none where the process went without one."
+  "The reconciler ends a session service Job from committed state [reap-converges]: on the pass that finds a down of its Session committed since the Job was opened — a down being an event committed on the Session's :session Owner, without ending that Owner, before any of the Session's service processes is stopped — it ends the Enclosure, whether or not a listing showed it live, and, once end! has answered it ended, commits the Job :succeeded; while no such down is committed, on a pass whose reading of its Enclosure's members answers none it commits the Job :failed with the exit exit-of reads, or, where no exit was kept, with none once the service's start grace has passed and its wrapper no longer runs."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim service-launch-unawaited-start
@@ -271,7 +266,7 @@
   {:evidence "round" :owner launch/platform-launch :reads [launch/launcher launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim desk-owned-by-its-lifetime
-  "On a machine that holds no clutch, every process the desk starts — itself or through an Effect it performs there — is owned by the desk process's lifetime and nothing records its owner: one that lives on is started through platform-launch's start-tethered!, ending with the desk as the desk's ssh connection ends today [desk-connection-ends-with-desk]; any other is a bounded call under a deadline in no Enclosure; and no ownership store, clutch or core is set up on that machine for the desk."
+  "On a machine that holds no clutch, every process the desk starts — itself or through an Effect it performs there — is owned by the desk process's lifetime and nothing records its owner: one that lives on is started through platform-launch's start-tethered!, ending with the desk as the desk's ssh connection ends today [desk-connection-ends-with-desk]; any other is a bounded call under a deadline in no Enclosure; and no ownership store, clutch or core is set up on that machine for the desk. A terminal tab the desk asks the person's terminal application to open, with whatever runs in it, is that application's and the person's, started by neither the desk nor nido, and outlives the desk as any tab they opened would."
   {:evidence "round" :owner desk/platform-desk :reads [desk/platform-desk desk/perform! desk/Effect] :kind "guarantee" :source "judged"})
 
 (Claim desk-owned-by-its-lifetime-on-a-clutch-machine
@@ -283,5 +278,5 @@
   {:evidence "round" :owner launch/platform-launch :reads [launch/start-tethered! launch/Tethered] :kind "guarantee" :source "judged"})
 
 (Claim reap-converges
-  "A reconciler pass completes only once every live or members reading it makes has answered and every end! it makes has answered :ended true: a reading answered Unavailable, or an end not confirmed, is made again within that pass, never read as an empty Enclosure or an ended one, and until it is answered the pass commits no terminal state and removes no on-disk state that rests on it; the next pass starts only once this one completes. The Enclosures a pass ends are every live one whose Owner is terminal or gone, and every one a Session's chat or service Job holds that was opened before a down of that Session the pass finds committed."
-  {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/unknown?] :kind "guarantee" :source "judged"})
+  "A reconciler pass completes only once every live or members reading it makes has answered and every end! it makes has answered :ended true: a reading answered Unavailable, or an end not confirmed, is made again within that pass, never read as an empty Enclosure or an ended one, and until it is answered the pass commits no terminal state and removes no on-disk state that rests on it; the next pass starts only once this one completes. The Enclosures a pass ends are those [owner-ends-enclosure-ends] names, every one a Session's service Job holds that was opened before a down of that Session the pass finds committed, and every chat one so opened that the pass's live reading lists; a chat one it does not list is left for the first pass that does."
+  {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/start] :kind "guarantee" :source "judged"})

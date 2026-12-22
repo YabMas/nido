@@ -33,18 +33,6 @@
    reaper, and how a pass makes again a reading or an end its Enclosure port did not answer or
    confirm until it completes. An observation is acted on only within the pass that
    made it, and one that failed is unavailable, never read as absent or empty."
-  (Operation observed
-    "An observation of a value, made at a time and holding for a while."
-    {:signature [:=> [:catn [:value :any] [:at :int] [:holds-ms :int]] :map]})
-  (Operation failed
-    "An observation whose observing failed; it reads as unknown."
-    {:signature [:=> [:catn [:at :int] [:why :any]] :map]})
-  (Operation fact
-    "What an observation says now: its value while it holds, else unknown."
-    {:signature [:=> [:catn [:observation [:maybe :map]] [:now :int]] :any]})
-  (Operation unknown?
-    "Whether a fact is unknown."
-    {:signature [:=> [:catn [:fact :any]] :boolean]})
   (Operation launcher-alive?
     "Whether the Launcher an Attempt's record binds it to still runs: on this host, its pid alive
      and started when the record says; nil where it cannot tell — another host's."

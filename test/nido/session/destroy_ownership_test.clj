@@ -417,9 +417,12 @@
               (add!)
               (when work (spit (str (fs/path wt "new.txt")) work))
               (git! src "worktree" "lock" (str wt))
-              (let [said (atom [])]
-                (with-redefs [nido.platform.core/log-step #(swap! said conj %)]
+              (let [said (atom []) dropped (atom [])]
+                (with-redefs [nido.platform.core/log-step #(swap! said conj %)
+                              lifecycle/test-cluster? (constantly true)
+                              lifecycle/drop-test-databases! (fn [_ k] (swap! dropped conj k))]
                   (lifecycle/destroy! "g" (merge {:project "proj" :path (str wt)} more)))
+                (is (empty? @dropped) "its test database stays with it, on a runtime of its own too")
                 (is (= "a" (slurp (str (fs/path wt "a.txt")))))
                 (when work (is (= work (slurp (str (fs/path wt "new.txt"))))))
                 (is (some #(str/includes? % (str wt " was not removed, its files are still there")) @said)

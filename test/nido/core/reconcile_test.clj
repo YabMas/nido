@@ -172,6 +172,20 @@
 
 (def ^:private session-k "session:nido/inst-1")
 
+(deftest a-discarded-workstreams-enclosure-is-still-ended
+  ;; [owner-ends-enclosure-ends] a discard hides a workstream from its readers and drops no record
+  ;; of its Jobs, so an Enclosure one of them left live is still found and ended
+  (let [ended (atom [])
+        over  (step! (launched) {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 200})
+        gone  (step! over {:command :discard-workstream})]
+    (is (= :work-in-flight (:reason (nth (d/step (launched) {:command :discard-workstream}) 2)))
+        "one whose Job still runs is not discarded")
+    (is (:discarded? gone))
+    (reconcile/reap! {:states (constantly {"p/ws" gone}) :submit (constantly nil)
+                      :alive? (constantly true) :live (constantly {:live #{"e1"}})
+                      :end! (fn [id] (swap! ended conj id) {:ended true}) :retry-ms 1})
+    (is (= ["e1"] @ended))))
+
 (deftest a-service-job-whose-attempt-was-never-recorded-is-cancelled-once-its-session-is-down
   (let [opened (-> d/empty-state
                    (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
@@ -191,6 +205,26 @@
         (is (nil? refused) "the core takes it")
         (is (= :cancelled (get-in s' [:jobs "pg" :status])) "its one terminal state")
         (is (empty? (reap s')) "and nothing more is owed")))))
+
+(deftest a-downed-sessions-service-is-ended-though-no-listing-showed-it
+  ;; [service-launch-unawaited] a listing can miss an Enclosure it raced: it is ended all the same,
+  ;; and the Job ended only once that end is confirmed
+  (let [st (-> d/empty-state
+               (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+               (step! {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                       :spec {} :now 1000})
+               (step! {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                       :bound {:launcher launcher :session session-k} :now 1020})
+               (step! {:command :commit-session-down :now 2000}))
+        ended (atom []) submitted (atom [])]
+    (reconcile/reap! {:states (constantly {session-k st})
+                      :submit (fn [e] (swap! submitted conj [(count @ended) (get-in e [:command :outcome])]) nil)
+                      :alive? (constantly true) :live (constantly {:live #{}})
+                      :sample (constantly nil) :kept (constantly nil)
+                      :end! (fn [id] (swap! ended conj id) {:ended (< 1 (count @ended))})
+                      :retry-ms 1})
+    (is (= ["e-pg" "e-pg"] @ended) "ended, and again until the end is confirmed")
+    (is (= [[2 :completed]] @submitted))))
 
 (defn- chat-enc [id]
   {:id id :owner {:kind :session :id session-k} :class :session :driver :darwin :caps {} :capabilities {}})
