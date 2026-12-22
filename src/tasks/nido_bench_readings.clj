@@ -38,7 +38,9 @@
    the start-failure holds (both in `nido.proto.readings.bench`'s JVM, held apart as `run` is).
    L2a: `l2a :home <copy> [:mode memory|check] …` runs R3's declaration through the bounded host
    (`nido.proto.readings.l2a`), and `props` the host's property checks on generated logs
-   (`nido.proto.readings.bounded-props`).
+   (`nido.proto.readings.bounded-props`). `standing-props` checks standing's relations, stepped
+   over generated ledgers, against `of-design` over each whole ledger
+   (`nido.proto.readings.standing-props`).
 
    Examples:
      bb nido:bench:readings copy :clutch mothership
@@ -275,6 +277,7 @@
     "l2a" (run-bench! "l2a" (rest args))
     "l2b" (run-bench! "l2b" (rest args))
     "props" (run-bench! "props" (rest args))
+    "standing-props" (run-bench! "standing-props" (rest args))
     "guard" (run-guard! "nido.proto.readings.guard" (rest args))
     "guard-lib" (run-guard! "nido.proto.readings.l2b-guard" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")

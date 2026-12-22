@@ -25,9 +25,10 @@
    Every other read is undeclared: recorded and answered as nothing. The oracle answers it from
    the whole store, so an undeclared read that matters is a disagreement.
 
-   R3 reshaped three of R2's relations, each measured against R2's run: standing is grouped per
-   (ws, design-seq), reading the entries that cite its design and the span-wide ones, so an
-   approval, a verdict or a clearance repairs one design; the pipeline reads the units' sessions
+   Standing is keyed by what `of-design` reads (L3 layer 4): an approval, a verdict or a clearance
+   repairs the design it cites, a retraction the designs resting on what it retracts, a merge none
+   written before it, and a re-survey or a restated goal the designs on its chain — which it does
+   change, since each names the newest of that chain. The pipeline reads the units' sessions
    (`:ws-sessions`), not the core with its Jobs, so a Job's step repairs no placement; and the
    registry is read as each workstream's binding."
   (:require [nido.coordinator.lane.pipeline :as pl]
@@ -36,6 +37,7 @@
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.record.drain :as dr]
+            [nido.coordinator.report.model :as model]
             [nido.coordinator.view.activity :as act]
             [nido.coordinator.work :as work]
             [nido.proto.readings.group :as group]
@@ -125,82 +127,54 @@
                :when d]
            {:design-seq n :standing (st/of-design project ws-id d)}))))
 
-(def standing-kinds
-  "The entry kinds `reading/of-design` reads — those it weighs the content of, the designs, and the
-   :merged and :generation rows it reads off the index alone (`survey-predates-merge`, the span's
-   cut). A retraction of any other kind is cut as it is over the whole ledger: neither counts as
-   spanless."
-  (into (reading/weighs :of-design) #{:design :merged :generation}))
+(defn standing-entry? [row] (contains? reading/footed-kinds (:kind row)))
 
-(defn standing-entry? [row] (contains? standing-kinds (:kind row)))
-
-(def cite-kinds
-  "The kinds of standing entry that are about one design, and how each names it: an approval and a
-   clearance under [:design :seq], a verdict under :design-seq (`standing/of-design` filters each by
-   the design it asks of, so one naming another design changes nothing it answers)."
-  {:design-approved #(get-in % [:design :seq])
-   :design-cleared #(get-in % [:design :seq])
-   :design-verdict :design-seq})
-
-(defn cited-design
-  "The design index row `row` is about: a design is about itself (`standing/of-design` reads the
-   design it is asked of, never another), and an entry of `cite-kinds` that parses is about the
-   design it names; nil otherwise — an entry of every other kind, and one that does not parse,
-   which `standing/readable` counts against every design."
-  [row]
-  (if (= :design (:kind row))
-    (:seq row)
-    (when-let [f (cite-kinds (:kind row))]
-      (some-> (rv/parsed (:kind row) (:content-digest row)) f))))
-
-(defn span-wide?
-  "Whether standing entry `row` bears on every design of its workstream: it is about no one design
-   (`cited-design`)."
-  [row]
-  (nil? (cited-design row)))
-
-(defn design-cite
-  "`:design-cites`'s group function: the standing entry at [ws seq], with the design it is about
-   (:design-seq), when it is about one."
+(defn standing-mark
+  "`:standing-marks`'s group function: the standing entry at [ws seq] as what it cites
+   (`reading/mark`), with the digest of its content. An entry is parsed for its citations here,
+   once."
   [_ {:keys [e]}]
-  (for [row (vals e)
-        :let [d (cited-design row)]
-        :when d]
-    (assoc row :design-seq d)))
+  (for [row (vals e)]
+    (assoc (reading/mark row (rv/parsed (:kind row) (:content-digest row)))
+           :ws (:ws row) :content-digest (:content-digest row))))
 
-(defn design-span
-  "`:design-span`'s group function: one row per design in the workstream's current span, over its
-   standing entries (the designs, and the generation openings and retractions the span is cut by)."
-  [{k :ws} {:keys [live rec ix]}]
-  (when-let [g (workstream-of k live rec nil ix)]
-    (for [n (designs-in-span (:whole g))] {:ws k :design-seq n})))
+(defn places? [mark] (reading/places? mark))
+(defn baseline-mark? [mark] (= :baseline (:kind mark)))
+(defn intent-mark? [mark] (= :intent (:kind mark)))
+(defn premised? [mark] (and (= :design (:kind mark)) (some? (:premise mark))))
 
-(defn- handed
-  "The ledger the index `rows` of workstream `k` make, with the entries reading `r` weighs parsed by
-   the digest each row names — what `reading.standing` is handed, built from relations alone."
-  [k rows r]
-  (let [[project id] (split-key k)
-        rows (sort-by :seq rows)
-        parsed (fn [kind]
-                 (into [] (keep (fn [row]
-                                  (when (= kind (:kind row))
-                                    (some-> (rv/parsed kind (:content-digest row))
-                                            (assoc :seq (:seq row) :at (:at row))))))
-                       rows))]
-    (ledger/handed project id (mapv #(dissoc % :ws :content-digest :design-seq) rows)
-                   (into {} (map (juxt identity parsed)) (conj (reading/weighs r) :design)))))
+(defn chain-rows
+  "`:baseline-chains`'s and `:goal-chains`'s group function: one row per :supersedes chain of the
+   workstream's records of that kind (`reading/chains`)."
+  [{k :ws} {:keys [marks]}]
+  (map #(assoc % :ws k) (reading/chains (vals marks))))
+
+(defn design-footing
+  "`:design-footing`'s group function: one row per design in the workstream's current span, naming
+   what its standing rests on (`reading/footings`). The one relation of standing's that reads the
+   whole workstream; a row of it moves only when what places that design does."
+  [{k :ws} {:keys [live marks]}]
+  (when (seq live)
+    (map #(assoc % :ws k) (reading/footings (vals marks)))))
+
+(defn premises-row
+  "`:design-premises`'s group function: the claims a design rests on (`model/premises`), from its
+   content and its survey's — so nothing appended later derives them again."
+  [gk {:keys [design survey]}]
+  (let [entry (fn [rows] (some #(rv/parsed (:kind %) (:content-digest %)) (vals rows)))]
+    [(assoc gk :derived (model/premises (entry survey) (entry design)))]))
 
 (defn standing-row
-  "`:standing`'s group function, one design's: the pure `reading.standing/of-design` of design `d`
-   of the group's workstream, over the span-wide standing entries and the entries about `d` alone —
-   an approval, a verdict or a clearance about another design is not handed to it, and repairs
-   nothing here. No row when `d` is not in the current span or does not read, or the discard rule
-   reads the stream as no workstream."
-  [{k :ws d :design-seq} {:keys [span live rec wide cited]}]
-  (when (and (seq span) (seq live) (seq rec))
-    (let [l (handed k (concat (vals wide) (vals cited)) :of-design)]
-      (when-let [dd (ledger/entry-at l :design d)]
-        [{:ws k :design-seq d :standing (reading/of-design l dd)}]))))
+  "`:standing`'s group function, one design's: `reading/of-design-on` its footing — the marks its
+   footing row holds, those of the chains that row names and those about the design. No row when it
+   does not read."
+  [{k :ws d :design-seq :as gk} {:keys [footing about premise goal base-goal premises]}]
+  (let [[project id] (split-key k)
+        marks (concat (mapcat :rows (vals footing)) (vals about)
+                      (mapcat :marks (mapcat vals [premise goal base-goal])))
+        entry (fn [m] (some-> (rv/parsed (:kind m) (:content-digest m)) (assoc :seq (:seq m) :at (:at m))))]
+    (when-let [st (reading/of-design-on project id d marks (:derived (first (vals premises))) entry)]
+      [(assoc gk :standing st)])))
 
 (defn never-cold
   "The tier of a relation whose groups all stay warm: it holds no row."
@@ -274,25 +248,52 @@
    bench reports the largest slice it met."
   8192)
 
+(def ^:private standing-key
+  "What a standing group is keyed by: its design, and the chains its footing names, so a chain's row
+   reaches the designs on that chain alone. The output is keyed by the whole of it: a design whose
+   chain is renamed leaves one group for another within a step, and two groups never share a key."
+  [:ws :design-seq :premise-chain :goal-chain :base-goal-chain])
+
+(def ^:private premises-key "A design, and the survey it is written over." [:ws :about :premise])
+
 (def slice
   "The R2 relations, as R3 reshaped them."
   {:standing-entries {:select {:from :ledger-index :where `standing-entry?}}
-   ;; the standing entries about one design, keyed by it, and those about every design
-   :design-cites {:group [:ws :seq] :key [:ws :seq] :fn `design-cite
-                  :reads {:e {:rel :standing-entries :bounded 1}}}
-   :standing-wide {:select {:from :standing-entries :where `span-wide?}}
-   :design-span {:group [:ws] :key [:ws :design-seq] :fn `design-span
-                 :reads {:live {:rel :ws-live :bounded 1}
-                         :rec {:rel :ws-record :bounded 1}
-                         :ix {:rel :standing-entries :bounded ix-bound}}}
-   :standing-cold {:group [:ws :design-seq] :key [:ws :design-seq] :fn `never-cold
-                   :reads {:span {:rel :design-span :bounded 1}}}
-   :standing {:group [:ws :design-seq] :key [:ws :design-seq] :fn `standing-row :tier :standing-cold
-              :reads {:span {:rel :design-span :bounded 1}
-                      :cited {:rel :design-cites :by [:ws :design-seq] :bounded ix-bound}
-                      :wide {:rel :standing-wide :by [:ws] :on [:ws] :broadcast true :bounded ix-bound}
-                      :live {:rel :ws-live :by [:ws] :on [:ws] :broadcast true :bounded 1}
-                      :rec {:rel :ws-record :by [:ws] :on [:ws] :broadcast true :bounded 1}}}
+   ;; what each standing entry cites; every relation below reads these, and parses nothing but what
+   ;; `of-design` weighs whole
+   :standing-marks {:group [:ws :seq] :key [:ws :seq] :fn `standing-mark
+                    :reads {:e {:rel :standing-entries :bounded 1}}}
+   :footing-marks {:select {:from :standing-marks :where `places?}}
+   :baseline-marks {:select {:from :standing-marks :where `baseline-mark?}}
+   :intent-marks {:select {:from :standing-marks :where `intent-mark?}}
+   :baseline-chains {:group [:ws] :key [:ws :chain] :fn `chain-rows
+                     :reads {:marks {:rel :baseline-marks :bounded ix-bound}}}
+   :goal-chains {:group [:ws] :key [:ws :chain] :fn `chain-rows
+                 :reads {:marks {:rel :intent-marks :bounded ix-bound}}}
+   :design-footing {:group [:ws] :key standing-key :fn `design-footing
+                    :reads {:live {:rel :ws-live :bounded 1}
+                            :marks {:rel :footing-marks :bounded ix-bound}}}
+   :premised-designs {:select {:from :standing-marks :where `premised?}}
+   :premises-cold {:group premises-key :key premises-key :fn `never-cold
+                   :reads {:design {:rel :premised-designs :bounded 1}}}
+   :design-premises {:group premises-key :key premises-key :fn `premises-row :tier :premises-cold
+                     :reads {:design {:rel :premised-designs :bounded 1}
+                             :survey {:rel :baseline-marks :by [:ws :seq] :on [:ws :premise]
+                                      :broadcast true :bounded 1}}}
+   :standing-cold {:group standing-key :key standing-key :fn `never-cold
+                   :reads {:footing {:rel :design-footing :bounded 1}}}
+   :standing {:group standing-key :key standing-key :fn `standing-row :tier :standing-cold
+              :reads {:footing {:rel :design-footing :bounded 1}
+                      :about {:rel :standing-marks :by [:ws :about] :on [:ws :design-seq]
+                              :broadcast true :bounded ix-bound}
+                      :premises {:rel :design-premises :by [:ws :about] :on [:ws :design-seq]
+                                 :broadcast true :bounded 1}
+                      :premise {:rel :baseline-chains :by [:ws :chain] :on [:ws :premise-chain]
+                                :broadcast true :bounded 1}
+                      :goal {:rel :goal-chains :by [:ws :chain] :on [:ws :goal-chain]
+                             :broadcast true :bounded 1}
+                      :base-goal {:rel :goal-chains :by [:ws :chain] :on [:ws :base-goal-chain]
+                                  :broadcast true :bounded 1}}}
 
    :pipeline {:group [:ws] :key [:ws] :fn `pipeline-row
               :reads {:live {:rel :ws-live :bounded 1}
@@ -324,4 +325,5 @@
 
 (def relations
   "The R2 relations, in the order the report lists them."
-  [:standing-entries :design-cites :standing-wide :design-span :standing :pipeline :board-row])
+  [:standing-entries :standing-marks :footing-marks :baseline-marks :intent-marks :baseline-chains
+   :goal-chains :design-footing :design-premises :standing :pipeline :board-row])

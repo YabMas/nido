@@ -102,7 +102,7 @@
    the drain and slice relations, and the selects whose predicate parses an entry. The parse
    service counts any read by a relation not listed as :undeclared."
   #{:ws-status :owed-blocker :blocker-answers :unspent-grants
-    :design-cites :standing-wide :design-span :standing :pipeline :board-row
+    :standing-marks :design-premises :standing :pipeline :board-row
     :slice-of :cleared :landing-request :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position})
 
 (defn- posts-for
@@ -289,14 +289,18 @@
 ;; ── 3. explain ───────────────────────────────────────────────────────────────
 
 (defn explain-largest
-  "Explain on the standing group whose derivation reads the most rows (its cited and span-wide
-   standing entries), and on its workstream's board row: five runs each."
+  "Explain on the standing group whose derivation reads the most rows (the marks about its design
+   and those of its footing and its chains), and on its workstream's board row: five runs each."
   [e]
-  (let [cites (frequencies (map (juxt :ws :design-seq) (vals (read-ok e :design-cites))))
-        wide (frequencies (map :ws (vals (read-ok e :standing-wide))))
+  (let [cites (frequencies (map (juxt :ws :about) (vals (read-ok e :standing-marks))))
+        chained (fn [rel] (into {} (map (fn [r] [[(:ws r) (:chain r)] (count (:marks r))])) (vals (read-ok e rel))))
+        surveys (chained :baseline-chains) goals (chained :goal-chains)
+        footing (read-ok e :design-footing)
+        placed (fn [[w _ p g b :as gk]]
+                 (+ (count (:rows (get footing gk))) (get surveys [w p] 0) (get goals [w g] 0) (get goals [w b] 0)))
         groups (keys (read-ok e :standing))
         [ws d :as gk] (when (seq groups)
-                        (apply max-key (fn [[w ds]] (+ (get cites [w ds] 0) (get wide w 0))) groups))
+                        (apply max-key (fn [[w ds :as gk]] (+ (get cites [w ds] 0) (placed gk))) groups))
         run (fn [rel k]
               (vec (for [_ (range 5)]
                      (let [[r t] (timed #(trace/explain e rel k))]
@@ -305,9 +309,9 @@
                         :failed (:failed r)}))))]
     (if-not gk
       {:not-exercised "no standing group on this copy"}
-    {:standing {:key gk :cites (get cites gk 0) :span-wide (get wide ws 0)
+    {:standing {:key gk :cites (get cites [ws d] 0) :footing (placed gk)
                 :designs (count (filter #(= ws (first %)) groups))
-                :runs (run :standing [ws d])}
+                :runs (run :standing gk)}
      :board-row {:key [ws] :runs (run :board-row [ws])}})))
 
 ;; ── 4. memory ────────────────────────────────────────────────────────────────
@@ -679,6 +683,7 @@
                                     :alloc-mb {:p50 (@#'bench/mb (pct (:alloc a) 0.5)) :p99 (@#'bench/mb (pct (:alloc a) 0.99))}
                                     :by-tenth (by-tenth a)
                                     :standing-touching-by-tenth (standing-touching-by-tenth a)
+                                    :standing-span-wide-replay (bench/standing-span-wide a bench/replay-workstream)
                                     :rels (@#'bench/rel-dists a split-rels)
                                     :jobs-stamped-unnamed (when split? (update @rv/stamped :stamp-ns #(some-> % (/ 1e6) Math/round)))
                                     ;; under the jobs split the bench's stamping (`stamp-moved-jobs`,
@@ -687,7 +692,7 @@
                                     :step-includes-bench-stamping (boolean split?)
                                     :load (load-avg)}))
       (reset! acc nil)
-      (println "stepped" (dissoc (:stepping @res) :by-tenth :standing-touching-by-tenth))
+      (println "stepped" (dissoc (:stepping @res) :by-tenth :standing-touching-by-tenth :standing-span-wide-replay))
       (when (:stampede only)
         (swap! res assoc :stampede (assoc (with-fetch fetch (stampede e lg head msgs-out)) :load (load-avg)))
         (println "stampede" (:stampede @res)))

@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.ledger :as ledger :refer [Ledger]]
             [canvas.coordinator.report.model :as model]
             [fukan.common.typing.malli]))
@@ -37,6 +38,33 @@
      baseline round's verdict enters it."
     {:signature [:=> [:catn [:ledger Ledger] [:design :map]] Standing]
      :delegates [ledger/of-kind ledger/current-span model/premises survey-predates-merge]})
+  (Operation mark
+    "What a standing entry cites that of-design follows, and none of what it says; that it does not
+     read, where that makes standing indeterminate."
+    {:signature [:=> [:catn [:row :map] [:entry [:maybe :map]]] :map]})
+  (Operation places?
+    "Whether a mark can move the footing of a design it is not about: any but an approval, a verdict
+     or a clearance that reads."
+    {:signature [:=> [:catn [:mark :map]] :boolean]})
+  (Operation chains
+    "The :supersedes chains of a workstream's baselines or of its intents, each with its marks."
+    {:signature [:=> [:catn [:marks [:sequential :map]]] [:sequential :map]]})
+  (Operation footings
+    "What each design of the current span rests on: the baseline and goal chains it is in, by name,
+     the retractions naming it or what it is written over, the newest merge before it, the
+     generation openings and every entry that does not read."
+    {:signature [:=> [:catn [:marks [:sequential :map]]] [:sequential :map]]
+     :delegates [ledger/current-span]})
+  (Operation of-design-on
+    "of-design over the ledger one design's footing makes and the claims it rests on, or nil when
+     the design does not read."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:design-seq :int]
+                        [:marks [:sequential :map]] [:premises [:sequential :string]] [:entry :any]]
+                 [:maybe Standing]]
+     :delegates [of-design ledger/handed ledger/entry-at]})
+  (Claim standing-recomputes-only-what-a-step-touches
+    "A design's standing over its footing — the marks footings gives it, those of the chains it names and those about the design — is its standing over the whole ledger, and an appended entry that reads changes the footing of no design but those it bears on: an approval, a verdict or a clearance the design it cites, a retraction the designs resting on what it retracts, a baseline or an intent those on its :supersedes chain, a merge none written before it; so standing keyed by footing recomputes only the designs a step touches. A test asserts both, the first over generated ledgers."
+    {:evidence "test" :reads [mark places? chains footings of-design-on] :kind "guarantee" :source "judged"})
   (Operation survey-predates-merge
     "Whether a baseline describes the area as it stood before the workstream's own change landed:
      the newest :merged, and the baseline in its :supersedes chain appended before it, or nil. A

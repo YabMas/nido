@@ -412,7 +412,7 @@
                             :unspent-grants (:grants (get grants k))
                             :ledger (->> (get index k) (sort-by :seq) (mapv #(dissoc % :ws)) not-empty)}
                      (not raw?)
-                     (assoc :standing (->> (get standing k) (sort-by :design-seq) (mapv #(dissoc % :ws)) not-empty)
+                     (assoc :standing (->> (get standing k) (sort-by :design-seq) (mapv #(select-keys % [:design-seq :standing])) not-empty)
                             :pipeline-of (get-in pipeline [k :status :position])
                             :pipeline-status (get-in pipeline [k :status])
                             :board-row (get-in board [k :entry])
@@ -874,10 +874,14 @@
                                     :alloc-mb {:p50 (mb (pct (map second part) 0.5)) :p99 (mb (pct (map second part) 0.99))}})
                                  (partition-all t steps)))}))
 
+(def replay-workstream
+  "The workstream the step-cost criteria are read on: brian's with the most designs."
+  "brian/ws-20261018-90ecac")
+
 (defn standing-span-wide
   "R4 item 10d: on workstream `ws`, the steps that repaired its standing, split by how many design
-   groups each repaired — one (an entry about one design) or more (a span-wide entry, broadcast to
-   every design in the span) — by tenth of those steps: how many, the groups repaired, and the
+   groups each repaired — one (an entry bearing on one design) or more (a re-survey, a restated
+   goal or a retraction, which reaches every design on its chain) — by tenth of those steps: how many, the groups repaired, and the
    standing repair cost."
   [acc ws]
   (let [steps (keep (fn [[w per per-n]] (when (and (= w ws) (get per-n :standing)) [(get per-n :standing) (get per :standing)]))
@@ -1219,10 +1223,11 @@
                                           (map vector (:ws acc) (:rel-n acc))))
         ;; a copy whose standing never repaired has no workstream to replay
         standing-ws (when (seq standing-steps) (key (apply max-key val standing-steps)))
-        replay-ws (if (contains? sizes "brian/ws-20261018-90ecac") "brian/ws-20261018-90ecac" standing-ws)
+        replay-ws (if (contains? sizes replay-workstream) replay-workstream standing-ws)
         r4 {:by-tenth-of-history (by-tenth-of-history acc)
             :replay (if replay-ws (replay-cost acc replay-ws (loops-of home head replay-ws)) :not-exercised)
-            :standing-span-wide (if standing-ws (standing-span-wide acc standing-ws) :not-exercised)}
+            :standing-span-wide (if standing-ws (standing-span-wide acc standing-ws) :not-exercised)
+            :standing-span-wide-replay (if replay-ws (standing-span-wide acc replay-ws) :not-exercised)}
         ;; the live workstreams the log binds to no recipe at the head
         unbound (let [b (set (map :ws (vals (read-ok e :binding-live))))]
                   (count (remove b (map :ws (vals (read-ok e :ws-live))))))
@@ -1434,6 +1439,13 @@
                 (when out (spit-private! out (with-out-str (pprint/pprint r))))
                 (shutdown-agents)
                 (System/exit (if (:ok r) 0 1)))
+      "standing-props" (let [{:keys [seeds n out]} (parse-args (rest args))
+                             r ((requiring-resolve 'nido.proto.readings.standing-props/run)
+                                (cond-> {} seeds (assoc :seeds (parse-long seeds)) n (assoc :n (parse-long n))))]
+                         (pprint/pprint r)
+                         (when out (spit-private! out (with-out-str (pprint/pprint r))))
+                         (shutdown-agents)
+                         (System/exit (if (:ok r) 0 1)))
       "holds" (let [{:keys [home out]} (parse-args (rest args))
                     home (use-home! home)
                     scenario (requiring-resolve 'nido.proto.readings.holds/scenario)

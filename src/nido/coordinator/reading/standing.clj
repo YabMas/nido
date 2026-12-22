@@ -77,9 +77,15 @@
    :person-started-at     #{:stage-set :reopened}
    :qa*                   #{:qa-plan :qa-walk}})
 
+(defn- span-seqs
+  "The seqs of the entries in the ledger's current span, what `readable` reads within."
+  [ledger]
+  (into #{} (map :seq) (ledger/current-span (:entries ledger))))
+
 (defn- readable
-  "Every parsed entry of `kind`, or ::unreadable when the index claims more than
-   parse.
+  "Every parsed entry of `kind` in the current span, or ::unreadable when the
+   index claims more than parse. `span` is its `span-seqs`, for a reading that asks of several
+   kinds.
 
    Standing FAILS CLOSED, alone among this ledger's readers. Everything else
    degrades to nil on an entry it cannot parse, and that is right for them: a
@@ -88,11 +94,11 @@
    into a formality, and the gates that consult this refuse a branch. So a
    missing entry of a kind standing depends on makes standing indeterminate,
    and an indeterminate standing blocks rather than waves through."
-  [ledger kind]
-  (let [span    (into #{} (map :seq) (ledger/current-span (:entries ledger)))
-        parsed  (filterv #(span (:seq %)) (ledger/of-kind ledger kind))
-        claimed (count (filter #(and (= kind (:kind %)) (span (:seq %))) (:entries ledger)))]
-    (if (< (count parsed) claimed) ::unreadable parsed)))
+  ([ledger kind] (readable ledger (span-seqs ledger) kind))
+  ([ledger span kind]
+   (let [parsed  (filterv #(span (:seq %)) (ledger/of-kind ledger kind))
+         claimed (count (filter #(and (= kind (:kind %)) (span (:seq %))) (:entries ledger)))]
+     (if (< (count parsed) claimed) ::unreadable parsed))))
 
 (defn- retraction-index
   "Retracted entry :seq → the :seq of the retraction that says so."
@@ -238,39 +244,20 @@
        last
        :seq))
 
-(defn ^{:malli/schema [:=> [:cat :Ledger :map] :Standing]}
-  of-design
-  "Whether `design` — a stamped :design record — stands, and what stops it.
-
-   :decidable? is the question the design round asks before it will judge:
-   nothing retracts this design, the baseline it NAMES, or the goal under either,
-   and nothing re-surveyed that baseline after the design was written. Whether a
-   baseline round ever reviewed the survey is not asked: the design round checks
-   what the design rests on of it.
-
-   :buildable? adds that something said it may be built — the round's clearance,
-   or a person's grant. :cleared? asks more of it: a clearance that records, against
-   the cited survey's seq, every premise the design rests on (`model/premises`) as
-   confirmed by the design rounds, or ruled by them out of the code's reach. A grant
-   does not stand in for either, and a clearance recording no premises counts only
-   for a design that has none. What lands, and what no round judges again, is
-   :cleared?. :premises says which are derived, which confirmed, which out of reach —
-   what the landing names for a person to vouch for, since no round can — and which
-   still owed. :decided? is the grant alone.
-
-   Supersession never blocks. A baseline corrected but not retracted still
-   stands, and a design citing it is decidable. The correction is reported as
-   :replaced-by, not enforced."
-  [ledger design]
+(defn- over-premises
+  "`of-design`, with the claims the design rests on answered by `derive-premises` from the record of
+   its premise (nil when the ledger holds none)."
+  [ledger design derive-premises]
   (if (nil? (:entries ledger))
     {:indeterminate? true :blocked {:reason :no-workstream
                                     :detail (str "no workstream " (:id ledger))}}
-    (let [rs   (readable ledger :retraction)
-          oks  (readable ledger :design-approved)
-          bls  (readable ledger :baseline)
-          vs   (readable ledger :design-verdict)
-          ins  (readable ledger :intent)
-          clr  (readable ledger :design-cleared)]
+    (let [span (span-seqs ledger)
+          rs   (readable ledger span :retraction)
+          oks  (readable ledger span :design-approved)
+          bls  (readable ledger span :baseline)
+          vs   (readable ledger span :design-verdict)
+          ins  (readable ledger span :intent)
+          clr  (readable ledger span :design-cleared)]
       (if (some #{::unreadable} [rs oks bls vs ins clr])
         {:indeterminate? true
          :blocked {:reason :unreadable-ledger
@@ -441,7 +428,7 @@
               ;; same survey. A clearance confirming against another survey confirms nothing
               ;; here; one recording no premises confirms none. A premise it records as out
               ;; of the code's reach is owed by no round: it is named, for the landing.
-              derived     (model/premises premise-rec design)
+              derived     (derive-premises premise-rec)
               same-survey (let [p (:premises clearance)]
                             (when (and p (= premise-seq (get-in p [:baseline :seq]))) p))
               confirmed   (set (:confirmed same-survey))
@@ -480,6 +467,155 @@
                    ;; stand in for either.
                    :cleared?    (and buildable? (empty? unconfirmed))}
             blocked (assoc :blocked blocked)))))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :map] :Standing]}
+  of-design
+  "Whether `design` — a stamped :design record — stands, and what stops it.
+
+   :decidable? is the question the design round asks before it will judge:
+   nothing retracts this design, the baseline it NAMES, or the goal under either,
+   and nothing re-surveyed that baseline after the design was written. Whether a
+   baseline round ever reviewed the survey is not asked: the design round checks
+   what the design rests on of it.
+
+   :buildable? adds that something said it may be built — the round's clearance,
+   or a person's grant. :cleared? asks more of it: a clearance that records, against
+   the cited survey's seq, every premise the design rests on (`model/premises`) as
+   confirmed by the design rounds, or ruled by them out of the code's reach. A grant
+   does not stand in for either, and a clearance recording no premises counts only
+   for a design that has none. What lands, and what no round judges again, is
+   :cleared?. :premises says which are derived, which confirmed, which out of reach —
+   what the landing names for a person to vouch for, since no round can — and which
+   still owed. :decided? is the grant alone.
+
+   Supersession never blocks. A baseline corrected but not retracted still
+   stands, and a design citing it is decidable. The correction is reported as
+   :replaced-by, not enforced."
+  [ledger design]
+  (over-premises ledger design #(model/premises % design)))
+
+;; ── one design's footing: the part of the ledger its standing reads ──────────
+
+(def ^:private footing-kinds
+  "The kinds whose entries place a design's footing, whichever design they name: the designs, what
+   they are written over, what retracts one of these, the merges a survey is weighed against, and
+   what a span is cut by — a :baseline-review only as the target that keeps its retraction in every
+   span."
+  #{:design :baseline :intent :retraction :merged :generation :baseline-review})
+
+(def footed-kinds
+  "Every kind of entry `of-design` weighs or reads off the index: an entry of another kind is no
+   part of any footing."
+  (into footing-kinds (:of-design weighs)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :map]}
+  mark
+  "The index row `row` of a footed kind with what its `entry` cites that `of-design` follows, and
+   none of what it says: :about, the design an approval, a verdict, a clearance or a design is
+   about; :premise and :goal, the baseline and the intent it is written over; :supersedes; and
+   :retracted, what a retraction names. `entry` is nil when it does not read: :unread then, where
+   that makes standing indeterminate, and a design that does not read is :about nothing."
+  [row entry]
+  (let [base (select-keys row [:seq :kind :at :retracts])
+        at   (fn [k] (get-in entry [k :seq]))
+        cite (case (:kind row)
+               :design                            {:about (when entry (:seq row)) :premise (at :baseline) :goal (at :intent)}
+               (:design-approved :design-cleared) {:about (at :design)}
+               :design-verdict                    {:about (:design-seq entry)}
+               :baseline                          {:supersedes (at :supersedes) :goal (at :intent)}
+               :intent                            {:supersedes (at :supersedes)}
+               :retraction                        {:retracted (at :retracts)}
+               nil)]
+    (cond-> (into base (filter (comp some? val)) cite)
+      (and (nil? entry) (contains? (:of-design weighs) (:kind row))) (assoc :unread true))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  places?
+  "Whether `mark` can move the footing of a design it is not about: every kind but an approval, a
+   verdict and a clearance, and any entry that does not read, which every design fails closed on."
+  [mark]
+  (boolean (or (:unread mark) (contains? footing-kinds (:kind mark)))))
+
+(defn- chain-ids
+  "The :supersedes chain each seq the marks of one kind write or cite belongs to, named by the
+   lowest seq in it: two records are of one chain when citations join them, in whichever order they
+   were written, so every record `replacement` can reach from one is in its chain, and every one its
+   own chain reaches back to."
+  [marks]
+  (reduce (fn [ids {n :seq by :supersedes}]
+            (let [a (get ids n n) b (if by (get ids by by) a)
+                  lo (min a b) hi (max a b)
+                  ids (if (and (not= lo hi) (contains? ids hi)) (update-vals ids #(if (= hi %) lo %)) ids)]
+              (cond-> (assoc ids n lo) by (assoc by lo))))
+          {} marks))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:sequential :map]]}
+  chains
+  "The :supersedes chains of `marks`, all baselines or all intents: each as its name (`:chain`) and
+   its marks, oldest first."
+  [marks]
+  (let [ids (chain-ids marks)]
+    (for [[c ms] (group-by (comp ids :seq) marks)]
+      {:chain c :marks (vec (sort-by :seq ms))})))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:sequential :map]]}
+  footings
+  "What each design of the current span rests on, from the workstream's marks that place one
+   (`places?`): the names of the baseline chain its premise is in and of the goal chains of its own
+   goal and of its premise's (:premise-chain :goal-chain :base-goal-chain, 0 where it cites none),
+   and in :rows the other marks its standing reads — the retractions naming it, its premise or
+   either goal, the newest merge before it, the generation openings and every entry that does not
+   read, with what a retraction among them names. A chain is named and not held, so a footing
+   changes only with what places that design. A design that does not read has none."
+  [marks]
+  (let [marks    (sort-by :seq marks)
+        by-seq   (into {} (map (juxt :seq identity)) marks)
+        of       (group-by :kind marks)
+        b-chain  (chain-ids (:baseline of))
+        i-chain  (chain-ids (:intent of))
+        naming   (group-by :retracted (:retraction of))
+        shared   (filter #(or (:unread %) (= :generation (:kind %))) marks)
+        chain    (fn [ids n] (if n (get ids n n) 0))]
+    (for [{d :seq :keys [about premise goal]} (ledger/current-span marks)
+          :let  [m (by-seq d)]
+          :when (and (= :design (:kind m)) about)
+          :let  [base-goal (let [p (by-seq premise)] (when (= :baseline (:kind p)) (:goal p)))
+                 merged    (last (take-while #(< (long (:seq %)) (long d)) (:merged of)))
+                 named     (mapcat naming (distinct (remove nil? [d premise goal base-goal])))
+                 rows      (cond->> (concat shared named) merged (cons merged))
+                 targets   (keep #(by-seq (:retracts %)) (filter #(= :retraction (:kind %)) rows))]]
+      {:design-seq      d
+       :premise-chain   (chain b-chain premise)
+       :goal-chain      (chain i-chain goal)
+       :base-goal-chain (chain i-chain base-goal)
+       :rows            (into [] (map val) (into (sorted-map) (map (juxt :seq identity)) (concat rows targets)))})))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int [:sequential :map] [:sequential :string] :any] [:maybe :Standing]]}
+  of-design-on
+  "`of-design` of the design at `design-seq` of workstream `ws-id` of `project`, over the ledger its
+   footing makes: `marks`, in any order, the footing's :rows, the marks of the chains it names and
+   the marks about the design. `premises` are the claims it rests on (`model/premises` of its survey
+   and it), which only those two records decide. `entry` answers a mark's parsed entry, stamped,
+   and is asked only for the design and what is about it; of a baseline, an intent and a retraction
+   `of-design` then reads the citation alone, which its mark holds. nil when the design does not
+   read."
+  [project ws-id design-seq marks premises entry]
+  (let [rows    (into (sorted-map) (map (juxt :seq identity)) marks)
+        cited   (fn [{:keys [supersedes goal retracted] :as m}]
+                  (cond-> (select-keys m [:seq :at])
+                    supersedes (assoc :supersedes {:seq supersedes})
+                    goal       (assoc :intent {:seq goal})
+                    retracted  (assoc :retracts {:seq retracted})))
+        whole?  (fn [m] (not (#{:baseline :intent :retraction} (:kind m))))
+        weighed (conj (:of-design weighs) :design)
+        by-kind (reduce (fn [acc {:keys [kind unread] :as m}]
+                          (if (and (weighed kind) (not unread))
+                            (if-let [e (if (whole? m) (entry m) (cited m))] (update acc kind conj e) acc)
+                            acc))
+                        (zipmap weighed (repeat [])) (vals rows))
+        l       (ledger/handed project ws-id (vec (vals rows)) by-kind)]
+    (when-let [d (ledger/entry-at l :design design-seq)]
+      (over-premises l d (constantly (vec premises))))))
 
 (defn ^{:malli/schema [:=> [:cat :Ledger :int] [:maybe :map]]}
   proceeding-decision
