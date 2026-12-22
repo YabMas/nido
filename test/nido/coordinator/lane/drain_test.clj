@@ -202,6 +202,55 @@
         (is (= :not-a-slice (refused #(in-turn c (fn [] (lane/misfit! p {:instance "g@a" :note "n"}))))))
         (is (= d (:drain (in-turn slice #(lane/misfit! p {:instance "g@a" :note "odd"})))))))))
 
+(deftest a-misfit-and-a-slice-handed-back-wake-the-coordinator
+  ;; Reported from clutch brian: a slice's misfit, and a slice reviewed and waiting to be cleared,
+  ;; were read only when a census or a landing happened to wake the coordinator.
+  (with-tmp
+    (fn []
+      (let [[d c]  (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)
+            unit   (str slice "--slice-g1")
+            jobs!  (fn [& statuses]
+                     (swap! (:states *core*) assoc-in [slice :jobs]
+                            (into {"c" {:id "c" :unit nil :status :completed}}
+                                  (map-indexed (fn [i st] [(str "u" i) {:id (str "u" i) :unit unit :status st}])) statuses)))
+            handed (fn [] (lane/wakes! p *core*)
+                     (count (filter #(str/starts-with? (:id %) (str "wake:handed-back:" slice)) (wakes d))))]
+        (testing "a misfit wakes it once, and no slice starts until it is heard"
+          (let [n (:misfit (in-turn slice #(lane/misfit! p {:instance "g@a" :note "odd"})))
+                k (str "wake:misfit:" n)]
+            (is (lane/wake-pending? p d *core*))
+            (lane/wakes! p *core*)
+            (lane/wakes! p *core*)
+            (is (= 1 (count (filter #(= k (:id %)) (wakes d)))))
+            (deliver-wakes! d)
+            (is (not (lane/wake-pending? p d *core*)))
+            (in-turn c #(lane/answer-misfit! p d n {:as :escalated :asks "Is it due?"}))))
+        (jobs! :completed)
+        (is (= 0 (handed)) "not reviewed")
+        (passed-review! slice)
+        (jobs! :completed :running)
+        (is (= 0 (handed)) "reviewed, its last gates still running")
+        (jobs! :completed :completed)
+        (swap! (:states *core*) assoc-in [slice :inbox "j"] {:kind :job-ended})
+        (is (= 0 (handed)) "its conductor has not heard that they ended")
+        (swap! (:states *core*) assoc-in [slice :inbox] {})
+        (swap! (:states *core*) assoc-in [slice :operator-asks "a"] {:status :open})
+        (is (= 0 (handed)) "it waits on a person")
+        (swap! (:states *core*) assoc-in [slice :operator-asks] {})
+        (is (= 1 (handed)))
+        (is (= 1 (handed)) "once")
+        (jobs! :completed :completed :running)
+        (is (= 1 (handed)) "sent on to more work")
+        (jobs! :completed :completed :completed)
+        (is (= 2 (handed)) "and handed back again")
+        (in-turn c #(lane/clear! p d slice))
+        (jobs! :completed :completed :completed :completed)
+        (is (= 2 (handed)) "cleared, it waits on its coordinator no more")))))
+
 (deftest a-slice-whose-unit-failed-to-open-keeps-its-plan-consumed
   (with-tmp
     (fn []

@@ -24,7 +24,7 @@
   {:evidence "round" :owner lane-drain :reads [coordinator-brief propose!] :kind "guarantee" :source "judged"})
 
 (Claim drain-wakes-are-census-and-landings
-  "A drain's wake events, as wakes! gives them, are its charter while it has no recipe version and no pending proposal, each :census reading, each slice that has landed, and each failed slice landing — a unit turn of one of its slices that [landing-turn-marked] marks as having ended under the slice's :merge grant — each keyed by its event, so each is posted once."
+  "A drain's wake events, as wakes! gives them, are its charter while it has no recipe version and no pending proposal, each :census reading, each slice that has landed, each misfit no answer names, each slice handed back — reviewed and uncleared, with every job the core holds for it ended, nothing in its conductor's inbox and no ask of it open — and each failed slice landing — a unit turn of one of its slices that [landing-turn-marked] marks as having ended under the slice's :merge grant — each keyed by its event, so each is posted once."
   {:evidence "round" :owner wakes! :reads [wakes!] :kind "guarantee" :source "judged"})
 
 (Claim landing-turn-marked

@@ -25,7 +25,8 @@
    workstream closed in the core, keyed so a retry closes it once}.
 
    WAKES. The coordinator is given a turn on its drain's charter while no recipe is approved or
-   proposed, and on each census, landing and failed landing: a notice to the drain's conductor whose
+   proposed, and on each census, landing, failed landing, misfit a slice records, and slice handed
+   back reviewed: a notice to the drain's conductor whose
    id is the event's key, so each is posted once — a notice is nido's, never the person's chat. It
    carries the event; the coordinator brief is read when the turn starts. A wake owes no decision.
    While one has not been heard — not posted, or still in the conductor's inbox — no slice of the
@@ -782,10 +783,32 @@
                                 (sort-by :seq) (partition-by :seq) (map first))]
     {:slice ws-id :seq seq :step step}))
 
+(defn- handed-back
+  "Each of drain `w`'s slices waiting on nothing but its coordinator's clearance, as {:slice :review
+   :jobs}: its review passed and no clearance given (`drain/slice-position`), every job the core
+   holds for it ended, nothing in its conductor's inbox and no ask of it open. `:review` is the seq
+   of its newest review and `:jobs` how many jobs its units have had: a slice cleared to go on
+   working hands back anew when that work ends."
+  [core project w]
+  (for [{:keys [ws-id]} (drain/slices w)
+        :let [sw   (ws/read-ws project ws-id)
+              st   ((:state core) project ws-id)
+              jobs (vals (:jobs st))
+              own  (filter :unit jobs)]
+        :when (and sw (nil? (ws/closure sw)) (not (source-drain/landed? project ws-id))
+                   (seq own)
+                   (every? #(contains? #{:completed :failed :cancelled} (:status %)) jobs)
+                   (empty? (:inbox st))
+                   (not-any? #(= :open (:status %)) (vals (:operator-asks st)))
+                   (= :slice-reviewed (drain/slice-position project sw)))]
+    {:slice ws-id :jobs (count own)
+     :review (:seq (last (filter #(= :review (:kind %)) (:entries sw))))}))
+
 (defn- wake-events
   "The events drain `w` wakes its coordinator for, each {:key :text} keyed by its event: its charter
    while it has no recipe version and no pending proposal, every rejected proposal with the
-   person's reason, every census reading, each landed slice, an exit that holds while it owes a
+   person's reason, every census reading, each landed slice, each open misfit, each slice handed
+   back reviewed (`handed-back`), an exit that holds while it owes a
    graduation (D9) — keyed by the generics owed —
    and each failed slice landing, a turn or a refused or ejected :landing step — every one, never a newest per kind, so one appended before the
    last pass is woken too; the keys post each once. Grouped by kind, not ordered by when each
@@ -811,6 +834,13 @@
      {:key (str "wake:dropped:" ws-id)
       :text (str "Slice " ws-id " was closed without landing: the instances it held are due again. "
                  "Plan them again.")})
+   (for [{:keys [slice instance] n :seq} (drain/open-misfits w)]
+     {:key (str "wake:misfit:" n)
+      :text (str "Slice " slice " recorded misfit " n " (" instance "). Answer it: the slice waits on it.")})
+   (for [{:keys [slice review jobs]} (handed-back core project w)]
+     {:key (str "wake:handed-back:" slice ":" review ":" jobs)
+      :text (str "Slice " slice "'s review passed and nothing of it is running: read its hand-back, and "
+                 "clear it or say what it still owes.")})
    (for [{:keys [slice turn status]} (failed-landings core project w)]
      {:key (str "wake:landing-failed:" slice ":" turn)
       :text (str "Slice " slice "'s landing failed: its turn " turn " ended " (name status)
@@ -941,7 +971,7 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
   wake-pending?
   "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census
-   reading, a landing or a failed landing: a wake not posted, or posted and still in its conductor's
+   reading, a landing, a failed landing, a misfit or a slice handed back: a wake not posted, or posted and still in its conductor's
    inbox. Every event is checked, not the last of `wake-events`, whose order is by kind and not by
    when each happened. While one is pending, no slice of the drain starts."
   [project drain-id core]
