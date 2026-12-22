@@ -135,6 +135,21 @@
     (testing "the feed has no window: a fact from weeks ago is still in the trail"
       (is (= "F0" (:failure (peek (-> ov :feed :events))))))))
 
+(deftest the-feed-holds-each-recovery-closure
+  (let [closures (fn [r] (->> (overview [] [r]) :feed :events (filter #(= :closed (:kind %)))
+                              (mapv (juxt :at :outcome))))
+        parked   (recovery "r1" "c" :named ["F1"] :closed {:at "2026-09-17T11:20:00Z" :outcome :dropped}
+                           :runs [(run "r1" :awaiting-review :ended "2026-09-17T11:20:00Z")])]
+    (is (= [["2026-09-17T11:40:00Z" :dismissed]]
+           (closures (assoc parked :dismissed {:at "2026-09-17T11:40:00Z" :by :person})))
+        "a person's dismissal, when they dismissed it — not when the run stopped")
+    (is (= [["2026-09-02T11:00:00Z" :done]]
+           (closures (recovery "ws" "c" :named ["F1"] :closed {:at "2026-09-02T12:00:00Z" :outcome :done}
+                               :entries {:closed [{:seq 2 :at "2026-09-02T11:00:00Z" :outcome :done}]})))
+        "a close an earlier recovery's records hold")
+    (is (= [] (closures parked))
+        "a run that stopped for a person is over, but nobody closed its recovery")))
+
 (deftest following-older-pages-reaches-every-event-once
   (let [failures (for [i (range 175)]
                    (failure (format "F%03d" i) "c"

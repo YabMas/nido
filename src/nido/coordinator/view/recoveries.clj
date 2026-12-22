@@ -194,7 +194,13 @@
                 (evt (at-seq m) (merge base {:at (:at m) :kind :landed :commit (:commit m)
                                              :url (:url m) :text (:title m)})))
               (for [p (entries r :pr-opened)]
-                (evt (at-seq p) (merge base {:at (:at p) :kind :pr-opened :url (:url p) :text (:title p)}))))]
+                (evt (at-seq p) (merge base {:at (:at p) :kind :pr-opened :url (:url p) :text (:title p)})))
+              ;; A closure is a record of its own: `:closed` on a recovery is also set by a run that
+              ;; merely stopped, which :recovery-ended and :parked already say.
+              (for [c (entries r :closed)]
+                (evt (at-seq c) (merge base {:at (:at c) :kind :closed :outcome (:outcome c)})))
+              (when-let [d (:dismissed r)]
+                [(evt (:ws-id r) (merge base {:at (:at d) :kind :closed :outcome :dismissed}))]))]
        e))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :string]] :map]}

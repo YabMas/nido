@@ -67,12 +67,13 @@
   []
   (mapv keyword (keys (project/list-projects))))
 
-(defn- dismissed-ids
-  "The recovery runs a person dismissed, in the recovery journal of any of the clutch's projects —
-   the one each run is filed under."
+(defn- dismissals
+  "The :recovery-dismissed record of each recovery run a person dismissed, by run id, in the
+   recovery journal of any of the clutch's projects — the one each run is filed under."
   []
-  (into #{} (comp (mapcat #(records/journal-records % journal-name))
-                  (keep #(when (= :recovery-dismissed (:kind %)) (:recovery %))))
+  (into {} (comp (mapcat #(records/journal-records % journal-name))
+                 (filter #(= :recovery-dismissed (:kind %)))
+                 (map (juxt :recovery identity)))
         (clutch-projects)))
 
 (defn- kept-settled-file []
@@ -197,7 +198,8 @@
    first — one per recovery run filed under any of its registered projects: its cause (under the
    key failure's `cause` answers now, though its payload carry an earlier release's), whether and
    when it ended, the failures named on it, those it settled — every one it named, once it closed or
-   a person dismissed it — its runs, and its records under `:entries` by kind. The failures a split
+   a person dismissed it — the record of that dismissal under :dismissed, nil when nobody did —
+   its runs, and its records under `:entries` by kind. The failures a split
    kept settled here (`keep-settled!`) are answered as one closed recovery with no runs, naming and
    settling them, and holding what it kept held here (`keep-held!`) as its :session-phoned-home
    records. Throws when the core is unreachable."
@@ -221,7 +223,7 @@
                      (filter #(= adapter (keyword (-> % :run :payload :adapter))))
                      (sort-by #(str (-> % :run :fired-at))))
         settled (into #{} (mapcat (comp settled-by :records)) rs)
-        gone    (dismissed-ids)
+        gone    (dismissals)
         k-recs  (kept-records)
         kept    (kept-settled k-recs)
         holds   (kept-held k-recs)
@@ -246,10 +248,12 @@
                      (let [c (str (or (:cause payload) (cause-of-ref (:id payload))))]
                        (if (str/starts-with? c "cause-") c (failure/current-cause c @kept-fs))))
          :closed   (when-not (#{:queued :running} state)
-                     {:at last-at
+                     ;; Dismissed, it closed when the person said so, not when its run stopped.
+                     {:at (or (:at (gone id)) last-at)
                       :outcome (or (when dropped :dismissed)
                                    (when closed (some #(when (= :closed (:kind %)) (:outcome %)) (rseq records)))
                                    (if (= :done state) :done :dropped))})
+         :dismissed (gone id)
          :named    named
          :settled  mine
          :runs     [{:id id :state state :event-payload payload :error (:detail r)

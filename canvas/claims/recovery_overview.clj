@@ -22,7 +22,7 @@
   {:evidence "round" :owner view-recoveries :reads [view-recoveries canvas.coordinator.view.recoveries/overview] :kind "guarantee" :source "judged"})
 
 (Claim feed-is-the-records-in-order
-  "The activity feed holds one event for each failure kept, recovery Run fired, recovery Run ended :done or :failed, :session-diagnosis, :session-restored, :blocker, :merged and :pr-opened entry and recovery closure there is, each at the time its own record carries, ordered newest first with equal times in a fixed order; a page of it is the at most eighty events that follow a position in that order, from the newest when there is none, and names the position of the next older page when events remain, so over the same records following older pages from the newest reaches every event exactly once."
+  "The activity feed holds one event for each failure kept, recovery Run fired, recovery Run ended :done or :failed, :session-diagnosis, :session-restored, :blocker, :merged and :pr-opened entry and recovery closure (a close its records hold, or a person's dismissal of it) there is, each at the time its own record carries, ordered newest first with equal times in a fixed order; a page of it is the at most eighty events that follow a position in that order, from the newest when there is none, and names the position of the next older page when events remain, so over the same records following older pages from the newest reaches every event exactly once."
   {:evidence "round" :owner view-recoveries :reads [view-recoveries] :kind "guarantee" :source "judged"})
 
 (Claim operations-carries-recovery-in-one-poll

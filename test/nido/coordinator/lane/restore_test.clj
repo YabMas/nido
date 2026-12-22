@@ -230,6 +230,11 @@
         (let [r ((by-id) parked)]
           (is (= #{"F1" "F2"} (:settled r)) "dismissed, it settles everything it named")
           (is (= :dismissed (-> r :closed :outcome)))
+          (is (= (:at (peek (vec (records/of (records/journal :nido start-failures/journal-name)))))
+                 (-> r :dismissed :at))
+              "the dismissal is read with the time it was recorded")
+          (is (= (-> r :dismissed :at) (-> r :closed :at))
+              "and the recovery closed then, not when its run stopped")
           (is (= :done (-> r :runs peek :state)) "and no longer paces its cause"))
         (is (= :settled (reason #(restore/dismiss! :nido parked nil))) "a second dismissal records nothing")
         (is (= [{:kind :recovery-dismissed :recovery parked :by :person :note "handled by hand"}]
