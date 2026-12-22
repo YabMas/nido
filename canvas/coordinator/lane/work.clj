@@ -16,16 +16,15 @@
 (Module lane-brief
   "Put a ticket's own words on its workstream, so an agent reads what was asked rather than a
    link it cannot open."
-  (Operation ticket-brief "A ticket's page and comments as markdown."
-    {:signature [:=> [:catn [:ref :map] [:token NotionToken]] [:maybe :string]]
+  (Operation ticket-brief
+    "A ticket's page and comments as markdown, or why either could not be read. A page that reads
+     and holds no words answers a brief saying so."
+    {:signature [:=> [:catn [:ref :map] [:token NotionToken]]
+                 [:or [:map {:closed true} [:brief :string]] [:map {:closed true} [:unreadable :string]]]]
      :delegates [notion/walk-blocks notion/list-comments notion/blocks->markdown
                  notion/comments->markdown]})
   (Operation owed? "Whether the ticket's own words are still owed to the ledger: no entry tells it."
-    {:signature [:=> [:catn [:w :any]] :boolean]})
-  (Operation ensure-ticket-brief! "Append the ticket brief to a workstream, once."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:ref :map]
-                            [:token NotionToken]] :any]
-     :delegates [ticket-brief workstream/append-entry!]}))
+    {:signature [:=> [:catn [:w :any]] :boolean]}))
 
 (Module lane-facets
   "Keeping a workstream's classification in step with its ticket.

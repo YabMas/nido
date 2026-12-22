@@ -16,9 +16,10 @@
      without `NOTION_TOKEN` gets a missing-credential error and has historically
      read it as having no Notion access at all. The ledger entry is already
      there before the agent starts.
-   - **It is best-effort, never a gate.** A ticket nido could not read is
-     strictly no worse than one never transcribed. Every failure path here
-     returns nil and logs.
+   - **An unread ticket is said to be unread.** A page or comment thread that
+     could not be read answers why, so the start can refuse, rather than hand a
+     session a ticket whose words nobody saw. A page that reads and holds no
+     words is recorded as holding none.
 
    Only fires when nothing on the ledger tells the ticket yet (`owed?`). A
    promoted ticket already carries a :triage entry stating the goal, and a
@@ -26,35 +27,31 @@
    second source."
   (:require
    [clojure.string :as str]
-   [nido.coordinator.record.workstream :as ws]
    [nido.notion.client :as client]
    [nido.notion.markdown :as md]))
 
-(defn- warn [msg]
-  (binding [*err* *err*]
-    (.println ^java.io.PrintWriter *err* (str "nido coordinator: " msg))))
-
 (defn- body-markdown
-  "The page body, or nil if it could not be read."
+  "{:text} of the page body, nil where the page holds no words, or {:unreadable why}."
   [page-id token]
   (try
-    (let [blocks (client/walk-blocks page-id token {})
-          text   (md/blocks->markdown blocks)]
-      (when-not (str/blank? text) text))
+    (let [text (md/blocks->markdown (client/walk-blocks page-id token {}))]
+      {:text (when-not (str/blank? text) text)})
     (catch Exception e
-      (warn (str "ticket brief: body unreadable for " page-id " — " (ex-message e)))
-      nil)))
+      {:unreadable (str "the body of " page-id " could not be read: " (ex-message e))})))
 
 (defn- comments-markdown
-  "The page's comment thread, or nil if absent or unreadable. An unreadable
-   thread is not worth a warning: the integration may simply lack the comment
-   capability, which is a permission, not a fault."
+  "{:text} of the page's comment thread, nil where it holds none, {:text nil :forbidden? true}
+   where the integration may not read comments — a permission it lacks, not a fault, and one no
+   second try mends — or {:unreadable why}."
   [page-id token]
   (try
-    (let [{:keys [status results]} (client/list-comments page-id token)]
-      (when (and (= 200 status) (seq results))
-        (md/comments->markdown results)))
-    (catch Exception _e nil)))
+    (let [{:keys [status results error]} (client/list-comments page-id token)]
+      (cond
+        (= 200 status) {:text (when (seq results) (md/comments->markdown results))}
+        (= 403 status) {:text nil :forbidden? true}
+        :else {:unreadable (str "the comments of " page-id " could not be read: " (pr-str {:status status :error error}))}))
+    (catch Exception e
+      {:unreadable (str "the comments of " page-id " could not be read: " (ex-message e))})))
 
 (def ^:private told-kinds
   "Entries that already tell a ticket on its ledger: a triage verdict or Slack proposal, an
@@ -69,10 +66,12 @@
   [w]
   (not (some #(told-kinds (:kind %)) (:entries w))))
 
-(defn ^{:malli/schema [:=> [:cat :map :NotionToken] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :map :NotionToken]
+                       [:or [:map {:closed true} [:brief :string]] [:map {:closed true} [:unreadable :string]]]]}
   ticket-brief
-  "Render `ref`'s Notion page — body and comments — as a markdown ledger entry.
-   Returns the markdown, or nil when there is nothing readable to record.
+  "`ref`'s Notion page — body and comments — as the markdown of a ledger entry, {:brief md}, or
+   {:unreadable why} when either could not be read. A page that reads and holds no words answers a
+   brief saying so.
 
    The preamble says who wrote this and how faithful it is, because the entry
    sits in a ledger otherwise made of agent judgements and must not be mistaken
@@ -81,54 +80,29 @@
   [{:keys [id page-id notion-page-id url title]} token]
   ;; Either key: a workstream's Notion ref carries :page-id, a ticket record
   ;; :notion-page-id.
-  (when-let [page-id (and (not (str/blank? token)) (or page-id notion-page-id))]
-    (let [body     (body-markdown page-id token)
-          comments (comments-markdown page-id token)]
-      (when (or body comments)
-        (str/join
-         "\n"
-         (concat
-          [(str "# " (or title id "Ticket"))
-           ""
-           (str "_Transcribed from Notion by nido when a person started it — no "
-                "triage stage read this ticket first. "
-                "Rendering is partial; the ticket is authoritative._")
-           ""
-           (str "- **Ref:** " (or id "—"))
-           (when url (str "- **Notion:** " url))
-           ""
-           "## Ticket body"
-           ""
-           (or body "_(the page has no body blocks)_")]
-          (when comments
-            ["" "## Comments" "" comments])))))))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :NotionToken] :any]}
-  ensure-ticket-brief!
-  "Append a `:ticket` entry carrying the ticket's body and comments to workstream
-   `ws-id`, when — and only when — its ledger still owes one (`owed?`).
-
-   Total by construction: returns the entry path on success and nil on every
-   other outcome, including every failure — a person's start calls it, and a
-   failed read must never stop the start.
-
-   `:ticket` is deliberately not a registered entry kind. `report/entry-payload`
-   stores an unregistered kind as verbatim markdown, which is exactly right for
-   a transcription: there is no judgement here to hold to a schema, and typing
-   it would mean nido asserting a shape the ticket never agreed to."
-  [project ws-id ref token]
-  (try
-    (let [w (ws/read-ws project ws-id)]
-      (cond
-        (nil? w)
-        (do (warn (str "ticket brief: no workstream " ws-id)) nil)
-
-        (not (owed? w))
-        nil
-
-        :else
-        (when-let [content (ticket-brief ref token)]
-          (ws/append-entry! project ws-id {:kind :ticket} content))))
-    (catch Throwable t
-      (warn (str "ticket brief: append failed for " ws-id " — " (ex-message t)))
-      nil)))
+  (let [page-id  (or page-id notion-page-id)
+        missing  (cond (nil? page-id)     "the ticket names no page"
+                       (str/blank? token) "nido has no Notion credential")
+        body     (when-not missing (body-markdown page-id token))
+        comments (when-not (or missing (:unreadable body)) (comments-markdown page-id token))]
+    (if-let [why (or missing (:unreadable body) (:unreadable comments))]
+      {:unreadable why}
+      {:brief
+       (str/join
+        "\n"
+        (concat
+         [(str "# " (or title id "Ticket"))
+          ""
+          (str "_Transcribed from Notion by nido when a person started it — no "
+               "triage stage read this ticket first. "
+               "Rendering is partial; the ticket is authoritative._")
+          ""
+          (str "- **Ref:** " (or id "—"))
+          (when url (str "- **Notion:** " url))
+          ""
+          "## Ticket body"
+          ""
+          (or (:text body) "_(the page holds no words)_")]
+         (cond
+           (:text comments)       ["" "## Comments" "" (:text comments)]
+           (:forbidden? comments) ["" "_(nido may not read this page's comments)_"])))})))

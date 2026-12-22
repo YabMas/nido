@@ -37,5 +37,5 @@
                                                       [:id :string]]]]]]]
                  [:or [:map [:decision [:enum :started]] [:ws-id :workstream/id]]
                       [:map [:decision [:enum :no-such-workstream :closed :ticket-unreadable]]]]]
-     :delegates [workstream/find-or-mint-by-ref! lanes/ensure-ticket-brief! tickets/status-of workstream/advance-stage!
+     :delegates [workstream/find-or-mint-by-ref! lanes/ticket-brief workstream/append-entry! tickets/status-of workstream/advance-stage!
                  notion/retrieve-page notion/update-page-properties! github/view-issue]}))

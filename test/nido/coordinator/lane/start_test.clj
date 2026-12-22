@@ -21,14 +21,16 @@
 
 (defn- kinds [ws-id] (mapv :kind (:entries (ws/read-ws :brian ws-id))))
 
+(def ^:private real-ticket-brief brief/ticket-brief)
+
 (defn- with-start
-  "Call `f` with the external legs of a start stubbed, given {:briefs}: the Notion brief
-   transcription appends a :ticket entry and records its call in :briefs."
+  "Call `f` with the external legs of a start stubbed, given {:briefs}: the Notion page
+   reads as one word, and each read is recorded in :briefs."
   [f]
   (let [briefs (atom [])]
-    (with-redefs [brief/ensure-ticket-brief!     (fn [p id ref _tok]
-                                                   (swap! briefs conj [id ref])
-                                                   (ws/append-entry! p id {:kind :ticket} "words"))
+    (with-redefs [brief/ticket-brief             (fn [ref _tok]
+                                                   (swap! briefs conj ref)
+                                                   {:brief "words"})
                   notion/keychain-token          (constantly "tok")
                   notion/update-page-properties! (fn [& _] {:ok true})
                   config/read-projects           (constantly {})]
@@ -72,9 +74,15 @@
             (ws/close! :brian (:id w) :done)
             (is (= {:decision :closed} (start/start-ticket! :brian {:ws-id (:id w)})))))
         (testing "owed Notion words with no page to read them from"
-          (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-10"}]})]
-            (is (= {:decision :ticket-unreadable} (start/start-ticket! :brian {:ws-id (:id w)})))
-            (is (empty? (kinds (:id w))))))
+          (with-redefs [brief/ticket-brief real-ticket-brief]
+            (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-10"}]})]
+              (is (= {:decision :ticket-unreadable} (start/start-ticket! :brian {:ws-id (:id w)})))
+              (is (empty? (kinds (:id w)))))))
+        (testing "a Notion page whose read failed: a session is never handed its title alone"
+          (with-redefs [brief/ticket-brief (constantly {:unreadable "Notion answered 502"})]
+            (let [w (ws/create! :brian {:external-refs [{:adapter :notion :id "BR-11" :page-id "PG11" :title "T"}]})]
+              (is (= {:decision :ticket-unreadable} (start/start-ticket! :brian {:ws-id (:id w)})))
+              (is (empty? (kinds (:id w))) "nothing is recorded, so the next start owes its words still"))))
         (testing "an unreadable GitHub issue whose words are owed"
           (with-redefs [gh/view-issue (constantly {:error :not-found})]
             (let [w (ws/create! :nido {:external-refs [{:adapter :github-issue :id "o/r#4"}]})]
@@ -87,7 +95,7 @@
         (let [res (start/start-ticket! :brian {:ref {:adapter :notion :id "BR-11" :page-id "PG11"
                                                      :title "T"}})]
           (is (= :started (:decision res)))
-          (is (= "PG11" (:page-id (second (first @briefs)))))))))))
+          (is (= "PG11" (:page-id (first @briefs))))))))))
 
 (deftest a-github-issue-start-records-the-issue-as-the-brief
   (with-tmp

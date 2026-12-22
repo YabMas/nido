@@ -599,7 +599,7 @@
    is read alongside the body rather than instead of it. Notion gates comment
    reads behind their own integration capability, so :http here means 'this
    token may not read comments' at least as often as it means a real fault —
-   callers treat an unreadable thread as absent, never as a failure."
+   a 403 is that missing capability, any other failure a thread nobody read."
   [page-id token]
   (loop [cursor nil
          acc    []]

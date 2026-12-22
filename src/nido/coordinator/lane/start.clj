@@ -36,8 +36,8 @@
 (defn- read-ticket
   "What the start needs from the ticket outside nido: {:title :url}, plus :brief, the markdown of
    its own words when `owed?`. nil when the ticket cannot be read and its words are owed.
-   A Notion ticket is read with the keychain token; a GitHub issue through gh."
-  [w owed?]
+   A Notion ticket is read, from `page-id`, with the keychain token; a GitHub issue through gh."
+  [w ref page-id owed?]
   (if-let [g (github-ref w)]
     (let [[repo n] (issue-parts (:id g))
           {:keys [issue error]} (gh/view-issue repo n)]
@@ -48,9 +48,16 @@
                                          "it; the issue is authoritative._\n\n" (:body issue))))
         (not owed?) {:title (:title g) :url (:url g)}
         :else (do (warn (str "issue " (:id g) " unreadable — " (pr-str error))) nil)))
-    (let [n (notion-ref w)]
-      (cond-> {:title (:title n) :url (:url n)}
-        owed? (assoc ::notion-owed true)))))
+    (let [n (notion-ref w)
+          t {:title (:title n) :url (:url n)}]
+      (if-not owed?
+        t
+        (let [{:keys [brief unreadable]}
+              (brief/ticket-brief (assoc ref :page-id page-id :title (or (:title n) (:title ref) (:title w)))
+                                  (notion/keychain-token))]
+          (if unreadable
+            (do (warn (str "ticket " (:id ref) " unreadable — " unreadable)) nil)
+            (assoc t :brief brief)))))))
 
 ;; ── the Notion properties a start writes ───────────────────────────────────
 
@@ -120,26 +127,15 @@
       :else
       (let [ws-id   (:id w)
             owed?   (brief/owed? w)
-            ticket  (read-ticket w owed?)
             ;; The caller's ref fills what the workstream's lacks: one minted from a bare BR id
             ;; carries no page id, which the ticket record behind the caller does.
             ref     (merge (:ref start) (or (notion-ref w) (github-ref w)))
             page-id (or (:page-id (notion-ref w)) (get-in start [:ref :page-id]))
-            title   (or (:title ticket) (:title ref) (:title w))]
-        (cond
-          (nil? ticket)                         {:decision :ticket-unreadable}
-          ;; Owed and with no way to read it: no page to read, or no credential to read it with.
-          ;; A page that reads empty is transcribed as empty, best-effort, and does not stop the
-          ;; start — a person's start is not held hostage to a flaky API.
-          (and owed? (::notion-owed ticket) (or (nil? page-id) (nil? (notion/keychain-token))))
+            ticket  (read-ticket w ref page-id owed?)]
+        (if (nil? ticket)
           {:decision :ticket-unreadable}
-
-          :else
           (do ;; The ticket's own words first, so the entries below never read as its telling.
-              (when (and owed? (::notion-owed ticket))
-                (brief/ensure-ticket-brief! p ws-id (assoc ref :page-id page-id :title title)
-                                            (notion/keychain-token)))
-              (when (and owed? (:brief ticket))
+              (when (:brief ticket)
                 (ws/append-entry! p ws-id {:kind :ticket} (:brief ticket)))
               ;; A ticket already planning or being worked keeps its stage: a second start must not
               ;; pull one with recorded work back to :planning.
