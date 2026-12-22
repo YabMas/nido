@@ -175,6 +175,39 @@
         (is (str/includes? p "toolu_01EjtRm65T17YPeFTr218aSd")))
       (finally (fs/delete-tree tdir)))))
 
+(deftest a-run-prompted-past-an-argument-s-limit-reads-it-from-a-file
+  ;; Reported from clutch brian: a drain coordinator's brief grew past the 128 KiB Linux allows one
+  ;; argument, so every start failed and nothing woke the drain again.
+  (let [tdir   (str (fs/create-temp-dir))
+        big    (apply str (repeat 131072 "x"))
+        launch (fn [m] ((:launch (claude/executor {:src "/src"}))
+                        (merge {:job-dir tdir :dir (str (fs/path tdir "a")) :attempt 1 :spec {}} m)))
+        sent   (fn [{:keys [files]}]
+                 (some-> (get files (str (fs/path tdir "a" "in.jsonl")))
+                         (json/read-str :key-fn keyword) (get-in [:message :content])))
+        on-stdin? (fn [{:keys [argv]}]
+                    (and (some #{(str (fs/path tdir "a" "in.jsonl"))} argv)
+                         (some #{"stream-json"} argv)
+                         (not-any? #{"--"} argv)
+                         (every? #(< (count %) 100000) argv)))]
+    (try
+      (testing "a first run's instructions"
+        (let [l (launch {:spec {:instructions big}})]
+          (is (on-stdin? l))
+          (is (= [{:type "text" :text big}] (sent l)))))
+      (testing "a resolution a resumed run is told"
+        (spit (str (fs/path tdir "claude-session-id")) "sid")
+        (write-out! (str (fs/path tdir "run-1")) woken-past-it)
+        (let [l (launch {:attempt 2 :resolution {:answered big} :resolved-call "toolu_01EjtRm65T17YPeFTr218aSd"
+                         :previous-stdout (slurp (str (fs/path tdir "run-1" "out")))})]
+          (is (on-stdin? l))
+          (is (str/includes? (:text (first (sent l))) big))))
+      (testing "a short one stays an argument"
+        (let [l (launch {:spec {:instructions "go"}})]
+          (is (= ["--" "go"] (take-last 2 (:argv l))))
+          (is (nil? (sent l)))))
+      (finally (fs/delete-tree tdir)))))
+
 (deftest a-fresh-attempt-starts-a-new-conversation
   ;; It follows an Attempt the host refused, whose conversation may never have begun: nothing to
   ;; resume, and nothing read from the Job's directory.

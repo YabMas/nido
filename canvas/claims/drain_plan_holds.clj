@@ -38,6 +38,10 @@
   "The coordinator brief prints, beside each open plan, the hold plan-holds reads for it under the cap of the source that polls the drain."
   {:owner canvas.coordinator.lane.drain/coordinator-brief :reads [coordinator-brief] :kind "guarantee" :evidence "round" :source "judged"})
 
+(Claim brief-lists-a-batch-only-while-its-plan-counts
+  "The coordinator brief prints the batch of each open or started plan, and names a replaced or withdrawn plan by its number and state alone."
+  {:owner canvas.coordinator.lane.drain/coordinator-brief :reads [coordinator-brief] :kind "guarantee" :evidence "round" :source "judged"})
+
 (Claim brief-names-cap-slices-with-positions
   "Where the coordinator brief prints a :cap hold, it names each slice filling the cap with that slice's position on the slice recipe."
   {:owner canvas.coordinator.lane.drain/coordinator-brief :reads [coordinator-brief] :kind "guarantee" :evidence "round" :source "judged"})

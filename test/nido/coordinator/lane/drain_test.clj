@@ -1136,6 +1136,21 @@
         (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe (assoc a-recipe :steps ["t"])}))
         (is (str/includes? (plan-line (lane/coordinator-brief p d) a) "held: the drain can start no slice — the drain has no census"))))))
 
+(deftest the-brief-names-a-plan-nothing-can-start-without-its-batch
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            c    (:seq (drain/newest-census (ws/read-ws p d)))
+            old  (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            new  (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c :replaces old})
+            gone (drain/plan-slice! p d {:instances ["g@b"] :rests-on [new] :census c})
+            _    (drain/withdraw-plan! p d gone "not now")
+            brief (lane/coordinator-brief p d)
+            line (fn [n] (some #(when (str/starts-with? % (str "- #" n " ")) %) (str/split-lines brief)))]
+        (is (= (str "- #" old " replaced") (line old)))
+        (is (= (str "- #" gone " withdrawn") (line gone)))
+        (is (str/includes? (line new) "g@a"))))))
+
 (deftest a-plan-the-cap-holds-names-each-slice-filling-it-and-is-no-residue
   ;; Reported from clutch brian: a plan whose rest was met sat behind the cap of 2, one slot a
   ;; cleared slice whose landing had fallen to the person, and the brief listed its instance only

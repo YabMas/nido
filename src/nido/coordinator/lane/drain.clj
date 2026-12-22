@@ -362,8 +362,11 @@
                        (str/join ", " (:unbound c))
                        ". Restate the role so a fix keeps its player, or dispute the instance.\n"))))
          "Plans:\n" (if-let [ps (seq (drain/plans w))]
-                      (bullet-list (map #(str "#" (:seq %) " " (name (:state %)) " " (pr-str (drain/batch-held w %))
-                                              (when (seq (:rests-on %)) (str " rests on " (:rests-on %)))
+                      (bullet-list (map #(str "#" (:seq %) " " (name (:state %))
+                                              ;; a plan nothing can start is named, never listed whole
+                                              (when-not (#{:replaced :withdrawn} (:state %))
+                                                (str " " (pr-str (drain/batch-held w %))
+                                                     (when (seq (:rests-on %)) (str " rests on " (:rests-on %)))))
                                               (when (contains? holds (:seq %))
                                                 (str " — " (hold-text project (holds (:seq %))))))
                                         ps))

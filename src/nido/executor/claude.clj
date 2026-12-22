@@ -29,8 +29,8 @@
    starts a new conversation rather than resuming one that may never have begun — is prompted
    with the spec's `:instructions`, followed, when the spec names
    `:images` (digests), by one image block per image in order, read through the executor's `:image`
-   option. A prompt with images goes in as one stream-json user message, written among the run's
-   files and redirected to the run's stdin by its own command line — the runner gives every run
+   option. A prompt with images, or one too long for an argument, goes in as one stream-json user
+   message, written among the run's files and redirected to the run's stdin by its own command line — the runner gives every run
    /dev/null.
 
    The same wait holds a run open after its final answer: a watcher left running (a `tail -F`
@@ -140,6 +140,15 @@
   [s]
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(def ^:private max-prompt-arg-bytes
+  "The largest prompt passed as an argument. Linux refuses any single argument over 128 KiB
+   (MAX_ARG_STRLEN) — the exec fails with E2BIG before claude starts — so a prompt past this goes
+   to claude --print on stdin, which it reads as the prompt when none is given."
+  100000)
+
+(defn- prompt-on-stdin? [prompt]
+  (> (alength (.getBytes (str prompt) "UTF-8")) max-prompt-arg-bytes))
+
 (defn- launch
   "What to start for Attempt `attempt`. See `nido.core.turn` for what it carries: here, the Job's
    directory (`:job-dir`), where the conversation's id is kept, the Attempt's own (`:dir`), where
@@ -160,6 +169,9 @@
         prompt (when (and (< 1 run) resolution
                           (not (call-pending? previous-stdout resolved-call)))
                  (resumption-prompt resolved-call resolution))
+        text   (if (= 1 run) (:instructions spec) prompt)
+        ;; A prompt with images, or one too long for an argument, is read from a file of the run's own.
+        stdin? (boolean (or images (and text (prompt-on-stdin? text))))
         settings (str (io/file run-dir "settings.json"))
         mcp      (str (io/file run-dir "mcp.json"))]
     {:executor-state {:conversation sid}
@@ -177,13 +189,11 @@
                                        (cond-> never-offered (false? (:ask? spec)) (conj ask-tool-name))))
              (= 1 run)     (into ["--session-id" sid])
              (< 1 run)     (into ["--resume" sid])
-             images        (into ["--input-format" "stream-json"])
+             stdin?        (into ["--input-format" "stream-json"])
              ;; `--` keeps the prompt from being read as one more value of a variadic option.
-             (and (= 1 run) (not images)) (into ["--" (:instructions spec)])
-             prompt        (into ["--" prompt])
-             ;; The prompt with images is read from a file of the run's own: the shell redirects it
-             ;; onto stdin, then execs Claude in its place.
-             images        (->> (into ["/bin/sh" "-c" "f=$1; shift; exec \"$@\" < \"$f\"" "sh"
+             (and text (not stdin?)) (into ["--" text])
+             ;; The shell redirects the run's file onto stdin, then execs Claude in its place.
+             stdin?        (->> (into ["/bin/sh" "-c" "f=$1; shift; exec \"$@\" < \"$f\"" "sh"
                                        (str (stdin-file run-dir))])))
      :env {"CLAUDE_CODE_DISABLE_CRON" "1"
            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" print-wait-ceiling-ms}
@@ -211,7 +221,7 @@
                                          (assoc "nido" {:command bb-bin
                                                         :args ["--classpath" src "-m" "nido.core.ask-tool"]}))})}
               (= 1 run)  (assoc (str (session-file turn-dir)) sid)
-              images     (assoc (str (stdin-file run-dir)) (str (prompt-message image (:instructions spec) images) "\n"))
+              stdin?     (assoc (str (stdin-file run-dir)) (str (prompt-message image text images) "\n"))
               resolution (assoc (str (resolution-file run-dir))
                                 (pr-str {:call resolved-call :text (resolution-text resolution)})))}))
 
@@ -445,15 +455,6 @@
   "The model each tier a call may name runs on. A call naming a string names a model outright, as
    a person's configuration does; naming none leaves the CLI's own choice."
   {:light "haiku" :strong "opus"})
-
-(def ^:private max-prompt-arg-bytes
-  "The largest prompt passed as an argument. Linux refuses any single argument over 128 KiB
-   (MAX_ARG_STRLEN) — the exec fails with E2BIG before claude starts — so a prompt past this goes
-   to claude --print on stdin, which it reads as the prompt when none is given."
-  100000)
-
-(defn- prompt-on-stdin? [prompt]
-  (> (alength (.getBytes (str prompt) "UTF-8")) max-prompt-arg-bytes))
 
 (defn- read-only-note
   "What a read-only call is told about its tools, after its prompt. A prompt written for any

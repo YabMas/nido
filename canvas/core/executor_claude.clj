@@ -13,6 +13,7 @@
    never resumed. A run following one the host refused resources to starts a new conversation,
    as a first does, rather than resuming. A first run whose spec names images is prompted on stdin, as one stream-json
    user message: the instructions, then one image block per image, read from the image store.
+   A prompt too long for one argument goes in the same way.
    Every run is supervised, and the supervisor ends Claude and everything it started at the first
    deferred call: Claude otherwise stays alive past a deferral while a background task of its runs,
    and the task's end wakes the agent past its ask. A run woken past its ask anyway is still :asked,

@@ -30,7 +30,7 @@
   {:evidence "round" :owner core-images :reads [canvas.core.images/put! core-images] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images
-  "A conductor run whose spec carries image digests is first prompted with the brief followed by one image block per image, read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; a run whose spec carries none is prompted with the brief alone."
+  "A conductor run whose spec carries image digests is first prompted with the brief followed by one image block per image — or, for one the store no longer keeps, a line of text saying so in its place — read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; a run whose spec carries none is prompted with the brief alone, as an argument, or by the same file when it is too long for one."
   {:evidence "round" :owner executor-claude :reads [canvas.core.executor-claude/call-argv canvas.core.executor-claude/executor] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images-spec
