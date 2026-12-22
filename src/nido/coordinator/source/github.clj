@@ -16,9 +16,10 @@
    successful listing delivers nothing and sets the cursor. A merge listed again at the cursor's
    instant is a duplicate the queue answers.
 
-   ASSIGNED ISSUES — a complete listing, read page by page until it ends — are diffed against the
-   last complete listing the pass delivered from: one event when an issue becomes an open issue
-   assigned to the configured assignee, one when it stops being one, the departed issue viewed for
+   ASSIGNED ISSUES — a complete listing, read page by page to its end, up to a bound of a million
+   issues past which the pass ends in an error — are diffed against the last complete listing the
+   pass delivered from: one event when an issue becomes an open issue assigned to the configured
+   assignee, one when it stops being one, the departed issue viewed for
    the update time its change was stamped with. With no prior listing, the first delivers an
    assigned event for every issue assigned at it — the backlog is the queue, since nothing fires
    automatically on an issue. Every issue event carries the issue's update time.
@@ -67,6 +68,22 @@
       (if (or (:error res) (< (count (k res)) limit))
         res
         (recur (* 2 limit))))))
+
+;; A cut-off listing read as whole would report every issue it left out as unassigned.
+(def ^:private assigned-listing-bound
+  "The most open assigned issues a listing may hold and still be diffed; a longer one is an error."
+  1000000)
+
+(defn- assigned-listing
+  "Every open issue in `repo` assigned to `assignee`, read page by page to the listing's end, or
+   {:error} when there are more than `assigned-listing-bound`. One more than the bound is asked
+   for, so a listing cut off there is told from one that ends there."
+  [repo assignee]
+  (let [res (gh/list-assigned-issues repo assignee (inc assigned-listing-bound))]
+    (if (and (not (:error res)) (< assigned-listing-bound (count (:issues res))))
+      {:error  :listing-past-bound
+       :detail (str "more than " assigned-listing-bound " open issues of " repo " assigned to " assignee)}
+      res)))
 
 (defn- pr-id [repo number] (str repo "#" number))
 
@@ -160,15 +177,15 @@
 (defn- assignments!
   "Deliver an assigned event per issue newly assigned and an unassigned one per issue no longer
    assigned, diffing a complete listing — every open issue assigned to `assignee`, read page by
-   page until it ends — against `prior` ({number issue}), the last complete listing it delivered
+   page to its end, up to `assigned-listing-bound` — against `prior` ({number issue}), the last complete listing it delivered
    from (nil before the first). Answers {:assigned :failed?}: :assigned is the state each issue was
    last delivered from — this listing's, for every issue whose delivery did not fail, and the
    prior listing's for one whose delivery failed — so nothing advances past a failed delivery and
    nothing delivered is forgotten; or {:error} when
-   a departed issue is assigned again on a second listing, read after the departures were viewed:
+   there are more issues than the bound, or when a departed issue is assigned again on a second listing, read after the departures were viewed:
    its view saw the reassignment, not the unassignment, so nothing is delivered from that pass."
   [repo assignee prior deliver]
-  (let [listing #(whole-listing :issues (fn [limit] (gh/list-assigned-issues repo assignee limit)))
+  (let [listing #(assigned-listing repo assignee)
         res     (listing)]
     (if (:error res)
       res
