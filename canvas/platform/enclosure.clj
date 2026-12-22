@@ -8,7 +8,8 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.vocab.claim :refer [Claim]]))
 
 (Kind Capabilities
   "What a driver can promise: whether caps are kernel-enforced or enforced by a watchdog that
@@ -140,7 +141,10 @@
    adopts no running process, whose environment it cannot tag. Its `ps` reads run through the
    bounded call handed to it.
 
-   HIDES ps/pgid/ppid reading, the env tag and the watchdog.")
+   HIDES ps/pgid/ppid reading, the env tag and the watchdog."
+  (Claim an-end-follows-the-members-it-found
+    "While the macOS driver ends an Enclosure, a member it has found is still one while it runs in the process group it was found in, whether or not anything still names it, and so is every descendant of it the driver reads; a process that is another Enclosure's member is neither."
+    {:evidence "round" :kind "guarantee" :source "judged"}))
 
 (Module enclosure-container
   "The container driver (OrbStack or Apple container), offered only to Job types that declare it

@@ -4,6 +4,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.vocab.launch :refer [SpawnSeam]]
             [canvas.platform.enclosure :as enclosure]
             [fukan.common.typing.malli]))
@@ -146,7 +147,10 @@
      :delegates [enclosure/wrap]})
   (Operation await-outcome!
     "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome. A silence its caller's predicate excuses — an agent composing an answer it does not stream — is left to start-to-close."
-    {:signature [:=> [:catn [:started Started] [:opts [:? [:map [:quiet-excused? {:optional true} fn?]]]]] Outcome]})
+    {:signature [:=> [:catn [:started Started] [:opts [:? [:map [:quiet-excused? {:optional true} fn?]]]]] Outcome]}
+    (Claim an-attempt-is-ended-with-its-whole-enclosure
+      "An Attempt its Launcher ends — at its start-to-close, at its heartbeat, or on request — is ended with every member of its own Enclosure, one whose parent has already exited among them, and with no member of another Enclosure nested under it. Its members are those the Enclosure's driver names as it is ended: where the driver's membership is reconstructed, a process it can no longer trace to the Enclosure is not one of them. Where the Enclosure's driver does not confirm that end, it is asked again until it does, for as long as the Launcher's process lives; the Attempt's Outcome does not wait for that past a bounded grace."
+      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation kept-record
     "What the launcher kept of an Attempt, read from its run directory, which no other module reads."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] KeptRecord]})

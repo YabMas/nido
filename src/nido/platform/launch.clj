@@ -911,49 +911,107 @@
    [timing-seams-default-unchanged]."
   10000)
 
-(defn- own-descendants
-  "The descendants of `ph` that are members of the Attempt's own Enclosure `enc-id`, as its driver
-   reads them: a descendant in another Enclosure — a Job opened from inside this one, a Session's
-   service started beneath it — is that one's, and its end is not this Attempt's
+(defn- container?
+  "Whether Enclosure `enc` is a container, whose members' pids are the runtime's VM's: on this
+   host the same number names no process of it, and may name one of another Enclosure."
+  [enc]
+  (= :container (:driver enc)))
+
+(defn- driver-ends?
+  "Whether the driver of Enclosure `enc` ends its members alone, the launcher signalling none: one
+   whose membership is reconstructed from the processes still running, so a member signalled here
+   could take with it all that names another."
+  [enc]
+  (= :reconstructed (get-in enc [:capabilities :membership])))
+
+(defn- own-members
+  "Every host process of the Attempt's own Enclosure `enc` but its wrapper `ph`, as its driver reads
+   them: one whose parent has already exited, so in no process tree, is among them, and one in
+   another Enclosure — a Job opened from inside this one, a Session's service started beneath it —
+   is not: it is that one's, and its end is not this Attempt's
    [nested-work-runs-on-its-allocation]. A reading answered Unavailable is made again until
-   `until-ms`; one never answered establishes no member, so none is named — an Unavailable reading
-   never widens what is ended [reap-converges]. Every descendant only where the Attempt names no
-   Enclosure, so has none to tell them from."
-  [^java.lang.ProcessHandle ph enc-id until-ms]
-  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))]
-    (if-not enc-id
-      ds
-      (let [own (loop []
-                  (let [m (try (enclosure/members call! enc-id) (catch Throwable _ nil))]
-                    (cond (:members m) (set (:members m))
-                          (< (System/currentTimeMillis) until-ms) (do (Thread/sleep 200) (recur))
-                          :else #{})))]
-        (filterv #(own (.pid ^java.lang.ProcessHandle %)) ds)))))
+   `until-ms`; one never answered establishes no member, so the answer is nil, not none — an
+   Unavailable reading never widens what is ended [reap-converges]. None for a container (`container?`): its members
+   are its driver's alone to end. The descendants of `ph` where the Attempt names no
+   Enclosure, so has no other member to find."
+  [^java.lang.ProcessHandle ph enc until-ms]
+  (cond
+    (nil? enc)       (vec (iterator-seq (.iterator (.descendants ph))))
+    (container? enc) []
+    :else
+    (loop []
+      (let [m (try (enclosure/members call! (:id enc)) (catch Throwable _ nil))]
+        (cond (:members m) (into [] (comp (remove #{(.pid ph)})
+                                          (keep #(.orElse (java.lang.ProcessHandle/of (long %)) nil)))
+                                 (:members m))
+              (< (System/currentTimeMillis) until-ms) (do (Thread/sleep 200) (recur))
+              :else nil)))))
+
+(defn- end-enclosure!
+  "End Enclosure `enc-id` through its driver, which finds every member, one in no process tree
+   among them, and leaves another Enclosure's alone. Asked again until the driver confirms the
+   end: for up to `*kill-grace-ms*` here, then in the background for as long as this process
+   lives."
+  [enc-id]
+  (let [ended? #(try (true? (:ended (enclosure/end! call! enc-id)))
+                     (catch Exception _ false))
+        until  (+ (System/currentTimeMillis) (long *kill-grace-ms*))]
+    (loop []
+      (when-not (ended?)
+        (if (< (System/currentTimeMillis) until)
+          (do (Thread/sleep 200) (recur))
+          (future (loop [] (when-not (ended?) (Thread/sleep 5000) (recur)))))))
+    nil))
+
+(defn- uninterrupted!
+  "Run `f` to its end on a thread nothing interrupts, and answer what it does. An interrupt of the
+   calling thread meanwhile cuts neither `f` nor this wait short: it is kept, set again on return."
+  [f]
+  (let [work (future (f))]
+    (loop [interrupted? false]
+      (let [r (try {:value @work}
+                   (catch InterruptedException _ ::interrupted)
+                   (catch java.util.concurrent.ExecutionException e {:thrown (or (.getCause e) e)}))]
+        (if (= ::interrupted r)
+          (recur true)
+          (do (when interrupted? (.interrupt (Thread/currentThread)))
+              (if-let [t (:thrown r)] (throw t) (:value r))))))))
 
 (defn- end-attempt!
-  "End the Attempt in `dir` and its tree: ask its wrapper — which forwards it to the Attempt's
-   process — and every descendant of its own Enclosure (`own-descendants`) to stop, give them
-   `*kill-grace-ms*` to, then kill what is left, and wait up to ten seconds for its wrapper to go."
+  "End the Attempt in `dir` whole. Where its Enclosure's driver ends the members alone
+   (`driver-ends?`), end the Enclosure (`end-enclosure!`), its wrapper a member of it. Elsewhere ask
+   its wrapper — which forwards it to the Attempt's process — and every other member of its own
+   Enclosure (`own-members`) to stop, give them `*kill-grace-ms*` to, then kill the wrapper and what
+   a new reading still names a member, wait up to ten seconds for its wrapper to go, and end its
+   Enclosure, which holds what no process tree names any more
+   [never-kills-to-make-room-stops-for-own-reasons]. A container's
+   wrapper records its pid inside the container, so there only the process this launcher started is
+   asked. Where its driver never named its members, none is signalled, the wrapper neither: the
+   driver ends both. Called through `uninterrupted!`: an interrupt part-way would leave members alive that
+   nothing asks to end again."
   [k ^File dir]
-  (let [^java.lang.ProcessHandle ph
+  (let [enc (try (:enclosure (edn/read-string (slurp (file-in dir "spec.edn"))))
+                 (catch Exception _ nil))
+        ^java.lang.ProcessHandle ph
         (or (some-> ^Process (get @live-attempts k) .toHandle)
-            (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
-        enc-id (try (some-> (edn/read-string (slurp (file-in dir "spec.edn"))) :enclosure :id)
-                    (catch Exception _ nil))
+            (when-not (container? enc)
+              (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil))))
         gone? #(not (.isAlive ph))]
-    (when ph
-      (let [until (+ (System/currentTimeMillis) (long *kill-grace-ms*))
-            ds (own-descendants ph enc-id until)]
+    (when-let [ds (when (and ph (not (driver-ends? enc))) (own-members ph enc (+ (System/currentTimeMillis) (long *kill-grace-ms*))))]
+      (let [until (+ (System/currentTimeMillis) (long *kill-grace-ms*))]
         (.destroy ph)
         (doseq [^java.lang.ProcessHandle c ds] (.destroy c))
         (loop [] (when (and (or (not (gone?)) (some #(.isAlive ^java.lang.ProcessHandle %) ds))
                             (< (System/currentTimeMillis) until))
                    (Thread/sleep 100) (recur)))
-        ;; what outlived its grace — a descendant the wrapper's end orphaned among them — goes now
+        ;; What outlived its grace goes now, by a new reading: a member of the first may be another
+        ;; Enclosure's since. With no Enclosure there is no other's, and a descendant the wrapper's
+        ;; end orphaned is only in the first.
         (.destroyForcibly ph)
-        (doseq [^java.lang.ProcessHandle c (distinct (concat ds (own-descendants ph enc-id (+ (System/currentTimeMillis) (long *kill-grace-ms*)))))]
+        (doseq [^java.lang.ProcessHandle c (distinct (concat (when-not enc ds) (own-members ph enc (+ (System/currentTimeMillis) (long *kill-grace-ms*)))))]
           (.destroyForcibly c)))
-      (loop [n 0] (when (and (< n 40) (not (gone?))) (Thread/sleep 250) (recur (inc n)))))))
+      (loop [n 0] (when (and (< n 40) (not (gone?))) (Thread/sleep 250) (recur (inc n)))))
+    (when-let [id (:id enc)] (end-enclosure! id))))
 
 (defn- over-cap?
   "Whether a watchdog-enforced Enclosure's members use more memory than its cap, by its sample
@@ -1026,11 +1084,11 @@
             (done! (exited))
 
             (and start-to-close (> (- now started-at) start-to-close))
-            (do (end-attempt! k dir) (done! {:ended :clock :clock :start-to-close}))
+            (do (uninterrupted! #(end-attempt! k dir)) (done! {:ended :clock :clock :start-to-close}))
 
             (and heartbeat (> (- now quiet-since) heartbeat) (not= excused-since quiet-since)
                  (not (and quiet-excused? (try (quiet-excused?) (catch Exception _ false)))))
-            (do (end-attempt! k dir) (done! {:ended :clock :clock :heartbeat}))
+            (do (uninterrupted! #(end-attempt! k dir)) (done! {:ended :clock :clock :heartbeat}))
 
             (and enc (> (- now last-watch) watchdog-ms))
             (do (when (over-cap? enc (retain-usage! dir enc)) (enclosure/end! call! (:id enc)))
@@ -1041,7 +1099,7 @@
             (do (Thread/sleep poll-ms)
                 (recur (if (> (- now last-watch) watchdog-ms) now last-watch) excused-next)))))
       (catch InterruptedException _
-        (end-attempt! k dir)
+        (uninterrupted! #(end-attempt! k dir))
         (.interrupt (Thread/currentThread))
         (done! {:ended :on-request})))))
 

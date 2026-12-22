@@ -120,6 +120,278 @@
       (is (= {:ended :clock :clock :start-to-close} (launch/await-outcome! s)))
       (is (= {:members []} (await-members (:id enc) #(empty? (:members %))))))))
 
+(defn- await-dead? [^java.lang.ProcessHandle h]
+  (let [until (+ (System/currentTimeMillis) 5000)]
+    (loop []
+      (cond (or (nil? h) (not (.isAlive h))) true
+            (> (System/currentTimeMillis) until) false
+            :else (do (Thread/sleep 100) (recur))))))
+
+(deftest a-clock-ends-a-member-whose-parent-already-exited
+  (binding [launch/*recorder* committed]
+    (let [marker (str *root* "/child-pid")
+          enc    (job-enclosure "orphan")
+          s      (launch/start-attempt! {:id "orphan" :attempt 1
+                                         :argv ["sh" "-c" (str "(sleep 60 & echo $! > " marker "); sleep 60")]
+                                         :timeouts {:budget 60000 :start-to-close 2500}}
+                                        enc)
+          out    (launch/await-outcome! s)
+          child  (.orElse (java.lang.ProcessHandle/of (parse-long (str/trim (slurp marker)))) nil)]
+      (try
+        (is (= {:ended :clock :clock :start-to-close} out))
+        (is (await-dead? child) "the child no process tree names went with the Attempt")
+        (is (= {:members []} (enclosure/members launch/call! (:id enc))))
+        (finally (some-> ^java.lang.ProcessHandle child .destroyForcibly))))))
+
+(deftest an-attempt-s-end-is-asked-again-until-its-driver-confirms-it
+  (let [real enclosure/end!, tries (atom [])]
+    (with-redefs [enclosure/end! (fn [call id]
+                                   (swap! tries conj id)
+                                   (if (< (count @tries) 3)
+                                     {:ended false :why "ps did not answer within its deadline"}
+                                     (real call id)))]
+      (binding [launch/*recorder* committed]
+        (let [enc (job-enclosure "again")
+              s   (launch/start-attempt! {:id "again" :attempt 1 :argv ["sleep" "30"]
+                                          :timeouts {:budget 60000 :start-to-close 1000}}
+                                         enc)]
+          (is (= {:ended :clock :clock :start-to-close} (launch/await-outcome! s)))
+          (is (= [(:id enc) (:id enc) (:id enc)] @tries)))))))
+
+(deftest a-member-nothing-named-in-time-still-goes-with-its-attempt
+  ;; No reading of the members is answered through the grace; the wrapper is what names the orphan.
+  (with-redefs [enclosure/members (fn [_ _] {:unavailable true :why "ps did not answer"})]
+    (binding [launch/*recorder*      committed
+              launch/*kill-grace-ms* 1000]
+      (let [marker (str *root* "/unnamed-pid")
+            s      (launch/start-attempt! {:id "unnamed" :attempt 1
+                                           :argv ["sh" "-c" (str "(sleep 60 & echo $! > " marker "); sleep 60")]
+                                           :timeouts {:budget 60000 :start-to-close 1500}}
+                                          (job-enclosure "unnamed"))
+            out    (launch/await-outcome! s)
+            child  (.orElse (java.lang.ProcessHandle/of (parse-long (str/trim (slurp marker)))) nil)]
+        (try
+          (is (= {:ended :clock :clock :start-to-close} out))
+          (is (await-dead? child) "its driver ended the orphan")
+          (finally (some-> ^java.lang.ProcessHandle child .destroyForcibly)))))))
+
+(deftest the-macos-driver-ends-a-member-its-tagged-parent-no-longer-names
+  ;; The tagged wrapper goes at the SIGTERM; the untagged member of its group ignores it.
+  (let [id     "nido-enc-job-0123456789abcdef"
+        alive  (atom #{41 42})
+        killed (atom [])
+        row    {41 (str "41 1 41 100 0.0 python3 w.py NIDO_ENCLOSURE=" id), 42 "42 1 41 100 0.0 sleep 60"}
+        call   (fn [[cmd sig & pids] _]
+                 (if (= "ps" cmd)
+                   {:exit 0 :out (str/join "\n" (map row (sort @alive)))}
+                   (do (swap! killed conj [sig (vec pids)])
+                       (swap! alive #(if (= "-KILL" sig) (reduce disj % (map parse-long pids)) (disj % 41)))
+                       {:exit 0 :out ""})))]
+    (is (= {:ended true} ((:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver)) call id)))
+    (is (= [["-TERM" ["41" "42"]] ["-KILL" ["42"]]] @killed))
+    (is (= #{} @alive))))
+
+(defn- macos-table
+  "A process table the macOS driver reads and signals through `:call`. `rows` is pid → [ppid pgid
+   tag], on pids no host process has; `on-signal`, given the table, the signal and its pids, answers
+   the table after it, or nil where kill could not be started."
+  [rows on-signal]
+  (let [table (atom rows), sent (atom [])]
+    {:table table
+     :sent  sent
+     :call  (fn [[cmd sig & pids] _]
+              (if (= "ps" cmd)
+                {:exit 0 :out (str/join "\n" (for [[pid [ppid pgid tag]] (sort @table)]
+                                               (str pid " " ppid " " pgid " 100 0.0 prog"
+                                                    (when tag (str " NIDO_ENCLOSURE=" tag)))))}
+                (let [pids (mapv parse-long pids)]
+                  (swap! sent conj [sig pids])
+                  (if-let [t (on-signal @table sig pids)]
+                    (do (reset! table t) {:exit 0 :out ""})
+                    {:not-started true :message "no process to spare"}))))}))
+
+(deftest the-macos-driver-signals-no-member-that-became-another-enclosure-s
+  ;; At the SIGTERM the tagged parent goes and 72 stays; 73 takes another Enclosure's tag
+  ;; in a group of its own, and 74 a
+  ;; process group of its own.
+  (let [id    "nido-enc-job-2123456789abcdef"
+        other "nido-enc-job-3123456789abcdef"
+        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]
+                      9000073 [9000071 9000071 nil], 9000074 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         {9000072 [1 9000071 nil], 9000073 [1 9000073 other], 9000074 [1 9000074 nil]}
+                         (apply dissoc t pids))))]
+    (is (= {:ended true} (end! call id)))
+    (is (= [["-TERM" [9000071 9000072 9000073 9000074]] ["-KILL" [9000072]]] @sent))
+    (is (= #{9000073 9000074} (set (keys @table))))))
+
+(deftest the-macos-driver-drops-a-member-seen-in-another-enclosure-though-ps-then-fails
+  ;; One reading after the SIGTERM shows 9000073 in another Enclosure; ps then answers nothing more
+  ;; until the SIGKILL, which goes to what that reading left.
+  (let [id    "nido-enc-job-4123456789abcdef"
+        other "nido-enc-job-5123456789abcdef"
+        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         {9000072 [1 9000071 nil], 9000073 [1 9000073 other]}
+                         (apply dissoc t pids))))
+        after-term (atom 0)
+        flaky      (fn [[cmd :as argv] opts]
+                     (if (and (= "ps" cmd) (= ["-TERM"] (map first @sent)) (< 1 (swap! after-term inc)))
+                       {:timed-out true}
+                       (call argv opts)))]
+    (is (= {:ended true} (end! flaky id)))
+    (is (< 1 @after-term) "ps failed after its one answer")
+    (is (= [["-TERM" [9000071 9000072 9000073]] ["-KILL" [9000072]]] @sent))
+    (is (= #{9000073} (set (keys @table))))))
+
+(deftest the-macos-driver-signals-no-helper-of-the-enclosure-a-member-became
+  ;; The tagged parent goes at the SIGTERM and 9000072 takes another Enclosure's tag: the untagged
+  ;; helper in its process group is that one's too.
+  (let [id    "nido-enc-job-6123456789abcdef"
+        other "nido-enc-job-7123456789abcdef"
+        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         {9000072 [1 9000071 other], 9000073 [1 9000071 nil]}
+                         (apply dissoc t pids))))]
+    (is (= {:ended true} (end! call id)))
+    (is (= [["-TERM" [9000071 9000072 9000073]]] @sent))
+    (is (= #{9000072 9000073} (set (keys @table))))))
+
+(deftest the-macos-driver-signals-no-descendant-of-a-member-that-became-another-enclosure-s
+  ;; The tagged parent goes at the SIGTERM and 9000072 takes another Enclosure's tag in a group of
+  ;; its own: its untagged child and grandchild, still in the group they were found in, are that
+  ;; one's by the parent chain. 9000075, in that same group under nobody, is still this one's.
+  (let [id    "nido-enc-job-8123456789abcdef"
+        other "nido-enc-job-9123456789abcdef"
+        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil], 9000073 [9000072 9000071 nil]
+                      9000074 [9000073 9000071 nil], 9000075 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         {9000072 [1 9000072 other], 9000073 [9000072 9000071 nil]
+                          9000074 [9000073 9000071 nil], 9000075 [1 9000071 nil]}
+                         (apply dissoc t pids))))]
+    (is (= {:ended true} (end! call id)))
+    (is (= [["-TERM" [9000071 9000072 9000073 9000074 9000075]] ["-KILL" [9000075]]] @sent))
+    (is (= #{9000072 9000073 9000074} (set (keys @table))))))
+
+(deftest the-macos-driver-ends-what-a-member-nothing-names-started-since
+  ;; The tagged parent goes at the SIGTERM; 9000072 stays and starts 9000073, in a group of its own.
+  (let [id   "nido-enc-job-a123456789abcdef"
+        end! (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (if (= "-TERM" sig)
+                         {9000072 [1 9000071 nil], 9000073 [9000072 9000073 nil]}
+                         (apply dissoc t pids))))]
+    (is (= {:ended true} (end! call id)))
+    (is (= [["-TERM" [9000071 9000072]] ["-KILL" [9000072 9000073]]] @sent))
+    (is (= {} @table))))
+
+(deftest the-macos-driver-asked-again-still-ends-a-member-nothing-names
+  ;; The tagged parent goes at the SIGTERM and kill cannot be started for the SIGKILL: the end is not
+  ;; confirmed, and the next one still finds the untagged member, though its first reading fails.
+  (let [id    "nido-enc-job-b123456789abcdef"
+        end!  (:end! @(requiring-resolve 'nido.platform.enclosure.darwin/driver))
+        kills (atom 0)
+        {:keys [table sent call]}
+        (macos-table {9000071 [1 9000071 id], 9000072 [9000071 9000071 nil]}
+                     (fn [t sig pids]
+                       (cond (= "-TERM" sig)          {9000072 [1 9000071 nil]}
+                             (= 1 (swap! kills inc)) nil
+                             :else                    (apply dissoc t pids))))]
+    (is (false? (:ended (end! call id))))
+    (is (= #{9000072} (set (keys @table))))
+    (is (false? (:ended (end! (fn [_ _] {:timed-out true}) id))) "a reading ps did not answer")
+    (is (= {:ended true} (end! call id)))
+    (is (= [["-TERM" [9000071 9000072]] ["-KILL" [9000072]] ["-TERM" [9000072]] ["-KILL" [9000072]]]
+           @sent))
+    (is (= {} @table))))
+
+(deftest a-member-first-read-that-is-no-member-at-the-kill-is-not-killed
+  ;; A driver whose membership is exact names the child at first and, once the grace is past, not:
+  ;; it is another Enclosure's by then.
+  (let [child   (.start (ProcessBuilder. ^java.util.List ["sh" "-c" "trap '' TERM; while :; do sleep 1; done"]))
+        reads   (atom 0)
+        wrapper (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
+        dir     (doto (java.io.File. (str *root*) "exact") .mkdirs)]
+    (try
+      (Thread/sleep 300) ; the child's trap is set
+      (spit (java.io.File. dir "pid") (str (.pid wrapper)))
+      (spit (java.io.File. dir "spec.edn")
+            (pr-str {:enclosure {:id "nido-jobs-x" :driver :systemd :capabilities {:membership :exact}}}))
+      (with-redefs [enclosure/members (fn [_ _] {:members (if (= 1 (swap! reads inc)) [(.pid child)] [])})
+                    enclosure/end!    (fn [_ _] {:ended true})]
+        (binding [launch/*kill-grace-ms* 500]
+          (#'launch/end-attempt! ["exact" 1] dir)))
+      (is (= 2 @reads))
+      (is (not (.isAlive wrapper)))
+      (is (.isAlive child))
+      (finally (.destroyForcibly child) (.destroyForcibly wrapper)))))
+
+(deftest an-interrupt-while-an-attempt-is-ended-does-not-cut-its-end-short
+  ;; The driver confirms nothing until the bounded grace is past, so the background retry must.
+  (let [real enclosure/end!, tries (atom 0), confirm? (atom false), confirmed (promise)]
+    (with-redefs [enclosure/end! (fn [call id]
+                                   (swap! tries inc)
+                                   (if @confirm?
+                                     (let [r (real call id)]
+                                       (when (:ended r) (deliver confirmed true))
+                                       r)
+                                     {:ended false :why "not yet"}))]
+      (binding [launch/*recorder* committed
+                launch/*kill-grace-ms* 1500]
+        (let [s       (launch/start-attempt! {:id "twice" :attempt 1 :argv ["sleep" "30"]
+                                              :timeouts {:budget 60000}}
+                                             (job-enclosure "twice"))
+              outcome (promise)
+              waiter  (Thread. ^Runnable (bound-fn []
+                                           (deliver outcome
+                                                    (try [(launch/await-outcome! s)
+                                                          (.isInterrupted (Thread/currentThread))]
+                                                         (catch Throwable t t)))))]
+          (.start waiter)
+          (Thread/sleep 500)
+          (.interrupt waiter)
+          (let [until (+ (System/currentTimeMillis) 20000)]
+            (while (and (zero? @tries) (< (System/currentTimeMillis) until)) (Thread/sleep 20)))
+          (.interrupt waiter)
+          (is (= [{:ended :on-request} true] (deref outcome 30000 :none))
+              "its Outcome is answered, the interrupt kept")
+          (reset! confirm? true)
+          (is (true? (deref confirmed 20000 :never)) "its driver is still asked until it confirms"))))))
+
+(deftest a-container-s-member-pids-are-never-signalled-on-the-host
+  ;; The runtime answers its VM's pids; here one that also names a live host process.
+  (let [bystander (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
+        ended     (atom [])
+        enc       (enclosure/make {:kind :job :id "ctr"} :job {:driver :container})]
+    (try
+      (with-redefs [enclosure/wrap    (fn [_ argv] {:argv argv :env {}})
+                    enclosure/members (fn [_ _] {:members [(.pid bystander)]})
+                    enclosure/sample  (fn [_ _] {:usage {}})
+                    enclosure/end!    (fn [_ id] (swap! ended conj id) {:ended true})]
+        (binding [launch/*recorder* committed]
+          (let [s (launch/start-attempt! {:id "ctr" :attempt 1 :argv ["sleep" "30"]
+                                          :timeouts {:budget 60000 :start-to-close 1000}}
+                                         enc)]
+            (is (= {:ended :clock :clock :start-to-close} (launch/await-outcome! s)))
+            (is (not (.waitFor bystander 500 java.util.concurrent.TimeUnit/MILLISECONDS))
+                "a host process sharing a member's number is left alone")
+            (is (= [(:id enc)] @ended) "its driver ends the container"))))
+      (finally (.destroyForcibly bystander)))))
+
 (deftest a-heartbeat-ends-a-silent-attempt
   (binding [launch/*recorder* committed]
     (let [s (launch/start-attempt! {:id "j3" :attempt 1 :argv ["sleep" "30"]
