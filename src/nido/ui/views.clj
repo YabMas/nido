@@ -3369,8 +3369,9 @@
   "The Queues page's body, patched under #queues by its poll: each resource of the catalogue a Job
    holds or waits on — those with waiters first — with its holders and its waiters in the order they
    will be admitted; the machine's gate, its memory and its CPU; and how long each JobType waited to
-   start over the window, each as the read model gives it."
-  [{:keys [resources unreadable gate queue-times times-unreadable window-ms]}]
+   start over the window, with how many rows that leaves out where any did not parse, each as the
+   read model gives it."
+  [{:keys [resources unreadable gate queue-times times-unreadable times-left-out window-ms]}]
   (str
    (h/html
     [:div {:id "queues"}
@@ -3398,6 +3399,9 @@
            (for [{:keys [kind class holder] c :cpu} waiters]
              [:tr [:td (name kind)] [:td (some-> class name)] [:td (if c (cores c) "—")] [:td holder]])])))
      [:h3 (str "Queue time by JobType · last " (quot (or window-ms 0) 3600000) "h")]
+     (when-let [n (some-> (seq times-left-out) count)]
+       [:div.meta {:title (str/join "\n" (map #(str (:source %) " — " (:why %)) times-left-out))}
+        (str n (if (= 1 n) " row" " rows") " could not be read and " (if (= 1 n) "is" "are") " not counted here")])
      (cond
        times-unreadable     [:p.ops-empty (str "Queue times could not be read: " times-unreadable)]
        (empty? queue-times) [:p.ops-empty "No Job ended in the window."]

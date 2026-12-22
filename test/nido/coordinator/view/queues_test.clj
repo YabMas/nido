@@ -98,3 +98,11 @@
       (is (str/includes? html "running · 3.0 cores"))
       (is (str/includes? html "starved · 13.0 cores"))
       (is (str/includes? html "CPU · capacity 13.0 cores · load 56.6 cores · reserved 3.0 cores")))))
+
+(deftest the-page-says-how-many-rows-its-queue-times-leave-out
+  (with-redefs [record/now      (constantly {:queues [] :gate {:measured? true :leases [] :waiters []}})
+                accounting/rows (constantly {:rows [] :malformed [{:source "accounting row j" :why "its usage does not read"}]})]
+    (is (str/includes? (views/queues-fragment (view/read-at 60000)) "1 row could not be read and is not counted here")))
+  (with-redefs [record/now      (constantly {:queues [] :gate {:measured? true :leases [] :waiters []}})
+                accounting/rows (constantly {:rows []})]
+    (is (not (str/includes? (views/queues-fragment (view/read-at 60000)) "not counted here")))))
