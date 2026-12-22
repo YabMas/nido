@@ -1798,6 +1798,19 @@
         (is (= :planning (tickets/status :brian "BR-4900") (tickets/status :brian "slack-C1-100.0"))
             "both refs name the one workstream, whose drive is now claimed")))))
 
+(deftest a-link-that-failed-at-the-accept-is-retried-by-the-next-conclude
+  (with-tmp
+    (fn [_]
+      (let [ws (slack-proposal-ws! product-proposal)
+            r  (atom nil)]
+        (with-slack-stubs {:post (constantly {:error :network})}
+          #(do (work/conclude! :brian (:id ws)) (work/apply! :brian (:id ws))))
+        (is (seq (workstream/entries-of :brian (:id ws) :triage-accepted)))
+        (let [c (with-slack-stubs {} #(reset! r (work/conclude! :brian (:id ws))))]
+          (is (= {:decision :already-filed :link :posted} (select-keys @r [:decision :link])))
+          (is (= 1 (count (:posted c))))
+          (is (empty? (:created c)) "and nothing is filed again"))))))
+
 (deftest apply-starts-nothing-when-the-analysis-write-fails
   (with-tmp
     (fn [_]

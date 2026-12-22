@@ -3353,15 +3353,21 @@
   "Carry the workstream's concluded Slack proposal out before anyone accepts it. A :doubt is
    put to the owner as a thread reply mentioning them, and nothing is filed. A :product is
    filed for verification and linked in the thread (see ensure-filed!); on a workstream already
-   filed it only retries a link that failed. Never starts a drive — that is apply!'s, after a
-   person has read the analysis.
+   filed it only retries a link that failed — once accepted too, when the proposal is no longer
+   the latest record. Never starts a drive — that is apply!'s, after a person has read the analysis.
    Returns {:decision :doubted|:filed|:already-filed …} or {:decision :error :error kw}."
   [project ws-id]
   (if-let [w (cws/read-ws project ws-id)]
     (let [proposal (latest-report project ws-id)]
       (cond
         (= :proposed-tickets (:format proposal)) (conclude-thread! project ws-id proposal w)
-        (not= :proposed-ticket (:format proposal)) {:decision :error :error :no-proposal}
+        (not= :proposed-ticket (:format proposal))
+        ;; Accepted: its proposal is no longer the latest record, and its link may still be owed.
+        (if-let [filed (when (and (slack-thread w) (seq (cws/entries-of project ws-id :proposed-ticket)))
+                         (wsv/notion-ref w))]
+          {:decision :already-filed :br (:id filed) :url (:url filed)
+           :link (one-at-a-time project ws-id :filing #(link-filed! project (slack-thread w) (:url filed)))}
+          {:decision :error :error :no-proposal})
         (thread-workstream? project ws-id)       {:decision :error :error :wrong-kind}
         (:doubt proposal)
         (if-let [thread (slack-thread w)]

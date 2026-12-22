@@ -13,7 +13,7 @@
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim filed-for-verification
-  "Filing a proposal carrying :product creates one page at Status \"Needs verification\", Lifecycle \"Development\", App Domain set to the proposal's :app-domain and Ball Holder set to report/owner->user-id :jaap, add-ref!s its BR to the workstream as :notion, and posts the page URL as a reply in the reported message's thread, recording on the slack-keyed ticket record that the link is posted once Slack answers {:ok true}. While the proposal is not yet accepted, conclude! and apply! on a filed workstream with no link recorded post it then, so a failed link-back is retried by the next call of either."
+  "Filing a proposal carrying :product creates one page at Status \"Needs verification\", Lifecycle \"Development\", App Domain set to the proposal's :app-domain and Ball Holder set to report/owner->user-id :jaap, add-ref!s its BR to the workstream as :notion, and posts the page URL as a reply in the reported message's thread, recording on the slack-keyed ticket record that the link is posted once Slack answers {:ok true}. On a filed workstream with no link recorded, conclude! posts it then, before and after the proposal is accepted, and so does apply! as it accepts, so a failed link-back is retried by the next call."
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim filed-at-most-once
