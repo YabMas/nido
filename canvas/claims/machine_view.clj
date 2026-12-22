@@ -26,7 +26,7 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/view-machine vm/gather vm/model] :kind "guarantee" :source "judged"})
 
 (Claim owner-from-the-name
-  "owner-of answers a unit's owner from the Enclosure the core records under the unit's name: the Job, with its JobType as its lane, the Session, or the clutch operator the core records that Enclosure for, with the owner chain it recorded. Nothing is decoded from a unit's name. A unit no recorded Enclosure is, or whose Enclosures could not be read, is :unattributed, saying why."
+  "owner-of answers a unit's owner from the Enclosure the core records under the unit's name: the Job, with its JobType as its lane, or the Session, each with the owner chain the core recorded; or the clutch's operator, named by its clutch alone. Nothing is decoded from a unit's name. A unit no recorded Enclosure is, or whose Enclosures could not be read, is :unattributed, saying why."
   {:evidence "round" :owner vm/owner-of :reads [vm/owner-of] :kind "guarantee" :source "judged"})
 
 (Claim owner-from-the-name-unattributed-counted
@@ -74,11 +74,11 @@
   {:evidence "round" :owner surface/ui-server :reads [surface/ui-server surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim history-across-retention
-  "Besides the selected window, gather reads every series' history over the store's whole retention, stitched from three tiers — raw points for the last ten minutes, 1-minute buckets for the two hours before, and 1-hour buckets for the rest — choosing the coarser tier where a finer one also holds the span, for what a read costs, and the lifecycle events over the whole retention; lifetime figures, rollups and landed-change costs are read from that history, whatever window is selected."
+  "Besides the selected window, gather reads every series' history over the store's whole retention, stitched from three tiers — raw points for the last ten minutes, 1-minute buckets for the two hours before, and 1-hour buckets for the rest — choosing the coarser tier where a finer one also holds the span, for what a read costs, and the lifecycle events over the whole retention; lifetime figures, the rollups' totals and landed-change costs are read from that history, whatever window is selected, while a rollup's mean memory is over the selected window."
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/MachineInput] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-says-so
-  "When nido's records cannot be read, gather answers the store's facts with the records marked unreadable and why, and model then gives each section that needs a record — the workstream and stage rollups, landed-change costs, the failed-or-redone spend and trigger waits — as unreadable with that reason, while the host section, every unit's figures, the lane rollups and the idle-resident list keep theirs; when the store cannot be read, the model is unreadable, saying why, and holds no figure."
+  "When nido's records cannot be read, gather answers the store's facts with the records marked unreadable and why, and model then gives each section that needs a record — the workstream and stage rollups and landed-change costs — as unreadable with that reason, while the host section, every unit's figures, the lane rollups and the idle-resident list keep theirs. When the core's AccountingRows cannot be read, the failed-or-redone spend, the trigger waits and the Jobs' sums are the ones that are unreadable or unavailable, with that reason. When the store cannot be read, the model is unreadable, saying why, and holds no figure."
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/model vm/MachineInput] :kind "guarantee" :source "judged"})
 
 (Claim host-now-and-window
@@ -103,7 +103,7 @@
 
 
 (Claim read-span-one-pass
-  "read-span reads each segment of one tier overlapping a window once, for every series together, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read; like every store read it names no owner."
+  "read-span reads a window from one tier in one pass that serves every series together, never a pass per series, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read. Each series' newest point before the window comes from a look-back that likewise serves every series together, and may read the segment the window starts in again. Like every store read it names no owner."
   {:evidence "round" :owner store/metrology-store :reads [store/read-span store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim increase-handles-resets

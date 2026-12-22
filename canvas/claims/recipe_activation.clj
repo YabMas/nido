@@ -17,7 +17,7 @@
   {:evidence "test" :owner deactivate! :reads [deactivate!] :kind "guarantee" :source "judged"})
 
 (Claim start-names-the-recipe
-  "The first instruction nido:workstream:start hands the core names intent, baseline and design as owed before code, then the brief verbatim."
+  "The first instruction nido:workstream:start hands the core names the intent and then the design as owed before code, then the brief verbatim."
   {:evidence "test" :owner start :reads [start] :kind "guarantee" :source "judged"})
 
 (Claim activated-designless-refused

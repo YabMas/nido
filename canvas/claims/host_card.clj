@@ -14,7 +14,7 @@
   {:evidence "round" :owner read-host :reads [read-host] :kind "guarantee" :source "judged"})
 
 (Claim host-model-pure
-  "view-host reads nothing and stores nothing: host-model is a function of the two readings and the pid it is handed."
+  "view-host reads nothing and stores nothing: host-model is a function of what it is handed — the two readings, the coordinator's pid and the memory gate's status."
   {:evidence "round" :owner view-host :reads [view-host] :kind "guarantee" :source "judged"})
 
 (Claim host-kinds-partition
@@ -22,7 +22,7 @@
   {:evidence "round" :owner view-host :reads [process-kind view-host] :kind "guarantee" :source "judged"})
 
 (Claim host-tone-thresholds
-  "The card is toned :you when memory available is under 10% of total, or the volume's free space is under 10% of its size, or the 15-minute load exceeds the core count, and carries the reasons that set it; otherwise, and whenever the host could not be read, its tone is nil. A brief load spike — the 1-minute average over the cores while the 15-minute is not — is shown in the figures and does not tone the card."
+  "The card is toned :you when memory available is under 10% of total, or the volume's free space is under 10% of its size, or the 15-minute load exceeds the core count, or a start is waiting at the memory gate, and carries the reasons that set it; otherwise, and whenever the host could not be read, its tone is nil. A brief load spike — the 1-minute average over the cores while the 15-minute is not — is shown in the figures and does not tone the card."
   {:evidence "test" :owner host-model :reads [host-model] :kind "guarantee" :source "judged"})
 
 (Claim coordinator-share-from-two-readings

@@ -83,7 +83,7 @@
   {:evidence "round" :owner store/read-window :reads [store/read-window] :kind "guarantee" :source "judged"})
 
 (Claim a-window-says-its-tier-coarse-stats
-  "window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and is labelled with that tier, never presented as raw."
+  "window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and says it is over buckets, never presented as raw; which tier they are is what the caller read them from."
   {:evidence "round" :owner series/window-stats :reads [series/window-stats] :kind "guarantee" :source "judged"})
 
 (Claim spikes-are-median-and-mad
@@ -127,9 +127,9 @@
   {:evidence "round" :owner store/metrology-store :reads [store/append! store/downsample! store/read-window store/latest] :kind "guarantee" :source "judged"})
 
 (Claim each-jvm-and-database-is-a-series-labelled
-  "A Point carries a :label exactly where its unit holds several of what its metric measures — each JVM's figures (heap used and capacity, metaspace, GC time, threads) labelled with that JVM's pid, each database's size (:pg/db-size-bytes) with that database's name — and carries none otherwise: jvm-points answers one point per JVM per figure, never a sum over a unit's JVMs, and pg-points one :pg/db-size-bytes point per database."
+  "jvm-points answers one point per JVM per figure, labelled with that JVM's pid and never summed over a unit's JVMs, and pg-points one :pg/db-size-bytes point per database, labelled with its name. Any point's :label is what metric-catalog says that metric's label names, and a metric whose entry names none carries none."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/Point sample/jvm-points sample/pg-points] :kind "guarantee" :source "judged"})
 
 (Claim a-catalog-entry-says-its-source
-  "Each metric in metric-catalog states its layer (host, unit, jvm, pg or dir), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source it is read from — the /proc or cgroup file, jstat column, catalog query, du line or captured df/statvfs line its sampler reads it from."
+  "Each metric in metric-catalog states its layer (host, unit, jvm, pg, dir or agent), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source its sampler reads it from."
   {:evidence "round" :owner sample/metric-catalog :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})

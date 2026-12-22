@@ -34,7 +34,7 @@
   {:evidence "round" :owner collector/daemon-collector :reads [collector/collect! collector/daemon-collector] :kind "guarantee" :source "judged"})
 
 (Claim agent-points-stamped-at-the-pass-first-reading
-  "agent-points places a conversation it reads for the first time whole at that pass when its first message is later than the store's first :agents pass; only a conversation whose first message is at or before the store's first :agents pass keeps its spend before its first reading in its lifetime total alone."
+  "Every conversation agent-points reads answers its full-life figures stamped at that pass, with its first message's time beside them, so a reader can tell a conversation begun since the store's first :agents pass, whose first reading is all spend of the store's time, from one begun before it, whose spend before its first reading is in its lifetime total alone."
   {:evidence "round" :owner sample/agent-points :reads [sample/agent-points] :kind "guarantee" :source "judged"})
 
 (Claim agent-points-stamped-at-the-pass-read-span
@@ -46,7 +46,7 @@
   {:evidence "round" :owner collector/daemon-collector :reads [collector/daemon-collector] :kind "guarantee" :source "judged"})
 
 (Claim tokens-only-from-the-store
-  "Every token figure in a SpendModel is summed from the AccountingRows gather reads, whose tokens were metered from the agent conversations' transcripts by the count the store's agent series is sampled with [every-attempt-is-metered] [session-row] [operator-day-row], so a call's tokens are counted once."
+  "Every token figure in a SpendModel is summed from the AccountingRows gather reads, each conversation's tokens in one row's figures alone. A row's tokens are metered from its conversation's transcript, by the count the store's agent series is sampled with, where the host holds one and what the Attempt spent can be read from it; else, a read that failed among them, they are what the executor reported of the call [every-attempt-is-metered] [session-row] [operator-day-row]."
   {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendModel] :kind "guarantee" :source "judged"})
 
 (Claim turns-name-their-conversation
@@ -58,7 +58,7 @@
   {:evidence "round" :owner cagent/launch! :reads [cagent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded-loop-hands-it
-  "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role from the loop that makes it, and which attempt it is from the launcher that makes that attempt, run-reviewer! for each it makes; a launch no loop makes, the review probe's among them, is handed none."
+  "Every agent launch an implementation review's loop makes — its judges' through run-reviewer!, its fixer's directly — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role from the loop that makes it, and which attempt it is from the launcher that makes that attempt, run-reviewer! for each it makes. A launch no such loop makes is handed none — a design review's judge's among them — so its Job's row names no loop, round or review role."
   {:evidence "round" :owner passes/review-launch :reads [passes/run-reviewer! passes/review-launch] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded-role-off-row
@@ -74,7 +74,7 @@
   {:evidence "round" :owner vs/view-spend :reads [vs/owner-of vs/model] :kind "guarantee" :source "judged"})
 
 (Claim stage-read-off-the-ledger
-  "A row's spend belongs to the Recipe stage its row names, and a row naming none to :unattributed. No stage is read off a ledger."
+  "A row's spend belongs to the Recipe stage its row names; a row naming none is counted under no stage — :unattributed in a workstream's breakdown, :unstaged in the Jobs' sums. No stage is read off a ledger."
   {:evidence "round" :owner vs/view-spend :reads [vs/model vs/Stage] :kind "guarantee" :source "judged"})
 
 (Claim wall-clock-split-sums-to-the-span
@@ -118,5 +118,5 @@
   {:evidence "round" :owner exec-claude/executor-claude :reads [exec-claude/executor-claude exec-claude/call-argv] :kind "guarantee" :source "judged"})
 
 (Claim judge-activity-reads-as-agent-activity
-  "Because a diff review's Claude judge runs in the worktree it judges and its transcript is written under it, session-fleet's agent-last-seen for a worktree under diff review moves while that loop's Claude judges run, and the fleet reads that session as driven. This consequence is accepted as accurate — an agent is at work in that worktree — and session-fleet is not changed by this work. A person's claude --resume picker in that worktree lists those judges' conversations too. A baseline or design loop's judges read a copy of the code made for the run, outside the worktree, so they move neither and appear in neither. Revive's newest conversation is unaffected: it is read from the session event hook, which a judge never loads, since a one-shot call loads none of a session's local settings."
+  "Because a review's Claude judge runs in the worktree it judges and its transcript is written under it, session-fleet's agent-last-seen for a worktree under review moves while that review's Claude judges run, and the fleet reads that session as driven. This consequence is accepted as accurate — an agent is at work in that worktree — and session-fleet is not changed by this work. A person's claude --resume picker in that worktree lists those judges' conversations too. A design review's Claude judges run in the worktree too, and count the same. Revive's newest conversation is unaffected: it is read from the session event hook, which a judge never loads, since a one-shot call loads none of a session's local settings."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/session-fleet fleet/agent-last-seen] :kind "guarantee" :source "judged"})
