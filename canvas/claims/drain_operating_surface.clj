@@ -43,10 +43,6 @@
   "The source's poll and its scheduling are read in a drain value only as :poll and :next-start, which the value carries from source-drain's last-poll and next-start, never re-derived beside them."
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
-(Claim next-move-derived-from-the-value-shown
-  "The drain page's header shows the drain's next move on every tab."
-  {:evidence "round" :owner drain-page :reads [drain-page] :kind "guarantee" :source "judged"})
-
 (Claim next-move-derived-from-the-value-shown-replaces-empty-needs-you
   "An empty Needs you section of the drain page is replaced by the drain's next move."
   {:evidence "round" :owner ui-views :reads [drain-page ui-views] :kind "guarantee" :source "judged"})
@@ -156,7 +152,7 @@
   {:evidence "round" :owner ui-components-state :reads [drain-phase-steps canvas.ui.surface/site-state-tag canvas.ui.surface/slice-state-tag canvas.ui.surface/owner-tag] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components-pages
-  "The Structure slice's tab strip is drawn with ui-components-control's tabs, and the drain pages say phase steps, instance status, slice column and the next move's owner only through ui-components-state."
+  "The Structure slice's tab strip is drawn with ui-components-control's tabs, and wherever the drain pages say an instance's status, a slice's column or the next move's owner, they say it through ui-components-state."
   {:evidence "round" :owner ui-views :reads [structure-page drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
 

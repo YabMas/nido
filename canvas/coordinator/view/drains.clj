@@ -15,15 +15,16 @@
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
    needs: an escalation its workstream and every question it asks, each with its context,
    recommendation and full options; a proposal its seq, reason, lines
-   added and removed per recipe field, and its diff; a landing its slice, checks, sites, PR (nil
-   where the slice's ledger records none) and the residue its clearance leaves; a close the
-   census at zero and the uncovered residue."
+   added and removed per recipe field, and its diff; a landing its slice, checks, batch, PR (nil
+   where the slice's ledger records none) and the instances moved off its batch; a close the
+   census at zero; a lapsed autonomy the claim it lapsed from and the current one."
   [:multi {:dispatch :kind}
    [:escalation [:map [:kind [:= :escalation]] [:ws-id :workstream/id] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
-   [:land       [:map [:kind [:= :land]] [:ws-id :workstream/id] [:checks :map] [:sites :any]
-                 [:pr [:maybe :string]] [:residue :any]]]
-   [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]])
+   [:land       [:map [:kind [:= :land]] [:ws-id :workstream/id] [:checks :map] [:instances :any]
+                 [:pr [:maybe :string]] [:moved-off :any]]]
+   [:close      [:map [:kind [:= :close]] [:census :any]]]
+   [:autonomy   [:map [:kind [:= :autonomy]] [:lapsed-from :int] [:claim [:maybe :int]]]]])
 
 (Module view-drains
   "Each open drain as its surfaces show it: what it is for, where it stands, what is in flight,
@@ -31,22 +32,22 @@
 
    HIDES how a drain's records, its slices' ledgers, the core's units, the census source's last
    poll and what runs (handed in, never read) are combined: each slice's board column, the
-   progress figures and their base, each site's status and the tally of them, the decisions owed the person and the
+   progress figures and their base, each instance's status and the tally of them, the decisions owed the person and the
    next move. It reads positions through record-drain, never deriving one itself, and reads no
    core, pipeline or activity.
 
    Its interface is one value per open drain: :project, :ws-id, :charter, :position, :steps (the
    drain's phase steps), :version, :recipe, :recipes (every version, its reason and the recipe it
-   replaced), :proposals (each with how it stands), :census (newest, with :groups), :readings
-   (every reading, each :seq :at :remaining :recipe :exempt — its exempt-site count, nil where it
+   replaced), :proposals (each with how it stands), :census (newest), :readings
+   (every reading, each :seq :at :remaining :recipe :exempt — its exempt count, nil where it
    reported none), :start, :progress (:remaining :drained :rise :in-flight :untouched :exempt —
    :not-reported where the newest reading reported none — change since the previous reading and
    since the start, :rose?),
    :poll (the source's last read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe changes, by time), :plans,
-   :slices (each :ws-id :plan :sites :rests-on :position :column :landing? :landed-at :pr
-   :review :unlandable :cleared? :misfits :doing), :sites (each :site :area :n :status :by, and
-   :why where its status is :exempt), :tally (sites per status, and :total),
-   :misfits (every one, open or answered), :residue, :escalations, :needs (the decisions owed the
+   :slices (each :ws-id :plan :instances :rests-on :position :column :landing? :landed-at :pr
+   :review :unlandable :cleared? :moved-off :misfits :doing :checks), :instances (each :instance :generic :element :status :by, and
+   :why where its status is :exempt), :tally (instances per status, and :total),
+   :misfits (every one, open or answered), :residue, :moved-out (those moved out of every batch and still due), :escalations, :needs (the decisions owed the
    person, each a Need), :next (:owner :why :slices), :entries (the drain's ledger, oldest
    first)."
   {:child [Observed Need]}

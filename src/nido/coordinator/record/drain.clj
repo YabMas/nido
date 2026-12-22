@@ -310,7 +310,7 @@
    :slice-autonomous while the drain is autonomous, nido has requested its landing fewer than
    `landing-request-cap` times and `ws/slice-unlandable` admits it — nido's move — and
    :slice-cleared otherwise — the person's, as on a supervised drain; else
-   :slice-reviewed once its newest review under the recipe version it runs under passed
+   :slice-reviewed once its newest review of its batch passed
    (`ws/slice-review-passed?`), else :slice-implemented once its current generation records its
    implementation completed, else :implementing once it records a layer, else :slice-started —
    read off its records and its drain's alone. A slice owes no intent, baseline or design: its
