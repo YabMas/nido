@@ -601,11 +601,11 @@
   [planes]
   (into #{} (comp cat (map :slots) (mapcat #(tree-seq coll? seq %)) (filter string?)) (vals planes)))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:sequential :string] [:sequential :string] :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:maybe [:sequential :string]] [:sequential :string] :string] :map]}
   read-base!
   "The project's own design as it stood at `base`, the commit `worktree`'s change left main at,
-   read on the fabric over the files `src` names (relative to the worktree) as they stood there:
-   its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
+   read on the fabric over the files `src` names (relative to the worktree) as they stood there —
+   over the base's own whole code (`tip-src` of its tree) when `src` is nil: its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
    change's — with the standing intent and an empty ledger, since only its digests and flags are
    read. A file the base does not hold is left out. It carries the digest of every function of the
    namespaces of `probe` the base holds (`probe-facts`), and, as `:names`, every name main's design
@@ -621,9 +621,13 @@
         ;; which fukan reads where their files are. deps.edn is the base's in both trees: the
         ;; roots, and the classpath fukan reads them on, are the base's
         dir   (when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
-                (let [roots (try (design/source-dirs d) (finally (fs/delete-tree d)))]
+                (let [roots (try (cond-> (design/source-dirs d)
+                                   (nil? src) (-> (into (remove #(re-find #"^(/|\.\.)" %)) (source-roots d))
+                                                  distinct vec))
+                                 (finally (fs/delete-tree d)))]
                   (jj/materialize-files! worktree base (-> (vec (design/spec-dirs project)) (into roots) (into src))
                                          (vec (concat src ["deps.edn"])))))
+        src   (if (and dir (nil? src)) (tip-src dir) src)
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
       (if dir
@@ -726,8 +730,9 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
   "Main's design for the workstream's change at `worktree`: `read-base!` over the base's whole code
-   (`tip-src`, as the tip is read — a function's digest holds the calls it makes, so a base read
-   over less would give unchanged code another digest and every function a change's) — what its
+   (`tip-src` of the base's own tree, as the tip is read over its — a function's digest holds the
+   calls it makes, so a base read over less would give unchanged code another digest and every
+   function a change's; a root whose last source the change deleted is read there) — what its
    claims say there, the digests of the scope's functions and which of them it accounted for. A reading whose `:status` is not
    `:read`, with its `:error`, when it could not be read — the worktree is no jj workspace, or fukan
    did not answer."
@@ -735,7 +740,7 @@
   (try
     (let [scope (mapv str (:scope design))]
       (read-base! project worktree (base-of worktree)
-                  (tip-src worktree)
+                  nil
                   scope
                   (str ws-id ".design-base")))
     (catch Exception e {:status :undecidable :error (or (ex-message e) (str e))})))

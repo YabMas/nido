@@ -372,22 +372,25 @@
   ;; outside the change's scope
   ;; every reading reads the roots deps.edn :paths declares (`ev/tip-src`): a root only an alias
   ;; adds — brian's src/test, src/dev — is read at neither end
-  (doseq [[root deps] [["src" nil] ["lib" "{:paths [\"lib\"]}"]]
+  ;; — and the base reads its own roots: one whose last source the change deleted is no root of the
+  ;; tip, and is still read at the base
+  (doseq [[root store-root deps] [["src" "src" nil] ["lib" "lib" "{:paths [\"lib\"]}"]
+                                  ["src" "lib" "{:paths [\"src\" \"lib\"]}"]]
           gone? [true false]]
-    (testing (str "under " root (if gone? ", the code deleted" ", the code kept"))
+    (testing (str "under " store-root (if gone? ", the code deleted" ", the code kept"))
       (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
             wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
-            src  #(str (fs/path wt root "sim" %))]
+            store (str (fs/path wt store-root "sim" "store.clj"))]
         (try
-          (fs/create-dirs (fs/path wt root "sim"))
+          (doseq [r [root store-root]] (fs/create-dirs (fs/path wt r "sim")))
           (when deps (spit (str (fs/path wt "deps.edn")) deps))
-          (spit (src "queue.clj") "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
-          (spit (src "store.clj") "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+          (spit (str (fs/path wt root "sim" "queue.clj")) "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+          (spit store "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
           (jj! wt "git" "init")
           (jj! wt "describe" "-m" "main")
           (jj! wt "bookmark" "create" "main" "-r" "@")
           (jj! wt "new")
-          (when gone? (fs/delete (src "store.clj")))
+          (when gone? (fs/delete store))
           (with-redefs [state/nido-root     (constantly home)
                         project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
             (binding [design/*runner* run]
