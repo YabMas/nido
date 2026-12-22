@@ -67,7 +67,8 @@
         ag   (impl/agenda base tip ["a"] #{"a"})]
     (is (= ["canvas.a/reads-moved"] (:claims ag))
         "moved, it is at stake only as any claim is: when what it reads moved")
-    (is (= [] (:redefined ag)) "and it is never the change's own")))
+    (is (= [] (:redefined ag)) "and it is never the change's own")
+    (is (= {"canvas.a/kept" "canvas.claims.a/kept" "canvas.a/reads-moved" "canvas.claims.a/reads-moved"} (:moved ag)))))
 
 (deftest each-item-goes-to-the-one-actor-who-must-act
   (let [rows [(claim "judge-me" :due)

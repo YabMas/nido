@@ -42,7 +42,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim a-claim-goes-to-the-fixer-only-once-the-base-has-answered
-  "review-cmd's review sends a claim failing at the tip to the fixer only once the base has answered for it — it held at the base, or the change introduced or redefined it; a claim the base could not classify, its reading failed or its judge silent, is repaired by nobody, asked of the base again the next round, and, while still unanswered when the review can do no more, ends the review :stalled naming it — never treated as a regression, never as main's."
+  "review-cmd's review sends a claim failing at the tip to the fixer only once the base has answered for it — it held at the base, or the change introduced or redefined it. A claim a drain slice's batch holds the change to [a-slice-is-judged-on-its-batch] is the one exception: mending what already fails on main is that slice's work, so it goes to the fixer whatever the base did, and the base is not asked. Any other claim the base could not classify, its reading failed or its judge silent, is repaired by nobody, asked of the base again the next round, and, while still unanswered when the review can do no more, ends the review :stalled naming it — never treated as a regression, never as main's."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-base-reading-holds-the-base-source

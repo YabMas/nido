@@ -373,6 +373,42 @@
           (is (= [] @asked) "the judge is asked nothing")))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 
+(deftest a-claim-the-change-only-moved-is-the-bases-under-the-id-it-had
+  ;; written elsewhere and otherwise unchanged, a claim is main's under its old id: what main got
+  ;; wrong there is pre-existing, and one nothing answers for is asked of the judge under that id
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-moved-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-moved-wt"}))
+        asked (atom [])]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})
+                    design/liveness     (fn [& _] {:status :read :digests {"old/fails" "1" "old/unjudged" "2"}
+                                                   :nodes  [{:kind :claim :node "old/fails" :status :failing
+                                                             :why [{:because :failed}]}
+                                                            {:kind :claim :node "old/live" :status :live}
+                                                            {:kind :claim :node "old/unjudged" :status :due
+                                                             :why [{:because :no-verdict}]}
+                                                            {:kind :claim :node "old/silent" :status :due
+                                                             :why [{:because :no-verdict}]}]})]
+        (let [r (impl/base-verdicts! {:project "p" :worktree wt :change {:base "main"} :run "r" :token "t"
+                                      :found {"new/fails" ["broken"]}
+                                      :moved {"new/fails" "old/fails" "new/live" "old/live"
+                                              "new/unjudged" "old/unjudged" "new/silent" "old/silent"}}
+                                     ["new/fails" "new/live" "new/unjudged" "new/silent"]
+                                     (fn [_ _ routed]
+                                       (swap! asked into (:judge-truth routed))
+                                       [{:id "old/unjudged" :aspect "truth" :verdict "fails" :reason "read it"}]))]
+          (is (= {"new/fails" "broken" "new/unjudged" ""} (:pre r)) (pr-str r))
+          (is (= #{"new/live"} (:regress r)))
+          (is (= #{"new/silent"} (:unknown r)))
+          (is (= #{"old/unjudged" "old/silent"} (set @asked)))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
 (deftest a-claim-the-change-rewrote-is-the-changes-own-whatever-the-base-found
   ;; the base's failing evidence is of the claim as it read there: a change that rewrote the claim's
   ;; statement or subjects brought another guarantee, which never failed on main

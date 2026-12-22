@@ -216,7 +216,7 @@
    the base — and `:unaccounted`, the
    public functions of the namespaces in `changed-nss` the tip leaves unaccounted for that are the
    change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
-   `:unresolved`, the names the change's design brought that the tip still answers nothing to
+   `:moved`, `{tip-id base-id}` of the claims it only moved, `:unresolved`, the names the change's design brought that the tip still answers nothing to
    (`ev/unresolved-of-change`), `:redefined`, every claim the tip holds whose own digest differs from the base's
    (or that the base does not hold): its statement or subjects are the change's, and `:arguments`,
    every justification the tip holds whose own digest moved the same way — an argument the change
@@ -242,7 +242,8 @@
                           (not (unread? id))))
         own?   (fn [id] (let [was (get mv id id)]
                           (if (contains? bd was) (not= (get bd was) (get td id)) (not (unread? id)))))]
-    {:claims      (vec (sort (for [[id row] (claims-by-node tip)
+    {:moved       mv
+     :claims      (vec (sort (for [[id row] (claims-by-node tip)
                                    :let [was (get mv id id)]
                                    :when (or (own? id)
                                              (some moved? (concat (:footprint row) (:footprint (bc was)))))]
@@ -808,7 +809,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :string] [:maybe fn?]] :map]}
   base-verdicts!
-  "Whether each claim of `ids` — claims found failing at the tip — held where the change left main:
+  "Whether each claim of `tip-ids` — claims found failing at the tip — held where the change left main:
    `{:pre {id reason} :regress #{id} :unknown #{id}}`. Read on the fabric over the whole tree at the
    change's base, with the ledgers: a claim whose latest valid evidence there fails is PRE-EXISTING
    (main already got it wrong; `reason` is what was found at the tip, from `:found`); one live there,
@@ -818,16 +819,20 @@
    truth there stands on a judgement not traced at the judge's rule (`ev/with-unruled`), is asked of
    `judge` (when given) in the base tree, its verdict recorded as evidence alone — traced at the
    base's digests, so the next review whose base has them reads it and asks nothing — else left
-   `:unknown`.
+   `:unknown`. A claim the change only moved (`:moved`) is read, judged and recorded at the base
+   under the id it had there, and answered under its id in `tip-ids`.
 
    `ctx`: `:project :worktree :change` (its `:base`), optional `:ws-id` `:design` `:found`
-   (`{id [text]}`) `:redefined` (the agenda's) `:run` `:token`, and the judge's own keys."
-  [{:keys [project ws-id worktree design change found] :as ctx} ids judge]
-  (if (empty? ids)
+   (`{id [text]}`) `:redefined` and `:moved` (the agenda's) `:run` `:token`, and the judge's own keys."
+  [{:keys [project ws-id worktree design change found moved] :as ctx} tip-ids judge]
+  (if (empty? tip-ids)
     {:pre {} :regress #{} :unknown #{}}
     (with-base-tree! project worktree (:base change)
       (fn [dir]
-        (let [home   (ev/home project dir)
+        (let [ids    (mapv #(get moved % %) tip-ids)
+              ;; a base id answered under the id the tip gives it
+              tip-id (zipmap ids tip-ids)
+              home   (ev/home project dir)
               held   (when (= :facts home) (rf/read-design project))
               none   (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))
               read!  #(design/liveness project dir
@@ -853,12 +858,12 @@
                                                (b :failed)           :pre
                                                :else                 :unknown)))
                                      ids)))
-              reason #(str/join " · " (get found % []))]
+              reason #(str/join " · " (get found (tip-id %) []))]
           (try
             (let [reading (ev/with-unruled (read!) (concat (when ws-id (rf/read-records project ws-id))
                                                            (rf/read-project-records project)))]
               (if (not= :read (:status reading))
-                {:pre {} :regress #{} :unknown (set ids) :error (:error reading)}
+                {:pre {} :regress #{} :unknown (set tip-ids) :error (:error reading)}
                 (let [{:keys [pre regress unknown]} (sort-out reading)
                       asked    (when (and judge (seq unknown))
                                  (judge-all judge (assoc ctx :worktree dir) reading unknown))
@@ -867,9 +872,9 @@
                       _        (when (seq evidence)
                                  (rf/write-project-records! project (:run ctx) (impl-ids (str (:token ctx) "-base") evidence)))
                       by       (into {} (map (juxt :subject :verdict)) evidence)]
-                  {:pre     (into {} (for [id (concat pre (filter #(= :fails (by %)) unknown))] [id (reason id)]))
-                   :regress (into (set regress) (filter #(= :holds (by %)) unknown))
-                   :unknown (set (remove by unknown))})))
+                  {:pre     (into {} (for [id (concat pre (filter #(= :fails (by %)) unknown))] [(tip-id id) (reason id)]))
+                   :regress (into #{} (map tip-id) (concat regress (filter #(= :holds (by %)) unknown)))
+                   :unknown (into #{} (comp (remove by) (map tip-id)) unknown)})))
             (finally (fs/delete-if-exists none))))))))
 
 ;; ── the review ───────────────────────────────────────────────────────────────
@@ -1138,7 +1143,7 @@
                     _       (when (seq fresh) (tell {:round round :phase :base :findings (count fresh)}))
                     bv      (when (seq fresh)
                               (based (assoc ctx :found (into {} (map (juxt :id :found)) (:fixer routed0))
-                                            :redefined (:redefined agenda))
+                                            :redefined (:redefined agenda) :moved (:moved agenda))
                                      (vec fresh) judge))
                     run     (-> run (update :pre merge (:pre bv)) (update :regress into (:regress bv))
                                 (assoc :unknown (vec (:unknown bv))))

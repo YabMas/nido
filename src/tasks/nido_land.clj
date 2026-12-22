@@ -393,7 +393,7 @@
       (let [_       (law-notes laws)
             r0      (impl/route tip agenda {:raised raised})
             bv      (impl/base-verdicts! {:project project :ws-id ws-id :worktree worktree :design design
-                                          :change change :redefined (:redefined agenda)}
+                                          :change change :redefined (:redefined agenda) :moved (:moved agenda)}
                                          (mapv :id (:fixer r0)) nil)
             r       (impl/route tip agenda {:raised raised :pre (keys (:pre bv))})
             owed    (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
