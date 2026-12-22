@@ -5,8 +5,8 @@
 ;; the exemptions name. A release without this file declares no readings and is never refused.
 ;;
 ;; :readings, each by the namespaces of the functions it names (its roots). Declared so far: what
-;; passes today. :pipeline, :standing and :board are refused as R5 predicted and join as L3
-;; rewrites them (person's decision, 2026-12-19).
+;; passes today. :pipeline and :board are refused as R5 predicted and join as L3 rewrites them
+;; (person's decision, 2026-12-19).
 {:io {:prefixes ["nido.platform."]
       :namespaces [nido.core.client nido.core.api nido.core.local nido.core.release nido.core.replica
                    nido.core.feed nido.core.read nido.core.store nido.core.writer]}
@@ -20,4 +20,5 @@
 
  :readings
  {:ws-state {:roots [nido.core.fold nido.core.domain nido.core.job nido.core.policy]}
-  :parse    {:roots [nido.coordinator.report]}}}
+  :parse    {:roots [nido.coordinator.report]}
+  :standing {:roots [nido.coordinator.reading.standing]}}}

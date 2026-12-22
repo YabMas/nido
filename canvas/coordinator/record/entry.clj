@@ -24,4 +24,9 @@
     "An entry parsed through the READ contract and stamped with its :seq and :at, or nil when it
      no longer parses."
     {:signature [:=> [:catn [:w :any] [:seq-n :int]] [:maybe :map]]
-     :delegates [text report/parse-event]}))
+     :delegates [text report/parse-event]})
+  (Operation parsed-of
+    "Every entry of a kind on a workstream record, oldest first, each as `parsed` gives it, those it
+     gives nil for left out."
+    {:signature [:=> [:catn [:w :any] [:kind :keyword]] [:sequential :map]]
+     :delegates [parsed]}))

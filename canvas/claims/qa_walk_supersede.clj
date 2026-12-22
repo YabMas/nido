@@ -11,6 +11,7 @@
    statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
+            [canvas.coordinator.reading.standing :as reading]
             [canvas.coordinator.record.standing :refer [record-standing qa*]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.work :refer [coordinator-work]]
@@ -30,7 +31,7 @@
 
 (Claim newest-walk-decides
   "Of the walks of the plan recorded after the newest build, the newest decides the QA reading's state and the earlier ones are superseded: a failed walk holds the reading :failed until a newer walk of the same plan passes every step or something else the reading stands on moves it — among them a build is recorded, a newer :qa-plan cites the governing design, the governing design changes, the workstream's recipe binding stops declaring :qa, or a QA entry cannot be read — and a failing walk recorded after a passing one reads :failed. A superseded walk stays named in the reading's :walks, which names every walk of the plan recorded after the newest build, oldest first."
-  {:evidence "round" :owner record-standing :reads [record-standing qa* canvas.coordinator.record.standing/qa] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading/qa* :reads [reading/qa*] :kind "guarantee" :source "judged"})
 
 (Claim newest-walk-decides-placement
   "While a workstream's QA reading is :failed or :owed it is placed as [qa-gates-the-candidate] says, at no position whose next action is :land — a drain slice included, whose recipe's landing positions its QA holds as any workstream's — save a slice whose landing is already under way (:slice-landing), whose granted landing is being spent."

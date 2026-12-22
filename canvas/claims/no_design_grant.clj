@@ -7,7 +7,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline next-action]]
-            [canvas.coordinator.record.standing :refer [of-design]]
+            [canvas.coordinator.reading.standing :refer [of-design]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report.ask :refer [ask]]
             [canvas.coordinator.work :refer [coordinator-work]]))
@@ -23,10 +23,6 @@
 (Claim old-grants-still-read
   "of-design reads a :design-approved already on a ledger as before — it validates, it counts toward :cleared?, and it answers an invalidating verdict appended before it."
   {:evidence "round" :owner of-design :reads [of-design] :kind "guarantee" :source "judged"})
-
-(Claim old-grants-still-read-no-ledger-moves
-  "No ledger existing today changes position or becomes :unplaceable because of this change, except a design at :design-decided or :design-invalidated, which moves to the step this design names for those positions."
-  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [of-design canvas.coordinator.record.standing/record-standing] :kind "guarantee" :source "judged"})
 
 (Claim invalidation-routes-back
   "An invalidating verdict on the governing design, with no grant appended after it, leaves the design not cleared, and a workstream of places at :design-invalidated has as next-action the :design stage in :authoring mode; a superseding design answers it, and implementation waits for that design's own proceeding decision."

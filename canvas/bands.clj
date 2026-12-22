@@ -142,6 +142,19 @@
   {:prefix ["nido.coordinator.report"]
    :may-depend [Platform]})
 
+(Band Reading
+  "`nido.coordinator.reading.*` — what a workstream's records say, as pure functions of the records
+   handed to them.
+
+   A band of its own so that its purity is checked on every landing: it may reach Report, whose
+   parse and vocabulary are pure, and nothing else — no store, no client, no clock, no floor. The
+   core keeps these readings up to date as relations over its log, which holds only while what a
+   reading answers is decided by what it was handed; a reading that fetched would be stale and
+   nothing would say so. The core names them by symbol in its vocabulary and gains no edge to this
+   band; the strata above fetch what a reading weighs and ask it."
+  {:prefix ["nido.coordinator.reading."]
+   :may-depend [Report]})
+
 (Band Record
   "The durable records the work plane is about: workstreams, tickets, runs, sessions, and the
    filesystem paths and clock they are read and written through. Depends on no other stratum of
@@ -150,9 +163,12 @@
    It reaches Core because a workstream's records are the core's: its identity and its ledger
    are committed by the core's writer and read back from the core's store, through
    `nido.core.client`. The ledger module keeps its interface and the core is where it keeps
-   what it records — one store per workstream, written by one writer."
+   what it records — one store per workstream, written by one writer.
+
+   It reaches Reading because what a ledger says is derived there: this band fetches the entries a
+   reading weighs and answers with what the reading makes of them."
   {:prefix ["nido.coordinator.record."]
-   :may-depend [Platform Session Report Core]})
+   :may-depend [Platform Session Report Reading Core]})
 
 (Band Agent
   "`nido.coordinator.agent` — launch a headless agent for a run and wait for it, under a budget.

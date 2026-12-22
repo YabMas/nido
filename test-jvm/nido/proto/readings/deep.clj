@@ -3,7 +3,8 @@
    (ws, design-seq), `pipeline/of` and `pipeline/status`, and the board row — declared beside the
    R1 slice (`nido.proto.readings.vocab`) as group functions.
 
-   Each is today's function, run inside its group (`nido.proto.readings.group`): the one
+   Standing is the pure reading itself (`nido.coordinator.reading.standing`), handed the ledger its
+   relations hold (L3 layer 3). Each of the others is today's function, run inside its group (`nido.proto.readings.group`): the one
    definition of the reading, handed only what the declaration names —
    - its workstream's identity and the part of its state the readings read (`:ws-state`'s :record
      and :core aspects), its ledger (`:ledger-index`), and each entry's content by digest;
@@ -30,7 +31,8 @@
    (`:ws-sessions`), not the core with its Jobs, so a Job's step repairs no placement; and the
    registry is read as each workstream's binding."
   (:require [nido.coordinator.lane.pipeline :as pl]
-            [nido.coordinator.record.generation :as generation]
+            [nido.coordinator.reading.ledger :as ledger]
+            [nido.coordinator.reading.standing :as reading]
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.record.drain :as dr]
@@ -110,7 +112,7 @@
 (defn designs-in-span
   "The seqs of the designs in workstream record `w`'s current generation's span, oldest first."
   [w]
-  (->> (generation/current-span (:entries w)) (filter #(= :design (:kind %))) (map :seq) sort vec))
+  (->> (ledger/current-span (:entries w)) (filter #(= :design (:kind %))) (map :seq) sort vec))
 
 (defn standing-of
   "Today's standing of every design in the current span of workstream `ws-id`, as
@@ -124,12 +126,11 @@
            {:design-seq n :standing (st/of-design project ws-id d)}))))
 
 (def standing-kinds
-  "The entry kinds `standing/of-design` reads — the six `readable` counts, the designs and the
-   baselines they cite, :merged (`survey-predates-merge`) and the :generation openings the current
-   span is cut at. A retraction of any other kind is cut as it is over the whole ledger: neither
-   counts as spanless."
-  #{:design :retraction :design-approved :baseline :design-verdict :intent :design-cleared
-    :merged :generation})
+  "The entry kinds `reading/of-design` reads — those it weighs the content of, the designs, and the
+   :merged and :generation rows it reads off the index alone (`survey-predates-merge`, the span's
+   cut). A retraction of any other kind is cut as it is over the whole ledger: neither counts as
+   spanless."
+  (into (reading/weighs :of-design) #{:design :merged :generation}))
 
 (defn standing-entry? [row] (contains? standing-kinds (:kind row)))
 
@@ -174,17 +175,32 @@
   (when-let [g (workstream-of k live rec nil ix)]
     (for [n (designs-in-span (:whole g))] {:ws k :design-seq n})))
 
+(defn- handed
+  "The ledger the index `rows` of workstream `k` make, with the entries reading `r` weighs parsed by
+   the digest each row names — what `reading.standing` is handed, built from relations alone."
+  [k rows r]
+  (let [[project id] (split-key k)
+        rows (sort-by :seq rows)
+        parsed (fn [kind]
+                 (into [] (keep (fn [row]
+                                  (when (= kind (:kind row))
+                                    (some-> (rv/parsed kind (:content-digest row))
+                                            (assoc :seq (:seq row) :at (:at row))))))
+                       rows))]
+    (ledger/handed project id (mapv #(dissoc % :ws :content-digest :design-seq) rows)
+                   (into {} (map (juxt identity parsed)) (conj (reading/weighs r) :design)))))
+
 (defn standing-row
-  "`:standing`'s group function, one design's: today's `standing/of-design` of design `d` of the
-   group's workstream, over the span-wide standing entries and the entries about `d` alone — an
-   approval, a verdict or a clearance about another design is not handed to it, and repairs
-   nothing here. No row when `d` is not in the current span or does not read."
+  "`:standing`'s group function, one design's: the pure `reading.standing/of-design` of design `d`
+   of the group's workstream, over the span-wide standing entries and the entries about `d` alone —
+   an approval, a verdict or a clearance about another design is not handed to it, and repairs
+   nothing here. No row when `d` is not in the current span or does not read, or the discard rule
+   reads the stream as no workstream."
   [{k :ws d :design-seq} {:keys [span live rec wide cited]}]
-  (when (seq span)
-    (when-let [g (workstream-of k live rec nil (merge wide (update-vals cited #(dissoc % :design-seq))))]
-      (group/run :standing k (:state g) (:digests g) {}
-                 #(when-let [dd (ws/entry-at-seq (:project g) (:id g) d)]
-                    [{:ws k :design-seq d :standing (st/of-design (:project g) (:id g) dd)}])))))
+  (when (and (seq span) (seq live) (seq rec))
+    (let [l (handed k (concat (vals wide) (vals cited)) :of-design)]
+      (when-let [dd (ledger/entry-at l :design d)]
+        [{:ws k :design-seq d :standing (reading/of-design l dd)}]))))
 
 (defn never-cold
   "The tier of a relation whose groups all stay warm: it holds no row."

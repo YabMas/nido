@@ -7,7 +7,8 @@
    replace the first."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.standing :as standing :refer [Standing]]
+            [canvas.coordinator.reading.standing :refer [Standing]]
+            [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [fukan.common.typing.malli]))
 

@@ -7,7 +7,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.tasks.nido-land :refer [nido-land]]
-            [canvas.coordinator.record.standing :refer [record-standing]]
+            [canvas.coordinator.reading.standing :refer [reading-standing]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]))
 
 (Claim landing-names-what-it-landed-as
@@ -28,4 +28,4 @@
 
 (Claim recording-a-landing-changes-no-standing
   "Recording a landing changes no design's standing: standing reads no landing entry, so a design stands identically before and after its workstream's landing is appended."
-  {:evidence "round" :owner record-standing :reads [record-standing] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-standing :reads [reading-standing] :kind "guarantee" :source "judged"})

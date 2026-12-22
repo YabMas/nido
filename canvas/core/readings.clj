@@ -2,6 +2,7 @@
   "Self-spec: `nido.core.readings`, the install check of the readings a release declares (L2b F10)."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module core-readings
@@ -22,4 +23,7 @@
     {:signature [:=> [:catn [:decl :map] [:sources [:map-of :symbol :string]]] [:sequential :map]]})
   (Operation check
     "The install check of a tree: the readings it declares, or the findings that refuse it."
-    {:signature [:=> [:catn [:root :string]] :map]}))
+    {:signature [:=> [:catn [:root :string]] :map]})
+  (Claim declared-readings-are-pure
+    "Every reading nido's own resources/nido/readings.edn declares passes readings' check over nido's own tree — its closure reaches no namespace the declaration names as I/O and no unfollowed resolve but an exempted one; a test asserts it."
+    {:evidence "test" :reads [check declaration] :kind "guarantee" :source "judged"}))

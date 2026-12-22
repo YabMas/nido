@@ -9,7 +9,8 @@
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
             [canvas.coordinator.record.records :refer [record-records]]
             [canvas.coordinator.record.session :refer [record-session]]
-            [canvas.coordinator.record.standing :refer [record-standing open-findings]]
+            [canvas.coordinator.reading.standing :refer [open-findings]]
+            [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.coordinator.record.tickets :refer [record-tickets status-of]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
@@ -46,8 +47,12 @@
   {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/validate-event canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
 
 (Claim findings-from-ledger
-  "Open findings are the items of the newest findings entry of the current generation's span that no later resolution entry names, answered by record-standing at the record-status level; the position and the board's count both ask it and compute neither themselves."
-  {:evidence "round" :owner record-standing :reads [open-findings record-standing] :kind "guarantee" :source "judged"})
+  "Open findings are the items of the newest findings entry of the current generation's span that no later resolution entry names."
+  {:evidence "round" :owner open-findings :reads [open-findings] :kind "guarantee" :source "judged"})
+
+(Claim findings-from-ledger-answered
+  "record-standing answers a workstream's open findings at the record-status level, from reading-standing over the ledger it fetches; the position and the board's count both ask it and compute neither themselves."
+  {:evidence "round" :owner record-standing :reads [canvas.coordinator.record.standing/open-findings record-standing] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status
   "No workstream record holds a value status derives — no stored :stage, findings tracker or :closed, and no ticket :status: close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are ledger entries, and that a one-off was born disposable is the :scratch entry its birth appends."

@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.session :as session]
@@ -427,7 +428,7 @@
   (Operation entries-of
     "Every entry of a kind, oldest first, each parsed through the READ contract."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:sequential LedgerEntry]]
-     :delegates [read-ws report/parse-event]})
+     :delegates [read-ws entry/parsed-of]})
   (Operation entry-at-seq
     "The entry at one position, parsed through the READ contract — how a record cites another
      and gets back what it cited rather than what has since been written."
@@ -485,7 +486,8 @@
      :delegates [project-records]})
   (Operation newest-choice
     "The newest stage choice on a workstream, whatever has been recorded since."
-    {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
+    {:signature [:=> [:catn [:w :any]] [:maybe :map]]
+     :delegates [standing-reading/newest-choice entry/parsed-of]})
   (Operation closure
     "The newest :closed entry, unless a :reopened or a :phase-gate came after it — how the ledger
      says a workstream stands settled, read off its entries and never off a stored field."

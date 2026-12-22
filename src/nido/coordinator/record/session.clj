@@ -6,6 +6,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.coordinator.reading.standing :as standing]
    [nido.platform.project :as project]
    [nido.session.state :as sstate]))
 
@@ -92,12 +93,9 @@
               {} conversations))))
 
 (def lifecycle-stages
-  "The stage keywords the board groups by. A stage choice — a :stage-set or :reopened entry —
-   places a workstream ONLY when it names one of these (`standing/chosen-stage`); a choice of
-   any other stage hands the band back to where status places the work. :incoming is the
-   pre-triage queue stage (session-less, awaiting a human promote/dismiss). :shipping is the
-   merge-pipeline stage (chosen by the ship handler, never derived)."
-  #{:incoming :triage :ready :in-progress :shipping :done})
+  "The stage keywords the board groups by, and the only ones a stage choice places a workstream at
+   (`nido.coordinator.reading.standing/lifecycle-stages`)."
+  standing/lifecycle-stages)
 
 (def marker-stages
   "Stages a workstream may be set to that deliberately place nothing: :triaging (create!'s

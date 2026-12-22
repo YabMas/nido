@@ -66,3 +66,10 @@
                          (io/cache-store parsed-cache cap k (report/parse-event (:kind row) (edn/read-string t)))))
                    (assoc :seq (:seq row) :at (:at row))))
          (catch Throwable _ nil))))
+
+(defn ^{:malli/schema [:=> [:cat :any :keyword] [:sequential :map]]}
+  parsed-of
+  "Every entry of `kind` on `w` as `parsed` gives it, oldest first, those it gives nil for left out."
+  [w kind]
+  (into [] (keep #(parsed w (:seq %)))
+        (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq))))

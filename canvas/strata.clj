@@ -7,6 +7,8 @@
   (:require [fukan.common.vocab.code.stratum :refer [Stratum]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.report.model :refer [report-model]]
+            [canvas.coordinator.reading.ledger :refer [reading-ledger]]
+            [canvas.coordinator.reading.standing :refer [reading-standing]]
             [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.coordinator.record.drain :refer [record-drain]]
             [canvas.coordinator.record.establish :refer [record-establish]]
@@ -53,6 +55,12 @@
   {:provided-by [report-model]
    :rests-on    [record-vocabulary]})
 
+(Stratum record-readings
+  "What a workstream's ledger says, derived from the ledger handed over and from nothing else: its
+   cut into generations, and whether the records in it still hold. No reading here fetches."
+  {:provided-by [reading-ledger reading-standing]
+   :rests-on    [record-model record-vocabulary]})
+
 (declare core-commit core-rules job-launch job-client)
 
 (Stratum ledger
@@ -60,7 +68,7 @@
    baseline a design cites, every health observation routed, a seam's phase planned — each append
    committed as a core command after the ledger it was checked against, and read back by kind."
   {:provided-by [record-workstream record-generation]
-   :rests-on    [record-model record-vocabulary core-commit]})
+   :rests-on    [record-readings record-model record-vocabulary core-commit]})
 
 ;; ── what the records mean, above the ledger ─────────────────────────────────
 
@@ -74,9 +82,9 @@
    what an Establish workstream's records say — every reading record-establish's interface offers
    of an Establish workstream."
   {:provided-by [record-standing record-drain record-establish]
-   ;; record-model directly: standing asks which survey claims a design rests on itself, not
-   ;; through the ledger.
-   :rests-on    [ledger record-model record-vocabulary]})
+   ;; record-readings directly: standing is derived there, and answered here over the ledger it
+   ;; fetches.
+   :rests-on    [ledger record-readings record-vocabulary]})
 
 (Stratum workstream-position
   "Where a workstream is, what it owes next and in which mode, who owes it, whether nido's recipe

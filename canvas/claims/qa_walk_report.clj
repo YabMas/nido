@@ -7,7 +7,7 @@
    stand as canvas.claims.qa-walk-supersede restates them, a superseded walk shown. Each Claim's name is the claim's id, its docstring
    the statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.record.standing :refer [record-standing qa*]]
+            [canvas.coordinator.reading.standing :refer [qa*]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.images :refer [core-images]]
@@ -15,7 +15,7 @@
             [canvas.ui.surface :refer [ui-server ui-views]]))
 
 (Claim reading-names-earlier
-  "The QA reading also names, as :earlier, the seqs of its plan's walks recorded before the newest build; they never enter its state, which stays exactly as one-qa-reading states it."
+  "The QA reading also names, as :earlier, the seqs of its plan's walks recorded before the newest build; what such a walk found never enters its state, which is exactly as [newest-walk-decides] states it — a walk that cannot be read, before that build or after it, makes the reading :owed, since what it walked is not known."
   {:evidence "round" :owner qa* :reads [qa*] :kind "guarantee" :source "judged"})
 
 (Claim one-report-two-forms

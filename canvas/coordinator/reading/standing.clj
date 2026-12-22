@@ -1,0 +1,115 @@
+(ns canvas.coordinator.reading.standing
+  "Self-spec: `nido.coordinator.reading.standing` — whether a record still holds, as a pure reading."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.ledger :as ledger :refer [Ledger]]
+            [canvas.coordinator.report.model :as model]
+            [fukan.common.typing.malli]))
+
+(Kind Standing
+  "Whether a stamped record still holds, and what stops it if it does not — decided, decidable,
+   buildable, cleared, the premises it rests on and which are confirmed, what blocks it, who
+   approved it."
+  [:map [:decided? :boolean]
+        [:decidable? :boolean]
+        [:blocked [:maybe :any]]
+        [:approved-by [:maybe :any]]])
+
+(Module reading-standing
+  "Whether a design or baseline record still stands, derived from the citations of the ledger it is
+   handed, and what else that ledger's entries say now: what a findings round owes, where a choice
+   of stage holds, which verdict waits, how the QA reads.
+
+   DERIVED, never stored. A stored standing is a second source of truth that goes stale the
+   moment anything is appended after it — and what makes a design stop standing is precisely a
+   later entry, so the stored copy would be wrong exactly when it mattered.
+
+   It fetches nothing and says, per reading, which kinds of entry its caller must hand it, so the
+   core can derive it as a relation and the work plane's readers, through record-standing, are told
+   the same."
+
+  {:child [Standing]}
+  (Operation of-design
+    "Whether a stamped design record still holds, and what its standing rests on — the designs and
+     decisions it weighs read from the current generation's span, intents and baselines whole.
+     Cleared only when its clearance records every premise the design rests on as confirmed; no
+     baseline round's verdict enters it."
+    {:signature [:=> [:catn [:ledger Ledger] [:design :map]] Standing]
+     :delegates [ledger/of-kind ledger/current-span model/premises survey-predates-merge]})
+  (Operation survey-predates-merge
+    "Whether a baseline describes the area as it stood before the workstream's own change landed:
+     the newest :merged, and the baseline in its :supersedes chain appended before it, or nil. A
+     restatement carries its source's reading of the code whatever revision it is stamped with, so
+     a record written after the merge over such a survey no longer stands."
+    {:signature [:=> [:catn [:ledger Ledger] [:baseline :map]] [:maybe [:map [:merged :int] [:surveyed :int]]]]
+     :delegates [ledger/of-kind]})
+  (Operation proceeding-decision
+    "The newest decision round naming a design, when it lets the design proceed — the record a
+     person owes the grant over; nil when it does not or none named it."
+    {:signature [:=> [:catn [:ledger Ledger] [:design-seq :int]] [:maybe :map]]
+     :delegates [ledger/of-kind]})
+  (Operation of-baseline
+    "Whether a stamped baseline still stands — scoped for a goal nothing has replaced since, and not
+     retracted — and whether a review found it sufficient at its own number, which nothing on the
+     arc routes on."
+    {:signature [:=> [:catn [:ledger Ledger] [:baseline :map]] :map]
+     :delegates [ledger/of-kind ledger/current-span survey-predates-merge]})
+  (Operation of-intent
+    "Whether an intent is still a goal work may rest on: not retracted, or retracted and replaced
+     by an intent superseding it."
+    {:signature [:=> [:catn [:ledger Ledger] [:intent :map]] :map]
+     :delegates [ledger/of-kind ledger/current-span]})
+  (Operation open-findings
+    "The items of the newest findings round of the current generation's span that no later
+     resolution entry names — the one reading of what a findings round still owes, for the
+     position and the board's count alike."
+    {:signature [:=> [:catn [:ledger Ledger]] [:set :string]]
+     :delegates [ledger/of-kind ledger/current-span]})
+  (Operation newest-choice
+    "The newest stage choice on the ledger, with the stage it names, or nil when none was made."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [ledger/entry-at]})
+  (Operation chosen-stage
+    "The board stage a person or nido chose, while that choice still says where the work is: no
+     record of the work is newer than it."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :keyword]]
+     :delegates [newest-choice]})
+  (Operation ever-chose?
+    "Whether a stage was ever chosen for the workstream — what tells work started once from work
+     never started."
+    {:signature [:=> [:catn [:ledger Ledger] [:stage :keyword]] :boolean]
+     :delegates [ledger/of-kind]})
+  (Operation restored-at
+    "The number of the newest reopen that undid a dismissal, or 0: what was recorded before it
+     no longer counts toward where the ticket's triage stands."
+    {:signature [:=> [:catn [:ledger Ledger]] :int]
+     :delegates [ledger/entry-at]})
+  (Operation verdict
+    "The newest verdict a person accepts or dismisses, and whether one did — or that the ticket
+     was accepted as reported, with no verdict to cite."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [restored-at ledger/of-kind]})
+  (Operation person-started-at
+    "When a person last started the workstream, as the ledger records it — its :activated entry, or
+     a person's :in-progress choice or reopen, whichever is newest — or nil. What a conductor reads,
+     beside a typed prompt, as a person's grant to conduct."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :string]]
+     :delegates [ledger/entry-at]})
+  (Operation newest-findings
+    "The newest findings round of the current generation's span as written — its number and the
+     phase it belongs to are what the next round and its settling derive from. Fails closed on a
+     round that cannot be read."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [ledger/of-kind ledger/current-span]})
+  (Operation newest-build
+    "The index row of the newest record of the change being built — a kind the registry's
+     build-kinds names — or nil: what a review is judged after and a QA walk observes."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]})
+  (Operation qa*
+    "The QA reading over a ledger holding a workstream's current span and QA yardstick, told by its caller
+     whether the project declares :qa: its state — :off, :not-applicable, :owed, :failed or :passed
+     — the newest plan citing that yardstick it stands on, with that plan's surface, the
+     plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
+    {:signature [:=> [:catn [:ledger Ledger] [:yardstick [:maybe :map]] [:declared? :any]] :map]
+     :delegates [ledger/of-kind ledger/current-span newest-build]}))

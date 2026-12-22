@@ -7,6 +7,7 @@
  [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
+   [nido.coordinator.reading.ledger :as reading-ledger]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.state :as cstate]
@@ -382,7 +383,7 @@
             gens    (inc (count (filter #(= :generation (:kind %)) entries)))]
         (is (= (quadratic-span entries gens) (generation/current-span entries)) (pr-str entries))
         (doseq [g (range 0 (+ 2 gens))]
-          (is (= (quadratic-span entries g) (#'generation/span-of entries g)) (pr-str [g entries])))))))
+          (is (= (quadratic-span entries g) (#'reading-ledger/span-of entries g)) (pr-str [g entries])))))))
 
 (deftest a-long-ledger-reads-its-span-in-linear-time
   (let [entries (vec (for [i (range 1 20001)]

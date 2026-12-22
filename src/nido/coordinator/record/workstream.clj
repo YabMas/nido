@@ -17,6 +17,8 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [malli.core :as m]
+   [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.standing :as standing-reading]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.entry :as entry]
@@ -84,16 +86,9 @@
     (str "ws-" date "-" suf)))
 
 (def status-kinds
-  "Entry kinds that record a decision about a workstream's status — settled, reopened, put at a
-   stage, findings resolved, born a one-off, the pipeline activated, a Notion status seen, a
-   conductor's answer to a hand-back, a unit brought onto a moved main or failing to be — rather
-   than a record of the work. They are the ledger's copy of what used to be overwritten in place.
-
-   Kept apart because the work's own records are what everything asking `what happened last`
-   means: a close appended after a completed implementation must not become the answer to
-   `how did the merge run end`."
-  #{:closed :reopened :stage-set :findings-resolved :scratch :activated :deactivated :paused :resumed :notion-status
-    :conduct-decision :drain :slice :rebased :rebase-failed})
+  "Entry kinds that record a decision about a workstream's status rather than the work
+   (`ledger/status-kinds`)."
+  ledger/status-kinds)
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] [:maybe :map]]}
   newest-record
@@ -664,8 +659,10 @@
    when none was made. Read by its :seq: one whose payload no longer reads chooses nothing
    (:stage nil), rather than an older choice it replaced."
   [w]
-  (when-let [move (last (filter #(#{:stage-set :reopened} (:kind %)) (:entries w)))]
-    {:seq (:seq move) :stage (:stage (read-entry-at w (:seq move)))}))
+  (standing-reading/newest-choice
+   (ledger/handed (:project w) (:id w) (:entries w)
+                  (into {} (map (juxt identity #(entry/parsed-of w %)))
+                        (standing-reading/weighs :newest-choice)))))
 
 (defn- check-routes-total!
   "Every health observation on the cited `baseline` is routed exactly once by
@@ -2679,9 +2676,7 @@
    standing on."
   [project ws-id kind]
   (if-let [w (read-ws project ws-id)]
-    (into []
-          (keep #(read-entry-at w (:seq %)))
-          (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq)))
+    (entry/parsed-of w kind)
     []))
 
 (def ^:private grant-spent-by

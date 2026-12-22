@@ -10,36 +10,15 @@
    Every reader that must not see an earlier generation's designs reads through here rather than
    cutting the ledger itself: the append checks, standing and position, and the seats above them.
 
+   How a ledger is cut is the pure reading's (`nido.coordinator.reading.ledger`), answered here for
+   a workstream record, with the entries a cut weighs fetched for it.
+
    The mark a design puts on an element — :defines-generation — is all this level knows of why an
    element matters: that changing it makes a new generation. How a marked element is carried is
    decided above."
   (:require
+   [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.record.entry :as entry]))
-
-(def ^:private spanless-kinds
-  "Kinds that belong to no generation."
-  #{:intent :baseline :baseline-review})
-
-(defn- row-at [entries n]
-  (some #(when (= n (:seq %)) %) entries))
-
-(defn- spanless?
-  "Whether the index row belongs to no generation: an intent, a baseline, a baseline's review, or
-   a retraction of one of these — read off the target its row mirrors."
-  [entries row]
-  (or (contains? spanless-kinds (:kind row))
-      (and (= :retraction (:kind row))
-           (contains? spanless-kinds (:kind (row-at entries (:retracts row)))))))
-
-(defn- openings
-  "The seqs of the :generation rows, oldest first."
-  [entries]
-  (->> entries (filter #(= :generation (:kind %))) (map :seq) sort vec))
-
-(defn- generation-at
-  "The generation an entry at `n` would belong to if it belonged to one."
-  [entries n]
-  (inc (count (filter #(<= % n) (openings entries)))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map] :int] [:maybe :int]]}
   generation-of
@@ -47,70 +26,30 @@
    a :generation entry the one it opens — or nil for an intent, a baseline, a baseline review or a
    retraction of one of these, and for a seq the ledger does not hold."
   [entries seq]
-  (when-let [row (row-at entries seq)]
-    (when-not (spanless? entries row)
-      (generation-at entries seq))))
+  (ledger/generation-of entries seq))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] :int]}
   current
   "The number of the current generation: 1 until a :generation entry opens another."
   [entries]
-  (inc (count (openings entries))))
-
-(defn- span-of
-  "The index rows of generation `g`, with every entry that belongs to no generation.
-
-   One pass over `entries`: generation `g` is the seqs from its opening (none for the first) up to
-   but excluding the next opening, so membership is a bounds check rather than `generation-at` per
-   row — which, rescanning the ledger for each row, made a ledger of n entries cost n² and held the
-   coordinator for seconds on ledgers of thousands of entries."
-  [entries g]
-  (let [ops     (openings entries)
-        kind-of (into {} (map (juxt :seq :kind)) entries)
-        exists? (<= 1 g (inc (count ops)))
-        lo      (when (>= g 2) (nth ops (- g 2) nil))
-        hi      (nth ops (dec g) nil)
-        in-g?   (fn [n] (and exists? (or (nil? lo) (>= n lo)) (or (nil? hi) (< n hi))))
-        free?   (fn [row] (or (contains? spanless-kinds (:kind row))
-                              (and (= :retraction (:kind row))
-                                   (contains? spanless-kinds (kind-of (:retracts row))))))]
-    (filterv #(or (free? %) (in-g? (:seq %))) entries)))
+  (ledger/current entries))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:sequential :map]]}
   current-span
   "The index rows of the current generation, with every entry that belongs to no generation."
   [entries]
-  (span-of entries (current entries)))
+  (ledger/current-span entries))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:maybe :map]]}
   opened-by
   "The :generation row that opened the current generation, or nil for the first."
   [entries]
-  (when-let [n (last (openings entries))]
-    (row-at entries n)))
+  (ledger/opened-by entries))
 
 (defn- entry-at
   "The entry at `n` on `w`, through the read contract — nil when absent or unreadable."
   [w n]
   (some-> (entry/parsed w n) (dissoc :seq :at)))
-
-(defn- governing
-  "The seq of the design whose plan governs over `rows`: the newest phase gate's design while no
-   design follows the gate, else the newest design — or nil when the rows hold none."
-  [rows]
-  (let [gate   (->> rows (filter #(= :phase-gate (:kind %))) (sort-by :seq) last)
-        newest (->> rows (filter #(= :design (:kind %))) (map :seq) (reduce max 0))]
-    (cond (and gate (> (:seq gate) newest)) (:under gate)
-          (pos? newest)                     newest)))
-
-(defn- paused-on
-  "The design a :between-phases close names, when the newest status row of `w` is that close."
-  [w]
-  (let [newest (last (filter #(#{:closed :reopened :phase-gate} (:kind %)) (:entries w)))]
-    (when (= :closed (:kind newest))
-      (let [close (entry-at w (:seq newest))]
-        (when (= :between-phases (:outcome close))
-          (get-in close [:design :seq]))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :int]]}
   current-design
@@ -120,7 +59,9 @@
    checks take the current design from here and standing gives it as the governing design, so the
    two cannot disagree."
   [w]
-  (or (paused-on w) (governing (current-span (:entries w)))))
+  (ledger/current-design
+   (ledger/handed (:project w) (:id w) (:entries w)
+                  {:closed (entry/parsed-of w :closed)})))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :int]]}
   closed-design
@@ -129,9 +70,7 @@
    A generation is opened only while the workstream is not paused between phases, so no close is
    read."
   [w seq]
-  (let [entries (:entries w)]
-    (when (= :generation (:kind (row-at entries seq)))
-      (governing (span-of entries (dec (generation-at entries seq)))))))
+  (ledger/closed-design (:entries w) seq))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
   defining-ids

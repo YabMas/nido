@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.ledger :as reading-ledger]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.seats :as coordinator-record-seats]
             [canvas.coordinator.record.standing :as standing]
@@ -18,7 +19,11 @@
             [canvas.tasks.nido-workstream :as nido-workstream]))
 
 (Claim generation-partitions-ledger
-  "Every ledger entry other than an intent, a baseline, a baseline's review or a retraction of one of those belongs to exactly one generation, the one opened by the newest :generation entry at or before it — so a :generation entry belongs to the generation it opens — and a ledger with no :generation entry is wholly its first generation. Intents, baselines, their reviews and their retractions belong to none and are read in every generation: a re-cut changes the design, not the status quo it was surveyed against, so a new generation starts from the workstream's intent and baseline, and a baseline retracted in any generation is retracted in all. record-generation is the one partition provider: a reader that reads by generation takes an entry's generation, the current span or the entry that opened it from there and cuts no generation itself."
+  "Every ledger entry other than an intent, a baseline, a baseline's review or a retraction of one of those belongs to exactly one generation, the one opened by the newest :generation entry at or before it — so a :generation entry belongs to the generation it opens — and a ledger with no :generation entry is wholly its first generation. Intents, baselines, their reviews and their retractions belong to none and are read in every generation: a re-cut changes the design, not the status quo it was surveyed against, so a new generation starts from the workstream's intent and baseline, and a baseline retracted in any generation is retracted in all. reading-ledger is the one place a ledger is cut."
+  {:evidence "round" :owner reading-ledger/reading-ledger :reads [reading-ledger/reading-ledger] :kind "guarantee" :source "judged"})
+
+(Claim generation-partitions-ledger-answered
+  "record-generation is the one partition provider over a workstream record, and answers from reading-ledger's cut: a reader of the work plane that reads by generation takes an entry's generation, the current span or the entry that opened it from there, and none cuts a generation itself."
   {:evidence "round" :owner generation/record-generation :reads [generation/record-generation] :kind "guarantee" :source "judged"})
 
 (Claim generation-opened-by-person
@@ -55,7 +60,7 @@
   {:evidence "round" :owner standing/record-standing :reads [standing/record-standing] :kind "guarantee" :source "judged"})
 
 (Claim readers-read-through-the-span
-  "record-generation's current-span is what standing, open findings, a workstream's position, the append checks and a design round given no design to review take the designs, design decisions and findings they read from, each declared over that span, and record-generation gives the append check that admits a generation's first design the design it may supersede; intents, baselines and their retractions belong to no generation and are read whole, a design round whose span holds no design reviews none and says so, and, as an accepted limit, a reading handed a design by its caller judges the design it is handed whatever generation the caller took it from, and the merge check also reads a child's ledger and its fork base on the parent."
+  "The current span — reading-ledger's cut, which standing and open findings take from it and record-generation answers over a workstream record — is what standing, open findings, a workstream's position, the append checks and a design round given no design to review take the designs, design decisions and findings they read from, each declared over that span, and record-generation gives the append check that admits a generation's first design the design it may supersede; intents, baselines and their retractions belong to no generation and are read whole, a design round whose span holds no design reviews none and says so, and, as an accepted limit, a reading handed a design by its caller judges the design it is handed whatever generation the caller took it from, and the merge check also reads a child's ledger and its fork base on the parent."
   {:evidence "round" :owner generation/record-generation :reads [generation/current-span generation/current-design] :kind "guarantee" :source "judged"})
 
 (Claim seats-derived

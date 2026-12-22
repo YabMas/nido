@@ -8,7 +8,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [next-action amendment-owed]]
-            [canvas.coordinator.record.standing :refer [of-baseline]]
+            [canvas.coordinator.reading.standing :refer [of-baseline]]
             [canvas.coordinator.report.model :refer [report-model]]
             [canvas.session.briefing :refer [session-launcher]]
             [canvas.tasks.nido-land :as nido-land]))
