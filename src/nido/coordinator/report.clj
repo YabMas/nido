@@ -252,7 +252,7 @@
    name:number coordinate. These are the marks of text written for an engineer, and a product
    section is read by someone who never opens the code. A clock time (10:30) is not a coordinate:
    the name must contain a letter."
-  #"`|[\w./-]+\.(?:cljs|cljc|clj|edn|js|jsx|ts|tsx|css|scss|sql|py|rb|html|json|ya?ml)\b|\b[\w./-]*[A-Za-z][\w./-]*:\d+\b")
+  #"`|[\w./-]+\.(?:cljs|cljc|clj|edn|js|jsx|mjs|cjs|ts|tsx|css|scss|sass|sql|py|rb|java|kt|swift|php|rs|sh|html|xml|json|toml|ya?ml)\b|\b[\w./-]*[A-Za-z][\w./-]*:\d+\b")
 
 (def ^:private ProductText
   [:and :string

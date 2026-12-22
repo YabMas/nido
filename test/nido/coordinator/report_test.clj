@@ -2053,3 +2053,9 @@
     (is (thrown? clojure.lang.ExceptionInfo
                  (report/validate-event :design (update phased :phases subvec 0 1)))
         "one phase is not a plan")))
+
+(deftest product-text-names-no-source-file-whatever-its-language
+  (let [text? #(m/validate @#'report/ProductText %)]
+    (doseq [path ["src/app/core.clj" "bin/deploy.sh" "lib/Order.java" "web/index.mjs" "conf/app.toml"]]
+      (is (not (text? (str "The total comes from " path " today."))) path))
+    (is (text? "The export opens at 10:30, e.g. on a phone."))))
