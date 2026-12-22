@@ -130,6 +130,11 @@
     "The commit id a revset names in the repository at `dir` when it names exactly one commit, else
      nil — also when jj cannot answer."
     {:signature [:=> [:catn [:dir :any] [:revset :string]] [:maybe :string]]})
+  (Operation arc-tip
+    "The commit id of the newest finished commit — in jj described and not empty — of the change the
+     working copy `dir` lies in, a jj workspace or a git worktree, holds beyond origin's main, or nil when
+     it holds none. Throws when it cannot be read or holds several side by side."
+    {:signature [:=> [:catn [:dir :string]] [:maybe :string]]})
   (Operation seal!
     "Fix the session's change as a revision and start a new change above it, when the change is
      still the revision `rev` a reading of it returned; the sealed commit id, or nil, sealing

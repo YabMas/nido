@@ -913,7 +913,9 @@
    names a PR (landing/names-pr?), land! is handed the workstream's own :github refs as :prs and settles
    which one lands; a :pr — `owner/repo#n`, or `n` when one ref has that number — names it
    instead, and must be the workstream's own PR (`ws/own-pr`): one it does not record is refused
-   before anything runs. A :push-main landing takes no :pr and runs in the session's worktree.
+   before anything runs. land! is told the finished commit of the session's working copy
+   (change/arc-tip), so a PR it was never pushed to is refused, as is every PR while that commit
+   cannot be read. A :push-main landing takes no :pr and runs in the session's worktree.
    A directory in no session's workstream is refused.
 
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
@@ -949,7 +951,8 @@
             (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
                                  (or (some->> prs seq (str/join ", ")) "none"))
                             {:reason :not-own :pr pr :ws-id id})))
-          (let [r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref))))
+          (let [tip (change/arc-tip (worktree-of cwd))
+                r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
                 on (or (:pr r) (some->> prs seq (str/join ", ")))]
             (record-landing-step! p id on r)
             r))

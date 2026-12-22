@@ -123,7 +123,9 @@
     "Land the change of the workstream of the session this runs in by its project's procedure,
      through lane-landing — where that landing names a PR (landing/names-pr?), land! is handed the
      workstream's own :github refs as :prs and settles which one lands, or the ref :pr names, which
-     is refused, landing nothing, when the workstream has no such ref. What land! answered is
+     is refused, landing nothing, when the workstream has no such ref. land! is told the working
+     copy's finished commit (change/arc-tip), which the PR must hold; a working copy whose finished
+     commit cannot be read lands no PR. What land! answered is
      recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing's
      :merged is bb nido:land's to record), and every refusal, by any procedure, as one :refused
      step — :words the refusal's sentence and way out, then GitHub's words — which leaves the

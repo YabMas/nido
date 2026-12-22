@@ -278,6 +278,20 @@
         (is (= {:status :ok :contains? true} (gh/head-contains? "o/r" 7 5)))
         (is (= "repos/o/r/compare/bbb...aaa" (nth (peek @seen) 2)) "base is b's head, head is a's")))))
 
+(deftest commit-containment-is-a-compare-and-an-unknown-commit-is-in-no-head
+  (doseq [[answer expected] [[{:exit 0 :out "identical\n"} {:status :ok :contains? true}]
+                             [{:exit 0 :out "ahead\n"}     {:status :ok :contains? true}]
+                             [{:exit 0 :out "diverged\n"}  {:status :ok :contains? false}]
+                             [{:exit 0 :out "behind\n"}    {:status :ok :contains? false}]
+                             [{:exit 1 :out "" :err "gh: Not Found (HTTP 404)"} {:status :ok :contains? false}]]]
+    (let [seen (atom nil)]
+      (with-redefs [gh/sh! (fn [args] (reset! seen args) answer)]
+        (is (= expected (gh/commit-contains? "o/r" "head" "mine")) (pr-str answer))
+        (is (= "repos/o/r/compare/mine...head" (nth @seen 2)) "the finished commit is the base"))))
+  (with-redefs [gh/sh! (fn [_] {:exit 1 :out "" :err "connection reset"})]
+    (is (= [:gh :compare] ((juxt :error :reason) (gh/commit-contains? "o/r" "head" "mine")))
+        "a read that failed says so, and is never read as a missing commit")))
+
 (deftest merge-queue-timeline-reads-the-merged-flag-and-queue-events-in-one-read
   (let [calls (atom [])]
     (with-redefs [gh/sh! (fn [args] (swap! calls conj args)

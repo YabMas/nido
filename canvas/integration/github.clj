@@ -50,6 +50,10 @@
     "Whether pull request `a`'s head contains pull request `b`'s head commit — read as a compare of
      the two heads. {:status :ok :contains? bool} or {:error :auth|:gh :detail}."
     {:signature [:=> [:catn [:repo :string] [:a :int] [:b :int]] :map] :delegates [sh!]})
+  (Operation commit-contains?
+    "Whether commit `head` contains `commit` — is it or is ahead of it; a commit GitHub does not know
+     is contained in none. {:status :ok :contains? bool} or {:error :auth|:gh :detail}."
+    {:signature [:=> [:catn [:repo :string] [:head :string] [:commit :string]] :map] :delegates [sh!]})
   (Operation unstack!
     "Remove GitHub stack `stack` — its record only; every pull request stays open as it was.
      {:status :ok} or {:error :auth|:gh :detail}."

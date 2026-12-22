@@ -3,7 +3,7 @@
    [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is use-fixtures]]
+   [clojure.test :refer [deftest is use-fixtures testing]]
    [nido.platform.core :as core]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -295,6 +295,7 @@
             landed (atom [])]
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.session.change/arc-tip     (fn [_] nil)
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
                       nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
@@ -318,6 +319,27 @@
                                 (task/pr-land* {:pr "412"})))
           (is (= 2 (count @landed)) "outside every workstream, nothing lands"))))))
 
+(deftest pr-land-tells-land-the-working-copys-finished-commit
+  (with-tmp
+    (fn [_]
+      (let [w    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#412"}]})
+            told (atom [])]
+        (doseq [tip ["mine" nil]]
+          (with-redefs [nido.review.cwd/project+ws-from-cwd     (fn [_] [:brian (:id w)])
+                        nido.session.change/arc-tip             (fn [_] tip)
+                        nido.coordinator.lane.landing/land!     (fn [_ _ opts] (swap! told conj opts)
+                                                                  {:status :ok :via :queue})]
+            (task/pr-land* {})))
+        (is (= [{:prs ["brian-study/brian#412"] :commit "mine"} {:prs ["brian-study/brian#412"]}] @told)
+            "named when there is one, and no commit is named when there is none")
+        (testing "a finished commit that cannot be read lands nothing, and the refusal is recorded"
+          (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                        nido.session.change/arc-tip         (fn [_] (throw (ex-info "could not be read" {:reason :tip-unread})))
+                        nido.coordinator.lane.landing/land! (fn [& _] (swap! told conj :landed) {:status :ok})]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read" (task/pr-land* {})))
+            (is (= 2 (count @told)))
+            (is (= :refused (:step (last (ws/entries-of :brian (:id w) :landing)))))))))))
+
 (deftest pr-land-records-what-land-answered-as-the-landing-step
   (with-tmp
     (fn [_]
@@ -325,6 +347,7 @@
             steps #(mapv (fn [e] (dissoc e :seq :at)) (ws/entries-of :brian (:id w) :landing))]
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.session.change/arc-tip     (fn [_] nil)
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
                       nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
@@ -333,6 +356,7 @@
           (is (= [{:format :landing :step :submitted :pr "brian-study/brian#412" :via :queue}] (steps))))
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.session.change/arc-tip     (fn [_] nil)
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
                       nido.github.client/pr-stack     (fn [_ _] {:status :ok :stack nil})
@@ -484,7 +508,8 @@
       (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
                                                            stack-layers)})
             calls (atom [])]
-        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.session.change/arc-tip (fn [_] nil)
+                      nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh! (github-with-a-stack calls {:exit 0 :out "" :err ""})]
           (let [r (task/pr-land* {})]
             (is (= {:status :ok :via :auto :collapsed 6658 :procedure :pr-auto :pr "brian-study/brian#6743"} r)
@@ -512,7 +537,8 @@
       (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
                                                            stack-layers)})
             calls (atom [])]
-        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.session.change/arc-tip (fn [_] nil)
+                      nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh! (github-with-a-stack calls {:exit 1 :out "" :err "Required status check \"ci\" is expected."})]
           (let [r     (task/pr-land* {})
                 words (:words (last (ws/entries-of :brian (:id w) :landing)))]

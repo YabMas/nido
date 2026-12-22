@@ -176,6 +176,20 @@
           {:status :ok :contains? (contains? #{"ahead" "identical"} (str/trim (str (:out r))))}
           (fail :compare r))))))
 
+(defn ^{:malli/schema [:=> [:cat :string :string :string] :map]}
+  commit-contains?
+  "Whether commit `head` of `repo` contains `commit` — is it, or is ahead of it. A commit GitHub
+   does not know was never pushed, so no head contains it.
+   {:status :ok :contains? bool} or {:error :auth|:gh :reason :compare :detail}."
+  [repo head commit]
+  (let [r (sh! ["gh" "api" (str "repos/" repo "/compare/" commit "..." head) "--jq" ".status"])]
+    (cond
+      (zero? (:exit r))
+      {:status :ok :contains? (contains? #{"ahead" "identical"} (str/trim (str (:out r))))}
+
+      (re-find #"HTTP 404" (str (:err r) (:out r))) {:status :ok :contains? false}
+      :else (fail :compare r))))
+
 (defn ^{:malli/schema [:=> [:cat :string :int] :map]}
   unstack!
   "Remove GitHub stack `stack` of `repo` — its record only: every pull request stays open on the

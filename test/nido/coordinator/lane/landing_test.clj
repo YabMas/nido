@@ -341,3 +341,29 @@
         #(is (= {:status :ok :via :push :procedure :push-main} (sut/land! :p "ws" {:dir "/wt"}))
              "a registry edit after binding moves no workstream already bound"))
       (is (= ["/wt"] @calls)))))
+
+(deftest a-pr-that-lacks-the-finished-commit-is-refused-before-anything-is-written
+  (let [asked (atom [])
+        prs   {4 {:state "open" :base "main" :head "h"}}
+        land  (fn [answer opts]
+                (in-world {:prs prs}
+                          #(with-redefs [github/commit-contains?
+                                           (fn [& args] (swap! asked conj (vec args)) answer)]
+                               (sut/land! :p "ws" (merge {:prs ["o/r#4"]} opts)))))]
+    (testing "a commit never pushed to the PR"
+      (doseq [opts [{:commit "mine"} {:commit "mine" :pr "o/r#4"}]]
+        (let [[r writes] (land {:status :ok :contains? false} opts)]
+          (is (= [:refused "o/r#4"] ((juxt :error :pr) r)))
+          (is (re-find #"holds commit sha4, not this working copy's finished commit mine" (:detail r)))
+          (is (re-find #"Push mine to the PR's branch, then land again" (:detail r)))
+          (is (= [] writes) "nothing was merged or moved")))
+      (is (= [["o/r" "sha4" "mine"] ["o/r" "sha4" "mine"]] @asked)))
+    (testing "a PR that holds it lands"
+      (is (= [[:land 4]] (second (land {:status :ok :contains? true} {:commit "mine"})))))
+    (testing "a comparison GitHub did not answer refuses, landing nothing"
+      (let [[r writes] (land {:error :gh :reason :compare :detail "connection reset"} {:commit "mine"})]
+        (is (= [:gh []] [(:error r) writes]))))
+    (testing "no finished commit to compare leaves the landing as it was"
+      (reset! asked [])
+      (is (= [[:land 4]] (second (land {:status :ok :contains? false} {}))))
+      (is (= [] @asked)))))

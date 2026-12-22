@@ -222,6 +222,46 @@
     (not (str/blank? (jj! dir "log" "--no-graph" "-r" (str "present(" commit ") & ::@") "-T" "commit_id")))
     (git-ok? dir "merge-base" "--is-ancestor" commit "HEAD")))
 
+(defn- checkout-root
+  "The working copy `dir` lies in: `dir` or its nearest parent holding a `.jj` or a `.git`, or `dir`
+   itself when none does. Asked of the directories, not of git: a jj workspace nested in a checkout
+   of its source has no `.git`, and git run there answers for that checkout."
+  [dir]
+  (let [holds? (fn [d] (some #(fs/exists? (fs/path d %)) [".jj" ".git"]))]
+    (str (or (first (filter holds? (take-while some? (iterate fs/parent (fs/absolutize dir))))) dir))))
+
+(defn- git-main
+  "What a git worktree at `dir` knows origin's main as: the first of its names that resolves, or nil."
+  [dir]
+  (first (filter #(git-ok? dir "rev-parse" "--verify" "--quiet" (str % "^{commit}"))
+                 ["origin/HEAD" "origin/main" "origin/master"])))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  arc-tip
+  "The commit id of the newest finished commit of the change the working copy `dir` lies in, a jj
+   workspace or a git worktree, holds beyond origin's main, or nil when it holds none. In jj that is
+   a commit described and not empty: an undescribed working-copy commit is work in progress, never
+   the tip. Throws when the working copy cannot be read or holds several such tips side by side —
+   which is not known is never answered as none."
+  [dir]
+  (let [dir  (checkout-root dir)
+        tips (try
+               (if (jj-dir? dir)
+                 (lines (jj! dir "log" "--no-graph" "-r"
+                             "heads((main@origin..@) ~ empty() ~ description(exact:''))"
+                             "-T" "commit_id ++ \"\\n\""))
+                 (let [main (git-main dir)]
+                   (lines (apply git! dir "rev-list" "-1" "HEAD" (when main [(str "^" main)])))))
+               (catch Exception e
+                 (throw (ex-info (str "The finished commit of the working copy at " dir
+                                      " could not be read: " (ex-message e))
+                                 {:reason :tip-unread :dir dir} e))))]
+    (when (next tips)
+      (throw (ex-info (str "The working copy at " dir " holds several finished commits side by side: "
+                           (str/join ", " tips) ". Put them in one line, then try again.")
+                      {:reason :tips-side-by-side :dir dir :tips tips})))
+    (first tips)))
+
 (defn- failed
   "A failure named in what a verb answers: `e`'s message."
   [^Throwable e]

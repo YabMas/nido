@@ -322,6 +322,24 @@
       (let [r (github/retarget-pr! (:repo pr) (:n pr) default)]
         (if (= :ok (:status r)) r (refused-by-github pr (assoc r :base default)))))))
 
+(defn- holds-finished
+  "{:status :ok} when the settled PR `s` holds `commit`, the change's finished commit in the working
+   copy the landing runs from, or when `commit` is nil; else the refusal: GitHub merges what the PR
+   holds, so a commit never pushed to it would be left behind. Reads only; writes nothing."
+  [{:keys [pr branches]} commit]
+  (if (nil? commit)
+    {:status :ok}
+    (let [head (:head-sha branches)
+          r    (github/commit-contains? (:repo pr) head commit)]
+      (cond
+        (not= :ok (:status r)) (refused-by-github pr r)
+        (:contains? r)         {:status :ok}
+        :else
+        (refusal (str (:id pr) " holds commit " head ", not this working copy's finished commit " commit
+                      ", so landing it would leave that commit behind, and nothing was changed. Push "
+                      commit " to the PR's branch, then land again; the push alone needs no new rebase "
+                      "or review."))))))
+
 (defn- settle-named
   "The PR `p` ({:id :repo :n}) a landing names, read as `settle` answers one: {:pr :stacked?
    :branches :open}, :open the workstream's own open PRs among `own`, or the refusal of a read
@@ -356,12 +374,15 @@
    when it is based on another of the workstream's PRs, so a collapse cut short is finished by
    the next landing.
 
+   With :commit, the finished commit of the working copy the landing runs from, a PR that does not
+   hold it is refused before anything is written (`holds-finished`).
+
    A PR procedure with no PR to settle on, a bound declaration `project/landing` refused, and a
    workstream bound to no recipe ({:error :unbound}, naming the backfill) are refused before
    anything runs. {:status :ok :procedure … :via … :pr …}, or {:error … :detail …} where for
    a PR procedure :detail says what blocked the landing and what the person does next, and :github
    carries GitHub's own words beside it."
-  [project ws-id {:keys [pr prs dir]}]
+  [project ws-id {:keys [pr prs dir commit]}]
   (let [b (ws/recipe-binding project ws-id)
         l (:landing b)]
     (cond
@@ -401,6 +422,7 @@
               (let [s (if (some? pr) (settle-named (parse-ref pr) own) (settle own))]
                 (if (:error s)
                   [(some-> pr parse-ref) s]
-                  (let [m (onto-default! s)]
+                  (let [h (holds-finished s commit)
+                        m (if (= :ok (:status h)) (onto-default! s) h)]
                     [(:pr s) (if (= :ok (:status m)) (run (:pr s)) m)]))))]
         (cond-> (assoc r :procedure l) landed (assoc :pr (:id landed)))))))

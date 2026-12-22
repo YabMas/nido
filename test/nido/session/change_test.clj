@@ -81,6 +81,64 @@
       (is (= (rev wt "@") (:rev c)))
       (is (= [] (:conflicts c))))))
 
+(deftest the-arcs-tip-is-its-newest-finished-commit
+  (with-wt [wt]
+    (let [a (rev wt "@")]
+      (is (= a (change/arc-tip wt)) "the described commit the working copy holds")
+      (jj wt "new")
+      (is (= a (change/arc-tip wt)) "an empty working copy above it is passed over")
+      (spit (str (fs/path wt "b.txt")) "b\n")
+      (is (= a (change/arc-tip wt)) "and so is undescribed work above it")
+      (jj wt "describe" "-m" "Write b")
+      (is (= (rev wt "@") (change/arc-tip wt)) "once described, that work is the tip"))
+    (jj wt "new" "main@origin")
+    (is (nil? (change/arc-tip wt)) "an arc that holds nothing has no tip"))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read" (change/arc-tip "/nonexistent"))
+      "a directory that cannot be read is never answered as holding none"))
+
+(deftest a-jj-workspace-nested-in-a-git-checkout-answers-for-itself-from-any-directory-in-it
+  (with-wt [wt]
+    (let [a     (rev wt "@")
+          outer (str (fs/create-temp-dir))
+          inner (str (fs/path outer "worktrees" "s"))]
+      (try
+        (p/shell {:dir outer :out :string :err :string} "git" "init" "-b" "main")
+        (fs/create-dirs (fs/parent inner))
+        (fs/move wt inner)
+        (fs/create-dirs (fs/path inner "src" "deep"))
+        (is (= a (change/arc-tip inner)))
+        (is (= a (change/arc-tip (str (fs/path inner "src" "deep"))))
+            "never read as the checkout around it")
+        (finally (fs/delete-tree outer))))))
+
+(deftest several-finished-tips-side-by-side-are-refused
+  (with-wt [wt]
+    (let [a (rev wt "@")]
+      (jj wt "new" "main@origin" "-m" "Write b")
+      (spit (str (fs/path wt "b.txt")) "b\n")
+      (jj wt "new" a "@")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"side by side" (change/arc-tip wt))))))
+
+(deftest a-git-worktrees-tip-is-read-too
+  (let [root (str (fs/create-temp-dir))
+        up   (str (fs/path root "up.git"))
+        wt   (str (fs/path root "wt"))
+        git  (fn [dir & args]
+               (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true}
+                                                   "git" "-c" "user.name=t" "-c" "user.email=t@example.com" args)]
+                 (when-not (zero? exit) (throw (ex-info err {:args args})))
+                 (str/trim out)))]
+    (try
+      (git root "init" "--bare" "-b" "main" up)
+      (git root "init" "-b" "main" wt)
+      (git wt "commit" "--allow-empty" "-m" "base")
+      (git wt "remote" "add" "origin" up)
+      (git wt "push" "-u" "origin" "main")
+      (is (nil? (change/arc-tip wt)) "main holds everything it has")
+      (git wt "commit" "--allow-empty" "-m" "mine")
+      (is (= (git wt "rev-parse" "HEAD") (change/arc-tip wt)))
+      (finally (fs/delete-tree root)))))
+
 (deftest a-seal-fixes-the-change-it-was-shown-and-nothing-newer
   (with-wt [wt]
     (let [{r :rev} (change/pending :nido "s")]

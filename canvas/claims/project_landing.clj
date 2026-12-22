@@ -29,6 +29,14 @@
   "pr-land* lands only through lane-landing's land!, after the own-PR check where names-pr? answers true."
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
+(Claim pr-land-holds-the-finished-commit
+  "Before a landing that names a PR writes anything, pr-land* reads the finished commit of the session's working copy, a jj workspace or a git worktree, and hands it to the landing as the commit the PR must hold; a finished commit that cannot be read, or several side by side, lands no PR, and a working copy holding none beyond origin's main hands none."
+  {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
+
+(Claim a-pr-lacking-the-commit-named-lands-nothing
+  "Handed a commit the PR must hold, land! refuses a PR whose head does not contain it, and one it cannot tell of, before it asks GitHub to change anything; handed none, it checks none."
+  {:evidence "test" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
+
 (Claim land-gate-grants-never-ships
   "The gate's own Land control — the one a :landing card offers, apart from any ask — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate or :published, or at a refused landing no Land of the person's is held for, and never at :slice-cleared, whose slice lands by its drain. It sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]; at a refused landing it first appends one ledger entry, a :landing :renewed that renews it, as Try again does, and it appends no other. It lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. An open ask's Land is that ask's option, not this control [land-answers-the-escalation]."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work core-resolve!] :kind "guarantee" :source "judged"})

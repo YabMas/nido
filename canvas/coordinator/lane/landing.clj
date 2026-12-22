@@ -26,12 +26,14 @@
      branch (github/retarget-pr!). A PR procedure with no PR to settle on, a base that is neither
      the default branch nor an own PR's branch, a bound declaration project/landing refused, and a
      workstream bound to no recipe (:unbound, naming the backfill) are refused before anything is
-     written.
+     written. So is a PR that does not hold :commit, the finished commit of the working copy the
+     landing runs from, where the caller names one (github/commit-contains?).
      {:status :ok :procedure … :via …} or {:error … :detail}, :detail a sentence saying what
      blocked the landing and what the person does next, :github GitHub's own words beside it."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]
      :delegates [workstream/recipe-binding github/land-pr! github/squash-pr! github/pr-stack
-                 github/pr-branches github/head-contains? github/retarget-pr!]})
+                 github/pr-branches github/head-contains? github/commit-contains?
+                 github/retarget-pr!]})
   (Operation lands-pr?
     "Whether a landing declaration lands a PR, without saying which procedure it is: true for a PR
      procedure, false for one that pushes main; a refusal answered as that refusal."
