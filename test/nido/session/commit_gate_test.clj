@@ -248,3 +248,43 @@
         (is (= (str (fs/canonicalize h)) (gate/commit-msg-hook (str wt))))
         (is (some? (gate/verdict (bash (str wt) "gh pr create --title 'Bad title'")))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-relative-hooks-path-is-read-from-the-working-trees-top
+  ;; git runs its hooks from the top of the working tree, so a relative core.hooksPath names a
+  ;; directory there — never one under the repository's own git directory.
+  (let [tmp   (repo-copy! "Remove the note")
+        hook! (fn [root]
+                (let [h (fs/path root ".githooks" "commit-msg")]
+                  (fs/create-dirs (fs/parent h))
+                  (spit (str h) conventional-hook)
+                  (fs/set-posix-file-permissions h "rwxr-xr-x")
+                  (str (fs/canonicalize h))))]
+    (try
+      (testing "in a jj workspace, from a directory below its top too"
+        (let [dir (repo! tmp nil)
+              h   (hook! dir)
+              sub (str (fs/create-dirs (fs/path dir "sub")))]
+          (sh! dir "git" (str "--git-dir=" (str/trim (:out (p/sh {:dir dir} "jj" "git" "root"))))
+               "config" "core.hooksPath" ".githooks")
+          (is (= h (some-> (gate/commit-msg-hook dir) fs/canonicalize str)))
+          (is (= h (some-> (gate/commit-msg-hook sub) fs/canonicalize str)))
+          (is (some? (gate/verdict (bash dir "jj git push -b b"))))))
+      (testing "in a plain git worktree"
+        (let [src (fs/path tmp "src") wt (fs/path tmp "wt")]
+          (fs/create-dirs src)
+          (sh! src "git" "init" "-q")
+          (sh! src "git" "-c" "user.email=t@t" "-c" "user.name=t" "commit" "-q" "--allow-empty" "--no-verify" "-m" "init")
+          (sh! src "git" "worktree" "add" "-q" (str wt))
+          (sh! src "git" "config" "core.hooksPath" ".githooks")
+          (is (= (hook! wt) (some-> (gate/commit-msg-hook (str wt)) fs/canonicalize str)))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-push-naming-its-repository-relatively-is-asked-of-it-once
+  (testing "the -R that moved :dir is not left to be resolved from there again"
+    (doseq [cmd ["jj -R repo git push -b b" "jj git push -b b --repository repo" "jj git push --repository=repo -b b"]]
+      (is (= [{:kind :push :dir "/s/repo" :args ["git" "push" "-b" "b"]}] (gate/checks cmd "/s")) cmd)))
+  (let [tmp (repo-copy! "Remove the note")]
+    (try
+      (repo! tmp conventional-hook)
+      (is (some? (gate/verdict (bash (str tmp) "jj -R repo git push -b b"))))
+      (finally (fs/delete-tree tmp)))))

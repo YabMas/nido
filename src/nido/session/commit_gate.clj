@@ -219,6 +219,18 @@
          :args  args
          :bound b}))))
 
+(defn- without-repo
+  "A bound `jj git push`'s `args` without the `-R` naming its repository: it is asked again from
+   that repository, where a relative one would name another."
+  [args]
+  (loop [[a & more] args, out []]
+    (cond
+      (nil? a)                                 out
+      (#{"-R" "--repository"} a)               (recur (rest more) out)
+      (str/starts-with? (str a) "--repository=") (recur more out)
+      ((:valued jj-push-options) a)            (recur (rest more) (conj out a (first more)))
+      :else                                    (recur more (conj out a)))))
+
 (def ^:private valued-globals
   "Options before or between subcommand words that take a value, so the word after them is not a
    subcommand: jj's and git's globals, and gh's -R/--repo, which every `gh pr` verb inherits."
@@ -373,7 +385,7 @@
                    (and push (not-any? #{:opaque} (:args push)))
                    (conj out {:kind :push
                               :dir  (if-let [r (:repo push)] (str (fs/normalize (fs/path dir r))) dir)
-                              :args (:args push)})
+                              :args (without-repo (:args push))})
 
                    push
                    (conj out (unread "a push argument is decided when the shell runs it"))
@@ -398,7 +410,8 @@
   "What a Bash command would publish that the project's hook should judge, in
    order: `{:kind :push :dir d :args [word …]}` for a `jj git push`, and
    `{:kind :title :dir d :title t}` for a titled `gh pr create`/`edit`. `:dir`
-   is where the command runs — `cwd`, moved by any `cd` earlier on the line.
+   is where the command runs — `cwd`, moved by any `cd` earlier on the line, and by a push's
+   `-R`, which its `:args` no longer carry.
 
    `publications` without what the gate cannot read: a title or a push argument
    decided by a substitution, a `cd` into one, contributes no check for that
@@ -435,15 +448,25 @@
 
    Behind a jj workspace that is the repository holding its store (`jj git
    root`); otherwise the git repository `dir` is in. Resolved through
-   `--git-path`, so a `core.hooksPath` the repository sets is honoured. A hook
-   that is not executable is one git would skip, and so does this."
+   `--git-path`, so a `core.hooksPath` the repository sets is honoured — a
+   relative one from the top of the working tree `dir` is in, where git runs its
+   hooks. A hook that is not executable is one git would skip, and so does this."
   [dir]
   (when (fs/directory? dir)
-    (let [git-dir (or (sh-out dir "jj" "git" "root")
-                      (sh-out dir "git" "rev-parse" "--absolute-git-dir"))
-          hooks   (when git-dir
-                    (sh-out dir "git" (str "--git-dir=" git-dir) "rev-parse" "--git-path" "hooks"))
-          hook    (when hooks (fs/path (fs/path git-dir) hooks "commit-msg"))]
+    (let [jj-dir  (sh-out dir "jj" "git" "root")
+          git-dir (or jj-dir (sh-out dir "git" "rev-parse" "--absolute-git-dir"))
+          set-to  (when git-dir
+                    (not-empty (sh-out dir "git" (str "--git-dir=" git-dir) "config" "--type=path" "core.hooksPath")))
+          hooks   (cond
+                    (nil? git-dir)              nil
+                    (nil? set-to)               (sh-out dir "git" (str "--git-dir=" git-dir) "rev-parse" "--git-path" "hooks")
+                    (fs/absolute? set-to)       set-to
+                    :else                       (some-> (if jj-dir
+                                                          (sh-out dir "jj" "root")
+                                                          (sh-out dir "git" "rev-parse" "--show-toplevel"))
+                                                        (fs/path set-to)))
+          ;; git answers the default hooks path from where it was asked, or absolute
+          hook    (when hooks (fs/path dir hooks "commit-msg"))]
       (when (and hook (fs/regular-file? hook) (fs/executable? hook))
         (str (fs/canonicalize hook))))))
 

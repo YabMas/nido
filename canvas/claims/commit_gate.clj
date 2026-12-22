@@ -15,7 +15,7 @@
   {:evidence "test" :owner session-commit-gate :reads [verdict push-range commit-msg-hook] :kind "guarantee" :source "judged"})
 
 (Claim hook-found-in-either-worktree
-  "The hook the gate runs is the executable commit-msg hook at git's hooks path for the repository behind the command's directory: the repository `jj git root` names in a jj workspace, the worktree's own repository in a plain-git worktree."
+  "The hook the gate runs is the executable commit-msg hook git would run for the repository behind the command's directory — the repository `jj git root` names in a jj workspace, the worktree's own repository in a plain-git worktree — a relative core.hooksPath read from the top of the working tree the command runs in."
   {:evidence "round" :owner commit-msg-hook :reads [commit-msg-hook] :kind "guarantee" :source "judged"})
 
 (Claim rule-is-borrowed
