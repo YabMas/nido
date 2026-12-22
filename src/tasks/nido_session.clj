@@ -523,15 +523,30 @@
         session (require-session-name pos)]
     (lifecycle/reset! session (on-its-workstream project session opts))))
 
+(defn- known-workstream
+  "The open workstream that has `session`, or nil when none does or it cannot be read — which is
+   said, and is no reason to keep a session that is to go."
+  [project session]
+  (try (cws/of-session (keyword project) session)
+       (catch Exception e
+         (println (str "warning: which workstream " session " was for could not be read ("
+                       (ex-message e) ") — work it leaves is kept without the workstream's name"))
+         nil)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   destroy
   "Bring the named session down and remove its worktree.
-   Pass :delete-branch? true to also drop the git branch."
+   Pass :delete-branch? true to also drop the git branch.
+   Uncommitted work in a jj workspace is kept in a commit of its own, which the output says how to
+   get back. The commit names the workstream that has the session, when the core can say which.
+   A plain git worktree holding uncommitted work is refused; :force true removes it all the same."
   [& args]
   (let [[pos opts] (task-args/split-args args)
         project (require-project opts)
         session (require-session-name pos)]
-    (lifecycle/destroy! session opts)))
+    (lifecycle/destroy! session (if-let [ws (and (not (:workstream opts)) (known-workstream project session))]
+                                  (assoc opts :workstream ws)
+                                  opts))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   enter

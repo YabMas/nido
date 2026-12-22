@@ -78,6 +78,21 @@
       (task/destroy ":project" "brian" "refshot")
       (is (= 1 (count @calls)) "lifecycle destroy, and nothing else"))))
 
+(deftest destroy-names-the-workstream-when-it-can-be-read-and-goes-ahead-when-it-cannot
+  (let [calls (atom [])
+        run   (fn [of-session & args]
+                (reset! calls [])
+                (with-redefs [lifecycle/destroy! (fn [s o] (swap! calls conj [s o]))
+                              nido.coordinator.record.workstream/of-session of-session]
+                  (with-out-str (apply task/destroy ":project" "brian" "refshot" args))))]
+    (run (constantly "ws-7"))
+    (is (= [["refshot" {:project "brian" :workstream "ws-7"}]] @calls))
+    (let [said (run (fn [& _] (throw (ex-info "no core answers on its socket" {}))))]
+      (is (= [["refshot" {:project "brian"}]] @calls) "the destroy goes ahead, only without the name")
+      (is (str/includes? said "no core answers on its socket")))
+    (run (fn [& _] (throw (ex-info "not asked" {}))) ":workstream" "ws-9")
+    (is (= [["refshot" {:project "brian" :workstream "ws-9"}]] @calls))))
+
 (deftest declining-the-budget-question-starts-nothing
   (let [started (atom [])]
     (with-redefs [lifecycle/up! (fn [s o] (swap! started conj [s o]))]

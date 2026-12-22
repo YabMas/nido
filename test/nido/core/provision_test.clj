@@ -12,6 +12,8 @@
            (take-last 6 (argv {:ws "brian/ws-1"})))
         "a start names the unit it is for, which a failure keeps as its origin")
     (is (not-any? #{":for-unit"} (argv {:want :stopped :ws "brian/ws-1"})) "only a start does")
+    (is (= ["u" ":for-ws" "brian/ws-1"] (take-last 3 (argv {:want :destroyed :ws "brian/ws-1"})))
+        "a destroy names the workstream, for the work it keeps")
     (is (= [":profile" "lite"] (take-last 2 (argv {:profile :lite}))))))
 
 ;; A held session brought up under its own name lands on a fresh runtime, off the database its
@@ -32,6 +34,10 @@
         cmd #(:command (provision/outcome-command (assoc a :want %) {:exit 1 :out refusal-out}))]
     (is (= :refused (:outcome (cmd :destroyed))))
     (is (re-find #"/src/nido is not its own" (:detail (cmd :destroyed))) "carrying the refusal's detail")
+    (testing "one refused for the uncommitted work it would take is recorded the same"
+      (is (= :refused (:outcome (:command (provision/outcome-command
+                                           (assoc a :want :destroyed)
+                                           {:exit 1 :out "{:error \"x\" :refused :uncommitted-work :path \"/w\"}"}))))))
     (testing "any other attempt that meets the refusal is an ordinary failure, with its detail"
       (doseq [w [:up :stopped]]
         (is (= :failed (:outcome (cmd w))))
@@ -65,8 +71,9 @@
         env    (remove {:ws "nido/ws-1" :unit "u" :attempt "u destroyed 1" :want :destroyed
                         :project "nido" :cwd "/wt/u"})]
     (is (= [["bb" "--config" "/n/bb.edn" "nido:session:provision" ":project" "nido" ":want" "destroyed"
-             "u" ":path" "/wt/u"]]
-           @argvs))
+             "u" ":path" "/wt/u" ":for-ws" "nido/ws-1"]]
+           @argvs)
+        "naming the workstream it was for, which the kept work of a destroyed session records")
     (is (= {:key "provision/nido/ws-1/u/u destroyed 1" :ws "nido/ws-1"
             :command {:command :record-provision-outcome :unit "u" :attempt "u destroyed 1" :want :destroyed
                       :outcome :done}}

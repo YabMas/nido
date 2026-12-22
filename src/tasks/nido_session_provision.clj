@@ -19,7 +19,8 @@
 
    The core names the unit a start is for (`:for-ws`, its workstream's core key, and `:for-unit`),
    so a start that fails is kept with that unit as its origin rather than as a person's. The two
-   count only together, and are read verbatim. The session's starts wait in the admission class of
+   count only together, and are read verbatim. A destroy is told `:for-ws` alone: the workstream
+   that work the session leaves uncommitted is kept under. The session's starts wait in the admission class of
    the stream named: :unit for a workstream's, :background for a UnitOfWork's.
 
    Its last line of output is an EDN map: {:cwd <worktree>} for up — with `:writable`, the
@@ -28,8 +29,8 @@
    the Session it came up on, whose Enclosures its removal waits on — {:stopped true} with that
    `:session` too, the Session it was brought down on,
    {:destroyed true}, {:ok true} for :check — or {:error <message>} with exit 1, carrying
-   `:refused :not-owned` and the `:path` kept when session-lifecycle refused to remove a directory
-   that is not the session's own."
+   `:refused` and the `:path` kept when session-lifecycle refused to remove a directory: :not-owned
+   for one that is not the session's own, :uncommitted-work for one whose work would go with it."
   (:require [babashka.fs :as fs]
             [nido.coordinator.record.workstream :as cws]
             [nido.core.client :as client]
@@ -118,9 +119,11 @@
           "stopped"   (let [runtime (session-key lopts (:instance-id (lifecycle/session-coords session lopts)))]
                         (lifecycle/down! session lopts)
                         (result! (cond-> {:stopped true} runtime (assoc :session runtime)) 0))
-          "destroyed" (do (lifecycle/destroy! session lopts) (result! {:destroyed true} 0))
+          "destroyed" (do (lifecycle/destroy! session (cond-> lopts (:for-ws opts) (assoc :workstream (str (:for-ws opts)))))
+                          (result! {:destroyed true} 0))
           (result! {:error (str "unknown :want " (:want opts))} 1)))
       (catch Throwable t
         (result! (cond-> {:error (or (ex-message t) (str t))}
-                   (= :not-owned (:reason (ex-data t))) (assoc :refused :not-owned :path (:path (ex-data t))))
+                   (#{:not-owned :uncommitted-work} (:reason (ex-data t)))
+                   (assoc :refused (:reason (ex-data t)) :path (:path (ex-data t))))
                  1)))))

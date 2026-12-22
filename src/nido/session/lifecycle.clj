@@ -38,6 +38,7 @@
    [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
+   [nido.session.agent-guidance :as agent-guidance]
    [nido.session.engine :as engine]
    [nido.session.failure :as failure]
    [nido.session.launcher :as launcher]
@@ -193,9 +194,13 @@
   600000)
 
 (defn- git!
-  "Run a git command in project-dir. Throws on non-zero exit unless :continue?."
-  [project-dir args & {:keys [continue?] :or {continue? false}}]
-  (let [result (apply launch/sh! {:dir project-dir :timeout-ms vcs-ms} "git" args)]
+  "Run a git command in project-dir, with `env` added and `in` on its stdin when given. Throws on
+   non-zero exit unless :continue?."
+  [project-dir args & {:keys [continue? env in] :or {continue? false}}]
+  (let [result (apply launch/sh! (cond-> {:dir project-dir :timeout-ms vcs-ms}
+                                   env (assoc :env env)
+                                   in  (assoc :in in))
+                      "git" args)]
     (when (and (not continue?) (not (zero? (:exit result))))
       (throw (ex-info (str "git " (str/join " " args) " failed")
                       {:exit (:exit result) :err (:err result)})))
@@ -233,6 +238,11 @@
       (core/log-step (str "git worktree add " wt-path " -b " branch " " base))
       (git! project-dir ["worktree" "add" wt-path "-b" branch base]))))
 
+(defn- present?
+  "Whether anything is at `path` itself, a symlink whose target is gone included."
+  [path]
+  (fs/exists? path {:nofollow-links true}))
+
 (defn ^{:malli/schema [:=> [:cat :Path :Path] :any]}
   create-symlink-worktree!
   "Symlink wt-path to an existing checkout at target. Refuses if target
@@ -243,27 +253,32 @@
     (throw (ex-info (str "Symlink worktree target does not exist: " target)
                     {:wt-path wt-path :target target})))
   (fs/create-dirs (str (fs/parent wt-path)))
-  (when (fs/exists? wt-path)
+  (when (present? wt-path)
     (fs/delete wt-path))
   (fs/create-sym-link wt-path target)
   wt-path)
 
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   remove-symlink-worktree!
-  "Delete the symlink at wt-path. Refuses to recurse — the symlink
-   target is shared state we never own. Safe no-op if wt-path doesn't
+  "Delete the symlink at wt-path, whether or not its target is still there. Refuses to
+   recurse — the symlink target is shared state we never own. Safe no-op if wt-path doesn't
    exist or isn't a symlink (prevents accidental deletion of real dirs)."
   [wt-path]
-  (when (and (fs/exists? wt-path) (fs/sym-link? wt-path))
+  (when (fs/sym-link? wt-path)
     (fs/delete wt-path)))
 
 (defn- remove-git-worktree!
-  "Remove a git worktree. Forced (dev worktrees often have local edits).
+  "Remove a git worktree. Forced (dev worktrees often have local edits). One git will not remove —
+   its `.git` is missing or names nothing, or someone locked it (`git worktree lock`), which one
+   --force does not override — stays on disk, which is said with its path.
    Optionally also delete the named branch."
   [project-dir wt-path branch delete-branch?]
   (when (fs/exists? wt-path)
     (core/log-step (str "git worktree remove --force " wt-path))
-    (git! project-dir ["worktree" "remove" "--force" wt-path] :continue? true))
+    (let [{:keys [err]} (git! project-dir ["worktree" "remove" "--force" wt-path] :continue? true)]
+      (when (fs/exists? wt-path)
+        (core/log-step (str "warning: " wt-path " was not removed, its files are still there — git said: "
+                            (str/trim (str err)))))))
   (when delete-branch?
     (core/log-step (str "git branch -D " branch))
     (git! project-dir ["branch" "-D" branch] :continue? true)))
@@ -487,6 +502,163 @@
   (when delete-branch?
     (core/log-step (str "jj bookmark delete " branch))
     (jj! project-dir ["bookmark" "delete" branch] :continue? true)))
+
+;; ---------------------------------------------------------------------------
+;; Uncommitted work a removal would take with it
+;; ---------------------------------------------------------------------------
+
+(def ^:private snapshot-config
+  "What a last snapshot takes whatever the project's own jj config says: every file not ignored, up
+   to a size past jj's default of 1MiB, over which jj leaves a new file out with a warning only; and
+   a stale workspace reported as one, never updated by jj itself, which would put its files in a
+   commit of jj's own that says nothing of the session."
+  ["--config" "snapshot.auto-track=\"all()\"" "--config" "snapshot.max-new-file-size=\"100MiB\""
+   "--config" "snapshot.auto-update-stale=false"])
+
+(defn- kept-title
+  "How the commit `set-aside!` keeps session `name`'s work in begins, which finds it again."
+  [name]
+  (str "Uncommitted work of session " name ","))
+
+(defn- set-aside!
+  "Put the uncommitted work of session `name`'s jj workspace at `wt-path` in a commit of its own,
+   on top of the one its files were checked out from, its description naming the session, the
+   `workstream` it was for when known, and the day: {:kept commit-id} once every file there is in
+   it, {} when there was none, {:problem why} when jj could not take it whole. The commit is opened
+   before jj looks at the files, so a snapshot rewrites no commit that stood already: no bookmark
+   moves, and nothing built on the workspace's commit is rebased. A sparse workspace is widened to
+   the whole tree first, since a snapshot sees no file outside its patterns; widening leaves a file
+   already on disk as it is."
+  [name wt-path workstream]
+  (let [run     (fn [& args] (jj! wt-path (concat snapshot-config args) :continue? true :ignore-wc? false))
+        meta!   (fn [& args] (jj! wt-path args :continue? true))
+        message (str (kept-title name) " kept when it was destroyed\n\n"
+                     "Session: " name "\n"
+                     (when workstream (str "Workstream: " workstream "\n"))
+                     "Destroyed: " (java.time.LocalDate/now))
+        id      (fn [r] (let [r (meta! "log" "--no-graph" "-r" r "-T" "commit_id")] (when (zero? (:exit r)) (not-empty (:out r)))))
+        before  (id "@")
+        open!   (fn [on] (let [r (meta! "new" "-m" message on)] (when-not (zero? (:exit r)) r)))
+        failed  (when before (open! before))
+        opened  (when-not failed (id "@"))
+        snap!   (fn []
+                  (let [sparse (meta! "sparse" "list")
+                        r      (cond
+                                 (not (zero? (:exit sparse)))          sparse
+                                 (not= "." (str/trim (:out sparse))) (run "sparse" "reset"))]
+                    (if (or (nil? r) (zero? (:exit r))) (run "status") r)))
+        r       (or failed (snap!))
+        ;; a stale workspace's files are those of the commit it had at an operation jj names: the
+        ;; commit is opened on that one, since updating it would snapshot into a commit since moved
+        op      (when (workspace-stale? r) (second (re-find #"since operation ([0-9a-f]+)" (str (:err r)))))
+        had     (when op (:out (meta! "--at-op" op "log" "--no-graph" "-r" "@" "-T" "commit_id")))
+        hidden? (when (seq had) (= "true" (:out (meta! "log" "--no-graph" "-r" had "-T" "hidden"))))
+        failed  (when (seq had) (open! had))
+        _       (when (and (seq had) (not failed)) (meta! "abandon" opened))
+        r       (cond failed failed (seq had) (snap!) :else r)
+        kept    (id "@")
+        clean?  (= "true" (:out (meta! "log" "--no-graph" "-r" "@" "-T" "empty")))]
+    (cond
+      (nil? before)          {:problem (str "jj could not say which commit it is on: " (:err (meta! "log" "-r" "@")))}
+      (not (zero? (:exit r))) {:problem (str "jj could not snapshot it: " (:err r))}
+      (str/includes? (str (:err r)) "Refused to snapshot")
+      {:problem (str "jj left files out of its snapshot: " (:err r))}
+      ;; nothing to keep: the workspace is as it was
+      clean? (do (meta! "edit" before)
+                 (meta! "abandon" kept)
+                 (when hidden? (meta! "abandon" had))
+                 {})
+      :else {:kept kept})))
+
+(defn- git-status-unflagged
+  "`git status` of the worktree at `wt-path`, answered as `git!` does, with nothing hidden by a
+   flag on a tracked file: git reports no edit to one marked assume-unchanged or skip-worktree. The
+   flags are cleared in a copy of the index, so the worktree's own stays as it was. A skip-worktree
+   file that is not on disk keeps its flag only where the worktree's sparse-checkout patterns leave
+   it out; any other was deleted."
+  [wt-path]
+  (let [run     (fn [args & more]
+                  (apply git! wt-path (into ["-c" "core.fsmonitor=false"] args) :continue? true more))
+        status  ["status" "--porcelain" "--untracked-files=all" "--ignore-submodules=none"]
+        listed  (run ["ls-files" "-v" "-z"])
+        ;; each entry is a tag, a space and the path: a lowercase tag is assume-unchanged, S is
+        ;; skip-worktree, s both
+        entries (for [e (str/split (str (:out listed)) #"\u0000") :when (< 2 (count e))]
+                  [(subs e 0 1) (subs e 2)])
+        assumed (for [[tag path] entries :when (re-matches #"[a-z]" tag)] path)
+        skips   (for [[tag path] entries :when (#{"S" "s"} tag)] path)
+        absent  (remove #(fs/exists? (fs/path wt-path %) {:nofollow-links true}) skips)
+        ;; which of the absent the sparse checkout's patterns include; nil when it is not sparse
+        ruled   (when (and (seq absent)
+                           (= "true" (str/trim (str (:out (run ["config" "--type=bool" "--get" "core.sparseCheckout"]))))))
+                  (run ["sparse-checkout" "check-rules" "-z"] :in (str (str/join "\u0000" absent) "\u0000")))
+        left-out (if ruled
+                   (reduce disj (set absent) (str/split (str (:out ruled)) #"\u0000"))
+                   #{})
+        skipped (remove left-out skips)]
+    (cond
+      (not (zero? (:exit listed)))            listed
+      (and ruled (not (zero? (:exit ruled)))) ruled
+      (and (empty? assumed) (empty? skipped)) (run status)
+      :else
+      (let [index (run ["rev-parse" "--git-path" "index"])]
+        (if-not (zero? (:exit index))
+          index
+          (fs/with-temp-dir [tmp {}]
+            (let [copy   (str (fs/path tmp "index"))
+                  env    {"GIT_INDEX_FILE" copy}
+                  clear! (fn [flag paths]
+                           (when (seq paths)
+                             (let [r (run ["update-index" flag "-z" "--stdin"]
+                                          :env env :in (str (str/join "\u0000" paths) "\u0000"))]
+                               (when-not (zero? (:exit r)) r))))]
+              ;; its mtime with it: git reads by it which files may have changed since unseen
+              (fs/copy (fs/path wt-path (str/trim (:out index))) copy {:copy-attributes true})
+              ;; one flag a call: update-index applies only the first it is given
+              (or (clear! "--no-assume-unchanged" assumed)
+                  (clear! "--no-skip-worktree" skipped)
+                  (run status :env env)))))))))
+
+(defn- git-work-problem
+  "What the git worktree at `wt-path` holds that no commit does — changed files, those git was told
+   not to look at included, and new ones not ignored — in words, or that git could not say; nil when
+   it holds nothing. Git is not asked about one whose `.git` is missing: it would answer for
+   whatever repository lies above it."
+  [wt-path]
+  (let [{:keys [exit out err]} (if (fs/exists? (fs/path wt-path ".git"))
+                                 (git-status-unflagged wt-path)
+                                 {:exit 1 :err "its .git is missing"})
+        files (remove str/blank? (str/split-lines (str out)))]
+    (cond
+      (not (zero? exit)) (str "git could not say what is uncommitted there: " (str/trim (str err)))
+      (seq files)        (str (count files) " uncommitted file" (when (next files) "s") ": "
+                              (str/join ", " (map str/trim (take 5 files)))
+                              (when (seq (drop 5 files)) ", …")))))
+
+(defn- keep-uncommitted-work!
+  "Before the worktree of session `name` is removed: what a jj workspace holds uncommitted is set
+   aside in the repository as a commit (`set-aside!`), which is logged with how to get it back; a git worktree has no such
+   place, so one with uncommitted work is refused, as is any directory git cannot read. Throws {:reason :uncommitted-work :path …} for
+   that, and for a workspace jj could not take whole, unless `force?`."
+  [name {:keys [project-dir wt-path workstream]} force?]
+  ;; nido's own guidance files are no work of the session's; a stop that died leaves them there
+  (when (fs/exists? wt-path) (agent-guidance/remove! wt-path))
+  (let [{:keys [kept problem]}
+        (cond
+          (not (fs/exists? wt-path)) nil
+          (jj-workspace? wt-path)    (set-aside! name wt-path workstream)
+          :else                      {:problem (git-work-problem wt-path)})]
+    (when kept
+      (core/log-step (str "The uncommitted work of " wt-path " is kept in jj commit " kept
+                          ". To get it back, run `jj new " kept "` in a workspace of " project-dir
+                          "; to find it later, `jj log -r 'description(substring:\""
+                          (kept-title name) "\")'` there.")))
+    (when problem
+      (if force?
+        (core/log-step (str "warning: removing " wt-path " although " problem))
+        (throw (ex-info (str "Refusing to destroy session " name ": " wt-path " would take work with it — "
+                             problem ". Commit or discard it, or destroy with :force true.")
+                        {:reason :uncommitted-work :path (str wt-path) :session name :why problem}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Public lifecycle
@@ -1343,13 +1515,19 @@
    logs, session.edn) and its links, and remove its worktree. The state-dir
    stays when the stop left a pid file: that file is the only record of a
    process the stop could not show was gone.
-   opts: {... :delete-branch? bool (default false)}
-   Also accepts :delete-branch (no `?`) since `?` is a zsh glob char.
+   opts: {... :delete-branch? bool (default false) :force? bool (default false)
+          :workstream id — the one it was for, which work it leaves is kept under; the one whose
+          runtime it is up on when none is named}
+   Also accepts :delete-branch and :force (no `?`) since `?` is a zsh glob char.
 
-   The worktree-removal layer is detected from the persisted profile
-   (written at session-up). :symlink sessions remove the symlink only —
-   the shared checkout is never touched. For VCS-backed worktrees the
-   legacy detection applies: `.jj/` dir → `jj workspace forget`; a
+   Uncommitted work is not removed with the worktree (`keep-uncommitted-work!`): what a jj workspace
+   holds is first set aside as a commit of its own in the repository, and a git worktree holding some is
+   refused {:reason :uncommitted-work :path …}, once the session is stopped and with everything
+   it has on disk kept. :force? removes it all the same.
+
+   The worktree-removal layer is read from what is at the path. A symlink is removed itself,
+   its target there or gone — the shared checkout is never touched, nor its uncommitted work
+   set aside. Otherwise: `.jj/` dir → `jj workspace forget`; a
    `.git` entry → `git worktree remove`. Mixed-vintage trees (a project
    that became jj-colocated after some sessions were already created with
    `git worktree`) tear down on the same path they were created with.
@@ -1359,19 +1537,23 @@
    inside the project's worktrees dir, the project directory or above it, or a source checkout."
   [name opts]
   (let [{:keys [project-dir project-name wt-path branch]} (with-context name opts)
-        delete-branch? (boolean (or (:delete-branch? opts) (:delete-branch opts)))]
+        delete-branch? (boolean (or (:delete-branch? opts) (:delete-branch opts)))
+        force?         (boolean (or (:force? opts) (:force opts)))]
     (when-let [pending
                (seq
                 (with-lifecycle-locks
      name opts :destroy
-     (fn [{:keys [on] :as ctx}]
+     (fn [{:keys [on runtime-key] :as ctx}]
       ;; Before anything is stopped, detached or removed: a directory that is not this session's
       ;; own worktree — a source checkout above all — is never the destroy's to touch.
       (refuse-not-owned! :destroy ctx)
       (let [instance-id (or on (:instance-id ctx))
-            profile     (engine/read-profile-for-session project-name name)]
+            link?       (fs/sym-link? wt-path)
+            ;; read under the locks: the session may have come up on a workstream's runtime while
+            ;; this destroy waited for them
+            workstream  (or (:workstream opts) (when (not= name runtime-key) runtime-key))]
          (try
-           (when (fs/exists? wt-path)
+           (when (present? wt-path)
              (stop-kept! :destroy wt-path opts ctx))
            ;; Throwable, not Exception: the session is going whatever its stop, or the restart its
            ;; departure makes, throws — an Error no record could be kept of included
@@ -1382,6 +1564,9 @@
          ;; membership, registry entry and home go with it — and before anything is removed: a
          ;; refusal here leaves the session detached and its worktree where the runtime needs it.
          (engine/refuse-backing-worktree! :destroy name wt-path nil)
+         ;; After the stop too, so nothing the session ran writes past it.
+         (when-not link?
+           (keep-uncommitted-work! name (assoc ctx :workstream workstream) force?))
          ;; The test database it was handed on a runtime it did not run out of is its own. Each
          ;; is dropped once these locks are left, on a lease taken before the drop's own locks
          ;; (`drop-test-databases-leased!`): dropping one may start the test cluster, and the
@@ -1413,7 +1598,7 @@
          (fs/delete-if-exists (state/session-profile-path project-name name))
          (fs/delete-if-exists (launcher/session-mcp-path project-name name))
          (cond
-           (= :symlink (-> profile :worktree :strategy))
+           link?
            (remove-symlink-worktree! wt-path)
 
            (and (fs/exists? wt-path) (jj-workspace? wt-path))

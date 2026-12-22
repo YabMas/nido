@@ -629,7 +629,8 @@
   ;; A down and a destroy of the last session that wanted services both restart the runtime for the
   ;; others: the failed start is the remaining member's, with none of the leaver's options.
   (let [tmp  (fs/create-temp-dir)
-        wt   (str (fs/create-dirs (fs/path tmp "wt")))
+        ;; what its profile says it is: a link to a shared checkout, which holds no work of its own
+        wt   (str (fs/create-sym-link (fs/path tmp "wt") (fs/create-dirs (fs/path tmp "shared"))))
         kept (atom [])]
     (try
       (with-redefs [nido.platform.core/nido-home     (constantly (str tmp))
@@ -661,7 +662,6 @@
             "a destroy goes on, and still keeps the failed restart")
         (with-redefs [engine/stop-session!         (fn [_] (throw (StackOverflowError. "no JVM")))
                       nido.session.failure/record! (constantly nil)]
-          (fs/create-dirs wt)
           (lifecycle/destroy! "wt" {:project "p" :path wt})
           (is (not (fs/exists? (nido.session.state/session-profile-path "p" "wt")))
               "nor does an Error no record could be kept of stop it")))

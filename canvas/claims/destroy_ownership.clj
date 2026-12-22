@@ -9,15 +9,24 @@
             [canvas.ui.surface :refer [ui-tui]]
             [canvas.core.provision :refer [core-provision outcome-command session-name]]
             [canvas.core.domain :refer [core-domain decide sessions-owed]]
-            [canvas.coordinator.work :refer [coordinator-work]]))
+            [canvas.coordinator.work :refer [coordinator-work]]
+            [canvas.tasks.nido-session :as session-tasks]))
 
 (Claim remove-only-owned-worktree
   "Session-lifecycle removes a worktree directory only when that path, judged without following a final symlink, is the named session's own worktree-path (the project's worktrees dir joined with the session name), lies strictly inside the project's worktrees dir, is not the project directory or an ancestor of it, and holds neither a .jj/repo directory nor a .git directory. Otherwise destroy! (and the poisoned-worktree recreate in up!) throws {:reason :not-owned} before stopping, detaching or removing anything."
   {:evidence "test" :owner session-lifecycle :reads [session-lifecycle destroy!] :kind "guarantee" :source "judged"})
 
 (Claim owned-destroy-unchanged
-  "A destroy! of a session whose worktree is its own worktree-path — a jj workspace, git worktree or symlink inside the project's worktrees dir, under a slash-namespaced name as under any other — removes it exactly as before, unless another session is on a runtime that runs out of that worktree, when it refuses with :runtime-backed after stopping the session and removes nothing."
+  "A destroy! of a session whose worktree is its own worktree-path — a jj workspace, a git worktree or a symlink, its target there or gone, inside the project's worktrees dir, under a slash-namespaced name as under any other — removes it, save in two cases, each refused after stopping the session and with nothing removed: another session is on a runtime that runs out of that worktree (:runtime-backed), or removing it would take uncommitted work with it [uncommitted-work-survives-destroy]. Of a git worktree it does not refuse it removes what git worktree remove --force does and no more: one git keeps all the same — someone locked it (git worktree lock), or, told to force, its .git is missing or names nothing — stays on disk with its files, which the output says with its path, though the rest of the session is gone."
   {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
+
+(Claim uncommitted-work-survives-destroy
+  "A destroy! not told to force never removes work no commit holds, ignored files aside: what a jj workspace holds, a stale one included, is first put in a commit of its own on top of the one its files were checked out from, which stays in the repository after the workspace is forgotten, described by the session's name, the day and, where the caller names it or the session is up on its runtime, the workstream, and doing so moves no bookmark, rewrites no other commit and touches no other working copy; a git worktree with changed or new files, or one git cannot read, and a jj workspace jj cannot snapshot whole, is refused with {:reason :uncommitted-work :path …} once the session is stopped, with everything a stop leaves on disk kept: its worktree, its instance state directory with any private PGDATA, its test databases, its links, its profile and its MCP config. What the stop itself removes, the record of the running session and its home, session:up writes again."
+  {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
+
+(Claim destroy-goes-ahead-without-the-workstreams-name
+  "The session:destroy verb hands the session to destroy! whether or not the workstream that has it can be read: when it can, and the caller named none, the verb names it to destroy!; when the core does not answer, the verb says so and passes the caller's options as they are, so the work a jj workspace leaves [uncommitted-work-survives-destroy] is kept without the name the verb would have given."
+  {:evidence "test" :owner session-tasks/destroy :reads [session-tasks/destroy] :kind "guarantee" :source "judged"})
 
 (Claim tui-removes-nothing-itself
   "The TUI's destroy action removes no directory itself: it calls destroy! and, when the session's listed worktree survives it, reports that worktree and leaves it in place."
@@ -32,7 +41,7 @@
   {:evidence "test" :owner core-provision :reads [session-name core-provision] :kind "guarantee" :source "judged"})
 
 (Claim refusal-is-a-typed-outcome
-  "core-provision reads a :not-owned refusal the provision verb reports from any of its calls, as {:error … :refused :not-owned}, and records it as outcome :refused for a :destroyed attempt and as an ordinary :failed outcome with its detail for any other attempt."
+  "core-provision reads a :not-owned or an :uncommitted-work refusal the provision verb reports from any of its calls, as {:error … :refused <which>}, and records it as outcome :refused for a :destroyed attempt and as an ordinary :failed outcome with its detail for any other attempt."
   {:evidence "test" :owner core-provision :reads [canvas.core.provision/parse-result outcome-command] :kind "guarantee" :source "judged"})
 
 (Claim refusal-is-a-typed-outcome-folded

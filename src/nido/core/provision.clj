@@ -54,7 +54,8 @@
   "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A
    workstream's session is brought up on the workstream's runtime, `:ws` being the core's name
    for it; a UnitOfWork with no workstream comes up on its own. A start names the unit it is for
-   (`:for-unit`, `:for-ws`), so a start that fails is kept as the unit's, not a person's."
+   (`:for-unit`, `:for-ws`), so a start that fails is kept as the unit's, not a person's; a destroy
+   names the workstream alone, which work the session leaves uncommitted is kept under."
   [{:keys [bb-bin nido-dir]} {:keys [want project cwd profile ws unit] :as a}]
   (let [prefix (str project "/")
         ws-id  (when (and (= :up want) (string? ws) (str/starts-with? ws prefix))
@@ -64,6 +65,7 @@
       cwd     (into [":path" cwd])
       profile (into [":profile" (name profile)])
       (and (= :up want) unit (string? ws)) (into [":for-ws" ws ":for-unit" (str unit)])
+      (and (= :destroyed want) (string? ws)) (into [":for-ws" ws])
       ws-id   (into [":runtime-key" ws-id]))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]} parse-result
@@ -86,7 +88,7 @@
   [{:keys [ws unit attempt want] :as a} {:keys [exit out]}]
   (let [res (parse-result out)
         ok? (and (= 0 exit) (not (:error res)))
-        refused? (and (not ok?) (= :destroyed want) (= :not-owned (:refused res)))]
+        refused? (and (not ok?) (= :destroyed want) (contains? #{:not-owned :uncommitted-work} (:refused res)))]
     {:key (str "provision/" ws "/" unit "/" attempt)
      :ws ws
      :command (cond-> {:command :record-provision-outcome :unit unit :attempt attempt :want want

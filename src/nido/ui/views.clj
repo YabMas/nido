@@ -2732,8 +2732,8 @@
                (str/join ", " (map #(str (:project %) "/" (or (:session %) (:instance-id %))) casualties))]}))
 
 (defn- refused-notice
-  "The unit sessions whose destroy was refused because their working copy is not the session's own
-   to remove: each names its workstream, its unit and the path kept. Nothing retries them, so this
+  "The unit sessions whose destroy was refused, because their working copy is not the session's own
+   to remove or holds work no commit does: each names its workstream, its unit and the path kept. Nothing retries them, so this
    is where a person learns of one. `refused` is nil when it could not be read, which is said."
   [refused]
   (notice-card
