@@ -2192,6 +2192,18 @@
                                                         :reason "a background job only"})))
                      "Nothing a user sees changes: a background job only")))
 
+(deftest a-qa-plan-entry-names-who-performs-each-step
+  (let [html (str (h/html (#'views/report-body
+                           {:format :qa-plan :design {:seq 4} :surface :product
+                            :before-you-start "Use the staging school."
+                            :roles [{:id "owner" :kind "teacher" :needs "owns a course"}
+                                    {:id "pupil" :kind "student" :needs "is enrolled in it"}]
+                            :steps [{:id "open" :role "owner" :action "Open the course." :expected "It opens."}
+                                    {:id "read" :role "pupil" :action "Read it." :expected "It shows."}]})))]
+    (is (str/includes? html "<li>As <strong>teacher</strong>: owns a course</li>"))
+    (is (str/includes? html "Use the staging school."))
+    (is (str/includes? html "<li>As <strong>student</strong>: Read it."))))
+
 (deftest a-qa-walk-entry-draws-one-row-per-step-with-its-screenshots
   (let [html (str (h/html (#'views/report-body
                            {:format :qa-walk :plan {:seq 5} :app "http://localhost:3100"

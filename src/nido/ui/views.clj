@@ -1584,29 +1584,35 @@
 
 (defn- qa-plan-card
   "A :qa-plan entry: its sections in `docs/reference/qa-brief.md`'s order and its numbered steps,
-   each one action then what should happen — or, for a :none plan, the one line saying why
-   nothing a user sees changes."
-  [{:keys [surface reason design recipe what-changed before-you-start steps also-check not-in-change]}]
-  [:div.md
-   [:h2 "QA plan"]
-   [:div.report-meta
-    [:span.chip (if (= :product surface) "a change a user sees" "nothing a user sees changes")]
-    [:span.meta (if recipe
-                  (str "plans recipe version " (:seq recipe))
-                  (str "plans design " (:seq design)))]]
-   (if (= :none surface)
-     [:p "Nothing a user sees changes: " reason]
-     (list
-      (when what-changed [:div [:h3 "What changed"] [:p what-changed]])
-      (when before-you-start [:div [:h3 "Before you start"] [:p before-you-start]])
-      (when (seq steps)
-        [:div [:h3 "Steps"]
-         (into [:ol.qa-steps]
-               (for [{:keys [action expected]} steps]
-                 [:li action [:div.meta "Expected: " expected]]))])
-      (when (seq also-check) [:div [:h3 "Also check"] (into [:ul] (for [a also-check] [:li a]))])
-      (when (seq not-in-change)
-        [:div [:h3 "Not in this change"] (into [:ul] (for [a not-in-change] [:li a]))])))])
+   each the role it is performed as, one action, then what should happen — or, for a :none plan,
+   the one line saying why nothing a user sees changes. Before you start lists each role with the
+   state its account needs, named as the brief names it (`report/qa-role-labels`)."
+  [{:keys [surface reason design recipe what-changed before-you-start roles steps also-check not-in-change]}]
+  (let [label (report/qa-role-labels roles)]
+    [:div.md
+     [:h2 "QA plan"]
+     [:div.report-meta
+      [:span.chip (if (= :product surface) "a change a user sees" "nothing a user sees changes")]
+      [:span.meta (if recipe
+                    (str "plans recipe version " (:seq recipe))
+                    (str "plans design " (:seq design)))]]
+     (if (= :none surface)
+       [:p "Nothing a user sees changes: " reason]
+       (list
+        (when what-changed [:div [:h3 "What changed"] [:p what-changed]])
+        (when (or (seq roles) before-you-start)
+          [:div [:h3 "Before you start"]
+           (when (seq roles)
+             (into [:ul] (for [{:keys [id needs]} roles] [:li "As " [:strong (label id)] ": " needs])))
+           (when before-you-start [:p before-you-start])])
+        (when (seq steps)
+          [:div [:h3 "Steps"]
+           (into [:ol.qa-steps]
+                 (for [{:keys [role action expected]} steps]
+                   [:li (when role (list "As " [:strong (get label role role)] ": ")) action [:div.meta "Expected: " expected]]))])
+        (when (seq also-check) [:div [:h3 "Also check"] (into [:ul] (for [a also-check] [:li a]))])
+        (when (seq not-in-change)
+          [:div [:h3 "Not in this change"] (into [:ul] (for [a not-in-change] [:li a]))])))]))
 
 (defn- qa-note
   "A walk's note as written — each of its lines a paragraph, so the walker's line breaks stand."

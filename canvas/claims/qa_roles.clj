@@ -12,7 +12,8 @@
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.core.buffer :refer [core-buffer brief]]
-            [canvas.tasks.nido-workstream :refer [entry-add* show*]]))
+            [canvas.tasks.nido-workstream :refer [entry-add* show*]]
+            [canvas.ui.surface :refer [ui-views]]))
 
 (Claim plan-declares-roles
   "A :product :qa-plan written now carries :roles — at least one, each {:id :kind :needs}: a plan-local id unique in the plan, the project's name for the role, and the state its account must be in — and every step a :role naming one of them; validate-event refuses a plan otherwise, naming the step or role. A :none plan carries no roles. Plans written before roles read under a read-era schema for :qa-plan, so their QA reading is unchanged."
@@ -25,6 +26,10 @@
 (Claim brief-names-roles-and-cast
   "For a plan with roles, the brief and the plan's markdown (report->markdown) list each role under Before you start as its project name and the state it needs, and begin each step with the role that performs it; the brief, given the newest walk the passing QA reading counts, adds a line naming the account that played each role. A plan without roles renders as it does today."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/qa-role-labels canvas.coordinator.report/report->markdown] :kind "guarantee" :source "judged"})
+
+(Claim brief-names-roles-and-cast-card
+  "For a plan with roles, the dashboard's QA plan card lists each role under Before you start as its project name and the state it needs, and begins each step with the role that performs it."
+  {:evidence "round" :owner ui-views :reads [ui-views] :kind "guarantee" :source "judged"})
 
 (Claim brief-names-roles-and-cast-show
   "show* hands the brief the newest walk the passing QA reading counts."
