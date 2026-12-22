@@ -131,6 +131,11 @@
    of one instant names one event."
   [:map [:kind [:= "scheduled"]] [:id :string] [:project :string] [:instant :string]])
 
+(Kind ReviewQueueNightlyPayload
+  "What deliver! admits of the `:review-queue-nightly` source: a nightly run by its id. The source
+   delivers none today — both its fires are direct-target envelopes it queues under keys of its own."
+  [:map [:id :string] [:nightly [:= "true"]]])
+
 (Kind Event
   "One external change as an adapter hands it to deliver!, tagged by :type — the source plugin
    that registered its payload union — and within that by its payload's :kind. This is the whole
@@ -151,7 +156,8 @@
        [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]
        [:map [:type [:= :schedule]]          [:source-config SourceConfig] [:event-id EventId] [:payload SchedulePayload]]
        [:map [:type [:= :main]]              [:source-config SourceConfig] [:event-id EventId] [:payload MainPayload]]
-       [:map [:type [:= :phonehome]]         [:source-config SourceConfig] [:event-id EventId] [:payload PhonehomePayload]]])
+       [:map [:type [:= :phonehome]]         [:source-config SourceConfig] [:event-id EventId] [:payload PhonehomePayload]]
+       [:map [:type [:= :review-queue-nightly]] [:source-config SourceConfig] [:event-id EventId] [:payload ReviewQueueNightlyPayload]]])
 
 (Module source-queue
   "The envelope queue every arrival waits in, one file per envelope, each with an identity.
