@@ -7,21 +7,12 @@
             [canvas.coordinator.record.fork :refer [record-fork]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
-            [canvas.coordinator.report.model :refer [report-model]]
             [canvas.review.merge :refer [review-merge]]
             [canvas.tasks.nido-land :refer [nido-land]]))
-
-(Claim one-shared-model
-  "A baseline and a design written in the current era state their common part in one shared model, in every project whether or not it declares a design."
-  {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/validate-event coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim one-shared-model-old-shapes-refused
   "The ledger's append refuses a baseline or design record written in the survey or invariant shape."
   {:evidence "round" :owner canvas.coordinator.report/validate-event :reads [canvas.coordinator.report/validate-event] :kind "guarantee" :source "judged"})
-
-(Claim one-evidence-kind
-  "Every claim in a current-era record states exactly one evidence kind — judged by a round, covered by named tests, or checked by a named law — so how many of a design's claims rest on a round is a count over the ledger alone."
-  {:evidence "round" :owner report-model :reads [report-model] :kind "guarantee" :source "judged"})
 
 (Claim landing-holds-what-the-change-put-at-stake
   "The landing check refuses unless every claim the change put at stake — what it moved, and what its review's lens found it broke — is, on the fabric read on the tree being landed, live there, failed at the change's base already, or an assumption that only waits for the person to accept it."
@@ -80,5 +71,5 @@
   {:evidence "round" :owner canvas.coordinator.record.fork/fork! :reads [canvas.coordinator.record.fork/fork!] :kind "guarantee" :source "judged"})
 
 (Claim child-envisions-over-its-fork-delta-overlaid
-  "A child unit envisions its own design, and inherited-delta lays that design's delta over the delta of the design it was forked from, so the child's reading of the design nido holds includes what its parent established."
+  "A child unit envisions its own design over what its parent established: inherited-delta gives the composed delta of the design the child was forked from and of that design's own ancestors, and it is what the child's own delta is laid over wherever the child's design is read, so the child's reading of the design nido holds includes what its parent established."
   {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/inherited-delta record-workstream] :kind "guarantee" :source "judged"})

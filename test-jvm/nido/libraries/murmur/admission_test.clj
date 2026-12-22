@@ -409,6 +409,42 @@
               (is (= (rows-of twin) (rows-of cold))))
             (finally (groups/close-store! g))))))))
 
+(deftest a-start-past-a-step-that-failed-misses-only-a-key-no-row-names-and-a-read-of-it-answers-all-the-same
+  ;; [incremental-equals-recompute] A start steps the log until a step fails, then folds the rest as
+  ;; one batch, where a later fact may mend it. A claim replaced within that batch names its first
+  ;; target to no step, so the key is not read. `twin` steps the same log without the failing facts.
+  (let [v    (fn [d] (:ok (vocab/vocabulary (assoc d :admission {:attr :s :admits `admits?} :residency {}))))
+        side {:key [:s :n] :attrs {:s :string :n :int :v :int}}
+        with-sides (v (-> decl
+                          (update :base assoc :p side :q side)
+                          (assoc-in [:derived :both] {:union [:p :q] :key [:s :n]})))
+        put  (fn [rel n] {:op :assert :rel rel :key ["w1" n] :row {:s "w1" :n n :v 1}})
+        told [[(ev "x1" 1 5) (ev "x2" 2 6)] [(claim "w1" 3 "x1")] [(claim "w1" 4 "x2")]]
+        lg   (log/in-memory with-sides)
+        tlg  (log/in-memory with-sides)
+        g    (groups/open-store (str (tmp) "/store.db"))
+        read #(:ok (engine/read-rel %1 %2 %3))]
+    (try
+      (let [[facts first-claim second-claim] told]
+        ;; one row key in both inputs of a union fails its step, until one of them is retracted
+        (doseq [tx [facts [(put :p 9) (put :q 9)] first-claim second-claim [{:op :retract :rel :q :key ["w1" 9]}]]]
+          (log/append! lg tx))
+        (run! #(log/append! tlg %) told))
+      (let [twin  (engine/engine {:log tlg :vocab with-sides})
+            _     (engine/step! twin)
+            start (:ok (store/cold-start {:log lg :vocab with-sides :store g}))]
+        (is (some? start) "the later fact mended the step that failed")
+        (is (= 5 (get-in (engine/value start) [:state :pos])))
+        (testing "read whole, a relation lacks the rows of the key missed, and of no other"
+          (is (= (dissoc (read twin :st {}) ["x1"]) (read start :st {})))
+          (is (contains? (read twin :st {}) ["x1"])))
+        (testing "read by key, every reader is answered as the stepped engine answers"
+          (doseq [rel [:st :target-sum :claim-target :progress] k ["w1" "x2" "x1"]]
+            (is (= (read twin rel {:s k}) (read start rel {:s k})) (pr-str rel k))))
+        (testing "and once a read has named the key, whole reads agree too"
+          (is (= (read twin :st {}) (read start :st {})))))
+      (finally (groups/close-store! g)))))
+
 (defn admits-all? [_] true)
 
 (deftest a-store-cut-under-another-admission-is-folded-again

@@ -21,7 +21,7 @@
   {:evidence "round" :owner lib/step! :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim incremental-equals-recompute
-  "At every log position, every derived relation the engine maintains step by step — cold groups included — equals the same relation computed from scratch over the log prefix up to that position, and equals what folding that prefix as one batch gives; a property test generates transaction sequences over vocabularies holding folds, group functions, a tier predicate and broadcast reads, and checks it at every position."
+  "At every log position, every derived relation the engine maintains step by step — cold groups included — equals the same relation computed from scratch over the log prefix up to that position. Over a vocabulary that declares no :admission it equals, too, what folding that prefix as one batch gives; a property test generates transaction sequences over such vocabularies holding folds, group functions, a tier predicate and broadcast reads, and checks both at every position. Under an :admission the equality is over the keys the engine has admitted, and stepping alone defines them: a step admits the keys its derivations name at its position, which a batch netting several steps would never see where a later fact names one no more, so a start folds such a log step by step, and as a batch only past a step that failed; the admission and residency tests check an admitting engine against a plain one over the keys it read."
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/batch!] :kind "guarantee" :source "judged"})
 
 (Claim step-cost-bounded-by-change
@@ -61,7 +61,7 @@
   {:evidence "round" :owner lib/murmur-store :reads [lib/rebuild! lib/cold-start] :kind "guarantee" :source "judged"})
 
 (Claim traces-are-group-level
-  "Each derived group keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; explain answers why a row holds by re-running that group's derivation with read-recording on, returning the rows of each slice it read."
+  "Each group a maintained derived relation holds keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; a pass-through union, whose rows are its inputs' own, holds no group and keeps none. explain answers why a row holds by re-running its group's derivation with read-recording on, a pass-through union's over its inputs, returning the rows of each slice it read, and fails as :explain-diverged only where that run does not reproduce the row."
   {:evidence "round" :owner lib/murmur-trace :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
 
 (Claim cold-groups-skip-broadcasts

@@ -24,7 +24,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim every-watch-lapses
-  "Every watch carries a lapse, defaulting to 24 hours after it is set and refused beyond seven days; at its lapse it fires as lapsed, so its waiter is woken whether or not X happened."
+  "Every watch carries a lapse, defaulting to 24 hours after it is set and refused beyond seven days; no watch outlives its lapse: by then it has fired, as :fired where the condition it names is one the core decides and holds then, else as :lapsed, so its waiter is woken whether or not X happened — but on a workstream that closed first, whose watches end unheard with it."
   {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim one-fire-command
@@ -40,7 +40,7 @@
   {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim buffer-fires-core-watches
-  "The buffer issues a :fire-watch for every open watch that core-domain's watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as its other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only; it does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there; between commits it waits no longer than watch-next-due over every workstream's committed state, beside the exhaustion backoff."
+  "The buffer issues a :fire-watch for every open watch that core-domain's watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as its other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only; it does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there; between commits it looks again as soon as the moment watch-next-due names over every workstream's committed state has passed, or earlier where the exhaustion backoff ends sooner."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim intake-fires-event-watches
@@ -60,11 +60,11 @@
   {:evidence "round" :owner nido-workstream :reads [watch* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim retry-sets-watch
-  ":retry-provision yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
+  "A :retry-provision of a session its unit wants up yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A retry of a failed stop or destroy brings nothing up, so it sets no watch. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
   {:evidence "round" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim watched-is-not-stalled
-  "A workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch, and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
+  "An unsettled workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch — unless it is a slice whose own landing is under way or whose drain's pass moves it, which is then the wait it names — and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
   {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch
