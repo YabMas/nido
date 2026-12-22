@@ -1346,9 +1346,11 @@
 
 (def ^:private liveness-timeout-ms
   "How long one liveness reading may take. A reading builds the declared design, the code it is
-   given and the workstream's facts and ledger, then runs the calculus — about twenty seconds warm
-   on nido's own tree, twice that cold — so this ceiling only catches a wedged reader."
-  300000)
+   given and the workstream's facts and ledger, then runs the calculus — on nido's own tree a
+   median of eighty seconds, and past four minutes beside a full suite and other readings. One cut
+   off is an answer lost, a landing refused or a review left without a verdict, so this ceiling
+   stands well above the slowest that finishes and only catches a wedged reader."
+  900000)
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string :LivenessInputs] :LivenessReading]}
   liveness
