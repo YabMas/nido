@@ -173,10 +173,13 @@
                              :row {:ws ws :tx head :i (+ 1000000 i) :f :lease-renewal :loop loop :until until}})
                           (sort-by key leases)))})
 
-(defn- raw-fetch
-  "A blob's value as the log keeps it — no path resolved."
-  [blobs]
-  (fn [d] (cv/blob-value (or (blob/fetch blobs d) (throw (ex-info "a blob the log names is not held" {:digest d}))))))
+(defn- home-fetch
+  "How the store of the copy at `home` reads a blob's value (`store/fetcher`): whole, its paths
+   resolved under `home` — so an entry parses here exactly when it parses there. The fetch names
+   its home (metadata :home), which the parse caches key by (`rv/parsed`). Taken after `use-home!`,
+   which sets the copy's rehomer."
+  [home blobs]
+  (with-meta (@#'store/fetcher {:blobs blobs :home home :rehome (clutch/rehomer)}) {:home home}))
 
 (defn- last-pos
   "The position of the copy's newest transaction. Refuses a copy whose log holds none: there is
@@ -298,7 +301,7 @@
         _ (println "step 1: heap before" (heap-mb) "MB")
         e (engine/engine {:log log :vocab vocab :policies {}})
         t0 (System/nanoTime)
-        acc (binding [fold/*fetch* (raw-fetch blobs)] (step-to! e cap last-ws head empty-acc))
+        acc (binding [fold/*fetch* (home-fetch home blobs)] (step-to! e cap last-ws head empty-acc))
         wall (/ (- (System/nanoTime) t0) 1e6)
         heap (heap-mb)
         _ (println "step 1: stepped" (count (:step-ns acc)) "positions in" (Math/round wall) "ms; heap" heap "MB")
@@ -1076,7 +1079,7 @@
                               (swap! rv/stamped update ::stamp-ns (fnil + 0) (- (System/nanoTime) t))
                               r))))
         {:keys [log blobs]} (open-log home vocab cap last-ws posts clock last-tx stamp)
-        fetch (raw-fetch blobs)
+        fetch (home-fetch home blobs)
         undeclared (atom {})
         _ (reset! rv/parse-cache {}) _ (reset! rv/stats {:hits 0 :misses 0})
         _ (empty-entry-caches!)

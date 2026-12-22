@@ -5,8 +5,9 @@
    state through the one fold rather than deriving it again.
 
    A derivation reads an entry's content through a host-bound fetch (`*fetch*`, digest → the
-   value its blob holds) and parses it through a cache keyed by digest and kind (`parsed`): a
-   digest fixes its bytes, so the cache is pure and a group function that reads it stays one.
+   value its blob holds, its paths resolved under the store's home) and parses it through a cache
+   keyed by home, digest and kind (`parsed`): home and digest fix what is parsed, so the cache is
+   pure and a group function that reads it stays one.
    The host binds `*fetch*` (and `nido.core.fold/*fetch*`) around every step and read.
 
    Two readings are written twice, to judge relational operators against functions:
@@ -20,6 +21,7 @@
    (`discard-rels`), and every R2 reading (`nido.proto.readings.deep`) reads it."
   (:require [clojure.edn :as edn]
             [nido.coordinator.report :as report]
+            [nido.coordinator.work :as work]
             [nido.core.domain :as d]
             [nido.core.fold :as fold]
             [nido.core.vocab :as cv]
@@ -32,9 +34,9 @@
   "digest → the value its blob holds. Bound by the host around stepping and reading."
   (fn [d] (throw (ex-info "a derivation read a blob with no fetch bound" {:digest d}))))
 
-(defonce ^{:doc "THE ONE PLACE PARSED ENTRIES ARE KEPT (R3): [digest kind] → the entry parsed,
-             or ::unparsed — pure, since a digest fixes its bytes, and so shared by every reading
-             and every workstream whose entry holds those bytes. Bounded as today's caches are
+(defonce ^{:doc "THE ONE PLACE PARSED ENTRIES ARE KEPT (R3): [home-digest kind] → the entry
+             parsed, or ::unparsed — pure, since a home and a digest fix what is parsed
+             (`home-digest`), and so shared by every reading and every workstream whose entry holds those bytes. Bounded as today's caches are
              (`io/cache-store`, two generations of `parse-cap`), so its size is chosen, not grown.
              Every R1 fold, and from R3 every group function's `entry/parsed` and `entry/text`
              (`nido.proto.readings.group`), reads entries through it; today's per-purpose caches
@@ -63,15 +65,21 @@
   parse-service
   (atom nil))
 
+(defn- home-digest
+  "What names the text `*fetch*` answers for `digest`: the digest, and the home the fetch resolves
+   its paths under (its :home metadata), since the same bytes read under two homes differ."
+  [digest]
+  (str (:home (meta *fetch*)) "#" digest))
+
 (defn parsed
   "The entry of `kind` whose content is the blob `digest`, parsed through the read contract — nil
-   when it holds no content or does not parse. Kept by [digest kind]: in the host's parse service
-   when one runs (`parse-service`, R4), else in `parse-cache` (R3)."
+   when it holds no content or does not parse. Kept by home, digest and kind (`home-digest`):
+   in the host's parse service when one runs (`parse-service`, R4), else in `parse-cache` (R3)."
   [kind digest]
   (when digest
     (if-let [svc @parse-service]
-      (blobcache/parsed svc kind digest #(parse-text kind (*fetch* digest)))
-    (let [k [digest kind]
+      (blobcache/parsed svc kind (home-digest digest) #(parse-text kind (*fetch* digest)))
+    (let [k [(home-digest digest) kind]
           hit (io/cache-lookup parse-cache k)]
       (if (nil? hit)
         (let [v (parse-text kind (*fetch* digest))]
@@ -179,13 +187,35 @@
                           :ended-under-merge? :merge-occurrence])
     (get-in j [:spec :rebase-onto]) (assoc :spec {:rebase-onto (get-in j [:spec :rebase-onto])})))
 
+(defn- conductor-turn? [j] (and (nil? (:unit j)) (nil? (:owner j))))
+
+(defn- stopped-turns
+  "The conductor turns among Jobs `jobs` that decide what stopped the conductor, as
+   `work/conductor-failures` reads them: {:run the newest turns, failed or cancelled, since one
+   last completed, asked or ran, :before that one, or nil}. `:before` is kept so an older failed
+   turn the view keeps for another reason never reads as part of the run."
+  [jobs]
+  (let [[run [before]] (->> (filter conductor-turn? jobs)
+                            (sort-by @#'work/turn-pos)
+                            reverse
+                            (split-with #(#{:failed :cancelled} (:status %))))]
+    {:run run :before before}))
+
+(defn- turn-end
+  "What a conductor turn that failed or was cancelled recorded of its end, which no other Job's row
+   carries: `work/conductor-failures` says why the conductor stopped from it."
+  [j]
+  (when (and (conductor-turn? j) (#{:failed :cancelled} (:status j)))
+    (select-keys j [:detail :ended-by])))
+
 (defn- jobs-view
   "The Jobs of state `st` every R2 reading's question about Jobs is answered by alone, so the view
-   is bounded by the units and what runs, never by the history: every Job not ended or whose
-   Attempt's end is still awaited (`d/attempt-awaited?` — what `d/activity` and its stuck reading
+   is bounded by the units, what runs and the conductor's present stop, never by the history:
+   every Job not ended or whose Attempt's end is still awaited (`d/attempt-awaited?` — what `d/activity` and its stuck reading
    ask of); every Job that ended under the merge grant held now (`ws/units`'s :landing-failed?);
-   and, of each unit, its newest Job and its newest that is not a rebase (whether a unit has run
-   at all, `wcore/position`, and whether its first Job is owed, `d/first-jobs-owed`)."
+   the conductor turns that failed or were cancelled since one last did not, with how each ended,
+   and that one (`stopped-turns`, `work/conductor-failures`); and, of each unit, its newest Job and
+   its newest that is not a rebase (whether a unit has run at all, `wcore/position`, and whether its first Job is owed, `d/first-jobs-owed`)."
   [st]
   (let [jobs (vals (:jobs st))
         occ (get-in st [:grants :merge :occurrence])
@@ -196,8 +226,10 @@
               (for [[_ js] (group-by :unit (filter :unit jobs))
                     j [(newest js) (newest (remove #(get-in % [:spec :rebase-onto]) js))]
                     :when j]
-                j))]
-    (into {} (map (fn [j] [(:id j) (job-view j)])) kept)))
+                j))
+        {:keys [run before]} (stopped-turns jobs)]
+    (into {} (concat (map (fn [j] [(:id j) (job-view j)]) (cond->> kept before (cons before)))
+                     (map (fn [j] [(:id j) (merge (job-view j) (turn-end j))]) run)))))
 
 (defn core-view
   "The part of state `st` the R2 readings read: `core-keys`, and the Jobs `jobs-view` keeps — not
@@ -493,9 +525,10 @@
 
 (defn job-row
   "Job `j` as its own row: `job-view` of it, and whether its Attempt's end is still awaited
-   (`d/attempt-awaited?`, which reads fields `job-view` drops) — what `jobs-view` decides on."
+   (`d/attempt-awaited?`, which reads fields `job-view` drops) — what `jobs-view` decides on — and
+   how it ended when it is a conductor turn that stopped (`turn-end`)."
   [ws j]
-  {:ws ws :aspect [:job (:id j)] :job (job-view j) :awaited (d/attempt-awaited? j)})
+  {:ws ws :aspect [:job (:id j)] :job (job-view j) :awaited (d/attempt-awaited? j) :end (turn-end j)})
 
 (defn jobs-view-of
   "`jobs-view`'s choice over Job rows (`job-row`) by id, under the :merge grant occurrence `occ`:
@@ -509,8 +542,11 @@
               (for [[_ js] (group-by (comp :unit :job) (filter (comp :unit :job) jobs))
                     j [(newest js) (newest (remove #(get-in % [:job :spec :rebase-onto]) js))]
                     :when j]
-                j))]
-    (into {} (map (fn [r] [(get-in r [:job :id]) (:job r)])) kept)))
+                j))
+        {:keys [run before]} (stopped-turns (map :job jobs))]
+    (into {} (concat (map (fn [r] [(get-in r [:job :id]) (:job r)]) kept)
+                     (when before [[(:id before) before]])
+                     (map (fn [j] [(:id j) (merge j (:end (get rows (:id j))))]) run)))))
 
 (defn ws-extract-split
   "`ws-extract` with the Jobs split out: :core without its Jobs, and each Job's own row at

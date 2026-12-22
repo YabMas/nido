@@ -54,7 +54,7 @@
   [home vocab posts]
   (let [cap (atom 0) last-ws (atom nil)
         {:keys [log blobs]} (bench/open-log home vocab cap last-ws (atom posts) (atom nil) (atom []))]
-    {:log log :cap cap :fetch (@#'bench/raw-fetch blobs)}))
+    {:log log :cap cap :fetch (@#'bench/home-fetch home blobs)}))
 
 (defn host-on
   "A bounded host over the copy `home` up to nothing yet, with its store beside the copy."

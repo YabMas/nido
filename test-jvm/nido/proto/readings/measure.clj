@@ -103,7 +103,7 @@
    service counts any read by a relation not listed as :undeclared."
   #{:ws-status :owed-blocker :blocker-answers :unspent-grants
     :design-cites :standing-wide :design-span :standing :pipeline :board-row
-    :slice-of :cleared :landing-request :roster :slice-plan :drain-mode :slice-position :drain-position})
+    :slice-of :cleared :landing-request :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position})
 
 (defn- posts-for
   "Every change the bench posts into the copy's log (control's leases at the head), position →
@@ -120,7 +120,7 @@
   ([home vocab posts stamp]
    (let [cap (atom 0) last-ws (atom nil)
          {:keys [log blobs]} (bench/open-log home vocab cap last-ws (atom posts) (atom nil) (atom []) stamp)]
-     {:log log :cap cap :last-ws last-ws :fetch (@#'bench/raw-fetch blobs)})))
+     {:log log :cap cap :last-ws last-ws :fetch (@#'bench/home-fetch home blobs)})))
 
 (defn- spit-private!
   "Write the file `out` readable by its owner alone (`bench/spit-private!`'s rule), by `write` on a
