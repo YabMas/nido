@@ -23,7 +23,7 @@
             [canvas.ui.surface :refer [drains-page ui-server]]))
 
 (Claim drain-born-from-established-pattern
-  "start-drain!, which the /drains page offers, makes a workstream a drain: it refuses a named workstream or commit the project does not hold, and otherwise writes the :drain birth entry naming what established the pattern (a workstream or a landed commit) and the exit criterion."
+  "start-drain!, which the drains page offers, makes a workstream a drain: it refuses a named workstream the project does not hold or whose Establish recipe did not conclude its pattern established, and a named commit the project does not hold, and otherwise writes the :drain birth entry naming what established the pattern (a workstream or a landed commit), with the exit label the person gave, if any."
   {:evidence "round" :owner canvas.coordinator.lane.drain/start-drain! :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
 
 (Claim drain-born-from-established-pattern-class
@@ -87,7 +87,7 @@
   {:evidence "round" :owner view-workstreams :reads [canvas.coordinator.view.workstreams/workstream-rows canvas.coordinator.view.workstreams/grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row
-  "/drains shows each open drain's phase, recipe version, newest census, slices by state and open escalations."
+  "The drains page, /structure/drains, lists each open drain with its exit label, its progress under its current recipe and the trend of its census, how many slices are in flight and how many decisions it owes the person, and leads from each to the drain's own page."
   {:evidence "round" :owner drains-page :reads [drains-page] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row-inbox

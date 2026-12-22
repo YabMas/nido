@@ -24,7 +24,7 @@
   {:evidence "test" :owner reading-standing :reads [of-design of-baseline of-intent] :kind "guarantee" :source "judged"})
 
 (Claim land-refuses-a-retracted-goal
-  "The land gate, which reads a design's standing, refuses a branch whose design serves a retracted intent."
+  "The land gate, which reads a design's standing, refuses a branch whose governing design serves a retracted intent, unless the person deactivated nido's recipe on that workstream: then its records decide no landing."
   {:evidence "test" :owner record-standing :reads [canvas.coordinator.record.standing/of-design record-standing] :kind "guarantee" :source "judged"})
 
 (Claim position-reads-retraction-through-standing

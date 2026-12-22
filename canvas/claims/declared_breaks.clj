@@ -11,7 +11,7 @@
             [canvas.review.merge :refer [review-merge]]))
 
 (Claim broken-elements-are-restated
-  "No model report-model derives describes an element its design declared broken as the baseline described it; unrestated-elements names each element a design lists under :breaks that its overlay leaves exactly as its cited baseline describes it."
+  "The model effective derives carries no claim a design declared broken that the design does not state again. An element a design declares broken it cannot take out, since only the design can say what the element becomes: unrestated-elements names each one the design's overlay leaves exactly as its cited baseline describes it, which is what a design is refused for [broken-elements-are-restated-ledger-refuses]."
   {:evidence "test" :owner canvas.coordinator.report.model/report-model :reads [unrestated-elements effective] :kind "guarantee" :source "judged"})
 
 (Claim broken-elements-are-restated-ledger-refuses

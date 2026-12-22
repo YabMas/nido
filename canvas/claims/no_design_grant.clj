@@ -21,7 +21,7 @@
   {:evidence "round" :owner canvas.coordinator.work/gate-actions :reads [canvas.coordinator.work/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim old-grants-still-read
-  "of-design reads a :design-approved already on a ledger as before — it validates, it counts toward :cleared?, and it answers an invalidating verdict appended before it."
+  "of-design still reads a :design-approved already on a ledger: it validates, it makes the design it names buildable while nothing blocks it, and it answers an invalidating verdict appended before it. It confirms no premise, so a granted design is :cleared? only once a clearance has confirmed, or ruled out of the code's reach, every premise it rests on."
   {:evidence "round" :owner of-design :reads [of-design] :kind "guarantee" :source "judged"})
 
 (Claim invalidation-routes-back
@@ -29,5 +29,5 @@
   {:evidence "round" :owner lane-pipeline :reads [canvas.coordinator.lane.drive/of next-action] :kind "guarantee" :source "judged"})
 
 (Claim a-person-owes-four-moves
-  "On a workstream's arc from intent to landing, next-action names the moves only a person can make as :human stages — accept-triage, assert-gate, answer-blocker and land — each with one ask kind; a drain keeps the moves it owes a person, approve-recipe and close-drain."
+  "The stages next-action gives as the person's — in mode :human, or :release for a release candidate's landing — are only these: accepting a triage, answering a blocker, asserting a gate, landing, approving a drain's claim or its recipe, closing an exhausted supervised drain, and deciding an Establish proposal. None asks the person to approve a workstream's own design before it is built."
   {:evidence "round" :owner next-action :reads [next-action] :kind "guarantee" :source "judged"})

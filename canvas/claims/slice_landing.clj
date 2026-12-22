@@ -34,7 +34,7 @@
   {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-reads-as-landing-of-answers
-  "of answers an observation with :landing? true, on which no failure only the person clears and no core ask stands, :stalled false, :needs-you true and :needs :landing."
+  "of answers the observation [slice-landing-reads-as-landing] describes — open, unpaused, activated, :owed-by :person and :landing? true, with no failure only the person clears and no core ask standing — :stalled false, :needs-you true and :needs :landing."
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-card-lands-through-its-drain
@@ -50,7 +50,7 @@
   {:evidence "test" :owner slice-position :reads [slice-position] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats-placed-by-work
-  "A slice's held :merge grant never re-places it: coordinator-work places a slice where slice-position does, never at :land-granted, and its observation carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so view-activity's of reads neither stalled, and neither raises a gate, reaches Needs you, or is carded Wake."
+  "A slice's held :merge grant never re-places it: coordinator-work places a slice where slice-position does, never at :land-granted, and its observation carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so neither reads stalled and neither is carded for the position it is at: what still brings one to Needs you is a question the core holds open, or a failure only the person clears."
   {:evidence "test" :owner coordinator-work :reads [coordinator-work read-gates] :kind "guarantee" :source "judged"})
 
 (Claim slice-own-work-still-stalls

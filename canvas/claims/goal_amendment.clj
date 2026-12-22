@@ -18,7 +18,7 @@
   {:evidence "test" :owner record-workstream :reads [unit-of record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim one-rendering-of-an-owed-amendment
-  "amendment-owed turns one goal amendment's reading, with whether standing verifies the unit's newest survey and decides its newest design, into the stages that unit still owes, in order — a rebaseline while its newest survey stands on the replaced goal, its verification while its newest survey is not verified, a design while its newest one stands on the replaced goal or a rebaseline is owed, its decision while its newest design is not decided — with their seqs and no text, as one function of a goal; a next action whose stage is the first of the stages owed by the unit of its newest survey's goal carries them as :owed, and where a blocker or retraction outranks the amendment the next action carries none."
+  "amendment-owed turns one goal amendment's reading, with whether standing decides the unit's newest design, into the stages that unit still owes, in order — a design while it has none, or while its newest design or the survey it holds stands on the replaced goal, then its decision while its newest design is not decided — with their seqs and no text, as one function of a goal, and never a survey or its verification; a next action whose stage is the first of the stages owed by the unit of its newest survey's goal carries them as :owed, and where a blocker or retraction outranks the amendment the next action carries none."
   {:evidence "test" :owner lane-pipeline :reads [amendment-owed canvas.coordinator.lane.drive/next-action] :kind "guarantee" :source "judged"})
 
 (Claim one-rendering-of-an-owed-amendment-ledger-reading

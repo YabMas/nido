@@ -1030,11 +1030,9 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] [:vector :map]]}
   amendment-owed
   "The stages the amendment of the goal at `goal-seq` still owes its unit, in order, each
-   carrying the live goal it serves as :intent and the seqs its record cites, supersedes or
-   judges: a :rebaseline while the unit's newest survey stands on the replaced goal, a :design
-   citing both while the newest design stands on the replaced goal or the survey is still to be
-   written, and its
-   :decide-design until a round's decision lets that design proceed. [] when the goal was never
+   carrying the live goal it serves as :intent and the seqs its record supersedes or judges: a
+   :design while there is none, or while the newest design or the survey it holds stands on the
+   replaced goal, and its :decide-design until a round's decision lets that design proceed. [] when the goal was never
    amended, nothing in its unit was built on what it replaced, or every stage is passed.
 
    ONE FUNCTION OF A GOAL, answered for whichever unit the caller names — the pipeline names

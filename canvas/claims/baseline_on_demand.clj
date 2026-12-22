@@ -14,11 +14,11 @@
             [canvas.tasks.nido-land :as nido-land]))
 
 (Claim premises-are-derived
-  "A design's premises are derived, in one reading in report-model, from the design and the survey it cites. They are the survey claims the design's effective model carries unchanged (neither broken nor restated under their id) that are about an element the design's own model names, or that the design names by id in brackets. The design round and standing both get premises from this reading and compute no set of their own."
+  "The premises of a design that cites a survey are derived, in one reading in report-model, from the design and that survey. They are the survey claims the design's effective model carries unchanged (neither broken nor restated under their id) that are about an element the design's own model names, or that the design names by id in brackets. Standing gets them from this reading and computes no set of its own. A design that cites no survey has none here."
   {:evidence "round" :owner report-model :reads [report-model] :kind "guarantee" :source "judged"})
 
 (Claim arc-goes-baseline-to-design
-  "The arc owes no :verify-baseline stage: a workstream whose survey stands is placed at :baselined owing :design, every position that outranks that — holds, blockers, closure, triage, retractions and re-entries — is placed as it outranks it, a goal amendment's owed chain is :rebaseline, then :design, then :decide-design, each while still owed, and nothing on the arc routes on whether a review found a survey sufficient."
+  "The arc owes no survey stage — neither :verify-baseline nor :rebaseline: a workstream whose survey stands is placed at :baselined owing :design, every position that outranks that — holds, blockers, closure, triage, retractions and re-entries — is placed as it outranks it, a goal amendment's owed chain is :design, then :decide-design, each while still owed, and nothing on the arc routes on whether a review found a survey sufficient."
   {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [next-action amendment-owed] :kind "guarantee" :source "judged"})
 
 (Claim arc-goes-baseline-to-design-of-baseline
