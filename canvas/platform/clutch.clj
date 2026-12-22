@@ -65,9 +65,9 @@
                                                                  [:clutches [:sequential :map]]]]]]
      :delegates [clutches]})
   (Operation remove-machine!
-    "Remove a machine directory and what the list's writers keep beside it — the lock file and a
-     temp file a write cut short left — for a verb removing the machine directory it made for a
-     child."
+    "Remove a machine directory and what the list's writers keep beside it — a temp file a write cut
+     short left, and last the lock file — holding the list's lock, for a verb removing the machine
+     directory it made for a child."
     {:signature [:=> [:catn [:machine :string]] :any]})
   (Operation check-registration!
     "Refuse a clutch request as register! would, against a machine directory's list as it stands,

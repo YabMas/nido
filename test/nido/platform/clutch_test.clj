@@ -3,6 +3,7 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [babashka.process]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.clutch :as clutch]))
 
@@ -75,6 +76,73 @@
           "the lock and a stray temp file beside it go too")
       (is (fs/exists? (str outside "/keep")) "a symlink inside is removed, not followed")
       (finally (fs/delete-tree outside) (fs/delete-tree m)))))
+
+(deftest a-machine-directory-is-removed-only-under-its-lists-lock
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "t" :band [9000 9099]} m)
+      ;; the JVM refuses a second lock on a file this process holds, where another process waits
+      (with-open [ch (java.nio.channels.FileChannel/open
+                      (fs/path (str (fs/canonicalize m) ".clutches.lock"))
+                      (into-array java.nio.file.StandardOpenOption [java.nio.file.StandardOpenOption/WRITE]))]
+        (.lock ch)
+        (is (thrown? Exception (clutch/remove-machine! m)))
+        (is (fs/exists? (clutch/clutches-file m)) "nothing is removed while another holds the lock")))))
+
+(deftest a-writer-holds-the-lock-against-other-processes-while-it-writes
+  (with-machine
+    (fn [m]
+      (let [lock  (str (fs/canonicalize m) ".clutches.lock")
+            ;; whether another process can take the lock now
+            free? (fn []
+                    (-> (babashka.process/shell
+                         {:out :string}
+                         "bb" "-e" (pr-str '(with-open [ch (java.nio.channels.FileChannel/open
+                                                            (.toPath (java.io.File. (first *command-line-args*)))
+                                                            (into-array java.nio.file.StandardOpenOption
+                                                                        [java.nio.file.StandardOpenOption/WRITE]))]
+                                              (println (some? (.tryLock ch)))))
+                         lock)
+                        :out str/trim parse-boolean))
+            write @#'clutch/write-registry!
+            seen  (atom [])]
+        (with-redefs-fn {#'clutch/write-registry! (fn [& args] (swap! seen conj (free?)) (apply write args))}
+          (fn []
+            (clutch/register! {:name "a" :band [9000 9099]} m)
+            (clutch/register! {:name "b" :band [9100 9199]} m)))
+        (is (= [false false] @seen) "held as the list is written, on a new lock file and on one there before")
+        (is (true? (free?)) "and released after")))))
+
+(deftest a-writer-that-waited-on-a-deleted-lock-file-locks-the-one-there-now
+  (with-machine
+    (fn [m]
+      (let [lock  (str (fs/canonicalize m) ".clutches.lock")
+            ;; another process: holds the lock, and once told, deletes its file and lets go
+            other (babashka.process/process
+                   {:in :pipe :out :pipe :err :inherit}
+                   "bb" "-e" (pr-str '(with-open [ch (java.nio.channels.FileChannel/open
+                                                      (.toPath (java.io.File. (first *command-line-args*)))
+                                                      (into-array java.nio.file.StandardOpenOption
+                                                                  [java.nio.file.StandardOpenOption/CREATE
+                                                                   java.nio.file.StandardOpenOption/WRITE]))]
+                                        (.lock ch)
+                                        (println "held")
+                                        (read-line)
+                                        (.delete (java.io.File. (first *command-line-args*)))))
+                   lock)
+            told  (java.io.BufferedReader. (java.io.InputStreamReader. (:out other)))
+            write @#'clutch/write-registry!
+            there (atom nil)]
+        (is (= "held" (.readLine told)))
+        (with-redefs-fn {#'clutch/write-registry! (fn [& args] (reset! there (fs/exists? lock)) (apply write args))}
+          (fn []
+            (let [registered (future (clutch/register! {:name "t" :band [9000 9099]} m))]
+              (Thread/sleep 500)
+              (is (not (realized? registered)) "it waits for the lock")
+              (doto (java.io.OutputStreamWriter. (:in other)) (.write "go\n") (.flush))
+              (is (= "t" (:name (deref registered 20000 nil))))
+              (is (true? @there) "it wrote holding the lock file a later writer would open"))))
+        @other))))
 
 (deftest register-refuses
   (with-machine

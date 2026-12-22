@@ -434,32 +434,67 @@
   (let [m (io/file (canonical machine))]
     (io/file (.getParentFile m) (str (.getName m) suffix))))
 
+(defn- read-mark
+  "The text of the lock file open on `ch`."
+  [^FileChannel ch]
+  (let [buf (java.nio.ByteBuffer/allocate (int (.size ch)))]
+    (.read ch buf 0)
+    (String. (.array buf))))
+
+(defn- lock-mark!
+  "What the lock file open on `ch`, locked, holds: a random mark, written here when it is empty."
+  [^FileChannel ch]
+  (when (zero? (.size ch))
+    (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str (random-uuid)))) 0))
+  (read-mark ch))
+
 (defn- with-machine-lock
-  "Run `f` holding an exclusive OS lock for machine directory `machine`, on a lock file beside it."
+  "Run `f` holding an exclusive OS lock for machine directory `machine`, on a lock file beside it.
+   remove-machine! deletes that file, and a lock held on a deleted file keeps out nobody who opens
+   the path afterwards; so each lock file carries a mark of its own, and the lock is taken again
+   until the file locked is the one at the path.
+
+   A POSIX lock is dropped when its process closes any descriptor of the file, not only the one it
+   was taken on. So the channel that reads the mark at the path stays open until `f` has run, and
+   nothing here may open and close the lock file while the lock is held."
   [machine f]
-  (let [lockf (beside-machine machine ".clutches.lock")]
+  (let [lockf (beside-machine machine ".clutches.lock")
+        open  (fn [& opts] (FileChannel/open (.toPath lockf) (into-array StandardOpenOption opts)))]
     (.mkdirs (.getParentFile lockf))
     (locking lock-monitor
-      (let [ch (FileChannel/open (.toPath lockf)
-                                 (into-array StandardOpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
-        ;; Released by closing the channel, which the OS also does when the process dies.
-        (try (.lock ch) (f) (finally (.close ch)))))))
+      (loop []
+        ;; Released by closing a channel, which the OS also does when the process dies.
+        (let [r (with-open [^FileChannel ch (open StandardOpenOption/CREATE StandardOpenOption/READ
+                                                  StandardOpenOption/WRITE)]
+                  (.lock ch)
+                  (let [mark (lock-mark! ch)]
+                    (when-let [there (try (open StandardOpenOption/READ)
+                                          (catch java.nio.file.NoSuchFileException _ nil))]
+                      (with-open [^FileChannel there there]
+                        (when (= mark (read-mark there)) [(f)])))))]
+          (if r (first r) (recur)))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   remove-machine!
-  "Remove machine directory `machine`, then what register! and claim-source! keep beside it — the
-   lock file, and a temp file an older release's write cut short left there — so a verb that made
-   a machine directory for a child leaves nothing of it once the child has exited."
+  "Remove machine directory `machine`, then what register! and claim-source! keep beside it — a temp
+   file an older release's write cut short left there and, last, the lock file — holding the list's
+   lock throughout, so a verb that made a machine directory for a child leaves nothing of it once
+   the child has exited."
   [machine]
-  (let [m (io/file (canonical machine))]
-    ;; Files/walk follows no symlink, so nothing outside the directory is touched
-    (when (.exists m)
-      (with-open [paths (Files/walk (.toPath m) (make-array java.nio.file.FileVisitOption 0))]
-        (doseq [^java.nio.file.Path p (reverse (vec (iterator-seq (.iterator paths))))]
-          (Files/deleteIfExists p))))
-    (doseq [^java.io.File f (.listFiles (.getParentFile m))
-            :when (str/starts-with? (.getName f) (str (.getName m) ".clutches."))]
-      (.delete f))))
+  (with-machine-lock machine
+    (fn []
+      (let [m    (io/file (canonical machine))
+            lock (beside-machine machine ".clutches.lock")]
+        ;; Files/walk follows no symlink, so nothing outside the directory is touched
+        (when (.exists m)
+          (with-open [paths (Files/walk (.toPath m) (make-array java.nio.file.FileVisitOption 0))]
+            (doseq [^java.nio.file.Path p (reverse (vec (iterator-seq (.iterator paths))))]
+              (Files/deleteIfExists p))))
+        (doseq [^java.io.File f (.listFiles (.getParentFile m))
+                :when (and (str/starts-with? (.getName f) (str (.getName m) ".clutches."))
+                           (not= (.getName lock) (.getName f)))]
+          (.delete f))
+        (.delete lock)))))
 
 (defn- write-registry!
   "Write registry `r` as machine directory `machine`'s clutches.edn through a temp file renamed into
