@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.platform.jj :as jj]
+            [nido.platform.launch :as launch]
             [nido.test.repos :as repos]))
 
 (defn- sh! [dir & args]
@@ -138,4 +139,40 @@
           (is (= "odd\n" (slurp (str (fs/path dir "resources/a*\"b\\c.txt"))))
               "a name holding a glob, a quote or a backslash is the file it names")
           (finally (fs/delete-tree dir))))
+      (finally (fs/delete-tree repo)))))
+
+(deftest a-tree-of-many-files-is-read-in-a-few-calls-and-holds-each-as-it-stood
+  ;; Reported from clutch brian: one process a file made each census of a drain take a quarter of
+  ;; an hour, and a drain starts one slice a census.
+  (let [repo  (str (fs/create-temp-dir {:prefix "jj-materialize"}))
+        files (into {"src/empty.txt" "" "src/é ü.txt" "naïve\n" "src/no-newline.txt" "end"}
+                    (for [i (range 450)] [(str "src/d" (mod i 7) "/f" i ".clj") (str "(ns f" i ")\n")]))]
+    (try
+      (sh! repo "jj" "git" "init")
+      (doseq [[f t] files] (write! repo f t))
+      (sh! repo "jj" "commit" "-m" "base")
+      (let [base  (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+            shows (atom 0)
+            real  launch/sh!
+            dir   (with-redefs [launch/sh! (fn [o & args]
+                                             (when (= ["jj" "file" "show"] (take 3 args)) (swap! shows inc))
+                                             (apply real o args))]
+                    (jj/materialize-files! repo base ["src"] []))]
+        (try
+          (is (= files (into {} (for [f (fs/glob dir "src/**") :when (fs/regular-file? f)]
+                                  [(str (fs/relativize dir f)) (slurp (str f))]))))
+          (is (<= @shows 3) "a call holds many files")
+          (finally (fs/delete-tree dir))))
+      (testing "a file the shared call does not answer for is asked for alone"
+        (let [base (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+              real launch/sh!
+              dir  (with-redefs [launch/sh! (fn [o & args]
+                                              (if (some #{"-T"} (drop 3 args))
+                                                (if (= "show" (nth args 2)) {:exit 1 :out "" :err "no"} (apply real o args))
+                                                (apply real o args)))]
+                     (jj/materialize-files! repo base [] ["src/no-newline.txt" "src/empty.txt"]))]
+          (try
+            (is (= "end" (slurp (str (fs/path dir "src/no-newline.txt")))))
+            (is (= "" (slurp (str (fs/path dir "src/empty.txt")))))
+            (finally (fs/delete-tree dir)))))
       (finally (fs/delete-tree repo)))))

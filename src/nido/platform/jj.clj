@@ -198,6 +198,42 @@
   [rel]
   (str "root-file:\"" (str/escape rel {\\ "\\\\" \" "\\\"" \newline "\\n" \tab "\\t" \return "\\r"}) "\""))
 
+(def ^:private files-per-show
+  "How many files one `jj file show` is asked for: enough that a revision of thousands costs tens
+   of processes, few enough that their names fit one command line."
+  200)
+
+(defn- write-batch!
+  "Write each of `files` as it stood at `rev` under `dir`, read by one `jj file show`, and answer
+   the set written. One jj did not answer for is absent from it, for the caller to ask for alone.
+
+   The bytes as they stood: a source file's code is read from them, a resource may be binary, and
+   what a reading digests is the revision's file — never jj!'s trimmed rendering of it, nor a text
+   decoding of its bytes. So the output is cut as Latin-1, which maps every byte to one character
+   and back, at a mark made for this call, which no file holds."
+  [worktree rev dir flags files]
+  (let [mark (str (random-uuid))
+        out  (fs/create-temp-file {:prefix "nido-show-"})]
+    (try
+      (let [{:keys [exit]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms :out-file (str out)}
+                                  "jj" "file" "show" "-r" rev "-T" (str "\"" mark "\" ++ path ++ \"\\0\"")
+                                  (concat (map exact-file files) flags))
+            asked (set files)]
+        (if-not (zero? (long exit))
+          #{}
+          (into #{}
+                (keep (fn [piece]
+                        (let [cut (str/index-of piece "\u0000")
+                              f   (when cut (String. (.getBytes ^String (subs piece 0 cut) "ISO-8859-1") "UTF-8"))]
+                          (when (asked f)
+                            (let [target (fs/path dir f)]
+                              (fs/create-dirs (fs/parent target))
+                              (fs/write-bytes target (.getBytes ^String (subs piece (inc cut)) "ISO-8859-1"))
+                              f)))))
+                (rest (str/split (String. ^bytes (fs/read-all-bytes out) "ISO-8859-1")
+                                 (re-pattern mark) -1)))))
+      (finally (fs/delete-if-exists out)))))
+
 (defn- materialize!
   "Write the files under `dirs` that `keep?` admits, and every file `paths` names, as they stood at
    `rev`, into a fresh directory named with `prefix`, beside a link to every other top-level entry
@@ -228,12 +264,11 @@
                 :let [nm (str (fs/file-name entry))]
                 :when (not (or (unlinked nm) (named nm)))]
           (fs/create-sym-link (fs/path dir nm) (fs/absolutize entry)))
-        (doseq [f wanted]
+        (doseq [batch (partition-all files-per-show wanted)
+                :let [written (write-batch! worktree rev dir flags batch)]
+                f (remove written batch)]
           (let [target (fs/path dir f)]
             (fs/create-dirs (fs/parent target))
-            ;; the bytes as they stood, written straight to the file: a source file's code is read
-            ;; from them, a resource may be binary, and what a reading digests is the revision's
-            ;; file — never jj!'s trimmed rendering of it, nor a text decoding of its bytes
             (let [{:keys [exit]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms :out-file (str target)}
                                         "jj" "file" "show" "-r" rev (exact-file f) flags)]
               (when-not (zero? (long exit)) (fs/delete-if-exists target)))))
