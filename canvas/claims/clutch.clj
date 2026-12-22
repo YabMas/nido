@@ -34,27 +34,27 @@
             [canvas.ui.side-chat :as side-chat]))
 
 (Claim clutch-registry
-  "The machine directory's clutches.edn is the machine's one list of clutches: each clutch's name and port band, which one is the mothership, and one map from each owned Slack source to the clutch that owns it, so a source has exactly one owner; a clutch's home is not stored but derived, <machine directory>-<name>, the machine directory being ~/.nido unless NIDO_MACHINE names another, as a test run's does."
+  "The machine directory's clutches.edn is the machine's one list of clutches: each clutch's name and port band, which of them is the mothership or where on another machine it lives, and one map from each owned Slack source to the clutch that owns it, so a source has at most one owner. A clutch's home is not stored but derived from its name, <machine directory>/homes/<name>, the machine directory being ~/.nido unless NIDO_MACHINE names another, as a test run's does."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches clutch/machine-dir clutch/home-of clutch/Band] :kind "guarantee" :source "judged"})
 
-(Claim clutch-registry-machine-dir-holds-only-the-list
-  "Once clutches.edn exists the machine directory holds nothing else: clutches-file names the one path built under it, and register! and claim-source!, which update it, serialise their updates on one lock file and write through a temp file renamed into place, both beside the machine directory in its parent, never inside it."
-  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches-file clutch/register! clutch/claim-source!] :kind "guarantee" :source "judged"})
+(Claim clutch-registry-list-written-whole
+  "A machine directory's list of clutches is one file, the path clutches-file answers, and every writer of it updates it whole. Updates of one list are serialised across processes: a writer acts only while it holds the lock on the lock file then standing beside the machine directory, and remove-machine!, which deletes the directory and then that file, does so holding it. Each writer replaces the file in one rename, so a reader never sees part of a list and no update is lost to another."
+  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/clutches-file clutch/register! clutch/claim-source! clutch/remove-machine!] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-paths-from-own-home
   "Every path built from a home for a clutch is built from that clutch's own home; what nido places by another rule — a session's worktree, located from its project [worktrees-outside-home], and a unit file the supervisor writes into the service manager's own directory — stays where that rule places it."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/current clutch/home-of] :kind "guarantee" :source "judged"})
 
 (Claim clutch-registry-desk-in-temp
-  "The desk on the person's machine, which acts for no clutch, keeps what it makes under the system temp directory."
+  "The control socket of the connection the desk keeps is under the system's /tmp, never in a clutch's home or the machine directory. On a machine that holds a clutch, the launcher's record of that connection is kept under the clutch's home, as for anything started in its operator Enclosure [desk-owned-by-its-lifetime-on-a-clutch-machine]; on a machine that holds none, the desk keeps nothing of the connection in either. What performing an effect leaves in the person's own applications, such as the tab configuration Warp opens a tab from, is that application's."
   {:evidence "round" :owner desk/platform-desk :reads [desk/run! desk/platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim one-clutch-per-process
-  "A process acts for exactly one clutch, which platform-clutch's current alone chooses: the clutch registered in the machine directory's clutches.edn whose home NIDO_HOME names, else the one whose home holds the working directory; a NIDO_HOME naming no clutch registered there, or no clutch resolved at all, is refused with the list of clutches, and no verb falls back to a default."
+  "On an adopted machine a process acts for exactly one clutch, which platform-clutch's current alone chooses: the clutch registered in the machine directory's clutches.edn whose home NIDO_HOME names, else the one whose home holds the working directory; a NIDO_HOME naming no clutch registered there, or no clutch resolved at all, is refused with the list of clutches, never answered with a default. On a machine with no clutches.edn there is no clutch to choose, and current says so: it answers the legacy home, tagged as that."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/current clutch/platform-clutch] :kind "guarantee" :source "judged"})
 
 (Claim one-clutch-per-process-child-machine-dir
-  "A home is handed to a child only with a machine directory that registers it, through child-env; a machine directory a verb gives a child, as nido:test and nido:bench:surfaces do, holds the child's home <that machine directory>-<name>, written into only before register! given that directory registers it, is set as the child's NIDO_MACHINE, and once the child has exited is removed by remove-machine! before the home."
+  "child-env is how a process hands another clutch's home on: a registered clutch's home goes with the machine directory that registers it, and only the legacy home, which no directory registers, goes alone. A machine directory a verb makes for a child holds that child's home as home-of derives it, registers it before the child runs, is the child's NIDO_MACHINE, and is removed with the home in it, by remove-machine!, once the child has exited."
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/child-env clutch/register! clutch/remove-machine!] :kind "guarantee" :source "judged"})
 
 (Claim clutch-named-services
@@ -62,11 +62,11 @@
   {:evidence "round" :owner lifecycle/daemon-supervisor :reads [lifecycle/daemon-supervisor lifecycle/install! lifecycle/start! lifecycle/stop! lifecycle/restart!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands
-  "Every port a clutch binds or reserves lies in that clutch's band: its first port is the clutch's dashboard's by construction, which no pick and no reserve-band! answers, and platform-process alone chooses every other port — every other server nido starts for a clutch, its sessions' app, on-demand and preview servers, a project's REPL (whose start command is given its port), fukan's explorer, and its per-session, shared, test and template Postgres clusters, listens on a port platform-process picked for it from the effective range: the range a project's session.edn declares clipped to the rest of the band, or the whole of that rest where they share no port."
+  "On an adopted machine every port nido chooses for a server of a clutch lies in that clutch's band: the band's first port is the dashboard's by construction, which no pick and no reserve-band! answers, and platform-process picks every other from the rest of the band, within the range a project declares where the two share a port. A port the desk forwards on the person's machine is no server of a clutch there: it is the host's own port, forwarded under the number it has there, except the host's dashboard's, for which the person may name another local port."
   {:evidence "round" :owner process/platform-process :reads [process/find-available-port process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-held-until-released
-  "A picked port is held in the clutch's port ledger for its owner from the pick until release-ports!, so nothing binds a port it let go of and picked again later."
+  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
   {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-child-bands
@@ -102,15 +102,15 @@
   {:evidence "round" :owner t-land/nido-land :reads [t-land/restart-daemon! t-land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim clutch-owns-its-sources
-  "clutches.edn names one owner clutch for each Slack source — a channel poll, or the Socket Mode reaction intake of one Slack app: claim-source! makes a source the current clutch's and refuses one another clutch owns, and a source changes owner only by a split, whose register! hands the moved projects' sources to the clutch it registers."
-  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/claim-source! clutch/register! clutch/clutches-file] :kind "guarantee" :source "judged"})
+  "clutches.edn names at most one owner clutch for each Slack source — a channel, or the Socket Mode intake of one Slack app. claim-source! makes a source no clutch owns the current clutch's and refuses one another clutch owns, and no other clutch takes an owned one. It leaves its owner only by a split run for the owner, whose register! hands the moved projects' sources to the clutch it registers, or by the person recording, with move-away!, that the owner has left the machine, which leaves them owned by no clutch there."
+  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/claim-source! clutch/register! clutch/move-away! clutch/clutches-file] :kind "guarantee" :source "judged"})
 
 (Claim clutch-owns-its-sources-claimed-before-start
-  "An intake host starts an enabled trigger's Slack source only once platform-clutch's claim-source! has made it its clutch's, so a Slack source runs only in the clutch clutches.edn names as its owner."
+  "On an adopted machine an intake host starts an enabled trigger's Slack source only once platform-clutch's claim-source! has made it its clutch's, so a Slack source runs only in the clutch clutches.edn names as its owner. A machine not yet adopted has one home and no list, and that home runs every source it declares."
   {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance! src-slack-events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim credentials-per-clutch
-  "A credential belongs to one clutch: a 0600 file under its home's secrets/ where there is no Keychain, and on macOS a login-Keychain item whose service name carries the clutch's name. read-secret never answers with another clutch's credential. The legacy home's Keychain items, which carry no clutch's name, are touched by adopt-legacy-secrets! alone: run by adopt alone, for the mothership alone, it stores each under the mothership's name, reads it back, and only then removes the legacy item."
+  "On an adopted machine a credential belongs to one clutch: a 0600 file under its home's secrets/ where there is no Keychain, and on macOS a login-Keychain item whose service name carries the clutch's name, so read-secret never answers a clutch with another's. The legacy home's Keychain items, which carry no clutch's name, are the legacy home's own; once the machine is adopted only adopt-legacy-secrets!, acting for the mothership, touches them, storing each under the mothership's name and reading it back before it removes the legacy item."
   {:evidence "round" :owner secrets/platform-secrets :reads [secrets/platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim session-home-names-its-clutch

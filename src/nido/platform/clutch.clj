@@ -4,7 +4,8 @@
    A clutch is one nido instance running a group of related projects, with a home of its own
    derived from its name: <machine directory>/homes/<name>. The machine directory is ~/.nido unless
    NIDO_MACHINE names another, as a test run's does; it lists the machine's clutches in
-   clutches.edn, and once a machine is adopted that file and homes/ are all it holds. The homes
+   clutches.edn and holds their homes under homes/, beside what is the host's rather than any one
+   clutch's (the admission log, the fukan gate). The homes
    live inside the machine directory, never beside it, so they share its filesystem: where ~/.nido
    is a volume of its own (cheap clones of clusters on XFS), adopt and split move a home's files by
    renaming them, and every cluster a home clones lands on that volume.

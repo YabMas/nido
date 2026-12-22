@@ -320,8 +320,7 @@
         local  (or local-port dashboard-port)
         ;; A control socket, so forwards can be added to the live connection. Short, since macOS
         ;; caps a socket path near 104 bytes, and under /tmp rather than any nido home: the desk
-        ;; runs on the person's machine, which may hold no clutch, and a machine directory holds
-        ;; nothing but its clutches.edn.
+        ;; runs on the person's machine, which may hold no clutch.
         ctl    (str (fs/path "/tmp" (str "nido-desk-" (System/getProperty "user.name"))
                              (str "ctl-" (subs (str (random-uuid)) 0 8))))
         cmd    ["ssh" "-o" "ServerAliveInterval=15" "-o" "ServerAliveCountMax=2"

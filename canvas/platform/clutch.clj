@@ -7,8 +7,8 @@
    shares its filesystem — where ~/.nido is a volume of its own, adopt and split move a home's
    files by renaming them, and the clusters a home clones stay on that volume. The machine
    directory is ~/.nido unless NIDO_MACHINE names another, as a test run's does; it lists the
-   machine's clutches in clutches.edn, and that file and homes/ are all it holds once a machine is
-   adopted. Everything that names an
+   machine's clutches in clutches.edn and holds their homes under homes/, beside what is the host's
+   rather than any one clutch's. Everything that names an
    instance to the machine — its home, its supervised units, its port band, its credential names,
    the Slack sources it owns — is derived here from the clutch, so no other module knows there is
    more than one. This module is the only reader of NIDO_HOME and NIDO_MACHINE.
