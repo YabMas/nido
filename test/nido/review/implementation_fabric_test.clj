@@ -292,6 +292,29 @@
     (is (= :converged (:status r)) (pr-str (dissoc r :change :agenda)))
     (is (= [{} {} {id "it is gone"}] @shown))))
 
+(deftest a-claim-the-repair-did-not-reach-is-judged-again-however-the-fixer-words-it
+  (doseq [[why fixed files] [["its id ends in a colon"      #(str % ": already holds, no edit") []]
+                             ["it names the claim otherwise" (constantly "board-lists already holds") []]
+                             ["it says nothing of the claim" nil []]
+                             ["it wrote for another claim"  #(str % ": already holds") ["src/sim/other.clj"]]]]
+    (testing why
+      (let [asked (atom 0) fixes (atom 0)
+            r (review-scripted store
+                               (fn [n ids _] (swap! asked inc) (zipmap ids (repeat (if (= 1 n) "fails" "holds"))))
+                               (fn [_ ids] (swap! fixes inc)
+                                 {:fixed (if fixed (mapv fixed ids) []) :disputed {} :files files})
+                               {})]
+        (is (= :converged (:status r)) (pr-str (dissoc r :change :agenda)))
+        (is (= [2 1] [@asked @fixes]) "one fixer, then the judge, whose fresh verdict decides"))))
+  (testing "once a run: failing again, it is the fixer's, and the review ends"
+    (let [asked (atom 0)
+          r (review-scripted store
+                             (fn [_ ids _] (swap! asked inc) (zipmap ids (repeat "fails")))
+                             (fn [_ ids] {:fixed (mapv #(str % ": already holds") ids) :disputed {} :files []})
+                             {})]
+      (is (= :stalled (:status r)) (pr-str (dissoc r :change :agenda)))
+      (is (= 2 @asked)))))
+
 (deftest the-fixer-keeps-its-repair-as-a-commit-of-its-own-in-the-changes-files
   (let [wt (str (fs/create-temp-dir {:prefix "nido-fix-wt"}))
         dir (str (fs/create-temp-dir {:prefix "nido-fix-run"}))]

@@ -1151,6 +1151,10 @@
                               (seq unanswered) (-> (update :fixer (fn [xs] (vec (remove (comp (set unanswered) :id) xs))))
                                                    (assoc :clear? false)))
                     routed  (put-back routedr (:rejudge run))
+                    ;; spent only where the claim did go back: one whose code the repair moved is the
+                    ;; judge's anyway, and keeps its turn for when nothing is left to repair
+                    run     (update run :rejudged (fnil into #{})
+                                    (filter (set (map :id (:fixer routedr))) (:rejudge run)))
                     found   (+ (count (:judge routed)) (count (:judge-just routed)) (count (:fixer routed))
                                (count (:agent routed)))
                     ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
@@ -1191,13 +1195,13 @@
                         fixed    (when (and (empty? @launch/*refused*) (seq (:fixer routed))
                                         (pos? (launch/budget-left-ms 1)))
                                    (fix ctx tip (:fixer routed)))
-                        ;; a claim the fixer says holds without writing anything for it — valid
-                        ;; failing evidence traced at a footprint the repair lies outside — goes back
-                        ;; to the judge for a fresh verdict, once
-                        unmoved  (when (and fixed (empty? (:files fixed)))
-                                   (vec (remove (set (:rejudged run))
-                                                (filter (set (map :id (:fixer routed)))
-                                                        (map #(first (str/split (str %) #"\s")) (:fixed fixed))))))
+                        ;; every claim the fixer was handed and did not dispute goes back to the judge
+                        ;; for a fresh verdict, once: failing evidence still valid after the fixer is
+                        ;; done is evidence its repair did not reach — it says the claim holds, or
+                        ;; wrote only elsewhere. Read off what it was handed, never off its prose.
+                        unmoved  (when fixed
+                                   (vec (remove (into (set (:rejudged run)) (keys (:disputed fixed)))
+                                                (map :id (:fixer routed)))))
                         ;; disputed now: asked of the judge again next round, with the fixer's why —
                         ;; also where the claim went back before as holding, when there was no why to
                         ;; show. Once a run: a disputed claim is never the fixer's again
@@ -1213,7 +1217,6 @@
                                      (update :judged + (count written))
                                      (update :disputed merge (:disputed fixed))
                                      (assoc :rejudge (vec (distinct (concat unmoved disputes unheard))))
-                                     (update :rejudged (fnil into #{}) unmoved)
                                      (cond-> lensed (assoc :lens (if (some? answer) :answered :silent)
                                                            :lens-change change)))
                         moved?   (or (seq written) (seq (:records lf)) (seq (:files fixed)) (seq (:disputed fixed))

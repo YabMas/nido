@@ -69,6 +69,10 @@
   "review-cmd's review asks the judge again, once a run, of a claim the fixer disputed, showing the judge the fixer's why beside what was raised against it, before the claim is the agent's: the judge's verdict on the code as it is now decides, and the claim is routed to the agent as disputed only if the judge refutes it again."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
+(Claim a-claim-the-repair-did-not-reach-goes-back-to-the-judge
+  "review-cmd's review asks the judge again, once a run, of a claim the fixer was handed and did not dispute whose failing evidence still stands after the repair, whatever the fixer wrote of it or edited for another claim, so a claim the code already bears out never ends a review as failing on a verdict nobody read again."
+  {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
 (Claim a-move-exempts-only-a-name-one-statement-holds
   "review-cmd's review reads a claim the change wrote under another id as main's claim, only moved and not the change's own, only where exactly one statement holds the claim's name in main's design and exactly one in the change's, at the same digest; a name several statements hold at either end exempts no claim, so a claim the change brought is never left off what it put at stake."
   {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
