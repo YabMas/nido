@@ -64,6 +64,11 @@
                            [{:command :start-job :job turn :unit u :spec spec}])
                          [{:command :record-outcome :job turn :outcome outcome}]))))
 
+(defn- close-owner!
+  "Close the workstream of target `target` in the core, stopping what runs on it."
+  [c {:keys [ws-id unit]}]
+  (step! c (wcore/ws-key :brian ws-id) unit [{:command :close-workstream :stop? true}]))
+
 (defn- the-record [] (first (retry/records)))
 
 (defn- make-due! []
@@ -730,7 +735,7 @@
     (with-home
       (fn [c]
         (let [planned (stopped-after-admission! c watched)]
-          (ws/close! :brian (:ws-id planned) :done)
+          (close-owner! c planned)
           (intake/retry-pass! (tbp watched))
           (is (= [:settled 1 1] ((juxt :state :ordinal :attempts) (the-record))))))))
   (testing "a newer change took the reaction over meanwhile"
@@ -755,7 +760,7 @@
         (with-redefs [wcore/act! (fn [& _] (throw (ex-info "stopped" {})))]
           (intake/retry-pass! (tbp watched)))
         (is (some? (get-in (the-record) [:plans [1 0]])))
-        (ws/close! :brian (:ws-id first-target) :done)
+        (close-owner! c first-target)
         (intake/retry-pass! (tbp watched))
         (is (= [:settled 0 0] ((juxt :state :ordinal :attempts) (the-record))))))))
 

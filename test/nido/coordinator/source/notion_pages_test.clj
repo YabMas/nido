@@ -66,7 +66,7 @@
 
 (deftest a-closed-workstreams-page-is-not-read
   (let [w (linked! "p1")]
-    (ws/close! :brian (:id w) :done)
+    (ws/dismiss! :brian (:id w))
     (with-redefs [notion/retrieve-page (fn [_ _] (throw (ex-info "must not read" {})))]
       (is (= :ok (:result (pass* {} "tok" (constantly :delivered))))))))
 

@@ -215,11 +215,11 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
 ;; ── the retry rule's reactions ───────────────────────────────────────────────
 
 (defn- owner-ended?
-  "Whether owner workstream `ws-id` is closed or a person deactivated it — their word that
-   nothing more is owed there, which settles a reaction it owns."
+  "Whether owner workstream `ws-id` is closed in the core, or a person deactivated it — their word
+   that nothing more is owed there, which settles a reaction it owns."
   [project ws-id]
   (let [w (ws/read-ws project ws-id)]
-    (boolean (or (nil? w) (:closed? (wcore/state project ws-id)) (ws/closure w)
+    (boolean (or (nil? w) (:closed? (wcore/state project ws-id))
                  (= :deactivated (ws/activation w))))))
 
 (defn- answer-superseded!
@@ -521,25 +521,25 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
       (catch Throwable t
         (warn "release of held fire " (:trigger r) " / " (:identity r) " — " (ex-message t))))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
-  linked-pages
-  "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
-   `project` carrying a Notion ref (`notion-sync/open-notion-workstreams`, open as its ledger
-   says), the BR its ref names and the page id (`notion-sync/ref-page-id`, as notion-sync matches a
-   report by), nil when the ref names only the BR."
-  [project]
-  (vec (distinct
-        (for [w (notion-sync/open-notion-workstreams project)
-              r (:external-refs w)
-              :when (and (= :notion (:adapter r)) (:id r))]
-          {:br (:id r) :page-id (notion-sync/ref-page-id r)}))))
-
 (def ^:private core-settlement
   "How the Lane consumers read and settle a workstream: in the core."
   {:open?   (fn [project ws-id] (work/core-open? project ws-id))
    :merged! (fn [project ws-id] (work/core-merged! project ws-id "github"))
    :close!  (fn [project ws-id outcome]
               (work/core-resolve! project ws-id (if (= :done outcome) :done :drop) nil))})
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
+  linked-pages
+  "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
+   `project` carrying a Notion ref (`notion-sync/open-notion-workstreams`, open as the core
+   says), the BR its ref names and the page id (`notion-sync/ref-page-id`, as notion-sync matches a
+   report by), nil when the ref names only the BR."
+  [project]
+  (vec (distinct
+        (for [w (notion-sync/open-notion-workstreams project core-settlement)
+              r (:external-refs w)
+              :when (and (= :notion (:adapter r)) (:id r))]
+          {:br (:id r) :page-id (notion-sync/ref-page-id r)}))))
 
 ;; How the merge-queue consumer tells a conductor of an ejection under the person's Land: whether
 ;; the core holds the :merge grant, and a notice it keeps once per key.

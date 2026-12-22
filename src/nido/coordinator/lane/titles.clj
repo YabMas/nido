@@ -74,7 +74,6 @@
    (ws/over-project project
     (fn [_]
      (->> (ws/project-records project {:open? true})
-        (remove ws/closure)
         (keep (fn [w]
                 (let [basis (wsv/title-basis w (ws/sessions project (:id w)))]
                   (cond
@@ -114,7 +113,6 @@
      (fn [_]
       (into []
           (for [w     (ws/project-records project {:open? true})
-                :when (not (ws/closure w))
                 :let  [sessions (ws/sessions project (:id w))
                        title    (str/replace (wsv/label w sessions) #"[\t\r\n]+" " ")]
                 s     sessions

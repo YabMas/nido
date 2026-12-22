@@ -289,8 +289,7 @@
   (if-not landing?
     []
     (->> (ws/project-records project {:open? true})
-         (filter #(and (not (ws/closure %))
-                       (try (landing? project (:id %)) (catch Throwable _ false))))
+         (filter #(try (landing? project (:id %)) (catch Throwable _ false)))
          (keep #(landing-pr project repo %))
          distinct
          vec)))
