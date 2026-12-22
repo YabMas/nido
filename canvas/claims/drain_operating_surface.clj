@@ -56,7 +56,7 @@
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim land-shown-beside-its-checks
-  "Wherever the page offers Land on a slice it shows beside it the three checks lane-drain's land! makes — every rested-on plan landed, the newest review under the slice's recipe version passed (with its status and the findings remaining and parked), and the coordinator's clearance — and the recipe's ready gates as one list under that review's one overall verdict, with no pass or fail shown per gate. Land is offered only on a slice that is not closed, and only while record-workstream's slice-unlandable answers nil; it is the primary button only on a cleared slice. An uncleared slice slice-unlandable admits gets Land only as an override inside a menu, behind a confirm naming the coordinator's clearance as the check not passed. A slice slice-unlandable refuses shows its reason and no Land."
+  "Wherever the page offers Land on a slice it shows beside it the three checks lane-drain's land! makes — every rested-on plan landed, the slice's newest review of its batch passed (with its status and the findings remaining and parked), and the coordinator's clearance — and the recipe's ready gates as one list under that review's one overall verdict, with no pass or fail shown per gate. Land is offered only on a slice that is not closed, and only while record-workstream's slice-unlandable answers nil; it is the primary button only on a cleared slice. An uncleared slice slice-unlandable admits gets Land only as an override inside a menu, behind a confirm naming the coordinator's clearance as the check not passed. A slice slice-unlandable refuses shows its reason and no Land."
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim census-freshness-and-rise-shown
@@ -136,7 +136,7 @@
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim drain-header-says-purpose-and-standing
-  "A drain's page opens, on every tab, with the exit criterion as its title, what established the pattern (a link to the workstream, or the commit), when it was chartered, the recipe version linking to the Recipe tab, the phase steps Claim, Chartered, Recipe approved, Draining, Exhausted, Closed, drawn by the steps control from ui-components-state's drain-phase-steps, with the current one marked — Closed once the drain is closed; otherwise by record-drain's drain-standing: :claim-owed and :claim-proposed mark Claim, :drain-chartered Chartered, :awaiting-census (a recipe, and none of its census yet) Recipe approved, :draining Draining, :drain-exhausted Exhausted — and the next move [next-move-derived-from-the-value]."
+  "A drain's page opens, on every tab, with the exit criterion as its title — its workstream id where none is recorded — what established the pattern (a link to the workstream, or the commit), when it was chartered, the recipe version linking to the Recipe tab, and the page's tabs. Where the drain stands and who owes its next move are the Overview's to say, not the header's."
   {:evidence "round" :owner drain-page :reads [drain-page] :kind "guarantee" :source "judged"})
 
 (Claim index-row-per-drain

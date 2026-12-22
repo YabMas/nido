@@ -1666,8 +1666,13 @@
       "a landing is said as a landing, not a question")
   (is (= "Status — Blocked" (state/status-heading {:at :blocked} nil {:needs-you false}))
       "a position alone says nothing about the person: the activity does")
+  (is (= "Status — Asking you" (state/status-heading {:at :core-asking} nil {:needs-you true :needs :ask}))
+      "a heading that already says so does not say it twice")
+  (is (= "Status — Asking you · system error"
+         (state/status-heading {:at :core-asking} nil {:needs-you true :needs :system-error}))
+      "a conductor stopped on an error is no question, and the position says already who is needed")
   (is (= "Status — Asking you" (state/status-heading {:at :core-asking} nil {:needs-you true}))
-      "a heading that already says so does not say it twice"))
+      "an unnamed category adds nothing"))
 
 (deftest a-merge-waiting-its-turn-reads-as-the-board-reads-it
   (let [doing  {:source :merge :phase :queued}

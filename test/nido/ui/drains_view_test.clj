@@ -67,6 +67,16 @@
                   "the current tab is the URL's")
               (is (not (re-find #"<details|<dialog" html)) "no fold whose state lives in the DOM"))))))))
 
+(deftest a-drain-with-no-exit-label-is-titled-by-its-id
+  (with-tmp
+    (fn []
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"}})]
+        (is (str/includes? (frag d :overview) (str "<h1>" d "</h1><p class=\"meta\">" (name p) " · established by"))
+            "and the line under it does not say the id again")
+        (is (str/includes? (views/drains-fragment [(view/drain p d)])
+                           (str d "</a><div class=\"meta\">" (name p) "</div>"))
+            "nor does its row in the list")))))
+
 (deftest needs-you-only-while-a-decision-is-owed-and-land-beside-its-checks
   (with-tmp
     (fn []

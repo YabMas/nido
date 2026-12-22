@@ -274,12 +274,19 @@
   [kind]
   (get kind-heading kind (name kind)))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :keyword]] [:maybe :string]]}
+  needs-category
+  "The category `needs` alone, in the words `needs-words` says it in — for a surface that already
+   says the person is needed. nil for an unnamed one."
+  [needs]
+  (get needs-label needs))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :keyword]] :string]}
   needs-words
   "How a surface says the person is needed in category `needs`: \"needs you · landing\", or
    \"needs you\" for an unnamed one."
   [needs]
-  (if-let [w (get needs-label needs)] (str "needs you · " w) "needs you"))
+  (if-let [w (needs-category needs)] (str "needs you · " w) "needs you"))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   gate-standing
@@ -375,7 +382,8 @@
    what reads `doing`; the heading ignores it) — and, while the workstream's
    activity (`status`) says the person owes the next move, saying so in the category they are
    needed in (`needs-words`), so the heading cannot read as a position alone while Needs you
-   lists it.
+   lists it. A position that is the core asking them says that already, so there only a category
+   other than the ask is added, by itself (`needs-category`): a conductor stopped on an error.
 
    The position was a bold word at the top of the section body, immediately under
    a heading that said nothing. Two lines to say one thing, and the heading was
@@ -384,9 +392,13 @@
   ([position] (status-heading position nil nil))
   ([position doing] (status-heading position doing nil))
   ([{:keys [at]} _doing status]
-   (let [head (if at (str "Status — " (get position-label at (name at))) "Status")]
-     (cond-> head
-       (and (:needs-you status) (not= :core-asking at)) (str " · " (needs-words (:needs status)))))))
+   (let [head  (if at (str "Status — " (get position-label at (name at))) "Status")
+         needs (:needs status)
+         words (when (:needs-you status)
+                 (if (= :core-asking at)
+                   (when (not= :ask needs) (needs-category needs))
+                   (needs-words needs)))]
+     (cond-> head words (str " · " words)))))
 
 ;; ---------------------------------------------------------------------------
 ;; The arc

@@ -80,7 +80,7 @@
         flying  (count (remove #(#{:landed :closed} (:column %)) slices))]
     [:tr.drain-row
      [:td [:a {:href (drain-href d nil)} (or (:exit charter) (:ws-id d))]
-      [:div.meta (str (:project d) " · " (:ws-id d))]]
+      [:div.meta (str (:project d) (when (:exit charter) (str " · " (:ws-id d))))]]
      [:td (if progress
             (list (c/meter {:value (if (pos? (:start progress)) (/ (:drained progress) (:start progress)) 1)
                             :aria-label "drained of the start"})
@@ -188,9 +188,9 @@
 
 (defn- drain-header [{:keys [charter version] :as d} tab]
   [:header.drain-head
-   [:h1 (:exit charter)]
+   [:h1 (or (:exit charter) (:ws-id d))]
    [:p.meta
-    (str (:project d) " · " (:ws-id d)) " · established by " (established-by d (:established-by charter))
+    (str (:project d) (when (:exit charter) (str " · " (:ws-id d)))) " · established by " (established-by d (:established-by charter))
     (when (:at charter) (str " · chartered " (ago (:at charter))))
     " · " (if version
             [:a {:href (drain-href d :recipe)} (str "recipe v" version)]
@@ -228,16 +228,16 @@
     (str (name status) (if passed? " — passed" " — not passed") " · "
          findings-remaining " finding" (when (not= 1 findings-remaining) "s") " remaining · "
          remaining-parked " parked")
-    "no review under its recipe version yet"))
+    "none yet"))
 
 (defn- checks-block
   "The three checks land! makes, and the ready gates as one list under the review's one verdict —
    no pass or fail shown per gate."
-  [{:keys [rests-landed? review cleared? gates]} version]
+  [{:keys [rests-landed? review cleared? gates]}]
   [:div.drain-checks
    [:ul.drain-list
     [:li (str "every plan it rests on landed: " (if rests-landed? "yes" "no"))]
-    [:li (str "its newest review under recipe v" version ": " (review-words review))]
+    [:li (str "the newest review of its batch: " (review-words review))]
     [:li (str "the coordinator's clearance: " (if cleared? "given" "not given"))]]
    (when (seq gates)
      (list [:div.meta (str "Ready gates, judged together by that review — "
@@ -257,17 +257,16 @@
     :else         "in no batch"))
 
 (defn- land-card [d tab {:keys [ws-id checks instances pr moved-off]}]
-  (let [s (first (filter #(= ws-id (:ws-id %)) (:slices d)))]
-    [:div.drain-need
-     [:h3.drain-section-h "Land " [:a.mono {:href (ws-href d ws-id)} ws-id]]
-     (checks-block checks (:version s))
-     [:p "Batch: " (str/join ", " instances)]
-     [:p "PR: " (pr-line pr)]
-     (when (seq moved-off)
-       [:div [:div.meta "Moved off its batch by the coordinator — not this slice's, still due:"]
-        [:ul.drain-list (for [i moved-off] [:li [:span.mono i]])]])
-     [:div.drain-acts
-      (c/button {:emphasis :primary "data-on:click" (drain-act d tab "land" ws-id)} "Land")]]))
+  [:div.drain-need
+   [:h3.drain-section-h "Land " [:a.mono {:href (ws-href d ws-id)} ws-id]]
+   (checks-block checks)
+   [:p "Batch: " (str/join ", " instances)]
+   [:p "PR: " (pr-line pr)]
+   (when (seq moved-off)
+     [:div [:div.meta "Moved off its batch by the coordinator — not this slice's, still due:"]
+      [:ul.drain-list (for [i moved-off] [:li [:span.mono i]])]])
+   [:div.drain-acts
+    (c/button {:emphasis :primary "data-on:click" (drain-act d tab "land" ws-id)} "Land")]])
 
 (defn- escalation-card [d {:keys [ws-id questions]}]
   [:div.drain-need
@@ -430,12 +429,12 @@
   "What the board offers on slice `s` for its landing: nothing once it is landed, closed or
    landing; the reason slice-unlandable refuses it; else Land — primary when cleared, the override
    menu otherwise — with the checks land! makes beside it."
-  [d tab {:keys [ws-id column unlandable cleared? checks version]}]
+  [d tab {:keys [ws-id column unlandable cleared? checks]}]
   (cond
     (#{:landed :closed :landing} column) nil
     unlandable                           [:span.meta (:message unlandable)]
     :else
-    (list (checks-block checks version)
+    (list (checks-block checks)
           (if cleared?
             (c/button {:emphasis :primary "data-on:click" (drain-act d tab "land" ws-id)} "Land")
             (override-menu d tab ws-id)))))

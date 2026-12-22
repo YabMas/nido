@@ -239,7 +239,8 @@
     {:signature [:=> [:catn [:owner :keyword]] :any]})
   (Operation status-heading "The status section's heading: the position label, which nothing replaces
     — what runs, a merge's words included, is the state mark's beside it — and that the person is
-    needed, in the category's words, while the workstream's activity needs them."
+    needed, in the category's words, while the workstream's activity needs them; a position that is
+    the core asking them says so itself, and takes only a category other than the ask."
     {:signature [:=> [:catn [:ctx :map] [:doing [:? [:maybe :map]]] [:status [:? [:maybe :map]]]] :any]})
   (Operation arc-name "One arc stage's heading."
     {:signature [:=> [:catn [:stage :any]] :any]})
@@ -264,6 +265,10 @@
     "How every surface says the kind the person is needed in — an ask, a landing, a system
      error, an unread chat — so the mark, the heading, the arc and the card word it alike."
     {:signature [:=> [:catn [:needs [:maybe :keyword]]] :string]})
+  (Operation needs-category
+    "The category alone, in the words needs-words says it in, for a surface that already says the
+     person is needed; nothing for an unnamed one."
+    {:signature [:=> [:catn [:needs [:maybe :keyword]]] [:maybe :string]]})
   (Operation needs-kind-heading "The heading of a list holding only one needs kind's items."
     {:signature [:=> [:catn [:kind :keyword]] :string]})
   (Operation kind-mark

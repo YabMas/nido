@@ -214,6 +214,14 @@
     :scenes [{:title "each kind"
               :render #(rail str state/needs-kinds
                              (fn [k] [:span (state/kind-mark k) " " (state/needs-kind-heading k)]))}]}
+   {:name "needs-category"
+    :note "The category alone, for a surface that already says the person is needed — the status
+           heading of a conductor stopped on an error."
+    :scenes [{:title "each kind"
+              :render #(list (for [k [:ask :landing :system-error :chat]] [:p (state/needs-category k)]))}
+             {:title "in the status heading"
+              :render #(vector :h2 (state/status-heading {:at :core-asking} nil
+                                                         {:needs-you true :needs :system-error}))}]}
    {:name "needs-words"
     :note "The words for the category the person is needed in — an ask, a landing, a system error
            — which every surface's needs-you mark, heading and card say alike."
