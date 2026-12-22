@@ -366,6 +366,16 @@
     (throw (ex-info (str (:did r) ": " (str/trim (str (:err r)))) r)))
   r)
 
+(defn- stop-core!
+  "upgrade!'s :stop!: stop the core, throwing when the manager refused the stop and the core still
+   runs, so an upgrade never goes on beside it and a restore names a stop that did not take. A stop
+   refused because nothing ran is a stop: launchd answers one of an unloaded service with an error."
+  []
+  (let [r (service! supervisor/stop!)]
+    (if (and (not (:ok? r)) (:running? (service! supervisor/status)))
+      (refused-throws! r)
+      r)))
+
 (defn- start-previous!
   "upgrade!'s :start-previous!: start the core again on the release a refused upgrade linked back,
    under the definition `before` it ran with, not the one the upgrade wrote. A core that had none
@@ -581,6 +591,20 @@
         (line! (str "core upgrade REFUSED — " (:refused r) " — restored " prev)))
       1)))
 
+(defn- refusal-verdict!
+  "The verdict of a failure `why` answered outside upgrade*'s steps — an argument the verb does not
+   take, or a throw — and the verb's exit code: verdict!'s for a {:refused}, read from what serves
+   now. A clutch whose paths cannot be resolved has no services to ask, and the line says so
+   [upgrade-refuses-before-it-stops-verb]."
+  [why]
+  (let [[ps unread] (try [(release/paths) nil]
+                         (catch Exception e [nil (or (ex-message e) (str (class e)))]))]
+    (if ps
+      (verdict! ps {:refused why} [])
+      (do (line! (str "core upgrade FAILED — " why "; whether the services serve could not be read: " unread
+                      " — previous unknown not restored"))
+          1))))
+
 (defn- upgrade*
   "upgrade's steps, from resolving the clutch's paths to the verdict: answers the exit code."
   []
@@ -610,7 +634,7 @@
                    (binding [*path-env* path]
                      (release/upgrade! {:from-dir dir :rev rev :base base :tag tag
                                         :preflight! (fn [_] (unreachable dir))
-                                        :stop! #(service! supervisor/stop!)
+                                        :stop! stop-core!
                                         :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
                                         :start-previous! #(start-previous! before)
                                         :put-back-core! #(put-back-core! before)
@@ -715,28 +739,24 @@
    <why> — restored <previous>` when the previous release serves again, or a failure before the
    stop left everything serving on it; `core upgrade FAILED — <why> — previous <previous> not
    restored` otherwise. It exits 1 for both of the latter. No throw escapes it, its clutch's
-   resolution included: one the steps below did not answer prints the FAILED line, naming the
-   release `current` names when that can still be read [upgrade-refuses-before-it-stops].
+   resolution included: one the steps below did not answer ends in the same verdict, read from what
+   serves now, or in the FAILED line saying that could not be read (`refusal-verdict!`).
 
    `:only dashboard` moves the dashboard alone instead (`upgrade-dashboard*`, under the same lock):
    the core, the intake host, `current` and `previous` are left as they are, and it prints one
    `dashboard moved: …`, `dashboard move REFUSED — …` or `dashboard move FAILED — …` line, exiting
-   0 only for the first. Any other :only is refused."
+   0 only for the first. Any other :only, or an argument that cannot be read, is refused with the
+   core upgrade's verdict line, as any failure before the stop is."
   [& args]
   (let [[_ opts] (try (task-args/split-args args) (catch Exception e [nil {::bad (ex-message e)}]))
         only     (let [o (:only opts)] (cond (keyword? o) (name o) (some? o) (str o)))
         code (try (cond
-                    (::bad opts)          (do (line! (str "core upgrade REFUSED — " (::bad opts) " — nothing changed")) 1)
+                    (::bad opts)          (refusal-verdict! (::bad opts))
                     (= "dashboard" only)  (upgrade-dashboard*)
-                    only                  (do (line! (str "core upgrade REFUSED — :only takes dashboard alone, not " only " — nothing changed")) 1)
+                    only                  (refusal-verdict! (str ":only takes dashboard alone, not " only))
                     :else                 (upgrade*))
                   (catch Exception e
-                    (let [prev (or (try (some-> (release/current-release (release/paths)) fs/file-name str)
-                                        (catch Exception _ nil))
-                                   "unknown")]
-                      (line! (str "core upgrade FAILED — the upgrade failed: " (or (ex-message e) (str (class e)))
-                                  " — previous " prev " not restored"))
-                      1)))]
+                    (refusal-verdict! (str "the upgrade failed: " (or (ex-message e) (str (class e)))))))]
     (when (pos? code) (exit! code))))
 
 ;; ── the person's update ──────────────────────────────────────────────────────

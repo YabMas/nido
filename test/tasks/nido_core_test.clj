@@ -522,11 +522,31 @@
                    (str/trim (with-out-str (verb)))))]
     (let [out (run nido-core/upgrade)]
       (is (= 1 @exited))
-      (is (re-find #"^core upgrade FAILED — .*NIDO_HOME names no clutch — previous unknown not restored$" out) out))
+      (is (re-find #"^core upgrade FAILED — .*NIDO_HOME names no clutch; whether the services serve could not be read: NIDO_HOME names no clutch — previous unknown not restored$" out) out))
     (reset! exited nil)
     (let [out (run nido-core/update)]
       (is (= 1 @exited))
       (is (re-find #"^update REFUSED · .*NIDO_HOME names no clutch$" out) out))))
+
+(deftest a-failure-outside-the-upgrades-steps-is-judged-by-what-serves
+  ;; [upgrade-refuses-before-it-stops-verb]
+  (let [run (fn [serves args]
+              (let [exited (atom nil)
+                    out    (with-redefs [release/paths           (constantly {})
+                                         release/current-release (constantly "/h/core/releases/r1")
+                                         nido-core/serves-now    (constantly serves)
+                                         nido-core/upgrade*      (fn [] (throw (ex-info "boom" {})))
+                                         nido-core/exit!         (fn [c] (reset! exited c))]
+                             (str/trim (with-out-str (apply nido-core/upgrade args))))]
+                [@exited out]))]
+    (doseq [[args why] [[[] "the upgrade failed: boom"]
+                        [[":only" "core"] ":only takes dashboard alone, not core"]]]
+      (is (= [1 (str "core upgrade REFUSED — " why " — restored r1")] (run nil args)))
+      (is (= [1 (str "core upgrade FAILED — " why "; dashboard does not serve — previous r1 not restored")]
+             (run "dashboard does not serve" args))))
+    (let [[code out] (run nil [":only"])]
+      (is (= 1 code))
+      (is (re-find #"^core upgrade REFUSED — .* — restored r1$" out) "an argument that cannot be read"))))
 
 (deftest a-service-whose-restore-throws-does-not-stop-the-other
   (let [root (str (babashka.fs/create-temp-dir {:prefix "others"}))
@@ -806,6 +826,18 @@
                 supervisor/write-definition! (fn [_] {:ok? true})]
     (is (:ok? (#'nido-core/put-back-core! {:core "unit"})))))
 
+(deftest a-stop-the-manager-refused-fails-only-while-the-core-still-runs
+  (let [stop (fn [outcome running?]
+               (with-redefs [nido-core/service! (fn [f] (f))
+                             supervisor/stop!   (fn [] outcome)
+                             supervisor/status  (fn [] {:running? running?})]
+                 (#'nido-core/stop-core!)))
+        refused {:ok? false :did "launchctl bootout" :err "Boot-out failed: 5\n"}]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"launchctl bootout: Boot-out failed: 5" (stop refused true))
+        "a step reads as done unless it throws, so the restore names this one")
+    (is (some? (stop refused false)) "nothing ran, so there was nothing to stop")
+    (is (:ok? (stop {:ok? true} false)))))
+
 (deftest a-core-the-manager-refuses-to-start-again-is-a-failed-step
   (with-redefs [nido-core/service!          (fn [f] (f))
                 supervisor/put-definition!  (fn [_] {:ok? false :did "systemctl --user daemon-reload" :err "Access denied"})]
@@ -913,6 +945,7 @@
   (let [ran (atom []) exited (atom nil)]
     (with-redefs [nido-core/upgrade*           #(do (swap! ran conj :all) 0)
                   nido-core/upgrade-dashboard* #(do (swap! ran conj :dashboard) 0)
+                  nido-core/serves-now         (constantly nil)
                   nido-core/exit!              (fn [c] (reset! exited c))]
       (nido-core/upgrade ":only" "dashboard")
       (is (= [:dashboard] @ran))
