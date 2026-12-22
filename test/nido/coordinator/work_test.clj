@@ -3372,3 +3372,11 @@
           #(with-redefs [workstream/create! (fn [& args] (@slow!) (apply create args))]
              (both-at-once (fn [slow] (reset! slow! slow) (work/conclude! :brian (:id ws))))))
         (is (= 1 (- (count (workstream/list-ids :brian)) before)))))))
+
+(deftest a-choice-that-defers-its-size-writes-no-effort
+  (let [sized {:format :triage-report :routing {:owner :jaap}
+               :notion-writes {:effort :M :description-prepend "why it broke"}}
+        props (fn [ds] (#'work/triage-notion-props (#'work/accepted-report sized ds) []))]
+    (is (not (contains? (props [{:effort :squirrel}]) "Effort"))
+        "every chosen fix left the size open, so the report's own is not written beside the note saying so")
+    (is (= {:select {:name "M"}} (get (props nil) "Effort")) "with none chosen, the report's own is")))

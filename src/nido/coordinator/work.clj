@@ -3510,9 +3510,9 @@
           effort   (cond largest      largest
                          (seq chosen) :squirrel
                          :else        (get-in report [:notion-writes :effort]))]
-      (cond-> (if (= :squirrel effort)
-                (add-note report deferred-size-note)
-                (assoc-in report [:notion-writes :effort] effort))
+      ;; A deferred size replaces the report's own too: every chosen fix left it open.
+      (cond-> (cond-> (assoc-in report [:notion-writes :effort] effort)
+                (= :squirrel effort) (add-note deferred-size-note))
         (< 1 (count (distinct chosen))) (add-note (size-note chosen))))))
 
 (defn- execute-report!
