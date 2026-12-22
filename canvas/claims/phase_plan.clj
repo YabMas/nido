@@ -13,8 +13,8 @@
             [canvas.coordinator.record.generation :refer [current-design]]
             [canvas.coordinator.record.standing :refer [governing-design]]
             [canvas.coordinator.record.workstream :refer [append-entry! open-phase! reopen!]]
-            [canvas.coordinator.view.workstreams :refer [workstream-rows]]
-            [canvas.coordinator.work :refer [advance-phase! board-bands restore!]]
+            [canvas.coordinator.view.workstreams :refer [phase-progress]]
+            [canvas.coordinator.work :refer [advance-phase! board-bands core-resolve! list-workstreams restore!]]
             [canvas.tasks.nido-land :refer [record]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
@@ -63,12 +63,20 @@
   {:evidence "round" :owner lane-reentry :reads [lane-reentry] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board
-  "board-bands carries an :awaiting-gate band holding every workstream closed :between-phases, whether or not it holds a live session."
+  "board-bands carries an :awaiting-gate band holding every workstream closed :between-phases, whether or not it holds a live session and whether or not the core closed it with that landing — except one kept in progress by a run that will not exit or by an Establish proposal still to be decided."
   {:evidence "round" :owner board-bands :reads [board-bands] :kind "guarantee" :source "judged"})
 
+(Claim awaiting-gate-on-the-board-gate-reopens
+  "Asserting the gate of a workstream its landing closed in the core reopens it there and tells its conductor which phase opened; where the core does not reopen it, no gate is asserted and it is still owed."
+  {:evidence "test" :owner advance-phase! :reads [advance-phase!] :kind "guarantee" :source "judged"})
+
+(Claim awaiting-gate-on-the-board-done-ends-the-plan
+  "The person's Done or Drop on a workstream waiting between phases ends its plan: its ledger is closed by them as done or dropped, whether or not the core had closed it, and no gate is owed any more."
+  {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
+
 (Claim awaiting-gate-on-the-board-row-progress
-  "Every row workstream-rows draws of a workstream whose standing design is phased carries its phase progress."
-  {:evidence "round" :owner workstream-rows :reads [workstream-rows] :kind "guarantee" :source "judged"})
+  "Every row list-workstreams answers in a band the board draws, of a workstream whose governing design is phased and still stands, carries its phase progress."
+  {:evidence "round" :owner list-workstreams :reads [list-workstreams] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-show-progress
   "The dashboard shows a phased row's current phase out of its total and, while it awaits a gate, that gate's criterion, and offers asserting the gate, with a field for its evidence, on an :awaiting-gate row."
@@ -99,8 +107,8 @@
   {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance! canvas.coordinator.lane.work/lane-phase] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-rows
-  "The rows workstream-rows draws read phase progress over the design record-generation's current-design names and no other."
-  {:evidence "round" :owner workstream-rows :reads [workstream-rows] :kind "guarantee" :source "judged"})
+  "The phase progress a board row carries is phase-progress's, read over the design record-generation's current-design names and no other."
+  {:evidence "round" :owner phase-progress :reads [phase-progress] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-facade-gate
   "The facade's gate and advance-phase! read phase progress over the design record-generation's current-design names and no other, so the gate a person is shown is the gate that opens."

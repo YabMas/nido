@@ -715,7 +715,9 @@
    The band and position are the work records'. The core moves them too: the ledger reads
    :intake when it records none of the work — so does a workstream nobody activated, whose units
    the core ran all the same — and then the core's coordination says where it stands, and a
-   workstream under way is out of the triage pen; a workstream the core closed is :done.
+   workstream under way is out of the triage pen; a workstream the core closed is :done, unless its
+   ledger waits between phases: a phase's landing closes it in the core too, and the gate is still
+   the person's to assert.
 
    A row the core reads stuck (`nido.core.domain/activity` :stuck) is :in-progress whatever else
    would place it — settled, closed by the core, a background run — so no band the board leaves
@@ -740,7 +742,8 @@
          ;; `held`, the core's entry as a caller already read it, else the one held here.
          cw      (or held (core-of project ws-id))
          obs     #(act/of (observation project ws-id cw %1 %2 %3))
-         settled (and closed (not= :between-phases outcome))
+         between? (= :between-phases outcome)
+         settled (and closed (not between?))
          stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
          ;; An Establish workstream its own landing closed while its proposal awaits the person
          ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
@@ -768,8 +771,8 @@
              band     (cond
                         stuck?                                 :in-progress
                         proposed?                              :in-progress
+                        between?                               :awaiting-gate
                         core-closed?                           :done
-                        closed                                 :awaiting-gate
                         :else (let [b (band-of project ws-id (:origin spine) pos)]
                                 (if (and core-at (#{:triage :ready} b)) :in-progress b)))
              ;; The one position the row is placed at: the observation's owed-by and landing
@@ -788,7 +791,8 @@
                                :dismissed? false
                                :position   placed)
                         (coordination (obs (boolean (and (not proposed?)
-                                                         (or (= :done band) settled core-closed?)))
+                                                         (or (= :done band) settled
+                                                             (and core-closed? (not between?)))))
                                            band facts)))
            (not (contains? unrendered-bands band))
            (assoc :phase (wsv/phase-progress project ws-id))))))))
@@ -3637,12 +3641,51 @@
   ([project ws-id {:keys [at-seq answers]}]
    (accept! project ws-id at-seq answers true)))
 
+(defn- tell-phase-opened!
+  "Tell workstream `ws-id`'s conductor which phase its newest :phase-gate opened, while that phase
+   has not landed: a notice keyed by the gate's entry, so a core that already holds it, or has the
+   workstream closed, is asked nothing. Answers {:opened <claim> :phase n :of m} when this call told
+   it, else nil. Throws when the core did not take it."
+  [project ws-id]
+  (let [entries (:entries (cws/read-ws project ws-id))
+        gate    (last (sort-by :seq (filter #(= :phase-gate (:kind %)) entries)))
+        p       (when gate (phase/progress (standing/governing-design project ws-id) entries))
+        st      (when (and p (not (:landed? p))) (wcore/state project ws-id))
+        k       (str "phase-opened/" (:seq gate))]
+    (when (and st (not (:closed? st)) (not (contains? (:notices st) k)))
+      (let [o (wcore/act! project ws-id
+                          {:command :post-notice
+                           :notice  k
+                           :text    (str "The person asserted the gate: phase " (:current p) " of " (:of p)
+                                         " is open — " (:opens gate) ". Its implementation is owed.")})]
+        ;; :notice-exists is another pass having told it meanwhile.
+        (when-not (or (wcore/admitted? o) (= :notice-exists (get-in o [:refused :reason])))
+          (throw (ex-info (str "the core did not take the notice: " (pr-str (or (:refused o) (:error o))))
+                          {:ws-id ws-id :outcome o})))
+        {:opened (:opens gate) :phase (:current p) :of (:of p)}))))
+
+(defn- try-tell-phase-opened!
+  "`tell-phase-opened!`, a failure said rather than thrown and answered nil: the gate stands without
+   its notice, and the next `renewal-wakes!` pass, or a second press, posts it."
+  [project ws-id]
+  (try (tell-phase-opened! project ws-id)
+       (catch Exception e
+         (println "nido: the notice of the phase opened on" (str (name project) "/" ws-id)
+                  "was not posted yet —" (ex-message e)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
   advance-phase!
   "Assert a phased workstream's gate with `evidence` and open its next phase.
    Returns {:decision :phase-opened :opened <claim> :phase n :of m}, or
    {:decision :phase-refused :because <why>} — a gate that will not open is an
-   answer a person reads, not a failure of the click."
+   answer a person reads, not a failure of the click.
+
+   The landing that owed the gate closed the workstream in the core, so it is reopened there, and
+   its conductor told which phase opened. Reopened before the gate is written: a core that does
+   not answer then leaves the gate still to assert, never an open phase on a closed workstream.
+   The notice follows the gate it names; one the core did not take is posted again by every
+   `renewal-wakes!` pass until the core holds it, so the phase opened stays the answer. A second
+   press meanwhile posts it too, and is answered with the phase it told of."
   [project ws-id evidence]
   (try
     ;; The plan whose gate this is — the one the close names (`standing/governing-design`),
@@ -3652,9 +3695,21 @@
       (when-not (:buildable? (standing/of-design project ws-id d))
         (throw (ex-info (str "the design at entry " (:seq d) " no longer stands")
                         {:ws-id ws-id}))))
-    (assoc (lphase/advance! project ws-id {:evidence evidence}) :decision :phase-opened)
+    (when (and (not (str/blank? evidence))
+               (= :between-phases (:outcome (some-> (cws/read-ws project ws-id) cws/closure)))
+               (:closed? (wcore/state project ws-id)))
+      (let [o (wcore/act! project ws-id {:command :reopen-workstream})]
+        (when-not (wcore/admitted? o)
+          (throw (ex-info (str "the core did not reopen " ws-id " — "
+                               (or (some-> (get-in o [:refused :reason]) name) (:error o)))
+                          {:ws-id ws-id :outcome o})))))
+    (let [r (lphase/advance! project ws-id {:evidence evidence})]
+      (try-tell-phase-opened! project ws-id)
+      (assoc r :decision :phase-opened))
     (catch clojure.lang.ExceptionInfo e
-      {:decision :phase-refused :because (ex-message e)})))
+      (if-let [told (try-tell-phase-opened! project ws-id)]
+        (assoc told :decision :phase-opened)
+        {:decision :phase-refused :because (ex-message e)}))))
 
 (defn- core-decision
   "A resolver's answer for core outcome `o`, deciding `decision` when it was admitted."
@@ -4246,7 +4301,9 @@
    comment on it, both — a withdrawal takes it back; Wake answers the machine's stop,
    the one recovery an error offers; Land grants the landing; Promote is
    the person's start, opening the workstream's unit; Done and Drop retract its open units — a job
-   of theirs that was never admitted cancelled first — and close it."
+   of theirs that was never admitted cancelled first — and close it. On one waiting between phases,
+   which its landing closed in the core already, they end the plan: the ledger is closed by the
+   person as done or dropped, and no gate is owed."
   [project ws-id action-id payload]
   (let [w     (wcore/state project ws-id)
         open  (sort-by :id (filter #(= :open (:status %)) (vals (:operator-asks w))))
@@ -4356,7 +4413,13 @@
                                        o (act! {:command :retract-unit-goal :unit u})]
                                  :when (not (wcore/admitted? o))]
                              o))
-            closed  (act! {:command :close-workstream})]
+            p        (keyword (name project))
+            between? (= :between-phases (:outcome (some-> (cws/read-ws p ws-id) cws/closure)))
+            closed   (if (and between? (:closed? w))
+                       {:events []}
+                       (act! {:command :close-workstream}))]
+        (when (and between? (wcore/admitted? closed))
+          (cws/close! p ws-id (if (= :done action-id) :done :dropped) nil :person))
         ;; A unit that could not be retracted is why the close was refused, so its reason is told.
         (core-decision (if (wcore/admitted? closed) closed (or (first refused) closed))
                        (if (= :done action-id) :done :dropped)))
@@ -4503,11 +4566,16 @@
   "Post again the notice of each Try again whose post committed nothing after its :renewed did:
    for every open workstream of `project` placed at a refused landing (`pipeline/of`) whose newest
    :renewed no refusal follows, while the core holds the :merge grant and no notice for that
-   :renewed. What one workstream's post throws is said, and stops no other."
+   :renewed. And, the same way, the notice of each phase opened whose post committed nothing after
+   its :phase-gate did (`tell-phase-opened!`). What one workstream's post throws is said, and stops
+   no other."
   [project]
   (let [p (keyword (name project))]
     ;; inside one read of the project (`cws/over-project`), so each workstream read below asks nothing more
     (cws/over-project p (fn [_]
+     (doseq [w (cws/project-records p {:open? true})
+             :when (some #(= :phase-gate (:kind %)) (:entries w))]
+       (try-tell-phase-opened! p (:id w)))
      (doseq [w (cws/project-records p {:open? true})
             :let [id (:id w)]
             :when (some #(= :renewed (:step %)) (cws/entries-of p id :landing))

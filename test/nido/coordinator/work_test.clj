@@ -1,6 +1,7 @@
 (ns nido.coordinator.work-test
   (:require
    [nido.test.old-records :as old-records]
+   [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
    [nido.test.units :as units]
    [nido.coordinator.record.history :as history]
@@ -2548,6 +2549,110 @@
         (is (= {:decision :phase-opened :opened "the old path is removed" :phase 2 :of 2}
                (work/resolve-gate! :brian id :assert-gate "error rate flat for a week")))
         (is (empty? (:awaiting-gate (work/grouped :brian #{}))) "off the gate band, back to work")))))
+
+(defn- core-closed-between-phases!
+  "`landed-between-phases!`, closed in fake core `core` as its landing closes it."
+  [core]
+  (let [id (landed-between-phases!)]
+    (fake-core/seed! core :brian id [{:command :open-unit :unit "u" :project "brian" :goal "g"}
+                                     {:command :record-merge :unit "u"}
+                                     {:command :close-workstream}])
+    id))
+
+(deftest a-phases-landing-leaves-its-gate-on-the-board
+  ;; [awaiting-gate-on-the-board]: the landing closed the workstream in the core as well
+  (with-tmp
+    (fn [_]
+      (fake-core/with-fake-core
+        (fn [core]
+          (let [id (core-closed-between-phases! core)]
+            (is (= [id] (map :ws-id (:awaiting-gate (work/grouped :brian #{})))))
+            ;; a move is owed the person only while the recipe runs, as it does under a phased landing
+            (workstream/append-entry! :brian id {:kind :activated} (pr-str {:format :activated :by :person}))
+            (let [g (first (filter #(= id (:ws-id %)) (work/gates :brian)))]
+              (is (= :ask (:needs g)) "the gate is on Needs you")
+              (is (= [:assert-gate] (map :id (:actions g)))))))))))
+
+(deftest asserting-the-gate-reopens-the-workstream-in-the-core
+  ;; [awaiting-gate-on-the-board-gate-reopens]
+  (with-tmp
+    (fn [_]
+      (fake-core/with-fake-core
+        (fn [core]
+          (let [id (core-closed-between-phases! core)
+                st #(get @(:states core) (str "brian/" id))]
+            (is (= :phase-refused (:decision (work/resolve-gate! :brian id :assert-gate " "))))
+            (is (:closed? (st)) "a refused assertion reopens nothing")
+            (with-redefs [wcore/act! (fn [& _] {:error "no answer"})]
+              (is (= :phase-refused (:decision (work/resolve-gate! :brian id :assert-gate "quiet for a week")))))
+            (is (= :between-phases (:outcome (workstream/closure (workstream/read-ws :brian id))))
+                "a core that did not reopen it leaves the gate owed")
+            (is (= :phase-opened (:decision (work/resolve-gate! :brian id :assert-gate "quiet for a week"))))
+            (is (not (:closed? (st))))
+            (is (= 1 (count (:notices (st)))) "its conductor is told the phase opened")
+            (is (empty? (:awaiting-gate (work/grouped :brian #{}))))
+            (is (not= :done (:stage (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian))))))))))))
+
+(deftest a-lost-phase-opened-notice-is-posted-again
+  ;; [awaiting-gate-on-the-board-gate-reopens]
+  (doseq [lost [(fn [] {:error :timeout}) (fn [] (throw (ex-info "core away" {})))]]
+    (with-tmp
+      (fn [_]
+        (fake-core/with-fake-core
+          (fn [core]
+            (let [id      (core-closed-between-phases! core)
+                  notices #(:notices (get @(:states core) (str "brian/" id)))
+                  act!    wcore/act!]
+              (with-redefs [wcore/act! (fn [p w c & more]
+                                         (if (= :post-notice (:command c)) (lost) (apply act! p w c more)))]
+                (is (= :phase-opened (:decision (work/resolve-gate! :brian id :assert-gate "quiet for a week")))
+                    "the gate stands, so the answer is that it opened")
+                (work/renewal-wakes! :brian))
+              (is (empty? (notices)))
+              (work/renewal-wakes! :brian)
+              (is (= #{(str "phase-opened/" (:seq (workstream/latest-entry :brian id :phase-gate)))}
+                     (set (notices))))
+              (with-redefs [wcore/act! (fn [& _] (throw (ex-info "asked again" {})))]
+                (is (= "" (with-out-str (work/renewal-wakes! :brian))) "told once")))))))))
+
+(deftest a-second-press-tells-of-the-phase-the-first-could-not
+  ;; [awaiting-gate-on-the-board-gate-reopens]
+  (with-tmp
+    (fn [_]
+      (fake-core/with-fake-core
+        (fn [core]
+          (let [id      (core-closed-between-phases! core)
+                notices #(:notices (get @(:states core) (str "brian/" id)))
+                gates   #(count (workstream/entries-of :brian id :phase-gate))
+                press!  #(work/resolve-gate! :brian id :assert-gate "quiet for a week")
+                act!    wcore/act!
+                before  (gates)]
+            (with-redefs [wcore/act! (fn [p w c & more]
+                                       (if (= :post-notice (:command c))
+                                         (throw (ex-info "core away" {}))
+                                         (apply act! p w c more)))]
+              (press!)
+              (is (= :phase-refused (:decision (press!))) "a press that could tell nothing says so"))
+            (is (empty? (notices)))
+            (is (= :phase-opened (:decision (press!))))
+            (is (= 1 (count (notices))))
+            (is (= (inc before) (gates)) "the gate is asserted once, however often it is pressed")
+            (is (= :phase-refused (:decision (press!))) "with the phase told, a press opens nothing")
+            (is (= 1 (count (notices))))))))))
+
+(deftest done-or-drop-at-the-gate-ends-the-plan
+  ;; [awaiting-gate-on-the-board-done-ends-the-plan]
+  (doseq [[action outcome] [[:done :done] [:drop :dropped]]
+          core-closed?     [true false]]
+    (with-tmp
+      (fn [_]
+        (fake-core/with-fake-core
+          (fn [core]
+            (let [id (if core-closed? (core-closed-between-phases! core) (landed-between-phases!))]
+              (is (not= :core-refused (:decision (work/resolve-gate! :brian id action))))
+              (is (= outcome (:outcome (workstream/closure (workstream/read-ws :brian id)))))
+              (is (empty? (:awaiting-gate (work/grouped :brian #{}))))
+              (is (empty? (filter #(= id (:ws-id %)) (work/gates :brian)))))))))))
 
 (deftest restore-refuses-a-workstream-between-phases
   (with-tmp
