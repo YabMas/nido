@@ -157,3 +157,13 @@
            (block/decode-action ask/bar :reply
                                       (cheshire.core/generate-string {:ask_2dbar {:ws_2d1 {:reply "go" :evidence ""}}})
                                 "ws-1")))))
+
+(deftest an-option-has-one-button-its-own
+  ;; Whatever its descriptor's kind: a :resume one is also what the bar's reply boxes are drawn from.
+  (doseq [kind [:mutation :resume]]
+    (let [out (html (card {:kind :answer-blocker :question "Replace the pages?"
+                           :questions [{:question "Replace the pages?"
+                                        :options [{:letter "A" :label "Replace" :action :option-a}]}]
+                           :answer-does []}
+                          [{:id :option-a :kind kind :label "Choose"}]))]
+      (is (= 1 (count (re-seq #"/a/option-a" out))) (str kind)))))

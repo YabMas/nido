@@ -275,9 +275,11 @@
         others    (remove #(or (opt-ids (:id %)) (= submit (:id %))
                                (not (or (= :mutation (:kind %)) (:input %))))
                           actions)
-        boxes     (filter #(or (= :evidence (:kind %))
-                               (and (= :resume (:kind %)) (not (:input %))))
-                          actions)
+        ;; An option is its own button inside its question, never a second one down here.
+        boxes     (remove #(opt-ids (:id %))
+                          (filter #(or (= :evidence (:kind %))
+                                       (and (= :resume (:kind %)) (not (:input %))))
+                                  actions))
         ;; Only a submit whose resolver records notes (`:notes?` on its descriptor) gets a note
         ;; field per question, and only one that records words (`:words?`) a words field: text
         ;; typed on a card whose submit ignores it would be dropped unseen.
