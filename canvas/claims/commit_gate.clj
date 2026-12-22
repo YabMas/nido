@@ -31,7 +31,7 @@
   {:evidence "round" :owner session-commit-gate :reads [verdict checks] :kind "guarantee" :source "judged"})
 
 (Claim titles-judged-like-commits
-  "A `gh pr create` or `gh pr edit` with a literal title is judged by the same hook as a commit description, whatever the project's merge strategy."
+  "A `gh pr create` or `gh pr edit` with a literal title is judged by the same hook as a commit description — the one git itself would run there, a relative core.hooksPath read from the top of the working tree — whatever the project's merge strategy."
   {:evidence "test" :owner session-commit-gate :reads [checks verdict] :kind "guarantee" :source "judged"})
 
 (Claim gate-reaches-every-claude-launch

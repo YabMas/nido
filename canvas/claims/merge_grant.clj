@@ -12,7 +12,7 @@
             [canvas.core.api :refer [core-api]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.tasks.nido-commit-gate :refer [nido-commit-gate refusal]]
-            [canvas.tasks.nido-workstream :refer [pr-land*]]))
+            [canvas.tasks.nido-workstream :refer [entry-add* pr-land*]]))
 
 (Claim merge-grant-lands-own-pr
   "In a unit turn the core runs, refusal admits nido:workstream:pr:land when the turn's workstream holds an unspent :merge grant in its core state, read through core-api, run in the unit's own working copy, when the command names no PR or names one own-pr answers for that workstream; refusal reads no landing procedure — whether a landing needs a PR is pr-land*'s to decide [pr-land-lands-only-own]. Without that grant, when the core state cannot be read, in a conductor turn, run in any other directory or one the gate cannot read, or naming a PR own-pr does not answer, refusal refuses it as the person's act; and refusal reads no ledger entry for the grant."
@@ -27,8 +27,12 @@
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-landing
-  "Whether a grant is held, and when it is spent, is core state core-domain decides from core events, never from the report vocabulary and never by reading ledger entries: a :merge grant is spent when the core records a unit of its workstream merged, and an :intent grant is spent by the keyed core command the intent verb sends through core-api when it appends the intent that grant admitted."
+  "Whether a grant is held, and when it is spent, is core state core-domain decides from core events, never from the report vocabulary and never by reading ledger entries: a :merge grant is spent when the core records a unit of its workstream merged, and any grant is spent by a :spend-grant command naming it, refused where it is not held — which the intent verb sends for the :intent grant [grant-spent-by-its-intent]."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
+
+(Claim grant-spent-by-its-intent
+  "An :intent that entry-add* appends in a unit's turn on that workstream spends the :intent grant that admitted it: entry-add* sends the core one :spend-grant, keyed by the intent's ledger seq. A core that does not answer leaves the grant held, and entry-add* says so."
+  {:evidence "round" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-landing-closed-set
   "What may be granted is one closed set in the report vocabulary, which both the option and the answer schema enumerate."

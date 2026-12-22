@@ -13,7 +13,7 @@
             [canvas.tasks.nido-envision :refer [review-cmd]]))
 
 (Claim moves-take-instances-off-a-batch
-  "batch-held answers a plan's instances, in its order, less exactly those a :moved entry took off that plan — to another batch, the closing batch or out of every batch, wherever the move sends them; a move off another plan, or naming another instance, takes nothing off."
+  "batch-held answers a plan's instances, in its order, less exactly those whose newest :moved entry touching that plan took them off it — to another batch, the closing batch or out of every batch, wherever the move sends them; a later move back onto the plan holds the instance again, and a move off another plan, or naming another instance, takes nothing off."
   {:evidence "test" :owner batch-held :reads [batch-held] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-is-judged-on-its-batch
