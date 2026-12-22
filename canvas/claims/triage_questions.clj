@@ -19,7 +19,7 @@
   {:evidence "test" :owner coordinator-report :reads [triage-questions parse-event] :kind "guarantee" :source "judged"})
 
 (Claim blocker-parts-required
-  "The write contract refuses a new :blocker that asks in :needs when that is not one line of at most 240 characters ending in '?', one that asks in :questions when any of them is not, and either when its :summary is blank or the escalation headline, or when it has no :after; :recommendation is optional. For a blocker that otherwise fits the schema the refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump; one that does not fit it, such as one with no :summary at all, is refused as any other record is."
+  "The write contract refuses a new :blocker that asks in :needs when that is not one line of at most 240 characters ending in '?', one that asks in :questions when any of them is not, and either when its :summary is blank or the escalation headline, or when it has no :after; :recommendation is optional. The refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump; only a blocker malformed in another way, such as a part of the wrong type, is refused as any other record is."
   {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-blocker-is-body-text

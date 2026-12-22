@@ -1878,7 +1878,15 @@
                         (report/validate-event :blocker {:format :blocker :summary "s" :needs "A key?"})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"never where the blocker came from"
                         (report/validate-event :blocker {:format :blocker :needs "A key?" :after "a"
-                                                         :summary "the conductor escalated a hand-back"}))))
+                                                         :summary "the conductor escalated a hand-back"})))
+  (testing "a part left out altogether is asked for the same way, not answered with a schema dump"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not written in its parts.*:summary is the context"
+                          (report/validate-event :blocker {:format :blocker :needs "A key?" :after "a"})))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not written in its parts.*:needs is the question"
+                          (report/validate-event :blocker {:format :blocker :summary "s" :after "a"}))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid"
+                        (report/validate-event :blocker {:format :blocker :summary "s" :questions "q" :after "a"}))
+      "a part of the wrong type is the schema's to refuse"))
 
 (def ^:private two-question-blocker
   {:format    :blocker

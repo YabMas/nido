@@ -5661,6 +5661,17 @@
             {:kind :blocker :report report :problems (vec problems)}))
     report))
 
+(defn- refuse-partless-blocker
+  "Refuse a blocker that leaves its question or its :summary out with the instruction its parts
+   carry (`enforce-blocker-parts`). Asked before the schema, which would refuse it with a dump
+   that says nothing of what belongs there; a record malformed any other way is the schema's."
+  [{:keys [questions] :as report}]
+  (when (and (map? report)
+             (or (nil? questions) (and (sequential? questions) (every? map? questions)))
+             (or (nil? (:summary report))
+                 (not (or (contains? report :needs) (contains? report :questions)))))
+    (enforce-blocker-parts report)))
+
 (defn ^{:malli/schema [:=> [:cat :EntryKind :LedgerEvent] :LedgerEvent]}
   validate-event
   "THE WRITE CONTRACT. Validate `report` (parsed EDN) against the schema registered
@@ -5669,8 +5680,10 @@
    the emitting skill can fix + retry). Throws for an unregistered kind.
 
    Some kinds carry a rule the schema cannot express — see
-   enforce-blocker-options and enforce-blocker-parts. Those run AFTER the schema, on the write path only."
+   enforce-blocker-options and enforce-blocker-parts. Those run AFTER the schema, on the write path
+   only — but for a blocker with a part left out (refuse-partless-blocker)."
   [kind report]
+  (when (= :blocker kind) (refuse-partless-blocker report))
   (when (and (= :triage kind) (contains? report :directions))
     (throw (ex-info (str "A triage report asks :questions now, not one :directions list: write one "
                          "question per independent defect — {:question \"…?\" :context … "
