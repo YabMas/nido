@@ -11,6 +11,9 @@
    to establish one. No recipe's
    counter is run: the census is no longer a counter's.
 
+   A reading costs the project's whole main, so a poll takes one only when it could change what the
+   drain does (`reading-owed?`), and otherwise starts slices from the census it has.
+
    A reading is appended only when it differs from the drain's newest one under the same recipe,
    so a drain nobody has touched does not grow a census entry every poll; a new recipe always
    gets its first reading.
@@ -38,6 +41,11 @@
   "How many of a drain's slices may be in flight — started and not landed — when the source config
    names no :max-in-flight."
   5)
+
+(def ^:private reading-stands-ms
+  "How long a reading stands when nothing else asks for a new one: how far behind main a drain's
+   count may fall while its planned slices run."
+  (* 60 60 1000))
 
 (defn- landed-at
   "When slice workstream `slice-ws-id` landed — its first :merged, else its close done — or nil."
@@ -195,6 +203,87 @@
   (into [] (comp (filter #(and (drain/drain? %) (nil? (ws/closure %)))) (map :id))
         (ws/project-records project {:open? true})))
 
+(defn- instance-key
+  "The key a drain source instance keeps its running poll and its state file under: its
+   `state-key`, which names its type."
+  [source-config]
+  (sources/state-key source-config))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
+  last-poll
+  "When the source last read drain `ws-id`'s census and what that reading came to — {:at
+   :outcome}, the outcome {:census seq}, {:unchanged seq} or {:failed cause} — read from the
+   source instance's state; nil before any reading of it. A poll that read nothing — a drain with
+   no approved claim or no recipe among them — moves neither. A reading that threw came to
+   {:failed :poll-failed :detail message}."
+  [project ws-id]
+  (->> (drain-states)
+       (filter #(= (name project) (some-> % :source-config :project name)))
+       (keep (fn [st]
+               (when-let [r (first (filter #(= ws-id (:drain %)) (:drains st)))]
+                 (cond
+                   ;; persisted as an outcome though nothing was read
+                   (or (:skipped (:census r)) (= :no-recipe (:failed (:census r)))) nil
+                   ;; `poll-once!` writes :read-at always, nil for a drain never read
+                   (contains? r :read-at)
+                   (when (:read-at r) {:at (:read-at r) :outcome (:census r)})
+                   ;; an entry without the key was written by a poll that read, whenever it ran
+                   :else {:at      (:last-polled-at st)
+                          :outcome (or (:census r)
+                                       {:failed :poll-failed :detail (:error r)})}))))
+       (sort-by :at)
+       last))
+
+(defn- last-reading
+  "The last reading of drain `w`, as `last-poll` answers it; for a drain no source state names, the
+   one its newest census records; nil for a drain never read."
+  [project w]
+  (or (last-poll project (:id w))
+      (when-let [c (drain/newest-census w)]
+        {:at (:at c) :outcome {:census (:seq c)}})))
+
+(defn- reading-owed?
+  "Whether a poll of drain `w` must read main, given `prior`, its `last-reading`. It must while the
+   drain has no census of its current recipe taken since its newest claim approval, since no slice
+   starts without one; when the last reading failed; when a slice has landed since the last reading
+   and fewer than `cap` open plans are ready to start, since the coordinator plans the next from a
+   new count and the drain closes on one; and once the last reading is `reading-stands-ms` old.
+   Else what a new reading would say is already known: slices land, and more are due."
+  [project w cap prior]
+  (let [newest  (drain/newest-census w)
+        read-at (:at prior)]
+    (boolean
+     (or (nil? newest)
+         (< (long (:seq newest)) (long (or (:seq (drain/claim-approval w)) 0)))
+         (:failed (:outcome prior))
+         (<= reading-stands-ms
+             (- (.toEpochMilli (java.time.Instant/parse (clock/now-iso)))
+                (.toEpochMilli (java.time.Instant/parse read-at))))
+         (and (landed-since? project w {:at read-at})
+              (< (count (filter #(contains? #{nil :cap} (:hold %)) (vals (plan-holds project w cap))))
+                 (long cap)))))))
+
+(defn- take-reading!
+  "`take-census!` of drain `ws-id`, putting {:at :outcome} in the volatile `reading` only when main
+   was read: `read` was called and did not answer :no-claim, which it answers having read nothing.
+   A reading that throws is put as {:failed :poll-failed :detail message}, and thrown on."
+  [project ws-id read reading]
+  (let [at    (clock/now-iso)
+        read? (volatile! false)
+        read' (fn [project w]
+                (vreset! read? true)
+                (let [r (read project w)]
+                  (vreset! read? (not= :no-claim (:failed r)))
+                  r))
+        put!  #(when @read? (vreset! reading {:at at :outcome %}))]
+    (try
+      (let [taken (take-census! project ws-id read')]
+        (put! taken)
+        taken)
+      (catch Throwable t
+        (put! {:failed :poll-failed :detail (ex-message t)})
+        (throw t)))))
+
 (defn- fire-for
   "What one poll fires for drain `ws-id` given its census result `taken`: the census failure, when
    the reading failed; else, when the census it appended reads an instance UNBOUND that the one
@@ -222,50 +311,38 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :any fn?] :any]}
   poll-once!
-  "One poll over the project's open drains: take each one's census through `read`, fire at most one
-   thing for it, and answer the state to persist. A drain whose poll throws is logged and skipped."
+  "One poll over the project's open drains: take the census of each one owed a reading
+   (`reading-owed?`) through `read`, fire at most one thing for it, and answer the state to persist
+   — for each drain what its last reading came to and when that began, kept across the polls that
+   read nothing. A drain whose poll throws is logged and skipped, keeping what its last reading
+   came to; a reading that throws is itself one that failed."
   [source-config emit-fn read]
    (let [project (:project source-config)
          cap     (or (:max-in-flight source-config) default-cap)
          results (vec (for [d (open-drains project)]
-                        (try
-                          (let [taken (take-census! project d read)
-                                fire  (fire-for project d taken cap)]
-                            (when fire (emit-fn fire))
-                            {:drain d :census taken :fired (:id fire)})
-                          (catch Throwable t
-                            (binding [*out* *err*]
-                              (println (str "nido drain source: polling " d " failed — " (ex-message t))))
-                            {:drain d :error (ex-message t)}))))]
+                        (let [reading (volatile! nil)
+                              entry   (fn [] (let [{:keys [at outcome]} @reading]
+                                               (cond-> {:drain d :read-at at}
+                                                 outcome (assoc :census outcome))))]
+                          (try
+                            (vreset! reading (last-poll project d))
+                            (let [w     (ws/read-ws project d)
+                                  prior (vreset! reading (last-reading project w))
+                                  taken (if (reading-owed? project w cap prior)
+                                          (take-reading! project d read reading)
+                                          {:unchanged (:seq (drain/newest-census w))})
+                                  fire  (fire-for project d taken cap)]
+                              (when fire (emit-fn fire))
+                              (assoc (entry) :fired (:id fire)))
+                            (catch Throwable t
+                              (binding [*out* *err*]
+                                (println (str "nido drain source: polling " d " failed — " (ex-message t))))
+                              (assoc (entry) :error (ex-message t)))))))]
      {:type             :drain
       :source-config    source-config
       :last-polled-at   (clock/now-iso)
       :last-poll-result :ok
       :drains           results}))
-
-(defn- instance-key
-  "The key a drain source instance keeps its running poll and its state file under: its
-   `state-key`, which names its type."
-  [source-config]
-  (sources/state-key source-config))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
-  last-poll
-  "When the source last read drain `ws-id`'s census and what that reading came to — {:at
-   :outcome}, the outcome {:census seq}, {:unchanged seq} or {:failed cause} — read from the
-   source instance's state; nil before any poll of it. A poll of the drain that threw reads as
-   {:failed :poll-failed :detail message}."
-  [project ws-id]
-  (->> (drain-states)
-       (filter #(= (name project) (some-> % :source-config :project name)))
-       (keep (fn [st]
-               (when-let [r (first (filter #(= ws-id (:drain %)) (:drains st)))]
-                 {:at      (:last-polled-at st)
-                  :outcome (if (:error r)
-                             {:failed :poll-failed :detail (:error r)}
-                             (:census r))})))
-       (sort-by :at)
-       last))
 
 (defn- start-instance!
   "A drain source instance: a poller of its own (`sources/poller`) takes each open drain's census

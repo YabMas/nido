@@ -37,7 +37,7 @@
     "The ids of `project`'s drains that are not closed."
     {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation poll-once!
-    "One poll over the project's open drains: take each one's census through `read`, fire at most one thing for it, and answer the state to persist. A drain whose poll throws is logged and skipped."
+    "One poll over the project's open drains: take the census of each one owed a reading through `read`, fire at most one thing for it — a slice's start needs no new reading — and answer the state to persist, with what each drain's last reading came to and when it began. A drain whose poll throws is logged and skipped."
     {:signature [:=> [:catn [:source-config :any] [:emit-fn :any] [:read fn?]] :any]})
   (Operation register!
     "Register the :drain source, taking each census through `:read` — the drain's reading on main, which the composition root supplies, since reading the fabric is the review band's."

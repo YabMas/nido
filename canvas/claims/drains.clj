@@ -46,6 +46,10 @@
   "source-drain reads the drain on the project's main through the reader it is registered with — the fabric's reading with the drain's approved claim over it, as census-of — and appends it as a :census citing the current recipe's seq; a reading that fails (:reading-failed) appends no :census, and source-drain fires that failure instead, naming the drain and its cause; a drain whose claim is not approved is skipped quietly — no census, no failure fired — its :claim-owed position already owing the coordinator the claim. A drain's progress is its newest :census; no recipe's counter is run."
   {:evidence "round" :owner canvas.coordinator.source.drain/take-census! :reads [canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
 
+(Claim a-drain-is-read-only-when-a-reading-is-owed
+  "poll-once! reads a drain on main only while the drain has no census of its current recipe since its newest claim approval, when its last reading failed, when a slice of it has landed since that reading and fewer open plans than its in-flight cap are ready to start, or when that reading is an hour old; every other poll reads nothing and may still start a planned slice, from the census the drain has."
+  {:evidence "test" :owner canvas.coordinator.source.drain/poll-once! :reads [canvas.coordinator.source.drain/poll-once!] :kind "guarantee" :source "judged"})
+
 (Claim a-census-reading-a-new-computed-generic-is-recorded
   "take-census! records a fresh reading whose computed generics differ from those of the newest census under the current recipe, even when its counts, due, exempt and unbound instances are unchanged, so the graduation a canvas drain's exit owes is read off a recorded census [a-computed-generic-graduates-at-exit]."
   {:evidence "round" :owner canvas.coordinator.source.drain/take-census! :reads [canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})

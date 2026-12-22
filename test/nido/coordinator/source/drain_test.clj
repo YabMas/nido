@@ -8,6 +8,7 @@
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
    [nido.platform.core :as core]
+   [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.drain :as sd]
@@ -126,6 +127,51 @@
           (landed! s)
           (poll!)
           (is (= [b] (map :plan @fired)) "a landed: b may start"))))))
+
+(deftest a-drain-is-read-only-when-a-reading-is-owed
+  ;; Reported from clutch brian: every poll read the whole of main, so a drain with nine plans ready
+  ;; started nothing while main it had already counted was counted again.
+  (with-tmp
+    (fn [_]
+      (let [d     (with-recipe)
+            cfg   {:type :drain :project p :max-in-flight 1}
+            reads (atom 0)
+            fired (atom [])
+            fail? (atom false)
+            read  (fn [_ _] (swap! reads inc) (if @fail? {:failed :reading-failed} (census 4)))
+            poll! (fn [] (reset! fired [])
+                    (sst/write-state! (#'sd/instance-key cfg)
+                                      (sd/poll-once! cfg (partial swap! fired conj) read)))
+            reads-of (fn [f] (let [n @reads] (f) (- @reads n)))]
+        (is (= 1 (reads-of poll!)) "no census yet")
+        (let [c (:seq (drain/newest-census (ws/read-ws p d)))
+              a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+              b (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})]
+          (is (= 0 (reads-of poll!)) "nothing landed since")
+          (is (= [a] (map :plan @fired)) "and the slice starts all the same")
+          (let [lp (sd/last-poll p d)
+                s  (drain/start-slice! p d a :nido)]
+            (is (= 0 (reads-of poll!)) "a slice under way is no landing")
+            (is (= {:census c} (:outcome lp)) "the reading that appended the census")
+            (is (= lp (sd/last-poll p d)) "a poll that reads nothing moves neither its date nor its outcome")
+            (landed! s)
+            (is (= 0 (reads-of poll!)) "landed, with as many plans ready as may run")
+            (is (= [b] (map :plan @fired)))
+            (drain/start-slice! p d b :nido)
+            (is (= 1 (reads-of poll!)) "landed, and too few plans ready: the coordinator needs the count")
+            (is (= 0 (reads-of poll!)) "once a landing")))
+        (testing "an hour on"
+          (let [later (str (.plusSeconds (java.time.Instant/now) 3601))]
+            (with-redefs [clock/now-iso (constantly later)]
+              (reset! fail? true)
+              (is (= 1 (reads-of poll!)))
+              (is (= 1 (reads-of poll!)) "a failed reading is taken again")
+              (reset! fail? false)
+              (is (= 1 (reads-of poll!)))
+              (is (= 0 (reads-of poll!))))))
+        (testing "a new recipe"
+          (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r2" :recipe (assoc a-recipe :steps ["s2"])}))
+          (is (= 1 (reads-of poll!)) "has no census of its own"))))))
 
 (deftest a-plan-whose-start-was-refused-is-not-fired-again
   (with-tmp
@@ -256,6 +302,75 @@
                            :drains [{:drain d :census {:failed :reading-failed :detail "no answer"}}]})
         (is (= {:at "2099-01-01T00:00:00Z" :outcome {:failed :reading-failed :detail "no answer"}}
                (sd/last-poll p d)))))))
+
+(deftest a-poll-that-reads-nothing-keeps-the-last-reading
+  (with-tmp
+    (fn [_]
+      (let [d     (with-recipe)
+            c     (:census (sd/take-census! p d (counting 1)))
+            cfg   {:type :drain :project p}
+            save! #(sst/write-state! (#'sd/instance-key cfg) %)
+            none  (fn [_ _] (throw (ex-info "read" {})))
+            poll! (fn [emit read] (binding [*err* (java.io.StringWriter.)]
+                                    (save! (sd/poll-once! cfg emit read))))]
+        (testing "with no source state, the reading its newest census records"
+          (poll! (fn [_]) none)
+          (is (= {:at (:at (drain/newest-census (ws/read-ws p d))) :outcome {:census c}}
+                 (sd/last-poll p d))))
+        (testing "state persisted without :read-at is dated by the poll that read"
+          (let [at (clock/now-iso)]
+            (save! {:type :drain :source-config cfg :last-polled-at at
+                    :drains [{:drain d :census {:unchanged c}}]})
+            (with-redefs [clock/now-iso (constantly (str (.plusSeconds (java.time.Instant/parse at) 60)))]
+              (poll! (fn [_]) none)
+              (poll! (fn [_]) none)
+              (is (= {:at at :outcome {:unchanged c}} (sd/last-poll p d))))))
+        (testing "a poll that throws without reading"
+          (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+          (let [before (sd/last-poll p d)]
+            (poll! (fn [_] (throw (ex-info "emit" {}))) none)
+            (is (= before (sd/last-poll p d)))))
+        (testing "a reading that throws failed, and is taken again"
+          (let [later (str (.plusSeconds (java.time.Instant/now) 3700))]
+            (with-redefs [clock/now-iso (constantly later)]
+              (poll! (fn [_]) none)
+              (is (= {:at later :outcome {:failed :poll-failed :detail "read"}} (sd/last-poll p d)))
+              (poll! (fn [_]) (counting 1))
+              (is (= {:at later :outcome {:unchanged c}} (sd/last-poll p d))))))))))
+
+(deftest a-poll-whose-drain-cannot-be-read-records-no-reading
+  (with-tmp
+    (fn [_]
+      (let [cfg      {:type :drain :project p}
+            save!    #(sst/write-state! (#'sd/instance-key cfg) %)
+            poll!    (fn [read] (binding [*err* (java.io.StringWriter.)]
+                                  (save! (sd/poll-once! cfg (fn [_]) read))))
+            no-claim (fn [_ _] {:failed :no-claim})
+            d        (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
+        (poll! (counting 1))
+        (is (nil? (sd/last-poll p d)) "no approved claim: nothing was read")
+        (nido.test.drain-claim/claimed! p d)
+        (poll! (counting 1))
+        (is (nil? (sd/last-poll p d)) "no recipe: nothing was read")
+        (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
+        (poll! no-claim)
+        (is (nil? (sd/last-poll p d)) "the reader answered :no-claim, having read nothing")
+        (with-redefs [sd/take-census! (fn [& _] (throw (ex-info "before reading" {})))]
+          (poll! (counting 1)))
+        (is (nil? (sd/last-poll p d)) "a poll that threw before it read")
+        (poll! (counting 1))
+        (let [lp    (sd/last-poll p d)
+              later (str (.plusSeconds (java.time.Instant/now) 3700))]
+          (is (:census (:outcome lp)))
+          (with-redefs [clock/now-iso (constantly later)]
+            (poll! no-claim))
+          (is (= lp (sd/last-poll p d)) "a skip after a reading keeps that reading"))
+        (testing "an outcome persisted earlier for a poll that read nothing is no reading"
+          (doseq [outcome [{:skipped :no-claim} {:failed :no-recipe}]
+                  extra   [{} {:read-at "2099-01-01T00:00:00Z"}]]
+            (save! {:type :drain :source-config cfg :last-polled-at "2099-01-01T00:00:00Z"
+                    :drains [(merge {:drain d :census outcome} extra)]})
+            (is (nil? (sd/last-poll p d)))))))))
 
 (deftest next-start-is-the-plan-the-source-would-start
   (with-tmp
