@@ -250,7 +250,8 @@
    SpendInput. `root` names the home and is read for nothing else: every row is the core's. `opts`:
    :from/:to (default the last day); :project to keep the rows that project's stream keys name;
    :ws — `<project>/<id>`, or an id with :project or alone — to keep one workstream's; :compare.
-   Rows that could not be read are listed in :unreadable with why, never read as none."
+   Rows that could not be read, and each row that did not parse whatever the filter, are listed in
+   :unreadable with why, never read as none."
   [_root now {:keys [from to project ws compare]}]
   (let [to    (or to now)
         from  (or from (- to 86400000))
@@ -267,5 +268,7 @@
                     :else   true)))]
     (cond-> {:window {:from from :to to}
              :rows (if (:unreadable r) [] (filterv keep? (:rows r)))
-             :unreadable (if-let [why (:unreadable r)] [{:source "accounting" :why why}] [])}
+             :unreadable (if-let [why (:unreadable r)]
+                           [{:source "accounting" :why why}]
+                           (vec (:malformed r)))}
       compare (assoc :compare compare))))

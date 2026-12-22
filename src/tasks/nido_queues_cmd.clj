@@ -49,7 +49,7 @@
   show-cmd
   "Print the queues now."
   [& _args]
-  (let [{:keys [resources unreadable gate queue-times times-unreadable]} (view/read-at (System/currentTimeMillis))]
+  (let [{:keys [resources unreadable gate queue-times times-unreadable times-left-out]} (view/read-at (System/currentTimeMillis))]
     (println "── Catalogue")
     (cond
       unreadable        (println (str "  unreadable: " unreadable))
@@ -71,6 +71,7 @@
         (println (str "  waits  " (name kind) "  priority " priority (when c (str "  " (cores c))) "  pid " holder))))
     (println)
     (println "── Queue time by JobType, last day")
+    (doseq [{:keys [source why]} times-left-out] (println (str "  left out: " source " — " why)))
     (cond
       times-unreadable    (println (str "  unreadable: " times-unreadable))
       (empty? queue-times) (println "  no Job ended in the last day")

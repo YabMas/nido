@@ -271,5 +271,11 @@
               :unreadable [{:source "accounting" :why "the core did not answer: refused"}]}
              in))
       (is (valid? "SpendModel" (spend/model in)))))
+  (with-redefs [accounting/rows (constantly {:rows [(job-fact "nido/ws-1" "a" :agent)]
+                                             :malformed [{:source "accounting row b" :why "its usage does not read"}]})]
+    (let [in (spend/gather "/home" (at 100) {:ws "nido/ws-2"})]
+      (is (= [{:source "accounting row b" :why "its usage does not read"}] (:unreadable in))
+          "a row that did not parse is told whatever the filter: whose it was is part of what may not read")
+      (is (valid? "SpendInput" in) (explain "SpendInput" in))))
   (with-redefs [accounting/rows (fn [& _] (throw (ex-info "boom" {})))]
     (is (= [{:source "accounting" :why "boom"}] (:unreadable (spend/gather "/home" (at 100) {}))))))

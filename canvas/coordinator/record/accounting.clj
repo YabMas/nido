@@ -24,6 +24,10 @@
              [:map {:closed true} [:session :string]]
              [:map {:closed true} [:operator :string]]]]])
 
+(Kind Malformed
+  "A row or an Enclosure the core answered that does not parse: which it was, and why."
+  [:map {:closed true} [:source :string] [:why :string]])
+
 (Kind Figures
   "What a set of row facts sums to: how many Jobs and Session downs, their terminal outcomes,
    Attempts, queue, starved, held and running milliseconds, tokens by model and kind, and the
@@ -38,17 +42,19 @@
 (Module record-accounting
   "The core's AccountingRows — one per Job that ended, one per Session down and one per operator
    day — and the Enclosures the core records, read for Spend and Machine, which are read models
-   over them.
+   over them. It is where what the core answered is parsed: one that does not parse is left out and
+   listed with why.
 
    HIDES that the rows and Enclosures are read through core-client from the core's store, and how
    a row's owner chain names the workstream it was for; a reader gets facts and their sums, never
    a store."
-  {:child [RowFact EnclosureFact Figures]}
+  {:child [RowFact EnclosureFact Malformed Figures]}
   (Operation enclosures
     "Every Enclosure the core records as live or ended in a span, by its id — the unit name
      metrology records its usage under — or why they could not be read."
     {:signature [:=> [:catn [:from :int] [:to :int]]
-                 [:or [:map {:closed true} [:enclosures [:map-of :string EnclosureFact]]]
+                 [:or [:map {:closed true} [:enclosures [:map-of :string EnclosureFact]]
+                   [:malformed {:optional true} [:vector Malformed]]]
                   [:map {:closed true} [:unreadable :string]]]]
      :delegates [client/enclosures]})
   (Operation rows
@@ -56,7 +62,8 @@
      as RowFacts — a row naming a review loop with that loop's terminal status where it has ended —
      or why they could not be read."
     {:signature [:=> [:catn [:from :int] [:to :int]]
-                 [:or [:map {:closed true} [:rows [:vector RowFact]]]
+                 [:or [:map {:closed true} [:rows [:vector RowFact]]
+                   [:malformed {:optional true} [:vector Malformed]]]
                   [:map {:closed true} [:unreadable :string]]]]
      :delegates [client/accounting]})
   (Operation project-of

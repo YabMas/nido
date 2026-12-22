@@ -523,7 +523,8 @@
                                                          :status :interrupted}})
                     records/run-work (constantly [{:id "r-1" :run {:trigger "triage" :fired-at "2026-12-01T09:00:00Z"}
                                                    :status :done :turns [{:id "r-1 first" :status :completed}]}])
-                    accounting/rows (fn [_ _] {:rows (subvec rows 0 1)})
+                    accounting/rows (fn [_ _] {:rows (subvec rows 0 1)
+                                               :malformed [{:source "accounting row x" :why "its usage does not read"}]})
                     accounting/enclosures (fn [from _] (reset! read-from from) {:enclosures (select-keys enclosures [jvm-job])})]
         (let [in (sut/gather root now :1h {:fleet {:readable? true
                                                    :rows [{:instance-id "nido--feat" :project "nido" :session "feat"
@@ -557,7 +558,7 @@
           (is (= (select-keys enclosures [jvm-job]) (:enclosures in)))
           (is (= a @read-from) "the Enclosures of every Job the store's history can hold a unit of")
           (let [m (sut/model in)]
-            (is (= 2 (count (:malformed m))) "the model carries what gather could not parse")
+            (is (= 3 (count (:malformed m))) "the model carries what gather could not parse, the core's rows among it")
             (is (= 200 (:value (:mem-now (unit-row m jvm-job)))))
             (is (= "j-jvm" (:job (:owner (unit-row m jvm-job)))))
             (is (= :unattributed (:kind (:owner (unit-row m run-scope)))) "no Enclosure recorded for it"))))

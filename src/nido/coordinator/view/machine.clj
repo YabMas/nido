@@ -388,19 +388,19 @@
             history (read-history root now bad)
             coverage (store-coverage history events)
             core-read (fn [what f] (let [r (try (f) (catch Exception e {:unreadable (or (ex-message e) (.getName (class e)))}))]
-                                     (if (:unreadable r) {:unreadable (str what (:unreadable r))} r)))]
+                                     (if (:unreadable r) {:unreadable (str what (:unreadable r))} r)))
+            rows (core-read "the core's AccountingRows: " #(accounting/rows (- now span) (inc now)))
+            encs (core-read "the core's Enclosures: "
+                            #(accounting/enclosures (or (:store-from coverage) now) (inc now)))]
         (merge
          {:now now :window window :tier (:tier w)
           :series series
           :history history
-          :malformed (vec (distinct @bad))
+          :malformed (into (vec (distinct @bad)) (mapcat :malformed) [rows encs])
           :events events
           :records (read-records)
-          :rows (let [r (core-read "the core's AccountingRows: " #(accounting/rows (- now span) (inc now)))]
-                  (if (:unreadable r) r (:rows r)))
-          :enclosures (let [r (core-read "the core's Enclosures: "
-                                         #(accounting/enclosures (or (:store-from coverage) now) (inc now)))]
-                        (if (:unreadable r) r (:enclosures r)))
+          :rows (if (:unreadable rows) rows (:rows rows))
+          :enclosures (if (:unreadable encs) encs (:enclosures encs))
           :fleet (parse-fleet fleet)
           :gate gate}
          coverage))

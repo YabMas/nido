@@ -32,8 +32,29 @@
 (deftest rows-say-why-they-could-not-be-read
   (with-redefs [client/accounting (fn [& _] {:unavailable {:socket "s" :message "down"}})]
     (is (= {:unreadable "the core did not answer: down"} (sut/rows 0 1))))
-  (with-redefs [client/accounting (fn [& _] {:rows [{:ws "nido/ws-1" :ended-at 5 :job "j" :type :land}]})]
-    (is (= {:rows [{:ws "nido/ws-1" :ended-at 5 :row {:job "j" :type :land}}]} (sut/rows 0 10)))))
+  (let [row (:row (fact "nido/ws-1" []))]
+    (with-redefs [client/accounting (fn [& _] {:rows [(assoc row :ws "nido/ws-1" :ended-at 5)]})]
+      (is (= {:rows [{:ws "nido/ws-1" :ended-at 5 :row row}]} (sut/rows 0 10))))))
+
+(deftest what-does-not-parse-is-left-out-and-listed
+  (let [good (assoc (:row (fact "nido/ws-1" [{:kind :workstream :id "nido/ws-1"}])) :ws "nido/ws-1" :ended-at 5)
+        op   {:ws "operator:c" :ended-at 6 :operator "c" :day "2026-12-01" :type :operator :owners []
+              :conversations {"x" {"m" {:input 1}}} :usage {}}
+        bad  [(dissoc good :ended-at) (assoc good :queue-ms nil) (assoc good :tokens {"m" 3})
+              (assoc good :usage {:mem-peak 7}) (dissoc good :job) (dissoc op :day) :nonsense]]
+    (with-redefs [client/accounting (fn [& _] {:rows (into [good op] bad)})]
+      (let [{:keys [rows malformed]} (sut/rows 0 10)]
+        (is (= ["j" "c"] (map #(or (get-in % [:row :job]) (get-in % [:row :operator])) rows)))
+        (is (= (count bad) (count malformed)))
+        (is (= {:source "accounting row j of nido/ws-1" :why "its end is not an integer time"} (first malformed)))
+        (is (every? (every-pred (comp string? :source) (comp string? :why)) malformed)))))
+  (with-redefs [client/enclosures (fn [& _] {:enclosures [{:enclosure "e" :job "j" :type :review-judge :owners []}
+                                                          {:enclosure "f" :job "k" :owners []}
+                                                          {:job "l" :type :review-judge :owners []}]})]
+    (is (= {:enclosures {"e" {:class :job :owners [] :of {:job "j" :type :review-judge}}}
+            :malformed [{:source "enclosure f" :why "it names no Job with its JobType"}
+                        {:source "enclosure l" :why "it has no id"}]}
+           (sut/enclosures 0 10)))))
 
 (deftest every-enclosure-is-read-with-whose-it-is
   (let [tmp (str (java.nio.file.Files/createTempDirectory "enclosures" (make-array java.nio.file.attribute.FileAttribute 0)))
