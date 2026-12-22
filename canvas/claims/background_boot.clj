@@ -40,7 +40,7 @@
   {:evidence "round" :owner session-launcher :reads [session-launcher session-briefing write-artifacts!] :kind "guarantee" :source "judged"})
 
 (Claim a-failed-boot-is-kept-and-cleared
-  "A background boot whose start throws keeps the failure as any start does, rolls back what it started and removes its placeholder."
+  "A background boot whose start throws keeps the failure as any start does and removes its placeholder; what it started is stopped, unless the runtime's record was already written, when the runtime is up and stays up, recorded."
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 

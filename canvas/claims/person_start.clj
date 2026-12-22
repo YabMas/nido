@@ -16,7 +16,7 @@
   {:evidence "round" :owner c-coordinator-lane-start/start-ticket! :reads [c-coordinator-lane-start/start-ticket!] :kind "guarantee" :source "judged"})
 
 (Claim brief-before-the-ledger-moves
-  "start-ticket! transcribes the ticket's own words (its Notion page and comments, or the GitHub issue body) onto the ledger as a :ticket entry whenever its workstream records no telling of the ticket — no triage (:triage, or a Slack :proposed-ticket), no earlier :ticket transcription and no :issue — whatever else that ledger already holds; the transcription is owed by that absence, not by an empty ledger."
+  "start-ticket! transcribes the ticket's own words (its Notion page and comments, or the GitHub issue body) onto the ledger as a :ticket entry whenever its workstream records no telling of the ticket — no triage (:triage, or a Slack :proposed-ticket), no earlier :ticket transcription and no :issue — whatever else that ledger already holds; the transcription is owed by that absence, not by an empty ledger. Where it is owed and the words cannot be read — no page named, no credential, or a read that fails — the start is refused with nothing recorded. A page that reads and holds no words, or whose comments nido's integration may not read, is transcribed as saying so."
   {:evidence "round" :owner c-coordinator-lane-start/start-ticket! :reads [c-coordinator-lane-start/start-ticket!] :kind "guarantee" :source "judged"})
 
 (Claim no-provision-leg

@@ -10,7 +10,7 @@
             [canvas.session.lifecycle :refer [session-lifecycle]]))
 
 (Claim failed-start-kept
-  "Every session-lifecycle verb that starts a session keeps exactly one failure record through session-failure when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id; a record that cannot be kept never replaces the start's exception."
+  "Every session-lifecycle verb that starts a session keeps exactly one failure record through session-failure when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id. A stop whose departure restarts the runtime for the sessions still on it starts one too, so a down or a destroy keeps that failure the same way; a destroy, whose session is going whatever happens, reports it and carries on instead of rethrowing. A record that cannot be kept never replaces the start's exception."
   {:evidence "round" :owner session-lifecycle :reads [session-lifecycle canvas.session.lifecycle/up!] :kind "guarantee" :source "judged"})
 
 (Claim a-departures-restart-failure-is-the-remaining-members

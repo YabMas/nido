@@ -6,6 +6,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.client :as client]
             [canvas.core.job :as job]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind RowFact
@@ -49,6 +50,9 @@
    a row's owner chain names the workstream it was for; a reader gets facts and their sums, never
    a store."
   {:child [RowFact EnclosureFact Malformed Figures]}
+  (Claim accounting-answers-only-what-parses
+    "Every AccountingRow and Enclosure a reader gets from record-accounting has been parsed there into a RowFact or an EnclosureFact, so no reader parses one again. One the core answered that does not parse is left out and listed beside the others as malformed, with which it was and why; a read that failed answers why instead of an empty span."
+    {:evidence "test" :kind "guarantee" :source "judged"})
   (Operation enclosures
     "Every Enclosure the core records as live or ended in a span, by its id — the unit name
      metrology records its usage under — or why they could not be read."

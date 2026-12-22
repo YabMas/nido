@@ -94,7 +94,7 @@
   {:evidence "round" :owner cmd/show-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-parses
-  "gather is where untrusted shape becomes trusted: it parses the store's points and buckets, nido's records and the fleet's handed rows into MachineInput's shapes, and a record or fleet row that does not parse is left out and listed, with its source and why, in the malformed list beside the facts it came with, which the model carries; model reads nothing that did not pass that parse."
+  "What the model is computed from is parsed before it gets it: gather parses the store's points, buckets and events, nido's records and the fleet's handed rows into MachineInput's shapes, and takes the core's AccountingRows and Enclosures from record-accounting, which parsed them [accounting-answers-only-what-parses]. One that does not parse is left out and listed, with its source and why, in the malformed list beside the facts it came with — what record-accounting listed among them — which the model carries; model reads nothing that did not pass that parse."
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/MachineInput vm/WorkFacts] :kind "guarantee" :source "judged"})
 
 (Claim jvms-and-databases-by-label

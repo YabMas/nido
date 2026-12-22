@@ -110,7 +110,7 @@
   {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd cmd/nido-spend-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-answers-parsed-input
-  "gather answers a SpendInput: every row it read, parsed, and every source it could not read or parse listed in :unreadable with its source and why. model takes a SpendInput and nothing else, and reads no source itself."
+  "gather answers a SpendInput: every row record-accounting answered it that the filter keeps, already parsed [accounting-answers-only-what-parses], and every source it could not read and every row record-accounting listed as not parsing listed in :unreadable with its source and why. model takes a SpendInput and nothing else, and reads no source itself."
   {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendInput vs/Span] :kind "guarantee" :source "judged"})
 
 (Claim landed-tree-passes
