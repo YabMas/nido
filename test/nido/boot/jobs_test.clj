@@ -1,8 +1,14 @@
 (ns nido.boot.jobs-test
   (:require [clojure.test :refer [deftest is]]
             [nido.boot.jobs :as jobs]
+            [nido.core.buffer :as buffer]
             [nido.core.client :as client]
-            [nido.metrology.sample :as sample]))
+            [nido.core.domain :as d]
+            [nido.core.release]
+            [nido.design.check :as check]
+            [nido.metrology.sample :as sample]
+            [nido.platform.admission :as admission]
+            [babashka.fs :as fs]))
 
 (deftest a-sessions-row-carries-only-its-chats-recorded-conversations
   ;; A headless Job run in the Session's worktree — finished or still running at the down — is
@@ -51,3 +57,44 @@
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})]
         (#'jobs/chat-conversations "session:nido/i" ["/w"]))
       (is (= [400] @asked)))))
+
+(deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at
+  ;; [request-is-the-kinds-peak] end to end: the cap the check names is the one its opener opens its
+  ;; Job with, the core keeps on its Request, the dispatcher asks for and the real gate decides on.
+  (let [gib       (* 1024 1024 1024)
+        opened    (atom nil)
+        _         (with-redefs [client/command! (fn [_ _ c]
+                                                  (when (= :open-job (:command c)) (reset! opened c))
+                                                  {:refused {:reason :captured}})]
+                    ((jobs/command-runner :fukan-check) ["true"] {:timeout-ms 60000 :caps check/fukan-caps}))
+        [st _ no] (d/step (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                          (assoc @opened :owner {:kind :workstream :id "p/ws-1"} :now 100))
+        _         (is (nil? no))
+        start     (#'buffer/machine-start st (get-in st [:jobs (:job @opened)]))
+        headroom  @#'admission/headroom-bytes
+        tmp       (fs/create-temp-dir)
+        port      (#'nido.core.release/machine-port (constantly nil))
+        ;; asked again under one key, as the dispatcher asks: a refused try keeps its place in line
+        admitted? #((:hold! port) "k" start)]
+    (is (= (* 8 gib) (:memory-cap @opened)))
+    (try
+      (let [available (atom nil)
+            before    (set (keys @@#'admission/held))]
+        (with-redefs-fn {#'admission/*root*            (fn [] (fs/path tmp "admission"))
+                         #'admission/*log-root*        (fn [] (fs/path tmp "log"))
+                         #'admission/*read-host*       (fn [] {:available-bytes @available :pressure 0.0
+                                                               :processes [] :load 0.0 :cores 14})
+                         #'admission/*read-cost-table* (constantly {})
+                         #'admission/*headroom-override* (constantly nil)
+                         #'admission/*inherited-lease* (constantly nil)
+                         #'admission/*own-cgroup*      (constantly nil)
+                         #'admission/*own-tag*         (constantly nil)
+                         #'admission/*cgroup-of*       (constantly nil)}
+          (fn []
+            (reset! available (dec (+ (* 8 gib) headroom)))
+            (is (false? (admitted?)) "held a byte short of its cap plus the headroom")
+            (reset! available (+ (* 8 gib) headroom))
+            (is (true? (admitted?))
+                "admitted once that fits, where the :job class's 12 GiB would not")
+            (doseq [id (remove before (keys @@#'admission/held))] (admission/release! {:id id})))))
+      (finally (fs/delete-tree tmp)))))

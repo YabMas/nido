@@ -36,7 +36,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/start] :kind "guarantee" :source "judged"})
 
 (Claim order-is-class-then-arrival-queues-show-the-order
-  "The queues list the waiting Jobs, and number their positions, in the order the dispatcher asks the machine's gate for them — nested first, then by admission class, then by arrival — each with its class, so what the dashboard and nido:queues:show call next is what is asked next."
+  "The queues list the waiting Jobs, and number their positions, in the order the dispatcher goes through them — nested first, then by admission class, then by arrival — each with its class, and after all of those the Jobs it asks nothing for yet, a conductor's waiting out its backoff and a unit's whose unknowns have not settled. A position is a place in that order, not a promise of being admitted next: a Job whose counted resource is full keeps its place while the dispatcher passes it over for a later one that fits."
   {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-turn
@@ -56,7 +56,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim never-kills-to-make-room-stops-for-own-reasons
-  "Nothing in nido stops running work to free memory or make room: work nido starts is stopped only for nido's own reasons — its deadline, the core cancelling a turn or ending a run at rest at its final answer, an idle or reset chat closing its agent, a design explorer being closed, the ACP client's close, a person's Ctrl-C — or by the kernel at a declared limit (an allocation's memory cap, the jobs slice's ceiling); the core taking a turn back after a restart ends nothing, and from phase 2 on a deadline or the core's ending of a start ends its whole cgroup (on macOS, its wrapper's process tree)."
+  "Nothing in nido stops running work to free memory or make room for other work. What nido starts is ended only for a reason of its own — a deadline, a cancellation, its work being over, a close or a stop someone asked for, the core that ran it stopping — or at a declared memory limit, by the kernel or, where the kernel enforces none, by the watchdog holding that limit. Ending a start never ends a process in another's Enclosure: with it go the processes still running beneath it that are read as members of its own, and what that leaves in the Enclosure of a Job the core holds goes when the core ends that Enclosure whole, once the Job is over [reap-converges]."
   {:evidence "round" :owner process/platform-process :reads [process/stop-process! process/stop-process-group!] :kind "guarantee" :source "judged"})
 
 (Claim deadline-ends-the-whole-pg-start
