@@ -55,12 +55,15 @@
       :enacts {:command :discard-workstream}}
 
      {:name :workstream/close
-      :doc "The conductor closes the workstream once every unit has merged or been retracted; its watches end with it."
+      :doc "The conductor closes the workstream once every unit has merged or been retracted; its watches end with it, every open ask is withdrawn, and every job waiting on an answer or to resume is cancelled."
       :by :conductor
       :input [[:w ?w [:ref :workstream]]]
       :requires [(workstream/not-closed ?w) (workstream/units-over ?w)]
       :moves {?w {:workstream/closed? [false true]}}
-      :effects [[:for-each [[?x :watch/id _]] [:delete ?x :watch]]]
+      :effects [[:for-each [[?x :watch/id _]] [:delete ?x :watch]]
+                [:for-each [[?j :job/status :asked]] [:move ?j :job/status [:asked :cancelled]] [:retract ?j :job/call]]
+                [:for-each [[?k :job/status :resolved]] [:move ?k :job/status [:resolved :cancelled]]]
+                [:for-each [[?a :operator-ask/status :open]] [:move ?a :operator-ask/status [:open :withdrawn]]]]
       :enacts {:command :close-workstream}}
 
      {:name :workstream/reopen

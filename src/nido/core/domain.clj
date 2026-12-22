@@ -1134,6 +1134,8 @@
         disposed? (= :completed outcome)]
     (cond-> (-> state
                 (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
+                                                    ;; one that asked ends with its call unsettled
+                                                    (dissoc :call)
                                                     (move (ended-event t outcome at (select-keys e [:launched :output :exit :detail])))
                                                     ;; one still waiting to be admitted has no
                                                     ;; Attempt to end, so its machine refuses that
@@ -1242,8 +1244,10 @@
     (= :person by) (person-closed-ask ask :answered answer)))
 
 (defmethod evolve :operator-ask-withdrawn [state {:keys [ask reason by]}]
+  ;; A stop ask gone lifts the stop whoever withdrew it: no other ask would ever lift it.
   (cond-> (close-ask state ask :withdrawn {:refused reason})
-    (= :person by) (person-closed-ask ask :withdrawn nil)))
+    (or (= :person by) (machine-ask? (get-in state [:operator-asks ask])))
+    (person-closed-ask ask :withdrawn nil)))
 
 (defmethod evolve :conductor-stop-raised [state {:keys [ask content]}]
   (-> state
@@ -2347,6 +2351,10 @@
       (accept (cond-> {:event :job-ended :job job :outcome :failed
                        :detail {:reason :ask-malformed :problems (ask-problems call)}}
                 now (assoc :at now)))
+      ;; Nobody answers on a closed workstream: a job that asks once it is closed ends there.
+      (and (= outcome :asked) (:closed? state))
+      (accept (cond-> {:event :job-ended :job job :outcome :cancelled :detail {:reason :workstream-closed}}
+                now (assoc :at now)))
       (= outcome :asked)
       (accept (cond-> {:event :job-asked :job job :call call} now (assoc :at now)))
       ;; A Dispose Attempt the host refused resources to ends that Attempt, not its Job: the Job
@@ -2796,12 +2804,29 @@
     (accept {:event :unit-merged :unit unit})
     (refuse :unit-not-open :unit unit)))
 
-(defmethod decide :close-workstream [state _]
-  (let [open (for [u (vals (:units state)) :when (= :open (:status u))] (:id u))]
+(defn- settled-by-close
+  "The events a close settles what waits on an answer with: every job that asked — or whose call was
+   settled and that waits to be resumed — cancelled, since nothing resumes it on a closed
+   workstream, and every open operator ask withdrawn. The jobs end first, so no withdrawal resolves
+   a call for one of them to resume on."
+  [state now]
+  (concat (for [t (sort-by :id (vals (:jobs state)))
+                :when (#{:asked :resolved} (:status t))]
+            (cond-> {:event :job-ended :job (:id t) :outcome :cancelled :detail {:reason :workstream-closed}}
+              now (assoc :at now)))
+          (for [a (sort (map :id (awaiting-person state)))]
+            {:event :operator-ask-withdrawn :ask a :reason :workstream-closed})))
+
+;; Accepted on a closed workstream too while something on it still waits on the person — one closed
+;; before a close settled its asks — and then settles that alone.
+(defmethod decide :close-workstream [state {:keys [now]}]
+  (let [open    (for [u (vals (:units state)) :when (= :open (:status u))] (:id u))
+        settled (settled-by-close state now)]
     (cond
-      (:closed? state) (refuse :workstream-closed)
-      (seq open)       (refuse :units-not-landed :units (vec (sort open)))
-      :else (accept {:event :workstream-closed}))))
+      (and (:closed? state) (empty? settled)) (refuse :workstream-closed)
+      (seq open)                              (refuse :units-not-landed :units (vec (sort open)))
+      (:closed? state)                        (apply accept settled)
+      :else (apply accept (concat settled [{:event :workstream-closed}])))))
 
 (defmethod decide :reopen-workstream [state _]
   (if (:closed? state)

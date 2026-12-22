@@ -101,9 +101,13 @@
       :where [[?j :job/attempt ?n] [(get ?call :call/question) ?q]]
       :refusal :job-not-running
       :cases [{:case "it was running and the question is well formed: it waits on the call"
-               :where [[?j :job/status :running] (job/well-formed ?q)]
+               :where [[?j :job/status :running] (job/well-formed ?q) (not [?w :workstream/closed? true])]
                :moves {?j {:job/status [:running :asked]}}
                :effects [[:set ?j :job/call ?call] [:set ?j :job/exited ?n]]}
+              {:case "it was running on a workstream closed since, where nobody answers: it is cancelled"
+               :where [[?j :job/status :running] (job/well-formed ?q) [?w :workstream/closed? true]]
+               :moves {?j {:job/status [:running :cancelled]}}
+               :effects [[:set ?j :job/exited ?n]]}
               {:case "it was running and the question is malformed: it failed, and never reaches anyone"
                :where [[?j :job/status :running] (not (job/well-formed ?q))]
                :moves {?j {:job/status [:running :failed]}}

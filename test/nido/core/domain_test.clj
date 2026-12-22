@@ -220,6 +220,54 @@
     (is (= :order-has-a-cycle
            (refusal s {:command :set-landing-order :pairs [["babel" "brian"] ["brian" "babel"]]})))))
 
+(deftest a-close-settles-what-waits-on-the-person
+  (let [asked  (fn [job call] {:command :record-outcome :job job :outcome :asked :call {:id call :question "Go?"}})
+        merged (conj two-units
+                     {:command :start-job :job "t1" :unit "brian" :spec spec}
+                     {:command :start-job :job "t2" :unit "babel" :spec spec}
+                     (asked "t1" "c1") (asked "t2" "c2")
+                     {:command :record-merge :unit "brian"}
+                     {:command :record-merge :unit "babel"})
+        settled? (fn [s] (and (empty? (d/awaiting-person s)) (empty? (d/violations s))
+                              (not-any? #(or (:call %) (#{:asked :resolved} (:status %))) (vals (:jobs s)))))]
+    (testing "an open ask is withdrawn and the job it binds cancelled, never resumed"
+      (let [[s] (run (conj merged {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
+            [s2 events r] (d/step s {:command :close-workstream})]
+        (is (nil? r))
+        (is (:closed? s2))
+        (is (settled? s2))
+        (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
+        (is (= #{:cancelled} (set (map #(get-in s2 [:jobs % :status]) ["t1" "t2"]))))
+        (is (= 1 (count (filter #(= :operator-ask-withdrawn (:event %)) events))))
+        (is (not-any? #(= :ask-answered (:kind %)) (vals (:inbox s2))) "no word of the person's is made up")
+        (is (= :workstream-closed (refusal s2 {:command :close-workstream})) "a second close has nothing left")))
+    (testing "a call no ask had put to the person yet, and one settled but not resumed, end too"
+      (let [[s] (run (conj merged {:command :answer-call :job "t1" :answer "yes"}))
+            [s2] (d/step s {:command :close-workstream})]
+        (is (= [:resolved :asked] (map #(get-in s [:jobs % :status]) ["t1" "t2"])))
+        (is (settled? s2))))
+    (testing "a stop ask lifts the stop with it, so a reopened workstream's conductor can be woken"
+      (let [[s] (run [{:command :raise-conductor-stop :ask "s" :content ready} {:command :close-workstream}
+                      {:command :reopen-workstream}])]
+        (is (settled? s))
+        (is (not (:conductor-stopped? s)))))
+    (testing "a conductor turn that asks once its workstream is closed ends there"
+      (let [[s] (run [{:command :start-job :job "k1" :unit nil :spec spec} {:command :close-workstream} (asked "k1" "c")])]
+        (is (= :cancelled (get-in s [:jobs "k1" :status])))
+        (is (settled? s))))
+    (testing "one closed before a close settled its asks is settled by closing it again"
+      (let [[s]  (run (conj merged {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
+            old  (d/evolve s {:event :workstream-closed})
+            [s2 events r] (d/step old {:command :close-workstream})]
+        (is (nil? r))
+        (is (settled? s2))
+        (is (not-any? #(= :workstream-closed (:event %)) events) "it is not closed twice")
+        (is (= :workstream-closed (refusal s2 {:command :close-workstream})))))
+    (testing "a close refused over an open unit settles nothing"
+      (let [[s] (run (conj two-units {:command :start-job :job "t1" :unit "brian" :spec spec} (asked "t1" "c1")
+                           {:command :raise-operator-ask :ask "a1" :binds ["t1"] :content ready}))]
+        (is (= :units-not-landed (refusal s {:command :close-workstream})))))))
+
 ;; ── generated command sequences ──────────────────────────────────────────────
 
 (def ^:private units ["u1" "u2"])
