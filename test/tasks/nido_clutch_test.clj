@@ -1087,6 +1087,9 @@
     (.waitFor p)
     (.pid p)))
 
+(defn- free-port []
+  (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
+
 (deftest export-then-import-carries-a-clutch-to-another-machine
   (with-parent
     (fn [parent]
@@ -1101,7 +1104,8 @@
             dst-dir (str (fs/create-dirs (fs/path dst-u "Code" "nido")))
             out     (str parent "/export")
             children (atom [])
-            installs (atom [])]
+            installs (atom [])
+            removed  (atom [])]
         (fs/create-dirs src-dir)
         (put-file! h "projects.edn" (pr-str {"nido" {:directory src-dir :landing :push-main}}))
         (put-file! h "projects" "nido" "ws.edn" (pr-str {:worktree (str src-u "/Code/nido-worktrees/s1")
@@ -1119,12 +1123,22 @@
         (put-file! h "run-checkouts" "w" ".git" "gitdir: /elsewhere")
         (put-file! h "run-checkouts" "w" "f" "checked out")
         (with-redefs [clutch/current           (constantly [:clutch mother])
+                      nc/dashboard-port        (constantly (free-port))
                       nc/services-running      (constantly [])
                       nc/running-sessions      (constantly [])
+                      ;; never the host's own service manager
+                      sup/with-service         (fn [role verb]
+                                                 (swap! removed conj [role (= verb sup/uninstall!)
+                                                                      (fs/exists? (fs/path out "secrets" "nido-notion"))
+                                                                      (fs/exists? (fs/path out "manifest.edn"))])
+                                                 {:ok? true})
                       secrets/read-secret      {"nido-notion" "tok"}
                       nc/exit!                 (fn [c] (throw (ex-info "exited" {:code c})))]
           (nc/export-cmd ":to" out))
-        (testing "export leaves the machine-local behind and the clutch as it was"
+        (is (= (for [r [:core :intake :dashboard :read]] [r true true false]) @removed)
+            "the clutch's services are uninstalled here once the copy is whole, before an import would take it")
+        (is (fs/exists? (fs/path out "manifest.edn")))
+        (testing "export leaves the machine-local behind and the home as it was"
           (is (fs/exists? (fs/path out "home" "runs" "r1" "report.json")))
           (doseq [gone [["sessions"] ["core" "releases"] ["core" "turns" "t" "pid"] ["desk"] ["secrets"] ["run-checkouts" "w"]]]
             (is (not (fs/exists? (apply fs/path out "home" gone))) (str gone)))
@@ -1156,6 +1170,71 @@
           (is (= [["mothership" dst-dir]] @installs))
           (is (= {"nido-notion" "tok"} (edn/read-string (nth (first @children) 2))))
           (is (not (fs/exists? (fs/path out "secrets"))) "the exported credentials are gone once stored"))))))
+
+(deftest an-export-ends-ok-only-with-the-services-stopped-and-uninstalled
+  (with-parent
+    (fn [parent]
+      (let [m   (str parent "/.nido")
+            c   (clutch/register! {:name "mothership" :band [8800 12799]} m)
+            port (free-port)
+            run (fn [out {:keys [running uninstall rsync]}]
+                  (let [verbs (atom []) checks (atom running) code (atom nil)
+                        text (with-out-str
+                               (with-redefs [clutch/current      (constantly [:clutch c])
+                                             nc/dashboard-port   (constantly port)
+                                             nc/services-running (fn [] (let [r (first @checks)] (swap! checks rest) (or r [])))
+                                             nc/running-sessions (constantly [])
+                                             secrets/read-secret (constantly nil)
+                                             nc/rsync!           (or rsync @#'nc/rsync!)
+                                             ;; never the host's own service manager
+                                             sup/with-service    (fn [role verb] (swap! verbs conj role) (uninstall role verb))
+                                             nc/exit!            #(reset! code %)]
+                                 (nc/export-cmd ":to" out)))]
+                    {:text text :code @code :verbs @verbs}))
+            ok  (constantly {:ok? true})]
+        (put-file! (:home c) "projects.edn" "{}")
+        (testing "a service that cannot be uninstalled fails the export, naming it"
+          (let [{:keys [text code]} (run (str parent "/a") {:uninstall (fn [r _] (if (= :intake r) {:ok? false :err "busy"} {:ok? true}))})]
+            (is (= 1 code))
+            (is (re-find #"uninstalling mothership's services here failed — intake: busy" text))
+            (is (not (fs/exists? (fs/path parent "a" "manifest.edn")))
+                "and leaves no copy an import takes, while the source may still start")
+            (is (not (str/includes? text "export ok")))))
+        (testing "a service that started during the copy fails it, and none is uninstalled"
+          (let [{:keys [text code verbs]} (run (str parent "/b") {:running [[] [:core]] :uninstall ok})]
+            (is (= 1 code))
+            (is (re-find #"started while it was copied: core" text))
+            (is (empty? verbs))))
+        (testing "a service that ran and stopped again during the copy fails it, named by what it wrote"
+          (doseq [[role file] [["core" ["core" "core.db"]] ["intake" ["coordinator" "status.edn"]]
+                               ["dashboard" ["core" "dashboard.log"]]]]
+            (let [{:keys [text code verbs]}
+                  (run (str parent "/ran-" role)
+                       {:uninstall ok :rsync (fn [& _] (apply put-file! (:home c) (conj file (str "written by " role))))})]
+              (is (= 1 code))
+              (is (str/includes? text (str "started while it was copied: " role " ")))
+              (is (empty? verbs)))))
+        (testing "no dashboard can bind its port while the home is copied"
+          (let [bound (atom nil)
+                {:keys [code]} (run (str parent "/held") {:uninstall ok
+                                                          :rsync (fn [_ to _]
+                                                                   (fs/create-dirs to)
+                                                                   (reset! bound (not (process/port-free? port))))})]
+            (is (nil? code))
+            (is (true? @bound))
+            (is (process/port-free? port) "and it is given back")))
+        (testing "a service found running once the units are gone fails it"
+          (let [{:keys [text code verbs]} (run (str parent "/late") {:running [[] [] [:intake]] :uninstall ok})]
+            (is (= 1 code))
+            (is (seq verbs))
+            (is (re-find #"copied: intake" text))
+            (is (not (str/includes? text "export ok")))
+            (is (not (fs/exists? (fs/path parent "late" "manifest.edn"))))))
+        (testing "a copy that failed leaves the services installed"
+          (let [{:keys [code verbs]} (run (str parent "/c") {:uninstall ok
+                                                             :rsync (fn [& _] (throw (ex-info "disk full" {:refused :clutch})))})]
+            (is (= 1 code))
+            (is (empty? verbs))))))))
 
 (deftest import-refuses-a-machine-holding-a-home-not-yet-adopted
   (with-parent

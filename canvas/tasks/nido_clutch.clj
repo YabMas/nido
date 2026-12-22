@@ -102,10 +102,11 @@
     "`bb nido:clutch:export :to <dir>`: acting for a clutch whose services, sessions and recorded
      processes are stopped, write into a new directory a copy of its home less what is
      machine-local, its credentials read with read-secret, and a manifest of where it was and each
-     project's checkout — what another machine's import needs. Changes nothing of the clutch.
-     Refused for a clutch whose core runs on its Murmur log, which import would refuse."
+     project's checkout — what another machine's import needs. Then remove its units here with the
+     supervisor's uninstall!. Refused for a clutch whose core runs on its Murmur log, which import
+     would refuse."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [clutch/current secrets/read-secret]})
+     :delegates [clutch/current secrets/read-secret lifecycle/uninstall!]})
   (Operation import-cmd
     "`bb nido:clutch:import :from <dir>`: run here a clutch another machine exported — its home
      moved into this machine directory, every path it names under the source's home or a

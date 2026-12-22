@@ -812,8 +812,10 @@ bb nido:clutch:moved-away :name <c> [:host <ssh host of the target> :home <its h
 
 Export copies the home without what is machine-local (session homes, releases,
 the socket, pid/lock files, checkouts, cluster data, the desk's record of where
-the person sits). It writes the credentials and a manifest beside the copy and
-changes nothing at the source. Import moves the home in and rewrites every path
+the person sits). It writes the credentials and a manifest beside the copy, then
+uninstalls the clutch's services at the source, so no boot or login starts one
+there again; `bb nido:core:install` puts them back if the move is called off. The
+home at the source stays as it was. Import moves the home in and rewrites every path
 it names under the source's home or a project's checkout or worktrees, in files
 and core-store rows, to this machine's (`clutch/relocator`). It then registers
 the clutch, stores the credentials in this machine's backend and installs the

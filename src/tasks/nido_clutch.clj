@@ -38,6 +38,7 @@
    [nido.platform.clutch :as clutch]
    [nido.ui.side-chat :as side-chat]
    [nido.platform.core :as core]
+   [nido.platform.io :as io]
    [nido.platform.launch :as launch]
    [nido.platform.phonehome :as phonehome]
    [nido.platform.process :as process]
@@ -74,15 +75,20 @@
 
 (def ^:private roles [:core :intake :dashboard])
 
+(defn- dashboard-port
+  "The port the current clutch's dashboard binds: its band's first, 8800 in the legacy home."
+  []
+  (let [[tag c] (clutch/current)] (if (= :clutch tag) (first (:band c)) 8800)))
+
 (defn- services-running
   "The roles of the current clutch's services that run, read from what runs and not only from what
    the supervisor reports, which knows nothing of a service run in the foreground (`bb nido:ui`,
    `bb nido:intake:run`, a core started by hand): the supervisor's running units, and besides a core
    answering on the clutch's socket, an intake host whose heartbeat names a live process, and a
-   dashboard answering on the clutch's dashboard port — its band's first, 8800 in the legacy home."
+   dashboard answering on the clutch's dashboard port."
   []
   (let [answers? #(and (fs/exists? %) (try (api/disconnect (api/connect %)) true (catch Exception _ false)))
-        port (let [[tag c] (clutch/current)] (if (= :clutch tag) (first (:band c)) 8800))
+        port (dashboard-port)
         live {:core      #(answers? (client/socket))
               :intake    #(some? (control/coordinator-pid))
               :dashboard #(process/tcp-open? port)}]
@@ -1144,6 +1150,43 @@
   (some-> (launch/sh! {:timeout-ms copy-ms} "du" "-sh" (str dir)) :out
           str/trim (str/split #"\s+") first))
 
+(def ^:private service-traces
+  "What each service writes under its home whenever it runs, however briefly and whoever starts it:
+   its supervised log; the core's store, which it opens first, its sockets and its records of
+   serving and stopping; the intake host's heartbeat, the first thing each pass of its loop writes.
+   A dashboard run in the foreground writes none, so an export holds its port instead
+   (`holding-dashboard-port`)."
+  {:core      (into ["core/core.log" "core/read.sock" "core/core.sock" "core/release.edn" "core/stopped.edn"
+                     "core/operator.edn"]
+                    (for [db ["core.db" "murmur.db" "control.db"] suffix ["" "-wal" "-shm"]]
+                      (str "core/" db suffix)))
+   :intake    ["core/intake.log" "coordinator/status.edn"]
+   :dashboard ["core/dashboard.log"]})
+
+(defn- traces
+  "Each service's traces under `home` as they stand now, {role [stamp …]}: two readings differ for
+   a role whose service ran between them, though it runs at neither."
+  [home]
+  (update-vals service-traces (fn [fs] (mapv #(io/file-stamp (str (fs/path home %))) fs))))
+
+(defn- ran-since
+  "The roles of the services that run now or have run since `before`, a `traces` reading."
+  [home before]
+  (let [running (set (services-running)) now (traces home)]
+    (filterv #(or (running %) (not= (before %) (now %))) roles)))
+
+(defn- holding-dashboard-port
+  "Run (f) with the clutch's dashboard port bound, so no dashboard can start meanwhile. Refuses
+   when it is taken."
+  [f]
+  (let [port (dashboard-port)]
+    (with-open [socket (java.net.ServerSocket.)]
+      (try (.bind socket (java.net.InetSocketAddress. "127.0.0.1" (int port)))
+           (catch java.io.IOException e
+             (refuse! (str "the dashboard's port " port " cannot be held while the home is copied: "
+                           (ex-message e) " — stop what listens there"))))
+      (f))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   export-cmd
   "`bb nido:clutch:export :to <dir>`, acting for the clutch to carry (NIDO_HOME): write into `dir`,
@@ -1152,10 +1195,13 @@
    runs (`export-exclusions`); `secrets/`, each credential the clutch keeps, one 0600 file per
    service; and `manifest.edn`, the clutch's name, band, sources and whether it is the mothership,
    where it was (host, user home, machine directory, home) and each project's checkout and
-   worktrees directory here. Changes nothing of the clutch itself: it keeps running here until
-   another machine's import is verified and `bb nido:clutch:moved-away` records it gone. Refused
-   for a clutch whose core runs on its Murmur log, and while the clutch's services, sessions or
-   any process recorded under its home run. Exits 1 on a refusal."
+   worktrees directory here. Refused for a clutch whose core runs on its Murmur log, and while the
+   clutch's services, sessions or any process recorded under its home run. Once the copy is
+   complete it uninstalls the clutch's services here, so no boot or login starts one that writes
+   what the copy no longer gets; `bb nido:core:install` puts them back. The home itself is left as
+   it was. Exits 1 on a refusal, and when a service ran at any time since the copy began — one that
+   has stopped again included (`ran-since`) — or could not be uninstalled: the manifest is written
+   last, so no import takes the copy a refused export leaves."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
     (try
@@ -1165,7 +1211,9 @@
                    :refused (refuse! (:why c))
                    nil)
             to   (some-> (:to opts) str fs/absolutize str)
-            home (:home c)]
+            home (:home c)
+            ;; read before what runs is, so a service that starts after that reading shows in it
+            before (traces home)]
         (when-not to (refuse! "name where the export goes: :to <dir>"))
         (when (fs/exists? to) (refuse! (str to " exists — name a directory that does not")))
         (when (under-dir? home (fs/parent to)) (refuse! (str to " lies inside the home it would copy")))
@@ -1191,12 +1239,21 @@
                                   :when (= owner (:name c))]
                               src))]
           (println "export ·" (:name c) "from" home "→" to)
-          (rsync! home (str (fs/path to "home")) excludes)
+          (holding-dashboard-port #(rsync! home (str (fs/path to "home")) excludes))
           (let [sd (fs/path to "secrets")]
             (fs/create-dirs sd {:posix-file-permissions (fs/str->posix "rwx------")})
             (doseq [[svc v] creds]
               (fs/create-file (fs/path sd svc) {:posix-file-permissions (fs/str->posix "rw-------")})
               (spit (str (fs/path sd svc)) v)))
+          (println "export ·" (count excludes) "machine-local path(s) left behind ·" (count creds) "credential(s)")
+          (let [refuse-ran! #(when-let [ran (seq (ran-since home before))]
+                               (refuse! (str (:name c) "'s services started while it was copied: " (str/join ", " (map name ran))
+                                             " — " to " may miss what they wrote; stop them, remove it and export again")))]
+            (refuse-ran!)
+            (units! (str "no import takes the copy in " to ": uninstalling " (:name c) "'s services here") sup/uninstall!)
+            ;; again, for one that started before its unit was gone, or that no unit runs
+            (refuse-ran!))
+          ;; last: an import takes only a copy that holds it, so a refused export's is none
           (spit (str (fs/path to "manifest.edn"))
                 (with-out-str
                   (clojure.pprint/pprint
@@ -1212,7 +1269,8 @@
                     :secrets     (vec (keys creds))
                     :left-behind excludes
                     :exported-at (str (java.time.Instant/now))})))
-          (println "export ·" (count excludes) "machine-local path(s) left behind ·" (count creds) "credential(s)")
+          (println "export ·" (str (:name c) "'s services uninstalled here, so nothing starts them again —")
+                   (str "`NIDO_HOME=" home " bb nido:core:install` puts them back"))
           (println "export ok ·" (du to) "in" to)))
       (catch clojure.lang.ExceptionInfo e
         (if (:refused (ex-data e))

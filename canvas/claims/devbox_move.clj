@@ -7,13 +7,13 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.boot.attention :refer [boot-attention]]
             [canvas.coordinator.daemon.lifecycle :refer [daemon-launchctl daemon-supervisor]]
-            [canvas.platform.core :refer [platform-core]]
             [canvas.platform.desk :refer [Effect platform-desk]]
             [canvas.platform.process :refer [platform-process]]
             [canvas.platform.secrets :refer [platform-secrets]]
             [canvas.session.lifecycle :refer [session-lifecycle]]
             [canvas.session.postgres :refer [services-postgresql]]
             [canvas.session.support :refer [session-commands session-template]]
+            [canvas.tasks.nido-clutch :as clutch-tasks]
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim desk-reads-no-record
@@ -69,5 +69,5 @@
   {:evidence "round" :owner platform-secrets :reads [platform-secrets] :kind "guarantee" :source "judged"})
 
 (Claim one-writer-across-cutover
-  "The laptop's live ledger is copied to the devbox only after the laptop's daemon is stopped and uninstalled, and the devbox daemon runs against that copy only after the copy; before cutover the devbox nido runs against a nido-home holding none of the laptop's records."
-  {:evidence "round" :owner platform-core :reads [platform-core] :kind "guarantee" :source "judged"})
+  "A clutch carried to another machine never has its services running on both against the records it had at the move. Export copies its home only while none of its services runs, and ends ok only once they are uninstalled there, so no boot or login starts one again; it fails, saying which, when one ran by the end of the copy or could not be uninstalled, and a copy it failed on is one no import takes. On the other machine its services are installed only by an import of that copy, into a home that did not exist there. Installing them again at the source is the person's act."
+  {:evidence "round" :owner clutch-tasks/nido-clutch :reads [clutch-tasks/export-cmd clutch-tasks/import-cmd] :kind "guarantee" :source "judged"})
