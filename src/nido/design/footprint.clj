@@ -185,21 +185,27 @@
         ns   (norm n)]
     (or (= ns m) (str/ends-with? ns (str "." m)))))
 
+(defn- head
+  "The unqualified name a form is headed by, as a symbol — a canvas file may refer a structure or
+   reach it through an alias, `c/Claim` — or nil."
+  [form]
+  (when (and (seq? form) (symbol? (first form))) (symbol (name (first form)))))
+
 (defn- module-forms
   "Every Module form in `form`, itself included, at any depth."
   [form]
-  (filter #(and (seq? %) (= 'Module (first %)))
+  (filter #(= 'Module (head %))
           (tree-seq coll? seq form)))
 
 (def ^:private statement-heads
   "The forms that declare a claim: nido's Claim and the fabric's statement types."
-  '#{Claim Guarantee Rely Assumption Requirement Generic})
+  '#{Claim Guarantee Rely Assumption Requirement Decision Generic})
 
 (defn- statement-forms
   "Every claim form in `form` at any depth — one written inside an element's form is that
    element's clause (fukan's clauses on elements), and a claim is judged, whoever its owner."
   [form]
-  (filter #(and (seq? %) (statement-heads (first %)))
+  (filter (comp statement-heads head)
           (tree-seq coll? seq form)))
 
 (defn- canvas-attribution
@@ -221,14 +227,14 @@
       (no "does not open with an ns form")
       :else
       (let [decls   (rest forms)
-            others  (remove #(and (seq? %) ('#{Module Kind} (first %))) decls)
+            others  (remove (comp '#{Module Kind} head) decls)
             modules (mapcat module-forms decls)
             held    (set (for [m modules
                                opts (filter map? m)
                                c (:child opts)]
                            c))
             looses  (for [d decls
-                          :when (and (seq? d) (= 'Kind (first d)) (not (held (second d))))]
+                          :when (and (= 'Kind (head d)) (not (held (second d))))]
                       d)
             srcs    (for [[n m] by-ns :when (contains? (:kinds m) :src)] n)
             unpaired (first (for [m modules

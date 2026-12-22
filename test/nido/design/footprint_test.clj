@@ -201,6 +201,12 @@
             "(ns canvas.ui.clause)\n(Module ui-page \"p\" {}\n  (Claim page-renders \"it renders\" {:evidence \"round\" :kind \"guarantee\" :source \"judged\"}))"]
            ["a Guarantee written in a Surface operation's form" "canvas/ui/clause2.clj"
             "(ns canvas.ui.clause2)\n(Module ui-page \"p\" {}\n  (Operation render \"r\" {}\n    (Guarantee renders \"it renders\" {:source \"judged\"})))"]
+           ["a claim reached through an alias" "canvas/ui/clause3.clj"
+            "(ns canvas.ui.clause3 (:require [fabric.vocab :as c]))\n(Module ui-page \"p\" {}\n  (c/Claim page-renders \"it renders\" {:source \"judged\"}))"]
+           ["a Decision written in a Surface module's form" "canvas/ui/clause4.clj"
+            "(ns canvas.ui.clause4)\n(Module ui-page \"p\" {}\n  (Decision page-first \"the page first\" {}))"]
+           ["a nested Module reached through an alias, realized outside Surface" "canvas/ui/nest2.clj"
+            "(ns canvas.ui.nest2 (:require [fabric.vocab :as c]))\n(Module ui-page \"p\" (c/Module core-model \"m\"))"]
            ["no Module" "canvas/ui/empty.clj" "(ns canvas.ui.empty)"]
            ["a Kind no Module holds" "canvas/ui/loose.clj"
             "(ns canvas.ui.loose)\n(Kind Stray \"s\")\n(Module ui-page \"p\")"]
