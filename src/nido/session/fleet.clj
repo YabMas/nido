@@ -46,6 +46,12 @@
       (when (zero? exit) (str/trim out)))
     (catch Exception _ nil)))
 
+(defn- meminfo?
+  "Whether this host has /proc/meminfo: where it has, that is the only reading of its memory, and
+   one that fails is unknown — never sysctl's or vm_stat's, which are macOS's."
+  []
+  (.exists (java.io.File. "/proc/meminfo")))
+
 (defn- proc-memory
   "MemTotal and MemAvailable through platform-host, where /proc gives them; nil elsewhere."
   []
@@ -55,8 +61,9 @@
   machine-bytes
   "Physical RAM in bytes, or nil when it can't be read: /proc's MemTotal on Linux, sysctl on macOS."
   []
-  (or (:total-bytes (proc-memory))
-      (some-> (sh-out "sysctl" "-n" "hw.memsize") parse-long)))
+  (if (meminfo?)
+    (:total-bytes (proc-memory))
+    (some-> (sh-out "sysctl" "-n" "hw.memsize") parse-long)))
 
 (defn- vm-stat-in-use
   "macOS: active + wired + compressed pages, from vm_stat."
@@ -81,8 +88,9 @@
    are excluded because they are available for the next allocation. On Linux it is MemTotal less
    MemAvailable — the same reading the admission gate admits against."
   []
-  (if-let [{:keys [total-bytes available-bytes]} (proc-memory)]
-    (- total-bytes available-bytes)
+  (if (meminfo?)
+    (when-let [{:keys [total-bytes available-bytes]} (proc-memory)]
+      (- total-bytes available-bytes))
     (vm-stat-in-use)))
 
 ;; ── the worktree -> session-home join ───────────────────────────────────────

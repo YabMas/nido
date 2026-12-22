@@ -142,6 +142,25 @@
       (is (sut/over-budget? {:in-use (* 33 gb) :machine machine :typical (* 2 gb)})
           "the same machine with one more session is over"))))
 
+(deftest a-host-with-meminfo-is-read-from-it-alone
+  (let [shelled (atom 0)]
+    (with-redefs-fn {#'sut/sh-out (fn [& _] (swap! shelled inc) "4096")}
+      (fn []
+        (with-redefs-fn {#'sut/meminfo? (constantly true) #'sut/proc-memory (constantly nil)}
+          (fn []
+            (is (nil? (sut/machine-bytes)) "a failed read is unknown")
+            (is (nil? (sut/in-use-bytes)))
+            (is (zero? @shelled) "and macOS's tools are not asked")))
+        (with-redefs-fn {#'sut/meminfo?    (constantly true)
+                         #'sut/proc-memory (constantly {:total-bytes 100 :available-bytes 30})}
+          (fn []
+            (is (= 100 (sut/machine-bytes)))
+            (is (= 70 (sut/in-use-bytes)))))
+        (with-redefs-fn {#'sut/meminfo? (constantly false)}
+          (fn []
+            (is (= 4096 (sut/machine-bytes)))
+            (is (pos? @shelled))))))))
+
 (deftest unreadable-machine-facts-never-warn
   ;; sysctl or vm_stat moving must not manufacture a question in front of work.
   (is (not (sut/over-budget? {:in-use nil :machine (* 48 gb) :typical (* 3 gb)})))
