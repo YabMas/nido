@@ -113,6 +113,22 @@
         (is (= p (plan nses timings 7)))
         (is (= p (plan (reverse nses) timings 7)) "the order the namespaces arrive in does not matter")))))
 
+(deftest the-namespaces-that-start-fukan-share-one-shard
+  (let [plan (fn [nses times n] (#'nido-test/suite-plan nses times n '#{f1 f2}))
+        nses '[a b c f1 f2]]
+    (doseq [n (range 1 7)]
+      (let [p (plan nses '{a 9 b 8 c 7 f1 6 f2 5} n)]
+        (is (= 1 (count (filter #(some '#{f1 f2} %) p))) (str n " shards"))
+        (is (= nses (sort (apply concat p))) "every namespace once")))
+    (is (= '[[f1 f2] [a c] [b]] (plan nses '{a 4 b 4 c 1 f1 6 f2 5} 3))
+        "weighed together: 11 fills a shard alone, where 6 would have had c beside it")
+    (is (= (nido-test/shard-plan '[a b] '{a 2} 2) (plan '[a b] '{a 2} 2)) "none selected changes nothing")))
+
+(deftest every-test-that-starts-a-real-fukan-says-so
+  (let [fukan? (partial #'nido-test/starts-fukan? ".")]
+    (is (= '[nido.review.envision-fabric-test nido.review.implementation-fabric-test]
+           (filter fukan? (#'nido-test/discover-test-namespaces nil nil))))))
+
 (deftest a-named-set-narrows-the-suite
   (let [narrow    #'tasks.nido-test/narrow
         named-set #'tasks.nido-test/named-set

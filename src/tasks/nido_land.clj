@@ -700,13 +700,15 @@
           :else            (do (println (:message r)) -1))))
 
 (defn- run-tests
-  "bb nido:test in `dir`, as a :test-suite Job — narrowed to the test namespaces `tests` when
-   given, the whole suite otherwise — acting for this process's clutch (`dir` lies outside its
+  "bb nido:test in `dir`, as a :test-suite Job — narrowed to the test namespaces `tests` when they
+   are named, less those that start a real fukan when it is :skip-fukan, the whole suite when nil — acting for this process's clutch (`dir` lies outside its
    home, so it would resolve none from its cwd), under the landing's hold of the test slot; its
    exit code."
   [dir tests]
   (run-job! :test-suite dir (merge (clutch/child-env) *hold-env*)
-            (cond-> ["bb" "nido:test"] tests (into [":namespaces" (pr-str (vec tests))]))))
+            (into ["bb" "nido:test"]
+                  (cond (= :skip-fukan tests) [":suite" ":own" ":skip-fukan" "true"]
+                        tests                 [":namespaces" (pr-str (vec tests))]))))
 
 (defn- summary-paths
   "The paths one `jj diff --summary` line names: both sides of a rename or a copy."
@@ -723,6 +725,19 @@
   [dir tip]
   (some->> (jj-out dir "diff" "--summary" "--from" "main@origin" "--to" tip)
            lines (mapcat summary-paths) distinct vec))
+
+(def ^:private fukan-paths
+  "What the tests that start a real fukan exercise: the review verbs, the design checks they read
+   fukan through, the fabric ledger, those tests themselves, and the files that name the
+   dependencies. A change to anything else lands without them, and the nightly suite runs them."
+  #"^(src/nido/(review|design)/|src/nido/coordinator/(record/(fabric|standing)|reading/)|test/nido/review/|canvas/vocab/|(deps|bb)\.edn$)")
+
+(defn- needs-fukan?
+  "Whether the arc at `tip` in `dir` is tested with a real fukan: it changes one of `fukan-paths`,
+   or its paths cannot be listed."
+  [dir tip]
+  (let [paths (arc-paths dir tip)]
+    (or (nil? paths) (boolean (some #(re-find fukan-paths %) paths)))))
 
 (defn- classify
   "The footprint of the arc at `tip` in `dir` (`footprint/footprint`); not Surface-only when its
@@ -885,11 +900,14 @@
                    :way-out "check `jj log` in the worktree, then run it again"})
           (let [fp         (delay (classify dir l))
                 run-suite! (fn []
-                             (if (:surface-only? @fp)
-                               (step "the arc is Surface-only · running the " (count (:tests @fp))
-                                     " test namespaces that reach Surface at " (short-id l))
-                               (step "the arc is not Surface-only (" (:why @fp) ") · running bb nido:test at " (short-id l)))
-                             (run-tests dir (when (:surface-only? @fp) (:tests @fp))))
+                             (let [full? (needs-fukan? dir l)]
+                               (if (:surface-only? @fp)
+                                 (step "the arc is Surface-only · running the " (count (:tests @fp))
+                                       " test namespaces that reach Surface at " (short-id l))
+                                 (step "the arc is not Surface-only (" (:why @fp) ") · running bb nido:test at " (short-id l)
+                                       (when-not full? ", less the tests that start a real fukan, which the nightly suite runs")))
+                               (run-tests dir (cond (:surface-only? @fp) (:tests @fp)
+                                                    (not full?)          :skip-fukan))))
                 apart      (atom (or (:elsewhere checked) #{}))
                 check!     (fn []
                              (step "running bb nido:land:check at " (short-id l))
@@ -974,8 +992,9 @@
 
    The classification is made once, here, over the copy of the tip: the arc's paths against
    origin's main, read against the declared bands (`footprint/footprint`). A Surface-only arc runs
-   only the test namespaces that reach Surface; every other runs the whole suite. It is carried
-   on the result, for what follows the push.
+   only the test namespaces that reach Surface; every other runs the whole suite, less the tests
+   that start a real fukan when it changes nothing they exercise (`needs-fukan?`). It is carried on
+   the result, for what follows the push.
 
    Refuses before pushing on anything it cannot show: nothing unlanded, a tip with no description,
    a copy that conflicts with main, copies jj cannot read or build into one tip, a red test run, a

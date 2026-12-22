@@ -22,6 +22,14 @@
   "Every bb test namespace one `bb nido:test` selects is run exactly once, in exactly one shard, and no shard runs a namespace the run did not select."
   {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
+(Claim one-fukan-at-a-time
+  "The bb test namespaces that start a real fukan mark their ns name ^:starts-fukan, and one `bb nido:test` runs all of them it selects in one shard, one after another, so no two of its bb shards have a real fukan running at once."
+  {:evidence "test" :owner run :reads [run] :kind "guarantee" :source "judged"})
+
+(Claim skip-fukan-leaves-only-those-out
+  "A run of nido's own suite given :skip-fukan leaves out exactly the bb test namespaces marked ^:starts-fukan and runs every other test it would run without it."
+  {:evidence "test" :owner run :reads [run] :kind "guarantee" :source "judged"})
+
 (Claim shard-plan-longest-first
   "shard-plan weighs each namespace by its recorded time, or, with none, by the median of the recorded times of the others, or by 1 when no namespace has a recorded time — every weight at least 1; it places the namespaces in descending order of weight, ties broken by namespace name, each onto the shard whose total weight is then least, ties to the lowest-numbered such shard; it answers no more shards than namespaces and no empty shard, so the same namespaces, timings and shard count always give the same plan."
   {:evidence "test" :owner shard-plan :reads [shard-plan] :kind "guarantee" :source "judged"})

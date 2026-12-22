@@ -1,4 +1,4 @@
-(ns nido.review.envision-fabric-test
+(ns ^:starts-fukan nido.review.envision-fabric-test
   "The Design stage end to end, on fukan itself: a project with no canvas establishes the part of
    its design a change needs, converges with a judge, and reconverges after a small edit by asking
    only what the edit moved. The judge is scripted; fukan is real — the one a design check runs by

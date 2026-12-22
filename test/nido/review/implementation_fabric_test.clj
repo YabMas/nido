@@ -1,4 +1,4 @@
-(ns nido.review.implementation-fabric-test
+(ns ^:starts-fukan nido.review.implementation-fabric-test
   "Implementation review end to end, on fukan itself and a real jj repo: a project whose design nido
    holds, a change that moves a claim's code, a judge that confirms it, and the readings after it.
    The judge, the lens and the fixer are scripted; fukan is real — the one the nido project's

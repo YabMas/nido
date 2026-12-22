@@ -18,7 +18,7 @@
   {:evidence "round" :owner land/nido-land :reads [land/gate! land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-runs-reaching-tests
-  "For a Surface-only landing gate! runs exactly the test namespaces, in the bb suite and the JVM suite alike, whose transitive requires at the landed tip reach a Surface namespace; for every other landing it runs the whole of both suites."
+  "For a Surface-only landing gate! runs exactly the test namespaces, in the bb suite and the JVM suite alike, whose transitive requires at the landed tip reach a Surface namespace; for every other landing it runs the whole of both suites, less only the tests that start a real fukan where landing-skips-only-the-fukan-tests lets it leave them out."
   {:evidence "round" :owner land/gate! :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-moves-the-dashboard-alone

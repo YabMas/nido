@@ -60,6 +60,7 @@
      that is not a positive integer before planning or starting any child; a full run takes the
      slot first, a narrowed run takes none, and each defaults to half of the processors less two
      shards, a narrowed run at most 10; plan the selected bb test namespaces into shards with `shard-plan`,
+     those that start a real fukan together in one, or left out with :skip-fukan,
      from the per-namespace timings the previous run recorded, and run every shard and the JVM
      suite at once, each in a child process of its own. Every child is given its own machine
      directory and, in it, the home of the one clutch registered there with platform-clutch's

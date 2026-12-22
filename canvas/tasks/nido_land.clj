@@ -57,7 +57,7 @@
      empties; a named revision leaves the cwd's commits where they were. The arc is classified once,
      over the copy of the tip, from its paths against origin's main (both sides of a rename) and the
      declared bands: a Surface-only arc runs only the test namespaces that reach Surface, every
-     other the whole suite. {:landed :footprint} or {:refused :way-out}; it records nothing."
+     other the whole suite, less the tests that start a real fukan when it changes nothing they exercise. {:landed :footprint} or {:refused :way-out}; it records nothing."
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
      :delegates [check footprint/footprint clutch/current test-slot/with-slot test-slot/hold-env]})
   (Operation restart-daemon!

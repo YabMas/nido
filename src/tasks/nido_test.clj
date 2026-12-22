@@ -21,7 +21,9 @@
    it starts in a session whose workstream's design may not be built yet (`unbuildable`): the suite
    would test code whose premise is still open. :report <file> has a run of nido's own suite write
    its SuiteReport there: each child's exit and every test a child reported failing or erroring.
-   :shards <n> sets how many bb processes nido's bb suite is split across; unset, half of the
+   :skip-fukan true, on a run of nido's own suite, leaves out the namespaces that start a real fukan
+   (`starts-fukan?`); a landing whose change those cannot speak to runs so, and the nightly run has
+   them. :shards <n> sets how many bb processes nido's bb suite is split across; unset, half of the
    processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine to
    what else runs on it.
 
@@ -106,6 +108,13 @@
 
 ;; ── The plan ────────────────────────────────────────────────────────────────
 
+(defn- starts-fukan?
+  "Whether the bb test namespace `ns` of `root` starts a real fukan, a JVM of its own each time: it
+   says so itself, `^:starts-fukan` on the name in its ns form."
+  [root ns]
+  (let [f (fs/path root "test" (-> (str ns) (str/replace "-" "_") (str/replace "." "/") (str ".clj")))]
+    (boolean (re-find #"(?m)^\(ns\s+\^:starts-fukan\s" (slurp (str f))))))
+
 (defn- median
   "The middle of `xs` once sorted — the lower of the two middles of an even count — or nil."
   [xs]
@@ -140,6 +149,17 @@
           shards
           (let [i (lightest totals)]
             (recur more (update totals i + (weight ns)) (update shards i conj ns))))))))
+
+(defn- suite-plan
+  "`shard-plan` over `nses`, with the namespaces `fukan?` answers true for planned as one, so they
+   run in one shard, one after another, and the suite never has two fukans running."
+  [nses timings n fukan?]
+  (let [[one & others :as together] (filter fukan? nses)
+        known (keep timings together)]
+    (mapv (fn [shard] (vec (mapcat #(if (= one %) together [%]) shard)))
+          (shard-plan (remove (set others) nses)
+                      (cond-> timings (and one (seq known)) (assoc one (reduce + known)))
+                      n))))
 
 ;; ── The child ───────────────────────────────────────────────────────────────
 
@@ -790,8 +810,10 @@
   (let [root   (core/nido-source-dir)
         only   (some-> (:only opts) str)
         named  (named-set opts)
-        nses   (discover-test-namespaces root only named)
-        plan   (shard-plan nses (read-timings) n)
+        fukan? (partial starts-fukan? root)
+        nses   (cond->> (discover-test-namespaces root only named)
+                 (:skip-fukan opts) (remove fukan?))
+        plan   (suite-plan nses (read-timings) n fukan?)
         jvm    (jvm-namespaces root only named)
         wanted (+ (count plan) (if (= ::none jvm) 0 1))]
     (when (empty? nses)

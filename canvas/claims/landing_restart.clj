@@ -12,3 +12,7 @@
 (Claim gate-refuses-a-red-landing
   "bb nido:land's gate runs bb nido:test and bb nido:land:check at the landed tip and refuses the landing, pushing nothing, on either."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+
+(Claim landing-skips-only-the-fukan-tests
+  "An arc that is not Surface-only lands on the whole suite, less the tests that start a real fukan (:skip-fukan) only when jj listed every path it changes and none of them is under src/nido/review, src/nido/design, src/nido/coordinator/reading, test/nido/review or canvas/vocab, a source of nido.coordinator.record.fabric or nido.coordinator.record.standing, deps.edn or bb.edn; the gate then prints that the nightly suite runs them."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})

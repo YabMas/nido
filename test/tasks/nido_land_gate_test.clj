@@ -585,7 +585,27 @@
         {:keys [result]} (run-gate wt nil :tests tests)]
     (is (:landed result))
     (is (false? (get-in result [:footprint :surface-only?])))
-    (is (nil? @tests) "no set named: the whole suite")))
+    (is (= :skip-fukan @tests) "all of it but the tests that start a real fukan")))
+
+(deftest an-arc-touching-what-the-fukan-tests-exercise-runs-them
+  (doseq [[path text] [["src/nido/review/x.clj" "(ns nido.review.x)\n"]
+                       ["src/nido/design/x.clj" "(ns nido.design.x)\n"]
+                       ["src/nido/coordinator/record/fabric.clj" "(ns nido.coordinator.record.fabric)\n"]
+                       ["test/nido/review/x_test.clj" "(ns nido.review.x-test)\n"]
+                       ["bb.edn" "{}\n"]]]
+    (testing path
+      (let [tests (atom ::unset)]
+        (is (:landed (:result (run-gate (surface-repo! path text) nil :tests tests))))
+        (is (nil? @tests) "the whole suite"))))
+  (testing "paths that cannot be listed"
+    (with-redefs [land/arc-paths (constantly nil)]
+      (is (true? (#'land/needs-fukan? "/x" "tip"))))))
+
+(deftest what-the-gate-asks-of-the-suite
+  (let [argv (fn [tests] (with-redefs [land/run-job! (fn [_ _ _ argv] argv)] (#'land/run-tests "/x" tests)))]
+    (is (= ["bb" "nido:test"] (argv nil)))
+    (is (= ["bb" "nido:test" ":suite" ":own" ":skip-fukan" "true"] (argv :skip-fukan)))
+    (is (= ["bb" "nido:test" ":namespaces" "[a b]"] (argv '[a b])))))
 
 (defn- move [{:keys [checkout rebase exit] :or {checkout "/root" exit 0}}]
   (let [events (atom [])]

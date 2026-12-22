@@ -280,6 +280,11 @@ The check comes before the suite because it is the cheaper refusal: `bb nido:lan
 queues for the machine's test slot, and `bb nido:test` refuses a full run in a session whose
 workstream's design is not cleared to be built (a narrowed run — `:only`, `:namespaces` — is never held).
 
+**A landing leaves the tests that start a real fukan to the nightly suite**, unless its change
+touches what they exercise (review, design, the fabric ledger: `fukan-paths` in
+`src/tasks/nido_land.clj`). Those test namespaces mark themselves `^:starts-fukan`, and a suite that
+runs them runs them all in one shard, so it never has two fukans at once.
+
 `bb nido:land` runs those steps as one verb and refuses, naming the way out,
 before pushing anything it could not show green — a rebase that conflicts is
 undone, not left for you. It is what the catalog's Publish runs. It lands only from
