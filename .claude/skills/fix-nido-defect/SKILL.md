@@ -23,10 +23,6 @@ which of two kinds of defect message it is:
 
 ## 1. Understand the defect
 
-```bash
-echo '{:phase :investigating :note "Reading the phoned-home defect"}' > _run-status.edn
-```
-
 Read the body whole, and tell which kind it is (above). Find the cause in nido's source at the
 **release the body names** and
 check that it is still there on `main` — a defect `main` already fixes is closed with a note naming
