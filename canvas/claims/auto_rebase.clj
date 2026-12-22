@@ -57,7 +57,7 @@
   {:evidence "round" :owner nw/nido-workstream :reads [nw/rebase* nw/nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim code-held-admits-the-rebase
-  "A workstream under code-held still owes and is directed its rebase: decide's :start-turn starts a held turn without :read-only? only when the command marks it as the rebase and its unit is one rebases-owed names, every other held turn starts read-only, and a turn admitted outside code-held keeps the :read-only? its command gave; it asks the person only as [rebase-turn-contract] says."
+  "A workstream under code-held still owes and is directed its rebase: decide's :start-job starts a held unit's Job without :read-only? only when the command marks it as the rebase and its unit is one rebases-owed names, every other held unit Job starts read-only, and a Job started outside code-held keeps the :read-only? its command gave; it asks the person only as [rebase-turn-contract] says."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/code-held domain/rebases-owed] :kind "guarantee" :source "judged"})
 
 (Claim code-held-admits-the-rebase-in-brief

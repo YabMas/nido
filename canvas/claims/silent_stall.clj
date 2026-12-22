@@ -21,7 +21,7 @@
   {:evidence "test" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error
-  "of reads a workstream as :stalled when nido owes its next move and nothing will make it: the core holds it, with the recipe activated on it or an open unit of it nobody holds; the move is an agent's or the machine's; the core does nothing and is owed nothing, nothing is underway (a merge waiting its turn included), no pause stands and no failure only the person clears stands; and its observation's :waits-on names no deliberate wait. A stalled answer has :needs-you, :needs :system-error and :owed-by :person, and needs-categories stays :ask, :landing and :system-error."
+  "of reads a workstream as :stalled when nido owes its next move and nothing will make it: the core holds it, with the recipe activated on it or an open unit of it nobody holds; the move is an agent's or the machine's; the core does nothing — a unit's running rebase is a Job of it like any other, so it reads as :working — and is owed nothing, nothing is underway (a merge waiting its turn included), no pause stands and no failure only the person clears stands; and its observation's :waits-on names no deliberate wait. A stalled answer has :needs-you, :needs :system-error and :owed-by :person, and needs-categories stays :ask, :landing and :system-error."
   {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Observation] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error-four-waits

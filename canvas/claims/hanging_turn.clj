@@ -29,9 +29,9 @@
   {:evidence "test" :owner core-domain :reads [canvas.core.domain/activity canvas.core.domain/stuck? canvas.core.domain/stuck-attempt] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck-surface
-  "A workstream whose core activity is :stuck, or whose open ask carries a stuck run, reads as stalled and stuck, never live."
+  "A workstream whose core activity is :stuck, or whose open ask carries a stuck run, reads as stuck and never live."
   {:evidence "test" :owner canvas.coordinator.view.activity/of :reads [canvas.coordinator.view.activity/of] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck-board-row
-  "A board row of a stuck workstream carries the stuck mark, titled that its process will not exit, beside the needs-you dot when an ask is open."
+  "A board row of a stuck workstream carries the stuck mark, titled that its process will not exit, beside the mark of the category the person is needed in when an ask is open — the raised hand for a question, the system-error octagon for a stopped conductor."
   {:evidence "test" :owner ui-components-row :reads [ui-components-row] :kind "guarantee" :source "judged"})

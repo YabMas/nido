@@ -14,7 +14,7 @@
   {:evidence "test" :owner design-check :reads [design-check] :kind "guarantee" :source "judged"})
 
 (Claim held-turns-write-only-the-declaration
-  "While code-held answers :design-not-cleared, decide starts every unit turn with :read-only? set, plus :writable as the declaration dirs its session's :up recorded; a session that recorded none (an unmodelled project, or one provisioned without them) is held read-only with no :writable. code-held reads only the activation, design, clearance and retraction entries, and no grant bears on it."
+  "While code-held answers :design-not-cleared, decide starts every unit Job with :read-only? set, plus :writable as the declaration dirs its session's :up recorded — but the one Job its command marks as the rebase the unit owes, which starts as canvas.claims.auto-rebase/code-held-admits-the-rebase says; a session that recorded none (an unmodelled project, or one provisioned without them) is held read-only with no :writable. code-held reads only the activation, design, clearance and retraction entries, and no grant bears on it."
   {:evidence "test" :owner core-domain :reads [code-held decide] :kind "guarantee" :source "judged"})
 
 (Claim held-turns-write-only-the-declaration-tools

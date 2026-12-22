@@ -26,7 +26,7 @@
   {:evidence "round" :owner nido-workstream/send-back* :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks
-  "An accepted :send-back command, whose commit also appends the :sent-back [send-back-is-a-record], closes each operator ask it names as :withdrawn with a reason naming the send-back and leaves every ask it does not name as it stands; it is refused whole, changing nothing, when a named ask is not open or is a :conductor-stopped ask, or when the ledger has moved since its verb read it."
+  "An accepted :send-back command, whose commit also appends the :sent-back [send-back-is-a-record], closes each operator ask it names as :withdrawn with the reason the command carries, which is never blank, and leaves every ask it does not name as it stands; it is refused whole, changing nothing, when a named ask is not open or is a :conductor-stopped ask, or when the ledger has moved since its verb read it."
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks-word-answers

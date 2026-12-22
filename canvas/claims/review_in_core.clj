@@ -30,7 +30,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim append-cost-bounded-feed
-  "A stream's feed message carries no record content, so it does not grow with the number or the size of the records on the stream."
+  "A stream's feed message carries no record content: of the records on the stream it carries, for each distinct kind of them, the sequence number of the newest alone, so appending another record of a kind the stream already holds does not grow it, whatever that record's size."
   {:evidence "round" :owner core-feed :reads [core-feed canvas.core.feed/publish!] :kind "guarantee" :source "judged"})
 
 (Claim row-label-from-core
