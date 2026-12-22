@@ -312,7 +312,7 @@
    :unaccounted "declare it in the design, or make it private"
    :unresolved  "the design names code nothing answers to: write it, or take the name out of the design"
    :gap         "the design is missing this claim: add it, then review again"
-   :stale       "the reading no longer produces this instance: its element was renamed or removed, or stopped matching — the drain's coordinator moves it off the batch"})
+   :stale       "the reading no longer produces it, nor the generic it is an instance of: restore what it names, or record a misfit for the drain's coordinator (bb nido:drain:misfit :instance … :note …)"})
 
 (defn- print-review! [r]
   (println (str "implementation review: " (name (:status r)) " after " (:rounds r) " reading(s) — "
@@ -323,6 +323,10 @@
   (when (seq (:pre-existing r))
     (println (str "  " (count (:pre-existing r)) " claim(s) at stake fail on main too — main's, not this change's,"
                   " and owed by nobody here: " (impl/pre-existing-path (:project r) (:run r)))))
+  (when (seq (:left-role r))
+    (println (str "  " (count (:left-role r)) " instance(s) of the batch left their role — the change took"
+                  " their player out of what the generic is about, so they are discharged here and the"
+                  " drain reads them on main once it lands: " (str/join ", " (:left-role r)))))
   (when (seq (:agent r))
     (println "owed by this workstream's agent:")
     (doseq [{:keys [id why because statement where]} (:agent r)]

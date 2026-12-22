@@ -17,7 +17,7 @@
   {:evidence "test" :owner batch-held :reads [batch-held] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-is-judged-on-its-batch
-  "The implementation review of a drain slice holds it to exactly what batch-held answers for its plan, passed as :must-hold, so each must hold at the slice's tip and none is excused as failing on main too; its :review cites that plan and those instances."
+  "The implementation review of a drain slice holds it to exactly what batch-held answers for its plan, passed as :must-hold, so each must hold at the slice's tip, or have left its role as a-stale-instance-is-reported describes, and none is excused as failing on main too; its :review cites that plan and those instances."
   {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-is-ready-when-its-batch-held
@@ -33,7 +33,7 @@
   {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})
 
 (Claim a-stale-instance-is-reported
-  "A slice's must-hold instance the tip reading no longer produces — its element renamed or removed, or no longer matching — is routed to the slice's agent as :stale, never dropped, so the review is not clear while one is."
+  "A slice's must-hold claim the tip reading no longer produces is routed to the slice's agent as :stale, never dropped, so the review is not clear while one is — unless it is an instance whose generic the tip reading still states: that one left its role, because the slice took its player out of what the generic is about, and route answers it as :left-role, owed by nobody, for the drain to read on main once the slice lands."
   {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim an-unbound-instance-keeps-the-drain-open

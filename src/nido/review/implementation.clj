@@ -386,7 +386,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :map :map] :map]}
   route
   "Who must act on the change, read off the tip `reading`: `{:judge [id] :judge-just [id] :fixer
-   [{:id :found}] :agent [{:id :why …}] :person [id] :live [id] :at-stake [id] :clear?}`.
+   [{:id :found}] :agent [{:id :why …}] :person [id] :live [id] :left-role [id] :at-stake [id]
+   :clear?}`.
 
    `:judge-just` are the at-stake arguments the judge owes a verdict on (`ev/argument-open?`). An
    argument is at stake when it argues for an at-stake claim (or for an obligation an at-stake claim
@@ -406,13 +407,26 @@
 
    A `:raised` or `:must-hold` claim the tip reading does not produce is STALE: its element was
    renamed or removed, or stopped matching. It is routed to the agent as `:stale`, never dropped,
-   so the change is not clear while any is."
+   so the change is not clear while any is — except a `:must-hold` INSTANCE (`<generic>@<player>`)
+   whose generic the tip reading still states. That one LEFT ITS ROLE: the change took its player
+   out of what the generic is about, which is what fixing a violator does under a description that
+   chooses violators. It is answered as `:left-role` and holds nothing up, because nothing the
+   slice's agent can do would settle it short of undoing the fix. What can go wrong with it is the
+   drain's, and the drain reads it on main once the change lands: a renamed player still matching
+   is a new due instance there, and one that held before it left is `:unbound` until its role is
+   restated. A claim whose generic is gone too, and one that is no instance (a graduation claim),
+   stays stale."
   [reading agenda {:keys [raised gaps disputed pre must-hold records]}]
   (let [rows     (claims-by-node reading)
         compound (set (map :claim (get-in reading [:flags :compound])))
         must     (set must-hold)
+        stated   (set (keep #(some-> (if (map? %) (:generic %) %) str) (:generics reading)))
+        left?    (fn [id] (let [[g p] (str/split (str id) #"@" 2)]
+                            (and (seq p) (contains? stated g))))
+        ;; wanted, not in the reading, under a generic the reading still states
+        left     (vec (sort (filter left? (remove rows must))))
         ;; asked for by name and not in the reading: nothing here says it holds
-        stale    (vec (sort (remove rows (into must raised))))
+        stale    (vec (sort (remove (set left) (remove rows (into must raised)))))
         put      (distinct (filter rows (concat (:claims agenda) raised must)))
         ;; a premise a claim at stake waits on, at any depth, that is due only for want of a
         ;; verdict, is at stake too: what waits on it cannot hold until it is judged, and nothing
@@ -479,6 +493,7 @@
      ;; a claim live only on a judgement given without the judge's rule is the judge's, not live
      :live     (vec (keep #(when (and (= :live (:status %)) (not (:unruled %))) (:node %)) at))
      :pre-existing (vec (filter pre ids))
+     :left-role left
      :at-stake ids
      :clear?   (boolean (and (empty? judge) (empty? judge-j) (empty? fixer) (empty? agent)
                              (every? #(or (and (= :live (:status %)) (not (:unruled %)))

@@ -162,6 +162,21 @@
         "an instance its element no longer produces goes to the agent, named")
     (is (false? (:clear? r)) "and the change is not clear while it is")))
 
+(deftest a-batch-instance-that-left-its-role-is-discharged-not-owed
+  ;; [a-stale-instance-is-reported]
+  (let [tip (assoc (reading {} (claim "g@a" :live)) :generics [{:generic "g" :holder "d"}])
+        r   (impl/route tip {:claims [] :unaccounted []}
+                        {:must-hold ["g@a" "g@fixed" "h@gone" "g-graduated"] :records []})]
+    (is (= ["g@fixed"] (:left-role r))
+        "an instance gone from a generic the tip still states left its role: the slice fixed it")
+    (is (= #{"h@gone" "g-graduated"} (set (map :id (filter #(= :stale (:why %)) (:agent r)))))
+        "one whose generic is gone, and a claim that is no instance, stay stale")
+    (is (false? (:clear? r))))
+  (let [tip (assoc (reading {} (claim "g@a" :live)) :generics [{:generic "g" :holder "d"}])
+        r   (impl/route tip {:claims [] :unaccounted []} {:must-hold ["g@a" "g@fixed"] :records []})]
+    (is (empty? (:agent r)))
+    (is (true? (:clear? r)) "a slice whose every other instance holds is clear")))
+
 (deftest a-claim-the-lens-found-broken-that-the-reading-does-not-hold-is-stale-never-dropped
   (let [r (impl/route (reading {} (claim "g@a" :live)) {:claims [] :unaccounted []}
                       {:raised ["g@a" "g@gone"] :records []})]
