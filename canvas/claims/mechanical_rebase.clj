@@ -97,6 +97,10 @@
   "decide admits no agent Job of a unit while a rebase Job of the core's for that unit runs or core-rebases-due names the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
+(Claim queued-units-turn-waits-while-behind
+  "decide admits no agent Job of a unit that was never admitted before while the landing queue is moving the unit's change and the unit's base differs from its project's newest noted main."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
 (Claim unit-job-not-started-while-held
   "decide starts or resumes no agent Job of a unit while the unit is held."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
@@ -138,6 +142,10 @@
 (Claim other-clutchs-processes-are-nobody
   "The rebase step gives bring-onto! as the session's own every process another clutch's nido started, its chats and Jobs included."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
+
+(Claim no-other-clutch-works-in-a-unit-s-session
+  "Nobody works in a unit's session through a chat or a Job of a clutch other than the one that holds the unit."
+  {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "assumption" :source "judged"})
 
 (Claim carried-names-every-workspace-the-rebase-moves
   "carried names every other workspace of the repository whose working-copy commit a rebase-onto! of the session onto that commit would rewrite."
