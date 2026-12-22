@@ -19,8 +19,8 @@
    switched off within a week — after which it would not be there for the projects that do."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
-            [clojure.java.io :as io]
             [clojure.string :as str]
+            [edamame.core :as e]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
             [nido.platform.project :as project])
@@ -1054,23 +1054,38 @@
   [s]
   (str/trim (str/replace (str s) #"\s+" " ")))
 
-(defn- statement-ids
-  "`[name id]` of every claim statement the canvas under `dir`'s `spec-dirs` declares, one per
-   statement — two statements sharing a name and a namespace are two entries."
+(def ^:private canvas-read-opts
+  "How a canvas file's text is read: every form, each auto-resolved keyword (`::k`, `::alias/k`)
+   resolved against the file's own `ns` form, tagged literals kept as their value."
+  {:all true :auto-resolve-ns true :read-cond :allow :features #{:bb :clj}
+   :readers (fn [_] identity)})
+
+(defn- canvas-files
+  "`[file forms]` of every `.clj` file under `dir`'s `spec-dirs`; `forms` is nil for a file that
+   does not read."
   [dir spec-dirs]
   (for [d     spec-dirs
         :let  [root (fs/path dir d)]
         :when (fs/directory? root)
-        f     (fs/glob root "**.clj")
-        :let  [forms (try (with-open [r (java.io.PushbackReader. (io/reader (fs/file f)))]
-                            (binding [*read-eval* false]
-                              (doall (take-while #(not= ::eof %)
-                                                 (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
-                          (catch Exception _ nil))
-               ns    (some #(when (and (seq? %) (= 'ns (first %))) (second %)) forms)]
+        f     (fs/glob root "**.clj")]
+    [f (try (e/parse-string-all (slurp (fs/file f)) canvas-read-opts)
+            (catch Exception _ nil))]))
+
+(defn- statement-ids
+  "`[name id]` of every claim statement the canvas under `dir`'s `spec-dirs` declares, one per
+   statement — two statements sharing a name and a namespace are two entries."
+  [dir spec-dirs]
+  (for [[_ forms] (canvas-files dir spec-dirs)
+        :let  [ns (some #(when (and (seq? %) (= 'ns (first %))) (second %)) forms)]
         :when ns
         [[_ nm] _] (canvas-statements forms)]
     [(str nm) (str ns "/" nm)]))
+
+(defn- canvas-unread?
+  "Whether a `.clj` file under `dir`'s `spec-dirs` does not read — its statements, and so how many
+   hold a name, are unknown."
+  [dir spec-dirs]
+  (boolean (some (comp nil? second) (canvas-files dir spec-dirs))))
 
 (defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string [:set :string]]]}
   claim-ids
@@ -1089,19 +1104,22 @@
    at `base-dir` — the same name, written in another namespace: moved, into its owner's form say.
    A name is what follows a claim only where one statement holds it at both trees: a name several
    statements share at either (nido's name-once law covers its Claim alone, not the fabric's other
-   statement sorts) infers no move."
+   statement sorts) infers no move, and neither tree infers any where a canvas file does not
+   read, since who else holds a name there is unknown."
   [base-dir worktree spec-dirs]
-  (let [was     (claim-ids base-dir spec-dirs)
-        now     (claim-ids worktree spec-dirs)
-        holders (fn [dir] (frequencies (map first (statement-ids dir spec-dirs))))
-        held    [(holders base-dir) (holders worktree)]]
-    ;; counted by statement, not by id: two statements sharing a name in one namespace are one id
-    (into (sorted-map) (for [[nm olds] was
-                             :let [news (get now nm)]
-                             :when (every? #(= 1 (get % nm)) held)
-                             :let [old (first olds) new (first news)]
-                             :when (not= old new)]
-                         [old new]))))
+  (if (or (canvas-unread? base-dir spec-dirs) (canvas-unread? worktree spec-dirs))
+    {}
+    (let [was     (claim-ids base-dir spec-dirs)
+          now     (claim-ids worktree spec-dirs)
+          holders (fn [dir] (frequencies (map first (statement-ids dir spec-dirs))))
+          held    [(holders base-dir) (holders worktree)]]
+      ;; counted by statement, not by id: two statements sharing a name in one namespace are one id
+      (into (sorted-map) (for [[nm olds] was
+                               :let [news (get now nm)]
+                               :when (every? #(= 1 (get % nm)) held)
+                               :let [old (first olds) new (first news)]
+                               :when (not= old new)]
+                           [old new])))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string [:sequential :string] [:map-of :string :string]] :map]}
   retrace

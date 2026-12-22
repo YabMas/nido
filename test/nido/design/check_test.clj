@@ -996,6 +996,22 @@
         (put! tip "b.clj" "(ns canvas.b)\n(do (Rely shared \"R.\" {}))\n")
         (is (= #{"canvas.b/shared" "canvas.c/shared"} (get (design/claim-ids (str tip) ["canvas"]) "shared")))
         (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
+      (fs/delete-tree (fs/path base "canvas")) (fs/delete-tree (fs/path tip "canvas"))
+      (testing "a file auto-resolving a keyword through its ns alias still reads, and holds"
+        (put! base "a.clj" "(ns canvas.a)\n(Claim shared \"A.\" {:owner m})\n")
+        (put! base "b.clj" (str "(ns canvas.b (:require [canvas.types :as types]))\n"
+                                "(Rely shared \"R.\" {:kind ::types/K})\n"))
+        (put! tip "c.clj" "(ns canvas.c)\n(Claim shared \"A.\" {:owner m})\n")
+        (put! tip "b.clj" (str "(ns canvas.b (:require [canvas.types :as types]))\n"
+                               "(Rely shared \"R.\" {:kind ::types/K})\n"))
+        (is (= #{"canvas.b/shared" "canvas.c/shared"} (get (design/claim-ids (str tip) ["canvas"]) "shared")))
+        (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
+      (fs/delete-tree (fs/path base "canvas")) (fs/delete-tree (fs/path tip "canvas"))
+      (testing "a canvas file that does not read infers no move at all"
+        (put! base "a.clj" "(ns canvas.a)\n(Claim shared \"A.\" {:owner m})\n")
+        (put! tip "c.clj" "(ns canvas.c)\n(Claim shared \"A.\" {:owner m})\n")
+        (put! tip "b.clj" "(ns canvas.b)\n(Rely shared \"R.\" {}\n")
+        (is (= {} (design/claim-renames (str base) (str tip) ["canvas"]))))
       (finally (fs/delete-tree base) (fs/delete-tree tip)))))
 
 (deftest a-trace-is-current-at-the-digest-or-the-digest-with-the-docstring
