@@ -275,8 +275,20 @@
 ;; Admission — claims on the budget
 ;; ---------------------------------------------------------------------------
 
-(defn- read-claims [project-name]
-  (or (io/read-edn (state/shared-claims-file project-name)) {}))
+(defn- recorded-claims
+  "Every claim the project's claims file holds, by instance-id, whether or not it still counts."
+  [project-name]
+  (io/read-edn (state/shared-claims-file project-name)))
+
+(defn- read-claims
+  "The claims that count on the project's shared cluster, by instance-id: those of its claims
+   file taken in this host boot. A reboot ends every runtime and releases no claim, so one taken
+   before it names a runtime that is gone. A claim whose time cannot be read counts."
+  [project-name]
+  (into {}
+        (remove (fn [[_ {:keys [claimed-at]}]]
+                  (state/registered-before-boot? {:created-at claimed-at})))
+        (recorded-claims project-name)))
 
 (defn- on-cluster-runtimes
   "instance-id of every runtime the registry records as up on the project's shared
@@ -292,7 +304,7 @@
        distinct))
 
 (defn- claimed
-  "What runtimes on the cluster other than `instance-id` claim: every claim held, and every
+  "What runtimes on the cluster other than `instance-id` claim: every claim held in this boot, and every
    runtime registered as up there that holds none — one started before admission
    existed — at `share`."
   [project-name port instance-id share]
@@ -367,7 +379,7 @@
       (when (fs/exists? f)
         (with-lock (state/shared-lock-file project-name)
           (fn []
-            (let [claims (read-claims project-name)]
+            (let [claims (recorded-claims project-name)]
               (when (contains? claims instance-id)
                 (io/write-edn! f (dissoc claims instance-id))
                 (core/log-step (str "Released " project-name " shared-cluster claim of "

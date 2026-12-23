@@ -40,13 +40,15 @@
    runtime registered as up that holds no claim — one nido started before admission existed — is
    counted at the :session-connections the definition being admitted declares, a runtime counts
    once however many sessions share it, and two starts are admitted one at a time so each counts
-   the other. A claim is taken at admission and is released by an attempt to remove it from the
+   the other. A claim taken before the host last booted is not counted, since no runtime outlives
+   its boot; one whose time cannot be read is. A claim is taken at admission and is released by an
+   attempt to remove it from the
    claims file, which nido makes at each of these: the :postgresql stop, rollback included; the
    :postgresql stop-recorded! a stop of a start that saved no state reaches; the stop of its
    runtime, by the runtime's id whatever services the definitions name; and a throw from the
    :postgresql start that took it, before the throw goes on. Each makes the attempt whether or not
-   the runtime's processes were confirmed gone, and nothing keeps a claim, or a registry entry or
-   record naming its runtime, because a process may have survived. An attempt has two outcomes: its
+   the runtime's processes were confirmed gone, and no claim is kept because a process may have
+   survived. An attempt has two outcomes: its
    write persists and the claim is gone; or its write throws, and it is reported naming the claims
    file and the runtime, does not throw on, and leaves the claim in the file, counted, with nothing
    kept to retry it."

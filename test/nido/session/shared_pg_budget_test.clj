@@ -308,6 +308,32 @@
         (is (= {"brian--s" 30 "brian--new" 45}
                (update-vals (claims dir) :connections)))))))
 
+(deftest a-claim-from-before-the-host-booted-is-not-counted
+  ;; A reboot stops every runtime and releases none of their claims.
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (with-redefs [state/boot-began (delay (java.time.Instant/parse "2026-12-23T20:44:08Z"))]
+        (spit (str (fs/path dir "claims.edn"))
+              (pr-str {"brian--before" {:connections 45 :claimed-at "2026-12-23T20:44:07Z"}
+                       "brian--at"     {:connections 10 :claimed-at "2026-12-23T20:44:08Z"}
+                       "brian--undated" {:connections 5}}))
+        (let [{:keys [admitted]} (shared/admit! "brian" "brian--new"
+                                                {:reserved-connections 20 :session-connections 45})]
+          (is (= 2 (:runtimes admitted)))
+          (is (= 15 (:claimed admitted)) "the claim taken at the boot and the undated one")
+          (is (= #{"brian--at" "brian--undated" "brian--new"} (set (keys (claims dir))))
+              "the admission writes the file without the dead claim"))))))
+
+(deftest a-runtime-up-in-this-boot-counts-though-its-claim-reads-as-older
+  (with-cluster {:limit 100 :registry {"/wt/a" (up-entry "brian--a")}}
+    (fn [dir]
+      (with-redefs [state/boot-began (delay (java.time.Instant/parse "2026-12-23T20:44:08Z"))]
+        (spit (str (fs/path dir "claims.edn"))
+              (pr-str {"brian--a" {:connections 45 :claimed-at "2026-12-09T09:47:52Z"}}))
+        (is (= 45 (:claimed (:refused (shared/admit! "brian" "brian--new"
+                                                     {:reserved-connections 20
+                                                      :session-connections 45})))))))))
+
 (deftest a-runtime-re-admitted-replaces-its-own-claim
   (with-cluster {:limit 100 :registry {"/wt/a" (up-entry "brian--a")}}
     (fn [dir]
@@ -344,6 +370,18 @@
           (with-redefs [state/shared-dir (constantly (str (fs/parent dir)))]
             (service/stop-recorded! {:type :postgresql :mode :shared} "brian--b"))
           (is (= #{"brian--c"} (set (keys (claims dir))))))))))
+
+(deftest a-stop-removes-a-claim-from-before-the-host-booted
+  ;; Such a claim no longer counts, but the stop of its runtime still takes it out of the file.
+  (with-cluster {:limit 1000}
+    (fn [dir]
+      (with-redefs [state/boot-began (delay (java.time.Instant/parse "2026-12-23T20:44:08Z"))]
+        (spit (str (fs/path dir "claims.edn"))
+              (pr-str {"brian--a" {:connections 45 :claimed-at "2026-12-09T09:47:52Z"}
+                       "brian--b" {:connections 45 :claimed-at "2026-12-09T09:47:52Z"}}))
+        (shared/release-claim! "brian" "brian--a")
+        (is (= #{"brian--b"} (set (keys (claims dir))))
+            "only the stopped runtime's claim goes")))))
 
 (deftest destroying-the-cluster-keeps-its-runtimes-claims
   ;; A runtime's claim is held until nido stops the runtime: destroying the cluster under it
