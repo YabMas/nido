@@ -145,11 +145,11 @@
         (is (fs/exists? (release/install-release! ps good "r3" nil)))))))
 
 (deftest nido-declares-what-passes-and-refuses-what-l3-rewrites
-  (is (= {:ok [:parse :pipeline :standing :ws-state]} (readings/check ".")))
+  (is (= {:ok [:board :parse :pipeline :standing :ws-state]} (readings/check ".")))
   (let [d (readings/declaration ".")
         srcs (ck/sources "." "libraries" "resources" "src")]
     (doseq [[reading root] [[:the-pipelines-wrapper 'nido.coordinator.lane.pipeline]
-                            [:board 'nido.coordinator.work]]]
+                            [:the-board-wrapper 'nido.coordinator.work]]]
       (let [found (readings/refusals (assoc d :readings {reading {:roots [root]}}) srcs)]
         (is (some #(= :io-edge (:rule %)) found) (str reading))))
     (testing "murmur's vocabulary passes only by its declared exemption"

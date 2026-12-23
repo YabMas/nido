@@ -6,6 +6,7 @@
    Every reader of an entry's content goes through here — the ledger's own readings
    (`nido.coordinator.record.workstream`), the generations it is cut into, and the surfaces."
   (:require [clojure.edn :as edn]
+            [nido.coordinator.reading.ledger :as ledger]
             [nido.coordinator.report :as report]
             [nido.core.client :as client]
             [nido.platform.core :as core]
@@ -78,3 +79,12 @@
   [w kind]
   (into [] (keep #(parsed-row w %))
         (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any [:maybe :map]] :Ledger]}
+  ledger-of
+  "The ledger of workstream `ws-id` of `project`, whose record is `w` (nil when there is no such
+   workstream), as a pure reading is handed it: each entry `parsed`, and its `text`, as the reading
+   asks for it."
+  [project ws-id w]
+  (-> (ledger/read-by project ws-id (when w (vec (:entries w))) #(parsed w %))
+      (ledger/with-text #(text w %))))

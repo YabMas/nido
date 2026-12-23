@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.client :as client]
+            [canvas.coordinator.reading.ledger :as ledger :refer [Ledger]]
             [canvas.coordinator.report :as report]
             [fukan.common.typing.malli]))
 
@@ -29,4 +30,9 @@
     "Every entry of a kind on a workstream record, oldest first, each as `parsed` gives it, those it
      gives nil for left out."
     {:signature [:=> [:catn [:w :any] [:kind :keyword]] [:sequential :map]]
-     :delegates [parsed]}))
+     :delegates [parsed]})
+  (Operation ledger-of
+    "The ledger of a workstream record as a reading is handed it: each entry parsed, and its text,
+     read when asked for."
+    {:signature [:=> [:catn [:project :any] [:ws-id :any] [:w [:maybe :map]]] Ledger]
+     :delegates [ledger/read-by ledger/with-text parsed text]}))

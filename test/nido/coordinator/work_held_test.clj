@@ -5,6 +5,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
+   [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as workstream]
@@ -337,12 +338,12 @@
       (fn []
         (let [a (open-one! "a")
               b (open-one! "b")
-              real @#'work/with-status]
-          (with-redefs [work/with-status (fn [project row & more]
-                                           (when (= a (:ws-id row))
-                                             (replica/state (str "p/" b))
-                                             (replica/observed [::probe]))
-                                           (apply real project row more))]
+              real pipeline/status]
+          (with-redefs [pipeline/status (fn [project ws-id]
+                                          (when (= a ws-id)
+                                            (replica/state (str "p/" b))
+                                            (replica/observed [::probe]))
+                                          (real project ws-id))]
             (work/hold! {:sweep? false})
             (work/grouped :p)
             (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")

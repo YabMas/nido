@@ -281,7 +281,7 @@
                    :apply))}
 
    ;; The third refusal in a row of a landing the person's Land granted: the record is the refusal
-   ;; that placed it, carrying the refusals in a row (`work/ledger-gate`), each quoted in its words.
+   ;; that placed it, carrying the refusals in a row (`board/ledger-gate`), each quoted in its words.
    :answer-refusal
    {:record   (fn [report _ _] report)
     :question (fn [{:keys [refusal]}]

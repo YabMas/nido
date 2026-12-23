@@ -9,11 +9,13 @@
 (Kind Ledger
   "A workstream's ledger as a reading is handed it: whose it is, its index rows — nil when there is
    no such workstream — and the entries the reading weighs, each parsed and stamped: by kind, or,
-   under :read, by a function that answers the one at a seq."
+   under :read, by a function that answers the one at a seq — with, under :text, a function that
+   answers an entry's words, where a reading shows them."
   [:map [:project :any] [:id :any]
         [:entries [:maybe [:sequential :map]]]
         [:parsed [:map-of :keyword [:sequential :map]]]
-        [:read {:optional true} :any]])
+        [:read {:optional true} :any]
+        [:text {:optional true} :any]])
 
 (Module reading-ledger
   "What a reading is handed of a workstream, and the one place that ledger is cut into the
@@ -37,6 +39,12 @@
     {:signature [:=> [:catn [:project :any] [:ws-id :any] [:rows [:maybe [:sequential :map]]] [:read :any]]
                  Ledger]
      :delegates [handed]})
+  (Operation with-text
+    "The ledger with a function that answers an entry's words by seq, for a reading that shows them."
+    {:signature [:=> [:catn [:ledger Ledger] [:text :any]] Ledger]})
+  (Operation text-at
+    "The words of the entry at a seq; refuses a ledger nobody handed any."
+    {:signature [:=> [:catn [:ledger Ledger] [:seq-n :any]] [:maybe :string]]})
   (Operation of-kind
     "The entries of a kind the ledger was handed, oldest first; refuses a kind nobody handed it, so
      a caller that forgot one is told rather than answered from an emptier ledger."

@@ -5,6 +5,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.phase :refer [progress]]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.reading.reentry :as reentry]
@@ -14,7 +15,6 @@
             [canvas.coordinator.record.generation :refer [current-design]]
             [canvas.coordinator.record.standing :refer [governing-design]]
             [canvas.coordinator.record.workstream :refer [append-entry! open-phase! reopen!]]
-            [canvas.coordinator.view.workstreams :refer [phase-progress]]
             [canvas.coordinator.work :refer [advance-phase! board-bands core-resolve! list-workstreams restore!]]
             [canvas.tasks.nido-land :refer [record]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
@@ -76,8 +76,12 @@
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board-row-progress
-  "Every row list-workstreams answers for an unfinished workstream in a band the board draws, where its governing design is phased and still stands, carries its phase progress; a finished workstream's row, done or dismissed, carries none."
+  "Every row list-workstreams answers carries whatever phase progress with-status gave it [awaiting-gate-on-the-board-row-progress-placed], and none where it gave none."
   {:evidence "round" :owner list-workstreams :reads [list-workstreams] :kind "guarantee" :source "judged"})
+
+(Claim awaiting-gate-on-the-board-row-progress-placed
+  "A row with-status places in a band the board draws, of an unfinished workstream whose governing design is phased and still stands, carries its phase progress; a finished workstream's row, done or dismissed, carries none."
+  {:evidence "round" :owner board/with-status :reads [board/with-status] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-show-progress
   "The dashboard shows a phased row's current phase out of its total and, while it awaits a gate, that gate's criterion, and offers asserting the gate, with a field for its evidence, on an :awaiting-gate row."
@@ -109,8 +113,8 @@
 
 (Claim plan-governed-by-its-close-rows
   "The phase progress a board row carries is phase-progress's, read over the design record-generation's current-design names and no other."
-  {:evidence "round" :owner phase-progress :reads [phase-progress] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner board/phase-progress :reads [board/phase-progress] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-facade-gate
-  "The facade's gate and advance-phase! read phase progress over the design record-generation's current-design names and no other, so the gate a person is shown is the gate that opens."
+  "The facade's gate shows the phase progress its row carries [plan-governed-by-its-close-rows] and reads none of its own, and advance-phase! opens the gate of the design record-generation's current-design names and no other, so the gate a person is shown is the gate that opens."
   {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [canvas.coordinator.work/gate advance-phase!] :kind "guarantee" :source "judged"})

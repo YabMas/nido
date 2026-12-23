@@ -3,25 +3,14 @@
 
    Pure read model: read, classify, render. NO WRITES — which is what lets a surface show the
    work plane without being able to disturb it."
-  (:require [fukan.common.vocab.code.kind :refer [Kind]]
-            [fukan.common.vocab.code.module :refer [Module]]
+  (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.board :as board :refer [WorkstreamRow]]
             [canvas.coordinator.reading.naming :as naming]
+            [canvas.coordinator.record.entry :as entry]
             [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [fukan.common.typing.malli]))
-
-(Kind WorkstreamRow
-  "One workstream as a surface shows it: its label, where it stands, whether it needs a person,
-   how engaged it is, and what is underway against it right now.
-
-   ENGAGEMENT AND ACTIVITY ARE TWO FACETS, not one. Engagement says whether anyone is engaged
-   and whether they are waiting on you; activity says which of the things that can be underway
-   IS. A row commonly carries an engagement and no activity — a human is in the session and has
-   started nothing nido can name — and that is the resting state rather than a gap.
-
-   DERIVED, never stored. A row is recomputed from the workstream and its sessions every time,
-   which is why a board cannot show a stage the records do not support.")
 
 (Module view-workstreams
   "The workstreams surface: rows, their grouping, and the session rows beneath them.
@@ -29,7 +18,6 @@
    The largest read model, because a workstream's display state is derived from three places at
    once — the record, its sessions, and whatever the external ref's source says. Doing that in a
    surface is how two surfaces come to disagree about what stage something is at."
-  {:child [WorkstreamRow]}
   (Operation notion-ref
     "The workstream's Notion ref, or nil."
     {:signature [:=> [:catn [:ws Workstream]] [:maybe :map]]
@@ -70,12 +58,7 @@
     "One display row: what the workstream is and where it came from. Where it sits on the board is
      status's answer, added above this."
     {:signature [:=> [:catn [:project :project/id] [:ws Workstream]] WorkstreamRow]
-     :delegates [label tag last-activity ws-source workstream/sessions]})
-  (Operation phase-progress
-    "Where a workstream is in its standing design's phase plan — asked apart from the row
-     because it reads the design's standing, which only a drawn row needs."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
-     :delegates [workstream/read-ws]})
+     :delegates [board/workstream-row entry/ledger-of workstream/sessions]})
   (Operation workstream-rows
     "Every display row for a project."
     {:signature [:=> [:catn [:project :project/id]] [:vector WorkstreamRow]]

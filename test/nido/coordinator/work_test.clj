@@ -18,6 +18,7 @@
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.lane.facets]
    [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.reading.board :as board]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
@@ -2527,7 +2528,7 @@
     (fn [_]
       (let [w  (workstream/create! :brian {:external-refs [] :activated? true})
             id (:id w)]
-        (with-redefs-fn {#'work/band-of (fn [& _] :shipping)}
+        (with-redefs-fn {#'board/band-of (fn [& _] :shipping)}
           (fn []
             (let [row (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian)))
                   ws  (work/workstream :brian id)]
@@ -3673,9 +3674,9 @@
                   nido.coordinator.record.drain/drain?          (fn [w] (= "d" (:id w)))
                   nido.coordinator.record.drain/slices          (constantly [{:ws-id "s"}])
                   work/core-of (fn [_ id] (when (= "s" id) {:state {:closed? @slice-closed-in-core?}}))]
-      (is (= :open-slice (#'work/waits-on :brian "d" :drained nil nil)) "an open slice is waited on")
+      (is (true? (#'work/open-slice? :brian "d")) "an open slice is waited on")
       (reset! slice-closed-in-core? true)
-      (is (nil? (#'work/waits-on :brian "d" :drained nil nil))
+      (is (false? (#'work/open-slice? :brian "d"))
           "a slice the core closed is no deliberate wait"))))
 
 (deftest a-queued-arrival-waits-on-the-person-and-is-no-stall

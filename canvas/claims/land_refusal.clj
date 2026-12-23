@@ -9,6 +9,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.reading.reentry :as reentry]
             [canvas.coordinator.lane.github :refer [lane-github-merge]]
@@ -43,8 +44,12 @@
   {:evidence "test" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim person-sees-the-refusal
-  "coordinator-work places a refused workstream's row at :landing-refused, never :land-granted or :release-candidate, carrying the refusal's words [refusal-words] verbatim, and never offers Land on it while the core holds the :merge grant. With the grant held and fewer than three refusals in a row the clearing is the agent's move: the row does not need the person while the core works on it or a deliberate wait stands, and with the core idle and no such wait it reads stalled, needing the person as a :system-error, as any agent-owed move nothing makes does. From the third, with the grant held, it needs the person, quoting the words of each refusal in the row, and offers Try again — which appends a :landing :renewed, the person's act, leaving the grant held, so the refusals in a row start again — and Send back. With no grant held — a landing the person ran without pressing Land — and the implementation review passed, the person owes the move and is offered Land, which at :landing-refused first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant. Where that Land puts the change in the landing queue, the queue carries it out and the conductor is not told of it; otherwise the conductor hears that Land and, under [conductor-told-the-refusal], directs the unit to clear the refusal. With no grant held and that review not passed, the row owes the implementation review, the machine's move, and Land is neither offered nor granted."
+  "At a refused landing the person's Try again appends a :landing :renewed, their act, leaving the grant held, so the refusals in a row start again. Their Land there, once the implementation review passed, first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant. Where that Land puts the change in the landing queue, the queue carries it out and the conductor is not told of it; otherwise the conductor hears that Land and, under [conductor-told-the-refusal], directs the unit to clear the refusal. While that review has not passed, Land gives no grant."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
+
+(Claim person-sees-the-refusal-on-the-row
+  "with-status places a refused workstream's row at :landing-refused, never :land-granted or :release-candidate, carrying the refusal's words [refusal-words] verbatim, and no card offers Land on it while the core holds the :merge grant. With the grant held and fewer than three refusals in a row the clearing is the agent's move: the row does not need the person while the core works on it or a deliberate wait stands, and with the core idle and no such wait it reads stalled, needing the person as a :system-error, as any agent-owed move nothing makes does. From the third, with the grant held, it needs the person, and its card quotes the words of each refusal in the row and offers Try again and Send back. With no grant held — a landing the person ran without pressing Land — and the implementation review passed, the person owes the move and is offered Land. With no grant held and that review not passed, the row owes the implementation review, the machine's move, and no card offers Land."
+  {:evidence "round" :owner board/reading-board :reads [board/with-status board/row-gate] :kind "guarantee" :source "judged"})
 
 (Claim sent-back-restarts
   "A :sent-back is a restart: no trail record before it is a stage passed."

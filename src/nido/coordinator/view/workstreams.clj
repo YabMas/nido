@@ -6,9 +6,9 @@
    coordination overview."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.reading.board :as board]
    [nido.coordinator.reading.naming :as naming]
-   [nido.coordinator.record.phase :as phase]
-   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.workstream :as workstream]))
 
 ;; What a workstream is called and where it came from is read by `nido.coordinator.reading.naming`.
@@ -85,61 +85,16 @@
       (not-empty (some-> ws workstream/newest-record :title))
       (some (comp not-empty :name) (remove #(machine-name? (:name %)) sessions))))
 
-(defn- standing-design
-  "The design whose plan governs the workstream (`standing/governing-design` — the one
-   its gate opens under) when it stands — something let it be built (`:buildable?`) — or nil. Only a
-   phased one is asked, so an unphased row pays no standing read: it has no progress
-   whether or not its design stands."
-  [project ws-id]
-  (when-let [d (standing/governing-design project ws-id)]
-    (when (and (seq (:phases d))
-               (:buildable? (standing/of-design project ws-id d)))
-      d)))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :Workstream] :WorkstreamRow]}
   workstream-row
-  "One display row for a workstream: what it is and where it came from — label, links, source,
-   priorities, activity, open findings. Where it sits on the board, whether it needs a person and
-   what is underway are status's to answer, and the board adds them (`work/list-workstreams`)."
+  "One display row for a workstream: what it is and where it came from (`reading.board/workstream-row`)
+   — over its record `ws`, its ledger and its sessions, fetched here. Where it sits on the board is
+   status's to answer, and the board adds it (`work/list-workstreams`)."
   [project ws]
-  (let [sessions (workstream/sessions project (:id ws))]
-    {:ws-id           (:id ws)
-     :project         project
-     :br-id           (:id (ledger-ref ws))
-     ;; promote-id stays Notion-or-GitHub. A Slack inbox workstream IS promotable,
-     ;; but its promote decisions (:triaging etc.) are reported br-independently,
-     ;; so it needs no promote-id.
-     :promote-id      (or (:id (notion-ref ws))
-                          (some #(when (= :github-issue (:adapter %)) (:id %)) (:external-refs ws)))
-     :label           (label ws sessions)
-     :tag             (tag ws sessions)
-     :links           (ref-links ws)
-     :source          (ws-source ws)
-     :priority        0
-     :session-count   (count sessions)
-     :last-activity   (last-activity ws)
-     :facets          (:facets ws)
-     ;; Standing's answer, read off the ledger — the one placement asks. Asked only of a ledger
-     ;; holding a findings round that is not settled: nearly none are, a board reads thousands
-     ;; of rows, and only the board draws the count, never on a settled row — while a settled
-     ;; review's findings are the costliest ledgers to read.
-     :open-findings   (if (and (some #(= :findings (:kind %)) (:entries ws))
-                               (let [c (workstream/closure ws)]
-                                 (or (nil? c) (= :between-phases (:outcome c)))))
-                        (count (standing/open-findings project (:id ws)))
-                        0)}))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
-  phase-progress
-  "Where workstream `ws-id` is in its standing design's phase plan, nil for an
-   unphased one, one whose design no longer stands, or no workstream at all.
-
-   Not part of `workstream-row`: it reads the design's standing, the costliest
-   thing a row asks, and every row paid it — ~1000 rows per board refresh, nearly
-   all of them in :done, which nothing draws."
-  [project ws-id]
-  (when-let [ws (workstream/read-ws project ws-id)]
-    (phase/progress (standing-design project ws-id) (:entries ws))))
+  (board/workstream-row {:project  project
+                         :record   ws
+                         :ledger   (entry/ledger-of project (:id ws) ws)
+                         :sessions (workstream/sessions project (:id ws))}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] [:vector :WorkstreamRow]]}
   workstream-rows
@@ -183,7 +138,7 @@
    :ready are omitted: :done is done; :ready (triaged, awaiting pickup) is the
    backlog, which lives in Notion, not on the nido board.
 
-   :dismissed needs no special-casing here — work/to-spine has already stamped
+   :dismissed needs no special-casing here — board/to-spine has already stamped
    the stage, so a plain group-by collects the band for every origin.
 
    Every band but :triage is newest-activity first and nothing else: a row

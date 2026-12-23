@@ -33,6 +33,8 @@
    (`:ws-sessions`), not the core with its Jobs, so a Job's step repairs no placement; and the
    registry is read as each workstream's binding."
   (:require [nido.coordinator.lane.pipeline :as pl]
+            [nido.coordinator.reading.board :as board]
+            [nido.coordinator.reading.card :as card]
             [nido.coordinator.reading.ledger :as ledger]
             [nido.coordinator.reading.pipeline :as pipeline]
             [nido.coordinator.reading.standing :as reading]
@@ -218,25 +220,20 @@
   (some-> (#'work/compute-entry project ws-id) (dissoc :reads)))
 
 (defn gate-parts
-  "The two cards `work/row-gate` chooses between for board row `entry` of workstream `ws-id`, each
-   where it is made: the core's ask (`work/core-gate`) and the card its needs make (a landing, a
-   failed start or else a stall, a move its position owes) — read only where the row owes a card,
-   as `compute-entry` reads its :gate. `row-gate` is the first of them that is there.
-   A SECOND DEFINITION of `row-gate`'s dispatch (as across's `slice-unlandable` is of
-   `ws/slice-unlandable`): `:gate-ops`'s agreement with `gates*` shows that this split, put back
-   together as a keyed union with an anti-join, gives today's cards on these copies — not that it
-   splits `row-gate` as `row-gate` would, where the two never both occur."
+  "The two cards `board/row-gate` chooses between for board row `entry` of workstream `ws-id`, each
+   where it is made: the core's ask (`board/core-gate`) and the card its needs make
+   (`board/needs-gate`) — read only where the row owes a card, as `board/entry` reads its :gate.
+   `row-gate` is the first of them that is there."
   [project entry]
   (let [row (:row entry)
         needs (get-in row [:status :needs])]
-    (when (and needs (#'work/owes-card? row (:settled? entry)))
-      (let [tag #(some-> % (assoc :needs needs))]
-        {:ask (tag (#'work/core-gate project row))
-         :needs (tag (case needs
-                       :landing (#'work/landing-gate project row)
-                       :system-error (or (#'work/failure-gate project row) (#'work/stall-gate project row))
-                       :ask (#'work/ledger-gate project row)
-                       nil))}))))
+    (when (and needs (card/owes-card? row (:settled? entry)))
+      (let [tag #(some-> % (assoc :needs needs))
+            ws-id (:ws-id row)
+            in (#'board/heard
+                (#'work/inputs project ws-id (ws/read-ws project ws-id) (#'work/core-of project ws-id)))]
+        {:ask (tag (board/core-gate in row))
+         :needs (tag (board/needs-gate in row))}))))
 
 (defn board-row
   "`:board-row`'s group function: the workstream's held board row, over its `:pipeline` row (the

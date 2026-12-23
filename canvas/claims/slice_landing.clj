@@ -7,6 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.lane.drain :refer [land!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline status]]
             [canvas.coordinator.record.drain :refer [slice-position]]
@@ -30,8 +31,8 @@
   {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-reads-as-landing
-  "The observation coordinator-work builds of an open, unpaused, activated slice at :slice-reviewed or :slice-cleared — its :merge grant not held, or held with its landing failed — on which no failure only the person clears and no core ask stands, has :landing? true."
-  {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
+  "The observation reading-board builds of an open, unpaused, activated slice at :slice-reviewed or :slice-cleared — its :merge grant not held, or held with its landing failed — on which no failure only the person clears and no core ask stands, has :landing? true."
+  {:evidence "test" :owner board/reading-board :reads [board/with-status board/observation] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-reads-as-landing-of-answers
   "of answers the observation [slice-landing-reads-as-landing] describes — open, unpaused, activated, :owed-by :person and :landing? true, with no failure only the person clears and no core ask standing — :stalled false, :needs-you true and :needs :landing."
@@ -50,8 +51,8 @@
   {:evidence "test" :owner slice-position :reads [slice-position] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats-placed-by-work
-  "A slice's held :merge grant never re-places it: coordinator-work places a slice where slice-position does, never at :land-granted, and its observation carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so neither reads stalled and neither is carded for the position it is at: what still brings one to Needs you is a question the core holds open, or a failure only the person clears."
-  {:evidence "test" :owner coordinator-work :reads [coordinator-work read-gates] :kind "guarantee" :source "judged"})
+  "A slice's held :merge grant never re-places it: with-status places a slice where slice-position does, never at :land-granted, and its observation carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so neither reads stalled and neither is carded for the position it is at: what still brings one to Needs you is a question the core holds open, or a failure only the person clears."
+  {:evidence "test" :owner board/reading-board :reads [board/with-status board/observation board/row-gate] :kind "guarantee" :source "judged"})
 
 (Claim slice-own-work-still-stalls
   "A slice at :slice-started, :implementing or :slice-implemented — its own unit open, nobody holding it, the core idle, no pause, failure or deliberate wait — still reads :stalled, :needs :system-error."

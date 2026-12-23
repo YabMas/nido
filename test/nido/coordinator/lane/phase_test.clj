@@ -5,11 +5,12 @@
    [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.phase :as lphase]
+   [nido.coordinator.reading.board :as board]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
-   [nido.coordinator.record.workstream :as ws]
-   [nido.coordinator.view.workstreams :as wsv]))
+   [nido.coordinator.record.workstream :as ws]))
 
 (use-fixtures :each old-records/writes-old-records)
 
@@ -72,15 +73,21 @@
           (is (= 2 (:phase (last (filter #(= :phase-gate (:kind %)) (:entries w)))))
               "the index row carries the gate's identity, since progress parses nothing"))))))
 
+(defn- shown-phase
+  "The phase a board row reports of workstream `id`."
+  [id]
+  (board/phase-progress (entry/ledger-of :brian id (ws/read-ws :brian id))
+                        #(standing/of-design :brian id %)))
+
 (deftest no-phase-opens-under-a-design-that-no-longer-stands
   (with-tmp
     (fn []
       (let [id (between-phases)]
-        (is (= 1 (:current (wsv/phase-progress :brian id))) "while it stands, a reader reports its phase")
+        (is (= 1 (:current (shown-phase id))) "while it stands, a reader reports its phase")
         (ws/append-entry! :brian id {:kind :retraction}
                           (pr-str {:format :retraction :retracts {:seq 4}
                                    :because "the design is not true of the code" :evidence ["src/a.clj:9"]}))
-        (is (nil? (wsv/phase-progress :brian id)) "retracted, no reader reports a phase of it")
+        (is (nil? (shown-phase id)) "retracted, no reader reports a phase of it")
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"entry 4 no longer stands"
                               (lphase/advance! :brian id {:evidence "error rate flat for a week"})))
         (is (nil? (ws/latest-entry :brian id :phase-gate)) "and nothing was written")))))

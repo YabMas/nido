@@ -12,6 +12,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.record.drain :refer [record-drain]]
             [canvas.coordinator.lane.drain :refer [advance! lane-drain]]
@@ -19,7 +20,7 @@
             [canvas.coordinator.view.drains :refer [view-drains]]
             [canvas.coordinator.record.workstream :refer [Workstream]]
             [canvas.coordinator.work :refer [coordinator-work]]
-            [canvas.coordinator.view.workstreams :refer [view-workstreams]]
+            [canvas.coordinator.view.workstreams :refer [grouped-by-stage]]
             [canvas.ui.surface :refer [drains-page ui-server]]))
 
 (Claim drain-born-from-established-pattern
@@ -91,8 +92,12 @@
   {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/plan-slice! canvas.coordinator.record.drain/graduation-claim] :kind "guarantee" :source "judged"})
 
 (Claim overview-bands-derived-from-origin-and-position
-  "A workstream's band on the overview is the one its origin, its position and the recorded stage choice give, with overrides, in this order: a workstream the core reads stuck is :in-progress, whatever else would place it, so no undrawn band hides a process that will not exit; an Establish workstream whose proposal awaits the person is :in-progress, whatever closed it; one its ledger closed is on :awaiting-gate where that close is between phases, on :dismissed where it is a dismissal, and else on :done, whether or not the core holds it closed; any other the core holds closed is :done; and one the core has placed at work while its ledger reads intake is :in-progress where that band is :triage or :ready. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns, save one the core reads stuck, which the first override draws in progress."
-  {:evidence "round" :owner view-workstreams :reads [canvas.coordinator.view.workstreams/workstream-rows canvas.coordinator.view.workstreams/grouped-by-stage] :kind "guarantee" :source "judged"})
+  "grouped-by-stage draws no :done band and none for :drained, the band an open drain or slice takes [overview-bands-derived-from-origin-and-position-placed], which another page owns."
+  {:evidence "round" :owner grouped-by-stage :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
+
+(Claim overview-bands-derived-from-origin-and-position-placed
+  "A workstream's band on the overview is the one its origin, its position and the recorded stage choice give, with overrides, in this order: a workstream the core reads stuck is :in-progress, whatever else would place it, so no undrawn band hides a process that will not exit; an Establish workstream whose proposal awaits the person is :in-progress, whatever closed it; one its ledger closed is on :awaiting-gate where that close is between phases, on :dismissed where it is a dismissal, and else on :done, whether or not the core holds it closed; any other the core holds closed is :done; and one the core has placed at work while its ledger reads intake is :in-progress where that band is :triage or :ready. An open workstream whose origin is :drain or :slice takes :drained, which the overview does not draw, save one the core reads stuck, which the first override puts in progress."
+  {:evidence "round" :owner board/with-status :reads [board/with-status] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row
   "The drains page, /structure/drains, lists each open drain with its exit label, its progress under its current recipe and the trend of its census, how many slices are in flight and how many decisions it owes the person, and leads from each to the drain's own page."

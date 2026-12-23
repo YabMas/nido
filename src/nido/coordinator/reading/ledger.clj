@@ -38,6 +38,25 @@
   [project ws-id rows read]
   (assoc (handed project ws-id rows {}) :read read))
 
+(defn ^{:malli/schema [:=> [:cat :Ledger :any] :Ledger]}
+  with-text
+  "`ledger`, handed the words of its entries too: `text` answers the content of the entry at a seq as
+   it was written, or nil when there is none — for a reading that shows an entry that is no record, or
+   that no longer parses."
+  [ledger text]
+  (assoc ledger :text text))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :any] [:maybe :string]]}
+  text-at
+  "The content of the entry at `seq-n` as it was written, or nil when there is none. Throws, :reason
+   :text-not-handed, when the ledger was handed no text (`with-text`)."
+  [ledger seq-n]
+  (if-let [text (:text ledger)]
+    (text seq-n)
+    (throw (ex-info (str "a reading asked for the words of entry " seq-n " of " (:id ledger)
+                         ", which its caller did not hand it")
+                    {:reason :text-not-handed :seq seq-n :ws-id (:id ledger)}))))
+
 (defn- row-at [entries n]
   (some #(when (= n (:seq %)) %) entries))
 

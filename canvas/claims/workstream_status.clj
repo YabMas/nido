@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the modules
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.activity :as activity]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drive :refer [status]]
@@ -97,4 +98,4 @@
 
 (Claim board-stage-from-records-one-activity
   "A non-bare board row's needs-you, the category it needs the person in, engagement, live and what is underway are fields of one activity, of over the row's one observation."
-  {:evidence "round" :owner canvas.coordinator.view.workstreams/view-workstreams :reads [workstream-row canvas.coordinator.view.workstreams/WorkstreamRow] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner board/reading-board :reads [board/with-status board/coordination board/WorkstreamRow] :kind "guarantee" :source "judged"})

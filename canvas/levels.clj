@@ -35,6 +35,7 @@
             [canvas.coordinator.lane.start :as coordinator-lane-start]
             [canvas.coordinator.lane.work :as coordinator-lane-work]
             [canvas.coordinator.reading.activity :as coordinator-reading-activity]
+            [canvas.coordinator.reading.board :as coordinator-reading-board]
             [canvas.coordinator.reading.card :as coordinator-reading-card]
             [canvas.coordinator.reading.establish :as coordinator-reading-establish]
             [canvas.coordinator.reading.goals :as coordinator-reading-goals]
@@ -230,6 +231,7 @@
             coordinator-lane-start/lane-start
             coordinator-lane-work/lane-findings coordinator-lane-work/lane-phase
             coordinator-reading-activity/reading-activity
+            coordinator-reading-board/reading-board
             coordinator-reading-card/reading-card
             coordinator-reading-establish/reading-establish
             coordinator-reading-goals/reading-goals

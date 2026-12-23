@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.work :refer [coordinator-work list-workstreams all-gates board-stamp grouped winding-down gates all-grouped facet-values]]
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
@@ -48,5 +49,9 @@
   {:evidence "round" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim at-rest-defined
-  "A held workstream is at rest when its row's engagement is :settled and no run on it is stuck, or when its ledger reads it finished and no run on it is stuck: a row whose process will not exit is never at rest, though its engagement reads :settled. A workstream closed while its person still owes a decision on it — the gate of one closed between phases, the proposal of an Establish workstream — reads neither settled nor finished, whatever closed it, and so is not at rest. Being at rest is decided each time its row is recomputed, from that row alone, and decides nothing but which refreshes reach the row: a row's gate and its band are derived exactly as when nothing is at rest, and an at-rest row's gate is held as its row was last recomputed until a refresh reaches it."
+  "A held workstream is at rest when entry answers its row :settled? or its workstream :finished? [at-rest-defined-settled-or-finished]. A workstream closed while its person still owes a decision on it — the gate of one closed between phases, the proposal of an Establish workstream — is answered neither, whatever closed it, and so is not at rest. Being at rest is decided each time its row is recomputed, from that row alone, and decides nothing but which refreshes reach the row: a row's gate and its band are derived exactly as when nothing is at rest, and an at-rest row's gate is held as its row was last recomputed until a refresh reaches it."
   {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
+
+(Claim at-rest-defined-settled-or-finished
+  "entry answers a row :settled? when its engagement is :settled and no run on it is stuck, and its workstream :finished? when its ledger reads it finished, no Establish proposal of it awaits the person and no run on it is stuck: a row whose process will not exit is neither, though its engagement reads :settled."
+  {:evidence "test" :owner board/entry :reads [board/entry] :kind "guarantee" :source "judged"})

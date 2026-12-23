@@ -10,7 +10,6 @@
    today's storage — no migration."
   (:require
    [babashka.fs :as fs]
-   [clojure.edn :as edn]
    [clojure.string :as str]
    [cognitect.transit :as transit]
    [malli.core :as m]
@@ -25,12 +24,13 @@
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.report :as report]
-   [nido.coordinator.report.ask :as ask]
    [nido.coordinator.lane.drain :as drain-lane]
    [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.phase :as phase]
+   [nido.coordinator.reading.board :as board]
    [nido.coordinator.reading.card :as card]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.review-queue :as review-queue]
    [nido.coordinator.record.state :as cstate]
@@ -39,7 +39,6 @@
    [nido.platform.io :as io]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.drain :as rdrain]
-   [nido.coordinator.record.establish :as restablish]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.drain :as source-drain]
@@ -146,14 +145,6 @@
   [position]
   (card/awaiting-human position))
 
-(def ^:private landing-positions
-  "The positions a Land the core already holds lands from (`reading.card/landing-positions`)."
-  card/landing-positions)
-
-(def ^:private person-lands?
-  "Whether the person's Land lands a position (`reading.card/person-lands?`)."
-  card/person-lands?)
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
   asks-several?
   "True when `report` is a blocker asking more than one question (`reading.card/asks-several?`)."
@@ -184,10 +175,6 @@
   [a]
   (card/core-ask-card a))
 
-(def ^:private gate-of-asks
-  "The gate of a spine row from the asks awaiting the person (`reading.card/gate-of-asks`)."
-  card/gate-of-asks)
-
 (def ^:private turn-pos
   "Where a conductor turn falls among its workstream's (`reading.card/turn-pos`)."
   @#'card/turn-pos)
@@ -199,25 +186,9 @@
   [state]
   (card/conductor-failures state))
 
-(def ^:private error-of-asks
-  "The error card of a spine row whose conductor stopped (`reading.card/error-of-asks`)."
-  card/error-of-asks)
-
-(def ^:private card
-  "A Needs you card for a spine row that no core ask makes (`reading.card/card`)."
-  card/card)
-
-(def ^:private landing-gate
-  "The :landing card of a spine row the person's Land lands (`reading.card/landing-gate`)."
-  card/landing-gate)
-
 (def ^:private stall-gate
   "The :system-error card of a spine row its activity reads stalled (`reading.card/stall-gate`)."
   card/stall-gate)
-
-(def ^:private owes-card?
-  "Whether a spine row gets a Needs you card (`reading.card/owes-card?`)."
-  card/owes-card?)
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] :keyword]}
   classify-origin
@@ -226,23 +197,6 @@
    workstreams are NOT scratch — scratch is keyed on the :scratch stage marker)."
   [ws]
   (wsv/ws-source ws))
-
-(defn- to-spine
-  "Project one wsv row onto the single spine: its :source is the spine's :origin.
-
-   The one function BOTH row paths pass through — list-workstreams (the board list) and
-   work/workstream (the detail pane). Where a workstream's row sits is status's answer and is
-   added by `with-status`."
-  [row]
-  (-> row
-      (assoc :origin (:source row))
-      (dissoc :source)))
-
-(def ^:private unrendered-bands
-  "Stages with no band on the board (`board-bands`), whose rows carry no phase progress.
-   :done is dropped by grouped-by-stage outright; :dismissed is grouped there and never
-   banded; :drained is every drain and slice, whose own page is /drains."
-  #{:done :dismissed :drained})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
   release-candidate?
@@ -308,186 +262,90 @@
 
 (declare live-session-names replyable? held-project held-value winding-down* gates*)
 
-(defn- band-of
-  "The board band of an OPEN workstream, read off its ledger: :drained for a drain or a slice,
-   whatever it holds — /drains shows them, never the overview; in progress while status places it
-   at an unanswered blocker; for a ledger the pipeline cannot read, the
-   stage chosen for it else in progress; settled when status's position says a person
-   settled it in Notion; a person's or nido's recorded stage choice, while no record of the work
-   is newer than it — the intake pen among them, which queueing a report records; a one-off's own band;
-   else where its position says the work is."
-  [project ws-id origin position]
-  (let [chosen   (standing/chosen-stage project ws-id (cws/read-ws project ws-id))
-        ;; Status places a ticket settled in Notion since its last stage choice; read off the
-        ;; position, never off the entry, so the band and the pane's owed-by are one answer.
-        settled? (some? (:settled-in-notion position))]
-    (cond
-      ;; An unanswered blocker is answered only by an entry naming it, never by a stage choice
-      ;; made over it nor by where the workstream came from: status places it :blocked, and the
-      ;; band takes that from status. (A settlement never stands over one, so this is not ahead
-      ;; of :done.)
-      (contains? #{:drain :slice} origin)            :drained
-      (= :blocked (:at position))                    :in-progress
-      ;; A ledger of records the pipeline cannot read is a person's reading, not a derivation:
-      ;; it keeps the stage a person chose for it, and is otherwise in progress — never moved
-      ;; on to a later band by a default.
-      (= :unplaceable (:at position))                (or chosen :in-progress)
-      settled?                                       :done
-      chosen                                         chosen
-      (= :scratch origin)                            :in-progress
-      (= :triage-awaiting (:at position))            :triage
-      ;; An assigned issue needs no triage: its body is the brief, so it waits for a person to
-      ;; pick it up, as a triaged ticket does.
-      (= :intake (:at position))                     (if (#{:triaged :issue} (:intake position))
-                                                       :ready
-                                                       :triage)
-      :else                                          :in-progress)))
-
 (defn- core-of
   "Workstream `ws-id`'s coordination in the core (`wcore/held-ws`), or nil when the core holds
    none. Inside a pass over its project (`cws/over-project`) it answers from the pass's one read."
   [project ws-id]
   (wcore/held-ws project ws-id))
 
-;; What a row says about its coordination — its band, who owes it, whether anything runs, whether
-;; it needs the person — is one reading: `act/of` over the row's observation, built here because
-;; this is the band that reaches every source it takes (records and the core).
+;; What a row says — its band, who owes it, whether anything runs, the card it puts on Needs you — is
+;; one reading, `nido.coordinator.reading.board`, over what is fetched for it here, because this is the
+;; band that reaches every source it takes (records and the core).
 
-(def ^:private intake-bands
-  "The bands whose rows wait on the person's Promote or Apply, which the board offers them."
-  #{:incoming :triage :ready})
+(defn- core-answers
+  "What the board's reading is handed of the core's entry `cw` of a workstream, nil when the core
+   holds none: its :state, and what the core's own functions answer over that one state — so nothing a
+   row says of the core is read at another moment than the rest."
+  [cw]
+  (when cw
+    {:state        (:state cw)
+     :activity     (wcore/activity cw)
+     :failure      (wcore/failure cw)
+     :held-units?  (wcore/held-units? cw)
+     :position     (wcore/position cw)
+     :failed-start (wcore/failed-start (:state cw))
+     :moves-on?    (landing/moves-on? (:state cw))
+     :failures     (filter domain/machine-ask? (:awaiting cw))
+     :questions    (remove domain/machine-ask? (:awaiting cw))}))
 
-(def ^:private drain-pass-positions
-  "The positions record-drain places as nido's move on an autonomous drain: a cleared slice whose
-   landing nido's drain pass grants or renews, and an exhausted drain it closes. That pass, not
-   the core, makes the move, so the idle core owes it nothing."
-  #{:slice-autonomous :drain-closing})
+(defn- open-slice?
+  "Whether workstream `ws-id` is a drain and a slice of it is open. A slice is closed as its row
+   reads it: by its ledger's closure, or by the core's, which Done and Drop record without one."
+  [project ws-id]
+  (let [w (cws/read-ws project ws-id)]
+    (boolean
+     (and w (rdrain/drain? w)
+          (some (fn [{sid :ws-id}]
+                  (let [c (some->> sid (cws/read-ws project) cws/closure)]
+                    (and (or (nil? c) (= :between-phases (:outcome c)))
+                         (not (get-in (some->> sid (core-of project)) [:state :closed?])))))
+                (rdrain/slices w))))))
 
-(defn- waits-on
-  "The deliberate wait workstream `ws-id`, open in band `band` at position `at`, rests on, or nil:
-   :landing-under-way for a slice whose landing is under way (record-drain's :slice-landing),
-   which its merge or its landing's failure moves, and for a change the landing queue moves on by
-   itself, as the core holds it in `cw` (`landing/moves-on?`); :drain-pass for a position nido's
-   drain pass moves (`drain-pass-positions`); :person-act for a row on an intake band; :open-slice for a
-   drain while a slice of it is open — that slice's own row says whether it is stalled. A slice
-   is closed as its row reads it: by its ledger's closure, or by the core's, which Done and Drop
-   record without one."
-  [project ws-id band at cw]
-  (cond
-    (or (= :slice-landing at)
-        (landing/moves-on? (:state cw))) :landing-under-way
-    (drain-pass-positions at)      :drain-pass
-    (contains? intake-bands band) :person-act
-    (= :drained band)
-    (let [w (cws/read-ws project ws-id)]
-      (when (and w (rdrain/drain? w)
-                 (some (fn [{sid :ws-id}]
-                         (let [c (some->> sid (cws/read-ws project) cws/closure)]
-                           (and (or (nil? c) (= :between-phases (:outcome c)))
-                                (not (get-in (some->> sid (core-of project)) [:state :closed?])))))
-                       (rdrain/slices w)))
-        :open-slice))))
+(defn- settled-answers
+  "`core-answers` of the core's entry `cw` as it stands once its workstream's close has reached the
+   core (`carry-closes!`), which withdraws what is asked there, and with no failed start on it. A
+   person's hold on its units stands."
+  [cw]
+  (core-answers
+   (wcore/of-state
+    (-> (:state cw)
+        (assoc :closed? true :conductor-stopped? false :operator-asks {})
+        (update :units update-vals
+                #(cond-> % (= :failed (get-in % [:session :status])) (dissoc :session)))))))
+
+(declare held-start? in-queue)
+
+(defn- core-inputs
+  "The inputs the board's reading takes of workstream `ws-id` beside its records: what the core
+   answers of it, off the entry `cw` its caller read, what it would answer once settled, and the
+   four facts that cost a read of their own, each of these a delay (`reading.board`)."
+  [project ws-id cw]
+  (let [core (core-answers cw)]
+    {:project      project
+     :core         core
+     :core-settled (when cw (delay (settled-answers cw)))
+     :open-slice?  (delay (open-slice? project ws-id))
+     :claim        (delay (act/observe project ws-id))
+     :queued       (delay (some->> (get-in cw [:state :queued-landing]) (in-queue project ws-id)))
+     :held-start?  (delay (when-let [u (:failed-start core)]
+                            (held-start? project (provision/unit-session-name u))))}))
+
+(defn- inputs
+  "Every input the board's reading takes of workstream `ws-id`, whose record is `w` and whose entry in
+   the core is `cw`: `core-inputs` and its records, each that costs a read of its own a delay."
+  [project ws-id w cw]
+  (assoc (core-inputs project ws-id cw)
+         :record      w
+         :ledger      (entry/ledger-of project ws-id w)
+         :sessions    (delay (cws/sessions project ws-id))
+         :status      (delay (pipeline/status project ws-id))
+         :standing-of #(standing/of-design project ws-id %)))
 
 (defn- observation
-  "Workstream `ws-id`'s `act/Observation`: the record facts `facts` (`pipeline/status`, or nil for
-   a settled row nobody reads it for), whether it is settled, its band, and the core's state of it
-   in held entry `cw` (nil when the core holds none) — its activity, whether it holds an open unit
-   nobody holds, and the claim its turn holds while that turn is :working."
+  "Workstream `ws-id`'s `act/Observation` (`reading.board/observation`): the record facts `facts`
+   (`pipeline/status`, or nil), whether it is settled, its band, and the core's entry `cw` of it."
   [project ws-id cw closed? band facts]
-  (let [core    (wcore/activity cw)
-        ;; An open watch is the deliberate wait it rests on, named by the why of the one that
-        ;; lapses soonest: it wakes the conductor when it fires or lapses, so it is no stall. A
-        ;; landing under way — a slice's, or a change the landing queue moves on, or the drain
-        ;; pass that moves a slice — outranks it: that is the move the row is waiting on.
-        own     (when-not closed? (waits-on project ws-id band (get-in facts [:position :at]) cw))
-        watched (when-not (or closed? (#{:landing-under-way :drain-pass} own))
-                  (first (sort-by (juxt :lapses-at :id) (vals (get-in cw [:state :watches])))))]
-    {:closed?    (boolean closed?)
-     :band       band
-     :owed-by    (:owed-by facts)
-     ;; A refused landing owes its moves whether or not the recipe runs: the ledger alone places
-     ;; it, under a Land the person may have pressed after taking the recipe off.
-     :activated? (boolean (or (:activated? facts) (= :landing-refused (get-in facts [:position :at]))))
-     :at         (get-in facts [:position :at])
-     ;; A Land the person makes. A Land the core already holds as a grant (placed :land-granted) is
-     ;; no landing: it is the landing queue's move where the project pushes main, else the seat's.
-     ;; Read off `person-lands?`, never the move's mode: a cleared slice's :land is its drain's
-     ;; to make.
-     :landing?   (person-lands? (:position facts))
-     :failure    (wcore/failure cw)
-     :paused?    (boolean (or (:paused facts) (wcore/held-units? cw)))
-     :held?    (some? cw)
-     :core     core
-     :movable? (boolean (some #(and (= :open (:status %)) (not (:held? %)))
-                              (vals (get-in cw [:state :units]))))
-     :waits-on (if watched :watch own)
-     :watching (:why watched)
-     :claim    (when (and (not closed?) (= :working (:kind core))) (act/observe project ws-id))}))
-
-(defn- coordination
-  "The row fields `act/of`'s answer `a` sets: :status as the marks read it, :needs-you, :failed,
-   :engagement and :doing — one answer, so no two of them can disagree."
-  [a]
-  {:status     (cond-> (select-keys a [:owed-by :live :stalled :paused :needs-you :needs])
-                 ;; Only when it is: a stuck turn is rare, and its mark is the only reader.
-                 (:stuck a) (assoc :stuck true))
-   :needs-you  (:needs-you a)
-   :needs      (:needs a)
-   :engagement (:engagement a)
-   :doing      (:doing a)})
-
-(defn- proposed?
-  "Whether the workstream record `w` is an Establish workstream whose proposal awaits the person
-   (record-establish's `establish-position` :establish-proposed) — theirs to decide, whatever
-   closed it: its own landing closes it before the person decides."
-  [w]
-  (= :establish-proposed (restablish/establish-position w)))
-
-(defn- heard
-  "The core's entry `cw` for workstream record `w` as its person is to hear it: `cw` itself, but
-   on a workstream its ledger closed for good with an Establish proposal awaiting them
-   (`proposed?`), while the core still asks, or does nothing over a unit whose session failed to
-   start, the entry with that settled — closed, asking nothing and no failed start on it. Nobody
-   is shown a question on a workstream closed for good, whose core close withdraws it
-   (`carry-closes!`), nor asked to retry a session for work that is over, so what needs the person
-   on it is the proposal. A person's hold on its units stands."
-  [w cw]
-  (let [closed (cws/closure w)
-        state  (:state cw)]
-    (if (and state closed (not= :between-phases (:outcome closed)) (proposed? w)
-             (or (domain/asks-the-person? state)
-                 ;; While the core is at work the failed start is not the person's, and what runs shows.
-                 (and (nil? (wcore/activity cw)) (wcore/failure cw))))
-      (wcore/of-state
-       (-> state
-           (assoc :closed? true :conductor-stopped? false :operator-asks {})
-           (update :units update-vals
-                   #(cond-> % (= :failed (get-in % [:session :status])) (dissoc :session)))))
-      cw)))
-
-(defn- finished?
-  "Whether the workstream record `w` is finished for the board: its records close it other than
-   between phases (`closure`), or its row reads :done (`stage`) — and no run of it is stuck
-   (`stuck?`, the core's `nido.core.domain/activity` :stuck), and no Establish proposal of it
-   awaits the person (`proposed?`). A stuck run's process will not exit, whatever closed the
-   workstream, and only its recorded exit finishes it. The one reading the band, winding-down and
-   the listing take, so none of them can place a stuck or undecided row where the others do not."
-  [w closure stage stuck?]
-  (boolean (and (not stuck?)
-                (or (and closure (not= :between-phases (:outcome closure)))
-                    (= :done stage))
-                (not (proposed? w)))))
-
-(defn- row-settled?
-  "Whether nothing is underway on the workstream record `w`, whose ledger's `closure` is `closure`
-   and whose core entry is `cw`: its ledger closed it, or the core did — but never one between
-   phases, whose plan goes on, nor an Establish workstream whose proposal awaits the person
-   (`proposed?`). The :closed? of the observation a board row and the drains pages both read, so
-   neither says something runs where the other says nothing does."
-  [w closure cw]
-  (boolean (and (or closure (get-in cw [:state :closed?]))
-                (not= :between-phases (:outcome closure))
-                (not (proposed? w)))))
+  (board/observation (core-inputs project ws-id cw) closed? band facts))
 
 ;; The names of the clutch's registered projects, a sorted set: whose landings share the queue, and
 ;; whose recovery journals and runs say what is held.
@@ -517,102 +375,15 @@
     (cond-> q n (assoc :position n :of (count order)))))
 
 (defn- with-status
-  "A spine row with its band, position and coordination.
-
-   The band and position are the work records'. The core moves them too: the ledger reads
-   :intake when it records none of the work — so does a workstream nobody activated, whose units
-   the core ran all the same — and then the core's coordination says where it stands, and a
-   workstream under way is out of the triage pen; a workstream the core closed is :done, unless its
-   ledger waits between phases: a phase's landing closes it in the core too, and the gate is still
-   the person's to assert.
-
-   A row the core reads stuck (`nido.core.domain/activity` :stuck) is :in-progress whatever else
-   would place it — settled, closed by the core, a background run — so no band the board leaves
-   undrawn hides a process that will not exit; only its recorded exit moves it on.
-
-   An Establish workstream whose proposal awaits the person (record-establish's
-   `establish-position` :establish-proposed) is :in-progress and the person's move whatever closed
-   it — its own landing closes it before the person decides.
-
-   A row whose change is in the landing queue carries it (`in-queue`), settled or not: a work
-   record may be closed by hand while its change is still queued.
-
-   A row the ledger settled takes its band from its closure and reads no status — ~1000
-   workstreams sit on a board and nearly all are settled and drawn nowhere, so skipping it is
-   what keeps a refresh to the rows a person can see. It is still SHOWN, with status's position,
-   when it is dismissed or a pane is open on it (`whole?`)."
+  "Spine row `row` with its band, position and coordination (`reading.board/with-status`), over what
+   its workstream's records and the core hold of it now. `whole?` shows a settled row its status too.
+   `held` is the core's entry as a caller already read it, else the one held here."
   ([project row] (with-status project row false))
   ([project row whole?] (with-status project row whole? nil))
   ([project row whole? held]
-   (let [ws-id   (:ws-id row)
-         w       (cws/read-ws project ws-id)
-         closed  (cws/closure w)
-         outcome (:outcome closed)
-         spine   (to-spine row)
-         ;; `held`, the core's entry as a caller already read it, else the one held here.
-         cw      (heard w (or held (core-of project ws-id)))
-         queued  (get-in cw [:state :queued-landing])
-         obs     #(act/of (observation project ws-id cw %1 %2 %3))
-         between? (= :between-phases outcome)
-         stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
-         ;; An Establish workstream its own landing closed while its proposal awaits the person
-         ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
-         ;; board shows it there, in progress and owed by the person.
-         proposed? (proposed? w)]
-     (if (finished? w closed nil stuck?)
-       (let [stage  (if (= :dismissed outcome) :dismissed :done)
-             shown? (or whole? (= :dismissed outcome))
-             st     (when shown? (pipeline/status project ws-id))]
-         (cond-> (merge (assoc spine :stage stage :dismissed? (= :dismissed outcome))
-                        (coordination (obs true stage st)))
-           (not st) (dissoc :status)
-           st       (assoc :position (:position st))
-           queued   (assoc :queued-landing (in-queue project ws-id queued))))
-       (let [st       (pipeline/status project ws-id)
-             pos      (:position st)
-             core-at  (when (= :intake (:at pos)) (wcore/position cw))
-             core-closed? (get-in cw [:state :closed?])
-             ;; The person's Land is a grant the core holds until a merge spends it, never a
-             ;; ledger record: until then the candidate is landing, the seat's move on nido's
-             ;; instruction. Never a slice's: record-drain's `slice-position` places a slice
-             ;; whose grant is held — :slice-landing while its landing is under way, its owner's
-             ;; position once it failed — so grant presence alone must not re-place it.
-             granted? (contains? (get-in cw [:state :grants]) :merge)
-             landing? (and granted? (landing-positions (:at pos)))
-             band     (cond
-                        stuck?                                 :in-progress
-                        proposed?                              :in-progress
-                        between?                               :awaiting-gate
-                        core-closed?                           :done
-                        :else (let [b (band-of project ws-id (:origin spine) pos)]
-                                (if (and core-at (#{:triage :ready} b)) :in-progress b)))
-             ;; The one position the row is placed at: the observation's owed-by and landing
-             ;; are read off it, never off the unplaced status.
-             placed   (cond-> (or core-at pos)
-                        ;; Past the spine, as a landing is: a :published change's own stage is the
-                        ;; review it owes, which the standing Land goes on from.
-                        landing? (assoc :at :land-granted :stage nil
-                                        :next {:stage :land :mode :working-copy})
-                        ;; A refused landing nobody's Land is held for — one the person ran
-                        ;; themselves — is theirs to land again, with Land, once its review
-                        ;; passed; until then it owes the review. Held, it is nido's to
-                        ;; clear, or theirs from the third refusal in a row: the pipeline's next.
-                        (and (= :landing-refused (:at pos)) (not granted?))
-                        (merge (if (get-in pos [:refusal :review-passed?])
-                                 {:next {:stage :land :mode :release}}
-                                 {:next  {:stage :review-implementation :mode :mechanical}
-                                  :stage :implementation})))
-             facts    (assoc st :position placed :owed-by (pipeline/owed-by placed))]
-         (cond-> (merge (assoc spine
-                               :stage      band
-                               :dismissed? false
-                               :position   placed)
-                        (coordination (obs (or (= :done band) (row-settled? w closed cw))
-                                           band facts)))
-           (not (contains? unrendered-bands band))
-           (assoc :phase (wsv/phase-progress project ws-id))
-
-           queued (assoc :queued-landing (in-queue project ws-id queued))))))))
+   (let [ws-id (:ws-id row)]
+     (board/with-status (inputs project ws-id (cws/read-ws project ws-id) (or held (core-of project ws-id)))
+                        row whole?))))
 
 (defn- par-mapv
   "`(mapv f xs)`, folded in chunks across the processors. Each row's status is its own ledger's
@@ -666,6 +437,13 @@
   (assoc (wsv/grouped-by-stage (into [] (mapcat #(get (:by-stage p) %)) board-stages))
          :winding-down (held-winding-down p)))
 
+(defn- still-live
+  "Winding-down row `wind` of a finished workstream (`reading.board/wind`) as the band shows it: with
+   those of its sessions that are among `live`, or nil when none is."
+  [wind live]
+  (when-let [s (seq (filter live (:workers wind)))]
+    (-> (dissoc wind :workers) (assoc :sessions (vec s) :needs-you false))))
+
 (defn- held-winding-down
   "The winding-down band from `p`'s held rows: each finished workstream one of the held
    live sessions (`live-session-names`) belongs to, found by that session's name, so no other finished row is visited."
@@ -674,9 +452,7 @@
         ids  (distinct (keep #(get (:finished-by-session p) %) live))]
     (->> ids
          (keep (fn [id]
-                 (let [w (:wind (get (:entries p) id))]
-                   (when-let [s (seq (filter live (:workers w)))]
-                     (-> (dissoc w :workers) (assoc :sessions (vec s) :needs-you false))))))
+                 (some-> (:wind (get (:entries p) id)) (still-live live))))
          (sort-by :ws-id)
          vec)))
 
@@ -712,22 +488,14 @@
       []
       (->> (cws/project-records project)
            (keep (fn [w]
-                   (let [closed (cws/closure w)]
+                   (let [ledger (entry/ledger-of project (:id w) w)
+                         row    (row-of (:id w))]
                      ;; Between phases is closed and not finished: it has its own band,
                      ;; and a row is on exactly one.
-                     (when (let [row (row-of (:id w))]
-                             (finished? w closed (:stage row) (get-in row [:status :stuck])))
-                       (let [sessions (cws/sessions project (:id w))
-                             live-s   (filterv #(contains? live (:name %)) sessions)]
-                         (when (seq live-s)
-                           {:ws-id     (:id w)
-                            :project   (name project)
-                            :stage     :winding-down
-                            :origin    (classify-origin w)
-                            :label     (wsv/label w sessions)
-                            :outcome   (or (:outcome closed) :done)
-                            :sessions  (mapv :name live-s)
-                            :needs-you false}))))))
+                     (when (board/finished? ledger (cws/closure w) (:stage row) (get-in row [:status :stuck]))
+                       (still-live (board/wind {:project project :record w :ledger ledger
+                                                :sessions (cws/sessions project (:id w))})
+                                   live)))))
            vec))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id [:? :any]] :map]}
@@ -786,52 +554,11 @@
 
 ;; What a ledger entry renders as, read the same way by every reader below.
 
-(defn- first-heading
-  "The text of the first markdown heading in `md` (e.g. '# Verdict' -> \"Verdict\"),
-   or nil."
-  [md]
-  (some->> md
-           str/split-lines
-           (some #(second (re-matches #"#+\s+(.*)" %)))))
-
 (defn- entry->report
-  "Render the entry `entry` (an index row) of the workstream record `ledger` as a
-   `:format`-tagged gate report. An entry written as EDN is a typed event — read + validated against the schema for its `:kind`
-   (report/parse-event — the read contract, which accepts any shape that was
-   writable when the entry was written), :seq/:at stamped from the entry (the same
-   stamp cws/latest-entry applies); any other entry is markdown
-   (:format :markdown). A typed EDN entry that fails to read/validate degrades to a
-   :markdown payload of its raw text rather than blanking the pane.
-
-   :seq is load-bearing, not decoration: it is the ledger position a rendered
-   gate binds its buttons to, so a click can be checked against the report that
-   drew it (option-actions -> choose-option!)."
+  "The entry `entry` (an index row) of the workstream record `ledger` as a `:format`-tagged gate
+   report (`reading.board/entry->report`)."
   [ledger entry]
-  (let [text (when ledger (cws/entry-text ledger (:seq entry)))
-        edn? (= "edn" (:ext entry))]
-    (or (when edn?
-          (try (-> (report/parse-event (:kind entry) (edn/read-string text))
-                   (assoc :seq (:seq entry) :at (:at entry)))
-               (catch Throwable _ nil)))
-        (let [md text]
-          (cond-> {:format   :markdown
-                   :kind     (:kind entry)
-                   :seq      (:seq entry)
-                   :at       (:at entry)
-                   :title    (first-heading md)
-                   :markdown md}
-            ;; A typed entry that would not read is NOT freeform markdown, and
-            ;; rendering it as if it were is the same conflation this codebase
-            ;; keeps having to undo: the reader cannot tell a corrupt record from
-            ;; one it is simply too old to understand. Unmerged stacks writing
-            ;; kinds the running daemon has never heard of is a NORMAL condition
-            ;; here — the daemon reads src/ once at startup — so the honest answer
-            ;; is the common one, and it says which of the two it is.
-            edn? (assoc :degraded
-                        {:kind   (:kind entry)
-                         :reason (if (contains? report/event-schemas (:kind entry))
-                                   :schema-mismatch
-                                   :unknown-kind)}))))))
+  (board/entry->report (entry/ledger-of (:project ledger) (:id ledger) ledger) entry))
 
 (defn- active-ledger
   "The workstream's own ledger — the single event store. {:ledger <the record|nil>
@@ -954,8 +681,9 @@
 (defn- hydrate
   "Attach the read-time detail a typed event points at but does not embed. Only
    `:review-report` has any today; every other format passes through untouched.
-   Applied where ONE report is rendered (report-at / latest-report), never in
-   index-row — an index needs titles, not every round of every review."
+   Applied where the pane renders ONE report (report-at / latest-report), never in
+   index-row — an index needs titles, not every round of every review — nor on a
+   card, which shows none of it."
   [project report]
   (if (= :review-report (:format report))
     (assoc report :detail (review-detail project report))
@@ -1008,72 +736,37 @@
 
 (declare hydrate-qa)
 
-(defn- report-at
-  "The entry whose :seq is `seq`, rendered via entry->report and hydrated with
-   whatever detail it points at — a :qa-walk with its plan's steps (`hydrate-qa`). Callers select `seq` from the entries themselves,
-   so a miss means the ledger changed under the read — nil, not the latest entry
-   silently swapped in."
-  [project ledger entries seq]
-  (let [by-seq (into {} (map (juxt :seq identity)) entries)]
-    (some->> (get by-seq seq) (entry->report ledger) (hydrate project)
-             (hydrate-qa (:project ledger) (:id ledger)))))
+(defn- hydrated
+  "`report`, an entry of workstream `ws-id` as `reading.board` renders it, with whatever detail it
+   points at — a :qa-walk with its plan's steps (`hydrate-qa`)."
+  [project ws-id report]
+  (some->> report (hydrate project) (hydrate-qa project ws-id)))
 
-(defn- intake-fallback
-  "Synthetic markdown report from a workstream's stored intake text (un-triaged
-   Slack inbox), or nil. The last-resort report when no ledger entry exists."
-  [project ws-id]
-  (when-let [w (cws/read-ws project ws-id)]
-    (when-let [intake (:intake w)]
-      (let [text (or (-> intake :payload :text) (-> intake :payload :title) "")]
-        (when (seq text)
-          {:format   :markdown
-           :kind     :slack-report
-           :at       (:created-at w)
-           :title    (first-heading text)
-           :markdown text})))))
+(defn- report-at
+  "The entry of the workstream record `ledger` whose :seq is `seq`, rendered and `hydrated`. Callers
+   select `seq` from its entries themselves, so a miss means the ledger changed under the read — nil,
+   not the latest entry silently swapped in."
+  [ledger seq]
+  (hydrated (:project ledger) (:id ledger)
+            (board/report-at (entry/ledger-of (:project ledger) (:id ledger) ledger) seq)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   latest-report
-  "The workstream's most recent record of its work as a `:format`-tagged gate report,
-   or nil. Resolves the active ledger (the workstream's own event store), reads
-   its newest entry that is not a status entry — a close or a stage set says nothing
-   a gate shows — and finally falls back to stored intake text so an un-triaged
-   :incoming Slack report still shows its message body."
+  "The workstream's most recent record of its work as a `:format`-tagged gate report, or nil
+   (`reading.board/latest-report`), with the detail a review's report points at (`hydrate`)."
   [project ws-id]
-  (let [{:keys [ledger entries]} (active-ledger project ws-id)
-        newest (last (remove #(cws/status-kinds (:kind %)) entries))]
-    (if newest
-      (hydrate project (entry->report ledger newest))
-      (intake-fallback project ws-id))))
-
-(defn- owed-seq
-  "The :seq of the record the move `position` owes a person was placed on — the record its
-   question was written in — or nil when the position owes a person nothing or its move reads no
-   record. The position's own reading (`:placed-by`, what `pipeline/of`'s fold read to place it),
-   never a second one: a later record of the same kind leaves the move owed over the earlier one."
-  [position]
-  (when (awaiting-human position) (:placed-by position)))
+  (let [w (cws/read-ws project ws-id)]
+    (hydrate project (board/latest-report w (entry/ledger-of project ws-id w)))))
 
 (defn- answered-report
-  "The report a gate's actions answer: the record the move `position` owes a person was placed on
-   (`owed-seq`) — whatever was appended after it — or `report` (the latest) when the position owes
-   no such record, or its record cannot be read.
-
-   A blocker holds the workstream until an answer names it, whatever lands on top: a review
-   round, a verdict, or a close that a reopen undoes. So does every other owed move: a triage
-   verdict until it is accepted. A gate built from the latest report then answered the wrong record: a note
-   appended over a triage took its directions away, and Apply accepted the note.
-
-   The one reading of which record a gate acts on. The gate builds its actions from it, the Ask
-   reads it (`ask-inputs`), and every resolver a positioned button reaches re-reads it
-   (`gate-report`) as its freshness check: a click is current while the record it was rendered
-   from is still the one owed."
+  "The report a gate's actions answer (`reading.board/answered-report`): `report`, the latest, or the
+   record the move `position` owes a person was placed on, `hydrated` as the pane shows an entry."
   [project ws-id report position]
-  (let [{:keys [ledger entries]} (active-ledger project ws-id)
-        owed (owed-seq position)]
-    (if (and owed (not= owed (:seq report)))
-      (or (report-at project ledger entries owed) report)
-      report)))
+  (let [w        (cws/read-ws project ws-id)
+        answered (board/answered-report (entry/ledger-of project ws-id w) report position)]
+    (if (identical? report answered)
+      report
+      (hydrated project ws-id answered))))
 
 (defn- gate-report
   "The report a gate's actions answer NOW: `answered-report` over the latest report and the
@@ -1517,7 +1210,7 @@
         ;; A ledger renders only what the reader opened. With no record of the work —
         ;; no ledger, or only status entries a close or stage move wrote — the intake
         ;; text is the pane's only content, so it stands in unasked.
-        :report       (cond sel    (report-at project ledger entries sel)
+        :report       (cond sel    (report-at ledger sel)
                             work-e nil
                             :else  latest-r)
         ;; What the pane's live ACTIONS derive from — which is not what the
@@ -1541,47 +1234,6 @@
    person. What every surface offering Reply reads."
   [project ws-id]
   (boolean (seq (wcore/open-asks (core-of project ws-id)))))
-
-(def ^:private ask-kinds
-  "The ledger kinds a person's question can live in beside the gate's report — a triage verdict
-   or a Slack proposal — and the intent the question is judged against. Which of
-   them a question reads is the ask registry's to say; this only fetches them."
-  #{:triage :proposed-ticket :proposed-tickets :intent})
-
-(defn- ask-inputs
-  "What `ask/ask` reads for a gate: a hydrated record of each of `ask-kinds`, oldest first — for
-   the kind the owed move was placed on, that record (`owed-seq`), whatever was appended after it;
-   for every other kind, its newest — the live intent (the newest :intent — an amendment is
-   appended, so the newest is the one standing), and the conductor's note when its newest decision
-   is an escalation that parked nothing and was recorded over the very move `position` owes — its
-   :owes equal to the position's."
-  [project ws-id report position actions]
-  (let [{:keys [ledger entries]} (active-ledger project ws-id)
-        owed     (owed-seq position)
-        owed-e   (some #(when (= owed (:seq %)) %) entries)
-        chosen   (->> entries
-                      (filter #(ask-kinds (:kind %)))
-                      (group-by :kind)
-                      (map (fn [[k es]] (if (and owed-e (= k (:kind owed-e))) owed-e (last es))))
-                      (sort-by :seq))
-        records  (mapv #(hydrate project (entry->report ledger %)) chosen)
-        intent   (last (filter #(= :intent (:format %)) records))
-        decision (->> entries (filter #(= :conduct-decision (:kind %))) last)
-        d        (some->> decision (entry->report ledger))
-        ;; Bound by identity, never by order: the escalation names the move it was written over
-        ;; (:owes), and rides only on that same move.
-        note     (when (and d
-                            (= :escalate (first (:decision d)))
-                            (nil? (:parked d))
-                            (some? (:owes position))
-                            (= (:owes d) (:owes position)))
-                   (some-> (get-in d [:decision 1]) report/blocker-question-text str/trim not-empty
-                           (->> (str "The conductor adds: "))))]
-    (cond-> {:report  report
-             :entries (vec (remove #(= :intent (:format %)) records))
-             :actions (vec actions)}
-      intent (assoc :intent intent)
-      note   (assoc :note note))))
 
 (defn- comment-lines
   "The person's comment `note` on question `n`, marked as theirs and indented under the question's
@@ -1631,55 +1283,6 @@
                              :else "(left open)")
                        (when note (str "\n" (comment-lines n note)))))))))
 
-(declare asks-gate)
-
-(defn- core-gate
-  "The gate of spine row `row` from the asks the core holds awaiting the person (`asks-gate`). nil
-   when the core holds none for it."
-  [project row]
-  (let [held (heard (cws/read-ws project (:ws-id row)) (core-of project (:ws-id row)))]
-    (asks-gate project row (:state held) (:awaiting held))))
-
-(defn- asks-gate
-  "The one card the core's asks `awaiting` put on Needs you for spine row `row`, whose core state
-   is `state`: while a machine-side failure stands among them (`domain/machine-ask?` — its
-   conductor stopped) the :system-error card that says what failed and offers its recovery, Wake
-   (`error-of-asks`), which comes before any question; else the oldest question, offered for
-   answer (`gate-of-asks`). nil when the core holds no ask for it."
-  [project row state awaiting]
-  (if-let [e (error-of-asks project row state (filter domain/machine-ask? awaiting))]
-    (merge (card project row :wake nil (:because e) (:actions e))
-           (select-keys e [:what :because :failures :core-ask])
-           {:needs :system-error})
-    (gate-of-asks project row (remove domain/machine-ask? awaiting))))
-
-(defn- ledger-gate
-  "The :ask card of spine row `row` whose position owes the person a move rather than the core
-   asking: a blocker's answer, a verdict to accept, a phase gate — with the record that move was
-   placed on as its report, the actions that make the move, and the Ask built for it from that
-   record (`ask-inputs`). nil when the position owes the person nothing."
-  [project row]
-  (when-let [owed (awaiting-human (:position row))]
-    (let [ws-id   (:ws-id row)
-          report  (cond-> (try (answered-report project ws-id (latest-report project ws-id) (:position row))
-                               (catch Exception _ nil))
-                    ;; The refusals in a row, each in its words, which the card quotes.
-                    (= :answer-refusal owed) (assoc :refusal (get-in row [:position :refusal])))
-          ;; The actions are the owed move's, never the board band's: a triage verdict is
-          ;; accepted as the triage band offers, and a cleared slice lands by its drain.
-          actions (gate-actions (if (= :accept-triage owed) :triage (:stage row)) false (:origin row)
-                                {:report-format  (:format report)
-                                 :options        (:options report)
-                                 :questions      (report/triage-questions report)
-                                 :several?       (asks-several? report)
-                                 :awaiting       (if (= :slice-cleared (get-in row [:position :at]))
-                                                   :land-slice
-                                                   owed)
-                                 :gate-criterion (get-in row [:phase :exit :criterion])
-                                 :seq            (:seq report)})]
-      (assoc (card project row owed report nil actions)
-             :ask (ask/ask owed (ask-inputs project ws-id report (:position row) actions))))))
-
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
    defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
@@ -1698,36 +1301,12 @@
                      (map :id))]
        (seq (start-failures/held recs ids (start-failures/running-release)))))))
 
-(defn- failure-gate
-  "The :system-error card of spine row `row` whose failure is not an ask: a unit's session that
-   failed to start, which nothing in the core will retry — offered as Retry, which hands the
-   bring-up back to the core. nil when no unit's start failed. Retry is offered even when the
-   session's start failure is held on a nido defect phoned home (`held-start?`) — a person may
-   know the cause is gone — but the card says so, so it is not given blind."
-  [project row]
-  (when-let [u (wcore/failed-start (wcore/state project (:ws-id row)))]
-    (card project row :retry-start nil
-          (str "A session failed to start"
-               (when-let [d (some-> (get-in u [:session :detail]) (as-> d (or (:message d) d)) str not-empty)]
-                 (str ": " d))
-               (when (held-start? project (provision/unit-session-name u))
-                 (str ". It is held on a nido defect reported home: the clutch runs the code that "
-                      "failed, so a retry may fail the same way.")))
-          (gate-actions (:stage row) false nil {:awaiting :retry-start}))))
-
 (defn- row-gate
-  "The card `row`'s activity puts on Needs you, in the category it needs the person in (its
-   :needs): the core's ask when it holds one — a stopped conductor's among them — else the
-   landing a candidate waits on, the failed start, the stall, or the move its position owes
-   them. nil for a row whose activity does not need the person."
+  "The card `row`'s activity puts on Needs you (`reading.board/row-gate`), over what its workstream's
+   records and the core hold of it now; nil for a row whose activity does not need the person."
   [project row]
-  (when-let [needs (get-in row [:status :needs])]
-    (some-> (or (core-gate project row)
-                (case needs
-                  :landing      (landing-gate project row)
-                  :system-error (or (failure-gate project row) (stall-gate project row))
-                  :ask          (ledger-gate project row)))
-            (assoc :needs needs))))
+  (let [ws-id (:ws-id row)]
+    (board/row-gate (inputs project ws-id (cws/read-ws project ws-id) (core-of project ws-id)) row)))
 
 (defn- stall-candidate?
   "Whether held core entry `cw` could be stalled, read off the core's state alone, so a reading
@@ -1793,13 +1372,13 @@
                       :links  (if w (wsv/ref-links w) [])
                       ;; What still runs beside the ask, as every row reads it.
                       :doing  (:doing a)
-                      :status (:status (coordination a))}]
-        (asks-gate project row (:state held) (:awaiting held))))))
+                      :status (:status (board/coordination a))}]
+        (board/core-gate (core-inputs project ws-id held) row)))))
 
 (defn- asking-reading
   "`project`'s gates as the core answers them in one request (`wcore/asking`), in key order: one
    per workstream whose asks need the person — a question, or its stopped conductor as a
-   :system-error (`asks-gate`) — each its own workstream's card, a slice's as any other's.
+   :system-error (`reading.board/core-gate`) — each its own workstream's card, a slice's as any other's.
    Throws when the core does not answer."
   ([project] (asking-reading project nil))
   ([project only]
@@ -1859,9 +1438,8 @@
                      (some->> (cws/read-ws project ws-id)
                               (wsv/workstream-row project)
                               (with-status project)))]
-    (let [settled? (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))]
-      (when (owes-card? row settled?)
-        (row-gate project row)))))
+    (when (card/owes-card? row (board/settled? row))
+      (row-gate project row))))
 
 (defn- fresh-gate
   "`gate` of workstream `ws-id`, its card made of `row` when a caller has just computed that row
@@ -1955,7 +1533,7 @@
    core does — then the cards the rows this process already holds need the person for with no
    core ask beside them — a landing, a failed start, a move their position owes
    (`held-ledger-gates`) — building and refreshing no row. A stopped conductor is among the
-   core's: a :system-error card offering Wake (`asks-gate`). So is every stall, carded from the
+   core's: a :system-error card offering Wake (`reading.board/core-gate`). So is every stall, carded from the
    core's held state and the workstream's own records (`stall-gates`), whatever rows this process
    holds. A process that holds no rows has only the core's asks and its stalls. The boundary where each project's core
    reply becomes its outcome: its gates, or its key in :unavailable with the reason it could not
@@ -2014,34 +1592,14 @@
         ;; is read again
         (replica/traced
          #(when-let [w (cws/read-ws project ws-id)]
-    (let [sessions  (cws/sessions project ws-id)
-          row       (with-status project (wsv/workstream-row project w))
-          ;; A stuck run is read apart from the engagement, which reads a closed workstream
-          ;; :settled whatever runs on it; a row whose process will not exit is never at rest.
-          settled?  (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))
-          gate?     (owes-card? row settled?)
-          closed    (cws/closure w)
-          ;; Not finished while stuck: a listing refresh reaches the row, so its exit is seen.
-          done?     (finished? w closed (:stage row) (get-in row [:status :stuck]))
-          e         {:row       row
-                     :sessions  (set (map :name sessions))
-                     :settled?  settled?
-                     ;; At rest: only the sweep reaches it — settled history, as the core's
-                     ;; engagement or the ledger's own close says (the core keeps most closed
-                     ;; ledgers open). Decides nothing else; the gate above reads `settled?`.
-                     :at-rest?  (or settled? done?)
-                     :gate      (when gate? (row-gate project row))
-                     ;; The winding-down band's row, less its live sessions, which are
-                     ;; `live-session-names`'s and change without this row being recomputed.
-                     :wind      (when done?
-                                  {:ws-id   ws-id
-                                   :project (name project)
-                                   :stage   :winding-down
-                                   :origin  (classify-origin w)
-                                   :label   (wsv/label w sessions)
-                                   :outcome (or (:outcome closed) :done)
-                                   :workers (mapv :name (remove :conductor sessions))})}]
-      e)))]
+            (let [in (inputs project ws-id w (core-of project ws-id))
+                  {:keys [settled? finished?] :as e} (board/entry in)]
+              (-> (select-keys e [:row :settled? :gate :wind])
+                  (assoc :sessions (set (map :name (force (:sessions in))))
+                         ;; At rest: only the sweep reaches it — settled history, as the core's
+                         ;; engagement or the ledger's own close says (the core keeps most closed
+                         ;; ledgers open). Decides nothing else; the gate reads `settled?`.
+                         :at-rest? (or settled? finished?))))))]
     (some-> e (assoc :reads reads))))
 
 (defn- refresh-entry
@@ -4256,8 +3814,8 @@
   [project ws-id action-id payload]
   (let [p      (keyword (name project))
         n      (pipeline/owed-blocker p ws-id)
-        {:keys [ledger entries]} (active-ledger p ws-id)
-        report (report-at project ledger entries n)
+        {:keys [ledger]} (active-ledger p ws-id)
+        report (report-at ledger n)
         at     (click-seq payload)
         chosen (chosen-options report action-id payload)
         label  (when (option-action? action-id) (some-> (first chosen) :label str str/trim not-empty))
@@ -5000,7 +4558,7 @@
 (defn- drain-observed
   "What runs on each workstream of `ws-ids` — a drain and its slices — keyed by ws-id: view-activity's
    `of` over each one's observation, composed as a board row's :doing is (`observation`, settled as
-   `row-settled?` says), a drain and a slice sitting on the :drained band. A workstream whose
+   `reading.board/row-settled?` says), a drain and a slice sitting on the :drained band. A workstream whose
    reading throws reads as nothing running."
   [project ws-ids]
   (into {}
@@ -5008,7 +4566,9 @@
               :let [a (try
                         (let [w       (cws/read-ws project id)
                               cw      (core-of project id)
-                              closed? (row-settled? w (some-> w cws/closure) cw)
+                              closed? (board/row-settled? (entry/ledger-of project id w)
+                                                          (some-> w cws/closure)
+                                                          (get-in cw [:state :closed?]))
                               facts   (when-not closed? (pipeline/status project id))]
                           (act/of (observation project id cw closed? :drained facts)))
                         (catch Throwable _ nil))]]

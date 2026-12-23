@@ -313,7 +313,7 @@
     [{:ws k :project (first (str/split k #"/" 2)) :gate g}]))
 
 (defn gate-ask
-  "`:gate-ask`: the card the core's ask makes of the workstream's row (`work/core-gate`), where it
+  "`:gate-ask`: the card the core's ask makes of the workstream's row (`board/core-gate`), where it
    owes one."
   [{k :ws} {:keys [board]}]
   (when-let [g (get-in (first (vals board)) [:gate-parts :ask])]

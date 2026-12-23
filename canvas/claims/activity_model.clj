@@ -3,6 +3,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.lane.drive :refer [status]]
             [canvas.coordinator.reading.activity :refer [Activity of]]
             [canvas.coordinator.work :refer [coordinator-work core-resolve! gates read-gates]]
@@ -15,11 +16,19 @@
 
 (Claim owed-by-the-person-is-needs-you-placed-position
   "The observation's :owed-by and :landing? are both read off the position the row is placed at, so a candidate whose Land the core already holds, placed :land-granted, is the seat's move, owed by the agent and no landing."
-  {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner board/reading-board :reads [board/with-status board/observation] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-list-is-the-activity
-  "Needs you is one classification followed by card construction: view-activity's `of` classifies each row, and gates and read-gates card exactly the rows whose activity answers :needs-you, one card per row, each its own workstream's (a slice's as any other's, never folded into its drain's), built for that activity's :needs and carrying it — the core's ask where it holds one, a stopped conductor's before any other — but on a workstream its ledger closed for good while an Establish proposal awaits the person neither row nor card says anything of an ask, which that close withdraws, and the card is the proposal's; else for a :landing a card offering Land, for a :system-error a card offering Retry, which core-resolve! sends to the core as its :retry-provision of the failed unit, where a unit's session failed to start, and otherwise, for a stall, a card offering Wake, and for an :ask the move the row's position owes. Beside those, read-gates answers one card per red scheduled trigger, which is no workstream's and no row's [red-schedule-asks-the-person]. read-gates cards every stall without depending on the rows its process holds. No other list holds release candidates."
+  "Needs you is one classification followed by card construction: reading-activity's `of` classifies each row, and gates and read-gates card exactly the rows whose activity answers :needs-you, one card per row, each its own workstream's (a slice's as any other's, never folded into its drain's), and each the card [needs-you-list-is-the-activity-card] says its row makes. core-resolve! sends a Retry on one to the core as its :retry-provision of the failed unit. Beside those, read-gates answers one card per red scheduled trigger, which is no workstream's and no row's [red-schedule-asks-the-person]. read-gates cards every stall without depending on the rows its process holds. No other list holds release candidates."
   {:evidence "test" :owner coordinator-work :reads [gates read-gates canvas.coordinator.work/all-gates core-resolve!] :kind "guarantee" :source "judged"})
+
+(Claim withdrawn-ask-is-not-shown
+  "On a workstream its ledger closed for good while an Establish proposal awaits the person, neither the row entry answers nor its card says anything of an ask the core still holds, which that close withdraws, and the card is the proposal's."
+  {:evidence "test" :owner board/entry :reads [board/entry] :kind "guarantee" :source "judged"})
+
+(Claim needs-you-list-is-the-activity-card
+  "row-gate makes one card of a row whose activity answers :needs-you and none of any other, built for that activity's :needs and carrying it — the core's ask where it holds one, a stopped conductor's before any other, save where [withdrawn-ask-is-not-shown] holds; else for a :landing a card offering Land, for a :system-error a card offering Retry, where a unit's session failed to start, and otherwise, for a stall, a card offering Wake, and for an :ask the move the row's position owes."
+  {:evidence "test" :owner board/row-gate :reads [board/row-gate] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-list-is-the-activity-arc
   "The pane's arc says the person is awaited, titled with the category, exactly while the row's activity answers :needs-you — on the spine stage the work is in, or, where the position names none (a move past the implementation, a landing among them), past the spine — and marks a stage :running only while it answers :live."
@@ -30,8 +39,8 @@
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim landing-is-a-card-not-a-question-card
-  "A row needed in the :landing category is carded on Needs you with Land — the grant core-resolve! gives over a :release-candidate position, and over a refused landing no Land of the person's is held for and whose implementation review passed, which it first renews by appending a :landing :renewed — and with no question and no core ask, so nothing is raised in the core until the person lands; a slice at :slice-reviewed or :slice-cleared is carded with Land slice instead, which lands it through its drain — the drain's landing request, not core-resolve!'s Land, giving the slice its :merge grant; a row needed in an earlier category gets that category's card."
-  {:evidence "test" :owner coordinator-work :reads [gates core-resolve!] :kind "guarantee" :source "judged"})
+  "A row needed in the :landing category makes a card offering Land, over a :release-candidate position and over a refused landing no Land of the person's is held for and whose implementation review passed, and with no question and no core ask, so nothing is raised in the core until the person lands; for a slice at :slice-reviewed or :slice-cleared the card offers Land slice instead; a row needed in an earlier category makes that category's card."
+  {:evidence "test" :owner board/row-gate :reads [board/row-gate] :kind "guarantee" :source "judged"})
 
 (Claim system-error-is-a-failure-the-person-clears
   "`of` reads a failure only the person clears as needing them as a :system-error: a conductor the core stopped after it failed, whose stop is the operator ask its card offers; or a unit whose session failed to start, which nobody holds, the core does nothing on and no pause holds — carded with Retry [needs-you-list-is-the-activity], and reading needing the person, never :stalled. While the conductor is still owed the failure the core is deciding, and the person is not needed for it. A stall is the other :system-error: no failure stands, yet nothing will make the move an agent or the machine owes, and its card offers Wake."

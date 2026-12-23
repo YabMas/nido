@@ -7,6 +7,7 @@
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
+            [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.card :as card]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.source.core :as queue]
@@ -113,11 +114,12 @@
     {:signature [:=> [:catn [:project :project/id]] [:maybe :string]]})
   (Operation list-workstreams "Every workstream of a project, as enriched rows on the spine."
     {:signature [:=> [:catn [:project :project/id]] [:vector :map]]
-     :delegates [view/workstream-rows]})
+     :delegates [view/workstream-rows board/entry]})
   (Operation winding-down
     "Workstreams that are FINISHED and still holding a live session — the ones costing memory
      for work nobody is doing."
-    {:signature [:=> [:catn [:project :project/id] [:live-names :any] [:rows [:? :any]]] [:vector :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:live-names :any] [:rows [:? :any]]] [:vector :map]]
+     :delegates [board/finished? board/wind]})
   (Operation grouped "A project's workstreams grouped along the spine."
     {:signature [:=> [:catn [:project :project/id] [:live-names [:? :any]]] :map]
      :delegates [list-workstreams]})
@@ -170,7 +172,8 @@
     {:signature [:=> [:catn] casualties/Unsettled]
      :delegates [owed-revivals]})
   (Operation latest-report "The workstream's most recent ledger entry."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
+     :delegates [board/latest-report]})
   (Operation environment "The workstream's current environment — the session of its last open unit the core has ready."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [workstream/sessions]})
@@ -181,7 +184,7 @@
      :delegates [workstream/latest-entry standing/governing-design]})
   (Operation workstream "Full detail for one workstream."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:selected-seq [:? :any]]] :map]
-     :delegates [classify-origin holds latest-report environment workstream/read-ws workstream-qa]})
+     :delegates [classify-origin holds latest-report environment workstream/read-ws workstream-qa board/with-status]})
   (Operation qa-report*
     "A workstream's QA report, derived on read and stored nowhere, from its QA reading, the plan it
      stands on and the walks it names: every plan step with what the newest counted walk recorded
@@ -201,7 +204,7 @@
      :delegates [workstream/screenshot]})
   (Operation gates "The workstreams of a project that want a person now."
     {:signature [:=> [:catn [:project :project/id]] [:vector Gate]]
-     :delegates [list-workstreams gate-actions]})
+     :delegates [list-workstreams board/entry]})
   (Operation replyable?
     "Whether a reply has someone to reach on a workstream: a session waiting on a person's reply,
      or a conductor's escalation owed the person's answer, whoever's session the work runs in."
@@ -211,7 +214,7 @@
      it, else the card the Needs you derivation makes of a row computed from its own records then,
      never of the held row; nil when it is not gating."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe Gate]]
-     :delegates [gates]})
+     :delegates [board/row-gate]})
   (Operation conductor-failures
     "The conductor turns that failed since one last did not, oldest first, each with its reason
      in words and the last its run wrote to stderr when the core kept it."
@@ -230,7 +233,7 @@
      trigger, the subject its failed run reported and the subject of its newest completed run
      before it, and links to the schedules page."
     {:signature [:=> [:catn] GateReading]
-     :delegates [classify-origin workstream/record-of-state start-failures/recoveries
+     :delegates [classify-origin workstream/record-of-state board/entry board/core-gate start-failures/recoveries
                  start-failures/running-release start-failures/held schedules/red]})
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."
