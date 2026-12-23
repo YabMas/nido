@@ -7,7 +7,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.pipeline :as pipeline]
-   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.workstream :as workstream]
@@ -32,7 +32,7 @@
                     project/list-projects           (fn [] {:brian {:directory (str tmp)}})
                     work/live-session-names         (constantly #{})
                     pipeline/of                     (fn [& _] @position)
-                    standing/activated?             (constantly true)
+                    reading/activated?             (constantly true)
                     server/read-rail-daemon         (constantly {:state :up})]
         (cstate/ensure-dirs!)
         (let [w (workstream/create! :brian {:external-refs []})]

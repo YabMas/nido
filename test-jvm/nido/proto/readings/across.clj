@@ -207,8 +207,12 @@
       (let [landed-ids (into #{} (map (comp id-of :roster-slice)) (vals landed))]
         (group/run :drain-position k (:state g) (:digests g)
                    {#'ws/stands-landed? (fn [_ id] (contains? landed-ids id))}
-                   #(vector {:ws k :position (dr/drain-position (:project g)
-                                                                 (ws/read-ws (:project g) (:id g)))}))))))
+                   #(let [w (ws/read-ws (:project g) (:id g))]
+                      [{:ws k :position (dr/drain-position (:project g) w)
+                        ;; the records a person may owe a move over, which `placed-by` names
+                        :proposal (:seq (last (dr/pending-proposals w)))
+                        :claim    (:seq (dr/pending-claim w))
+                        :census   (:seq (dr/newest-census w))}]))))))
 
 ;; ── loop progress ────────────────────────────────────────────────────────────
 

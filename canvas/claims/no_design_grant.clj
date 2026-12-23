@@ -6,7 +6,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline next-action]]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.lane.drive :refer [next-action]]
             [canvas.coordinator.reading.standing :refer [of-design]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report.ask :refer [ask]]
@@ -26,7 +27,7 @@
 
 (Claim invalidation-routes-back
   "An invalidating verdict on the governing design, with no grant appended after it, leaves the design not cleared, and a workstream of places at :design-invalidated has as next-action the :design stage in :authoring mode; a superseding design answers it, and implementation waits for that design's own proceeding decision."
-  {:evidence "round" :owner lane-pipeline :reads [canvas.coordinator.lane.drive/of next-action] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim a-person-owes-four-moves
   "The stages next-action gives as the person's — in mode :human, or :release for a release candidate's landing — are only these: accepting a triage, answering a blocker, asserting a gate, landing, approving a drain's claim or its recipe, closing an exhausted supervised drain, and deciding an Establish proposal. None asks the person to approve a workstream's own design before it is built."

@@ -12,7 +12,7 @@
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.sent-back-test :as fixture]
    [nido.coordinator.record.state :as cstate]
-   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
@@ -236,7 +236,7 @@
 (defn- notices [id] (set (:notices (wcore/state :brian id))))
 
 (defn- with-board [f]
-  (with-tmp (fn [tmp] (with-redefs [standing/activated? (constantly true)] (f tmp)))))
+  (with-tmp (fn [tmp] (with-redefs [reading/activated? (constantly true)] (f tmp)))))
 
 (deftest with-the-land-held-the-row-reads-nido-clearing-the-refusal
   (with-board

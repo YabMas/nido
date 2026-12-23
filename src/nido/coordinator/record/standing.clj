@@ -12,7 +12,6 @@
   (:require
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.standing :as reading]
-   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]))
@@ -30,6 +29,11 @@
   [project ws-id w reading]
   (ledger/handed project ws-id (when w (vec (:entries w)))
                  (into {} (map (juxt identity #(ws/entries-of project ws-id %))) (reading/weighs reading))))
+
+(defn- read-ledger-of
+  "The ledger of record `w`, each entry read as the reading asks for it."
+  [project ws-id w]
+  (ledger/read-by project ws-id (vec (:entries w)) #(entry/parsed w %)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:sequential :map] :map]
                        [:maybe [:map [:merged :int] [:surveyed :int]]]]}
@@ -58,7 +62,8 @@
    Every reader of the governing design takes it from here or from `governing`, never from the
    newest :design entry, which a paused plan or a re-cut makes a different answer."
   [project ws-id]
-  (some->> (ws/read-ws project ws-id) generation/current-design (ws/entry-at-seq project ws-id)))
+  (when-let [w (ws/read-ws project ws-id)]
+    (reading/governing-design (read-ledger-of project ws-id w))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe [:map [:design :map] [:standing :Standing]]]]}
   governing
@@ -198,9 +203,7 @@
    is never a :design, and nothing is written on its ledger to make one: `governing-design` still
    reads its own ledger alone."
   [project ws-id w]
-  (if (drain/slice? w)
-    (some->> (drain/slice-birth w) :plan (hash-map :plan) (hash-map :batch))
-    (some->> (governing-design project ws-id) :seq (hash-map :seq) (hash-map :design))))
+  (reading/qa-yardstick (read-ledger-of project ws-id w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:maybe :map] :any] :map]}
   qa*

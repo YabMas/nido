@@ -4,7 +4,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the modules
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [intake-kind lane-pipeline of status]]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.lane.drive :refer [status]]
             [canvas.coordinator.lane.github-issue-intake :refer [on-assignment!]]
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
             [canvas.coordinator.record.records :refer [record-records]]
@@ -27,7 +28,7 @@
 
 (Claim answers-are-recorded
   "An open workstream holding, in its current generation's span, any blocker that no answer entry names is placed at :blocked, ahead of open findings and every arc position, and only closure outranks it; the question it waits on is the newest such blocker. Each blocker is cleared by an answer entry naming its seq and by nothing else: not a later entry of any kind, and not an answer naming another blocker — so answering a newer halt leaves an older unanswered one still holding the workstream at :blocked. A blocker an earlier generation left unanswered places nothing once a new generation opens, since no answer may cite across the boundary."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/reading-pipeline] :kind "guarantee" :source "judged"})
 
 
 (Claim notion-edits-are-entries
@@ -40,7 +41,7 @@
 
 (Claim layers-are-entries
   ":implementing is a trail position, placed where the fold places the trail: every clause ahead of the trail outranks it — closure, open findings, an unanswered blocker, a retraction, an invalidated design, a superseded goal — exactly as each outranks every other arc position. Beneath those, a workstream whose current design still stands and was approved or cleared, and has layer entries recorded since its newest phase gate with no implementation, review or draft-PR entry under it recorded since that gate, is at :implementing, owing :implement in :working-copy mode. A layer under a design not yet approved or cleared places nothing, and once any of those records exists in the phase, layer entries move nothing until the next gate. The position carries progress: done is the number of distinct layer identities — a seat with an index, or an index naming no seat — among all the layer entries citing that design, in any phase, and planned the sum, over each seat and over the layers naming none, of the count the earliest of its entries names; so recording a finished layer twice changes nothing, and two seats' layers at one index are two layers."
-  {:evidence "round" :owner lane-pipeline :reads [of canvas.coordinator.lane.drive/WorkstreamStatus] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/WorkstreamStatus] :kind "guarantee" :source "judged"})
 
 (Claim layers-are-entries-entry-shape
   "A finished stack layer is a ledger entry citing the design it was built under and naming its index and the count planned; a seat's layer names its seat too, its index being its position among that seat's layers and its count that seat's."
@@ -64,11 +65,11 @@
 
 (Claim issue-is-an-intake-entry
   "The position vocabulary reads an :issue entry as an intake record, as it reads :triage and :scratch: :issue is a member of the kinds of tells an empty ledger from an illegible one by, belongs to the intent stage, and carries no position of its own, so a workstream whose only entry is its :issue places at :intake, and intake-kind answers :issue from that kind."
-  {:evidence "round" :owner lane-pipeline :reads [of intake-kind] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/intake-kind] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry-no-external-ref
   "The position level reads no external ref of a workstream and calls no view function: intake-kind and of's diagnostic :read read neither a workstream's source nor a ticket status reached through its Notion ref."
-  {:evidence "round" :owner lane-pipeline :reads [of intake-kind] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/intake-kind] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry-minted
   "A workstream raised from a GitHub issue holds an :issue entry naming the issue, which on-assignment! appends as it mints the workstream."

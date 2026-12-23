@@ -403,7 +403,7 @@
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
       (with-redefs [pipeline/of (constantly {:at :release-candidate :next {:stage :land :mode :release}})
-                    nido.coordinator.record.standing/activated? (constantly true)]
+                    nido.coordinator.reading.pipeline/activated? (constantly true)]
         (let [row  (first (work/list-workstreams :brian))
               g    (first (work/gates :brian))
               chip (str (ui-state/position-chip (:position row) nil (get-in row [:status :needs])))
@@ -437,7 +437,7 @@
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
       (with-redefs [pipeline/of (constantly {:at :land-granted :next {:stage :land :mode :working-copy}})
-                    nido.coordinator.record.standing/activated? (constantly true)]
+                    nido.coordinator.reading.pipeline/activated? (constantly true)]
         (let [row (first (work/list-workstreams :brian))]
           (is (get-in row [:status :stalled]))
           (is (= :system-error (get-in row [:status :needs])) "a stall, not a landing")
@@ -458,7 +458,7 @@
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
                         {:command :give-grant :grant :merge :by "person"}])
       (with-redefs [pipeline/of (constantly {:at :release-candidate :next {:stage :land :mode :release}})
-                    nido.coordinator.record.standing/activated? (constantly true)]
+                    nido.coordinator.reading.pipeline/activated? (constantly true)]
         (let [row (first (work/list-workstreams :brian))]
           (is (= :land-granted (get-in row [:position :at])))
           (is (= :agent (get-in row [:status :owed-by])))
@@ -472,7 +472,7 @@
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
       (with-redefs [pipeline/of (constantly {:at :blocked :next {:stage :answer-blocker :mode :human}})
-                    nido.coordinator.record.standing/activated? (constantly true)]
+                    nido.coordinator.reading.pipeline/activated? (constantly true)]
         (let [g (first (work/gates :brian))]
           (is (= :ask (:needs g)))
           (is (= :answer-blocker (:owes g)))
@@ -554,7 +554,7 @@
       (doseq [[at owed act] [[:recipe-proposed :approve-recipe :approve-recipe]
                              [:drain-exhausted :close-drain :close-drain]]]
         (with-redefs [pipeline/of (constantly {:at at :next {:stage owed :mode :human}})
-                      nido.coordinator.record.standing/activated? (constantly true)]
+                      nido.coordinator.reading.pipeline/activated? (constantly true)]
           (let [row (first (work/list-workstreams :brian))
                 g   (first (work/gates :brian))]
             (is (not= :landing (get-in row [:status :needs])) (str at " is no landing"))
@@ -566,6 +566,7 @@
    pipeline's own fold, so who owes it is read off the next move the slice recipe names."
   [at f]
   (with-redefs [nido.coordinator.record.drain/slice?          (constantly true)
+                nido.coordinator.reading.standing/slice?      (constantly true)
                 nido.coordinator.record.drain/slice-position (constantly at)]
     (f)))
 
@@ -856,6 +857,7 @@
                                                   :counter {:command "bb countdown"}}}))
         (nido.coordinator.record.drain/grant-autonomy! :brian d)
         (with-redefs [nido.coordinator.record.drain/slice?          (fn [w] (= ws-id (:id w)))
+                      nido.coordinator.reading.standing/slice?      (fn [l] (= ws-id (:id l)))
                       nido.coordinator.record.drain/drain-of        (fn [w] (when (= ws-id (:id w)) d))
                       nido.coordinator.record.drain/slice-position
                       (fn [p _] (if (= :autonomous (:mode (nido.coordinator.record.drain/autonomy (workstream/read-ws p d))))

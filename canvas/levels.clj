@@ -34,7 +34,11 @@
             [canvas.coordinator.lane.restore :as coordinator-lane-restore]
             [canvas.coordinator.lane.start :as coordinator-lane-start]
             [canvas.coordinator.lane.work :as coordinator-lane-work]
+            [canvas.coordinator.reading.establish :as coordinator-reading-establish]
+            [canvas.coordinator.reading.goals :as coordinator-reading-goals]
             [canvas.coordinator.reading.ledger :as coordinator-reading-ledger]
+            [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
+            [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
             [canvas.coordinator.reading.standing :as coordinator-reading-standing]
             [canvas.coordinator.record.accounting :as coordinator-record-accounting]
             [canvas.coordinator.record.drain :as coordinator-record-drain]
@@ -207,7 +211,11 @@
             coordinator-lane-restore/lane-restore
             coordinator-lane-start/lane-start
             coordinator-lane-work/lane-findings coordinator-lane-work/lane-phase
+            coordinator-reading-establish/reading-establish
+            coordinator-reading-goals/reading-goals
             coordinator-reading-ledger/reading-ledger
+            coordinator-reading-pipeline/reading-pipeline
+            coordinator-reading-reentry/reading-reentry
             coordinator-reading-standing/reading-standing
             coordinator-record-accounting/record-accounting
             coordinator-record-drain/record-drain

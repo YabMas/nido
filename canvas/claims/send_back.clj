@@ -6,8 +6,9 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :as drive]
-            [canvas.coordinator.lane.reentry :as reentry]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.reading.reentry :as reentry]
+            [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.view.activity :as activity]
@@ -51,11 +52,11 @@
 
 (Claim restart-makes-the-trail-history
   "A :phase-gate, a :findings or a :sent-back entry is a restart for the position's trail clauses: trail records written before the newest one no longer place :implemented, :reviewed or :published, nor does a :pr-opened before it make a PR project landable."
-  {:evidence "round" :owner reentry/lane-reentry :reads [reentry/lane-reentry reentry/standing-trail-records] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reentry/reading-reentry :reads [reentry/reading-reentry reentry/standing-trail-records] :kind "guarantee" :source "judged"})
 
 (Claim candidate-again-only-after-new-review
   "implementation-review-passed? reads only the :review entries written after the newest restart, its other conditions unchanged: the newest such review is :clean or :converged and no implementation was recorded after it. So after a :sent-back the workstream is placed off the landing rungs, and is placed :release-candidate again only once a passing :review is written after the :sent-back, on a project that lands a PR and on one that lands its working copy alike; it is placed :published again, as after any restart, by a :pr-opened written after the newest restart — or, on a project that lands its working copy, by a :review standing in the trail after it that did not pass and owes the agent nothing, since there a review is what makes the change landable — one that owes the agent places the workstream :review-owed instead. A :findings or :phase-gate restart is read the same way, so a fixed findings round whose rerun review loop passes reaches the candidate as it does now."
-  {:evidence "round" :owner drive/lane-pipeline :reads [drive/implementation-review-passed? drive/of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/implementation-review-passed? position/of] :kind "guarantee" :source "judged"})
 
 (Claim send-back-spends-the-grant
   "Each grant the core holds carries the occurrence the core numbered it with when it was given, and the :send-back command, whose commit appends the :sent-back [send-back-withdraws-the-asks], names the :merge occurrence its verb read held and spends the held :merge grant only when it is that occurrence, so a :merge grant given after the verb read the core stands."
@@ -63,7 +64,7 @@
 
 (Claim send-back-spends-the-grant-in-the-ledger
   "unspent-grants counts a :sent-back, beside a :merged, as spending each :merge grant older than it and spends no other act's grant."
-  {:evidence "round" :owner workstream/unspent-grants :reads [workstream/unspent-grants] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner standing-reading/unspent-grants :reads [standing-reading/unspent-grants] :kind "guarantee" :source "judged"})
 
 (Claim send-back-spends-the-grant-in-the-ledger-merge-granted-after-send-back
   "merge-granted? after a send-back holds only on a :merge grant given after the newest :sent-back."

@@ -145,10 +145,10 @@
         (is (fs/exists? (release/install-release! ps good "r3" nil)))))))
 
 (deftest nido-declares-what-passes-and-refuses-what-l3-rewrites
-  (is (= {:ok [:parse :standing :ws-state]} (readings/check ".")))
+  (is (= {:ok [:parse :pipeline :standing :ws-state]} (readings/check ".")))
   (let [d (readings/declaration ".")
         srcs (ck/sources "." "libraries" "resources" "src")]
-    (doseq [[reading root] [[:pipeline 'nido.coordinator.lane.pipeline]
+    (doseq [[reading root] [[:the-pipelines-wrapper 'nido.coordinator.lane.pipeline]
                             [:board 'nido.coordinator.work]]]
       (let [found (readings/refusals (assoc d :readings {reading {:roots [root]}}) srcs)]
         (is (some #(= :io-edge (:rule %)) found) (str reading))))

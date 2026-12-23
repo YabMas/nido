@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
+            [canvas.coordinator.reading.establish :as reading]
             [canvas.coordinator.report :refer [EstablishOutcome EstablishBirth]]))
 
 (Kind EstablishAppended
@@ -39,22 +40,26 @@
    conclusion's append lets it decide, and act on the core, under the lock."
   (Operation establish?
     "Whether `w` is an Establish workstream: its ledger holds an :establish birth entry."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/establish?]})
   (Operation birth
     "The :establish birth entry, or nil."
     {:signature [:=> [:catn [:w :any]] [:maybe EstablishBirth]]})
   (Operation proposals
     "Every :establish-proposed entry, oldest first, each with how it stands: :pending, :rejected
      with the person's reason, or :concluded."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/proposals]})
   (Operation pending-proposal
     "The proposal awaiting the person — the newest :establish-proposed that no rejection or
      conclusion cites, while none is concluded — or nil."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/pending-proposal]})
   (Operation conclusion
     "The concluded outcome — the proposal the :establish-concluded cites, stamped with its seq and
      the conclusion's — or nil while none is concluded."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/conclusion]})
   (Operation establish-position
     "Where an Establish workstream stands on its outcome — :established or :invalidated once
      concluded; else :establish-proposed while a proposal awaits the person and is decidable — an
@@ -62,7 +67,8 @@
      records merged; else
      :closed-unconcluded once its ledger records it closed — or nil while it is open and still
      stress-testing, when the standard arc places it."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/establish-position]})
   (Operation start-establish!
     "Mint an Establish workstream: its :establish birth naming the candidate pattern. Answers the
      new workstream's id."

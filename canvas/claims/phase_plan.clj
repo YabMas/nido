@@ -5,9 +5,9 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline next-action of]]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.reading.reentry :as reentry]
             [canvas.coordinator.lane.github :refer [on-merged!]]
-            [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.lane.work :refer [advance! file! resolve!]]
             [canvas.coordinator.record.phase :refer [record-phase landing-outcome progress]]
             [canvas.coordinator.record.generation :refer [current-design]]
@@ -55,12 +55,12 @@
   {:evidence "round" :owner canvas.coordinator.lane.work/lane-findings :reads [file! resolve!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-owed-by-person
-  "lane-pipeline places a workstream closed :between-phases at :awaiting-gate, whose next action is a person's :assert-gate, and there is no :phase-landed position."
-  {:evidence "round" :owner lane-pipeline :reads [of next-action] :kind "guarantee" :source "judged"})
+  "reading-pipeline places a workstream closed :between-phases at :awaiting-gate, whose next action is a person's :assert-gate, and there is no :phase-landed position."
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim trail-restarts-at-gate
   "A trail record appended before the newest :phase-gate or :findings entry does not stand. A workstream that has just opened a phase owes that phase's implementation again, and one reopened by a findings round, once the round's items resolve, is placed only by what was written since the round was filed — :published by its fix's own PR, and with no implementation since, owing :implement — so the route back to implementation that :phase-landed gave a reopened workstream survives its removal. That route is for a round on a workstream with no phase still to come: one whose round was filed between phases is closed :between-phases by resolve! before the fold can read it as owing implementation, so it reads :awaiting-gate."
-  {:evidence "round" :owner lane-reentry :reads [lane-reentry] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reentry/reading-reentry :reads [reentry/reading-reentry] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board
   "board-bands carries an :awaiting-gate band holding every workstream closed :between-phases, whether or not it holds a live session and whether or not the core closed it with that landing — except one kept in progress by a run that will not exit or by an Establish proposal still to be decided."

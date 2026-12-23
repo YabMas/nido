@@ -8,11 +8,11 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.record.establish :refer [record-establish]]
             [canvas.coordinator.lane.establish :refer [lane-establish]]
             [canvas.coordinator.view.establish :refer [view-establish]]
             [canvas.coordinator.lane.drain :refer [lane-drain]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
             [canvas.session.snapshot :refer [session-snapshot]]
             [canvas.session.chat :refer [session-chat]]
             [canvas.ui.side-chat :refer [ui-side-chat]]
@@ -51,8 +51,8 @@
   {:evidence "round" :owner lane-establish :reads [lane-establish] :kind "guarantee" :source "judged"})
 
 (Claim establish-placed-by-standard-arc
-  "lane-pipeline places an Establish workstream by the standard arc, except that it is at :establish-proposed, the person's move, whenever record-establish's establish-position reads so — a decidable proposal awaits the person — and no blocker or open findings stand, ranked ahead of its close so a landed workstream awaiting confirmation is the person's move rather than shipped, and the board follows that placement, so such a workstream reads in progress and owed by the person, never done or winding down; no other workstream reads that position."
-  {:evidence "round" :owner lane-pipeline :reads [canvas.coordinator.lane.drive/status canvas.coordinator.lane.drive/stage-of] :kind "guarantee" :source "judged"})
+  "reading-pipeline places an Establish workstream by the standard arc, except that it is at :establish-proposed, the person's move, whenever reading-establish's establish-position reads so — a decidable proposal awaits the person — and no blocker or open findings stand, ranked ahead of its close so a landed workstream awaiting confirmation is the person's move rather than shipped, and the board follows that placement, so such a workstream reads in progress and owed by the person, never done or winding down; no other workstream reads that position."
+  {:evidence "round" :owner position/of :reads [position/of] :kind "guarantee" :source "judged"})
 
 (Claim drain-needs-established-workstream
   "start-drain! refuses a drain from a workstream (:not-established) unless record-establish reads that workstream's concluded outcome as established; starting from a commit is unchanged, and a drain chartered before this rule reads as it did."

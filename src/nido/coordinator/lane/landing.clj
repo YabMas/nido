@@ -12,6 +12,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.record.workstream :as ws]
    [nido.github.client :as github]
    [nido.platform.clutch :as clutch]
@@ -21,11 +22,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] [:or :boolean [:map [:error :keyword]]]]}
   lands-pr?
-  "Whether landing declaration `l` — what `project/landing` answers — lands a pull request, without
-   saying which procedure it is: true for :pr-auto and :pr-squash, false for :push-main. A refusal
-   is answered as that refusal, so a caller cannot read it as either."
+  "Whether landing declaration `l` lands a pull request, a refusal answered as that refusal
+   (`reading/lands-pr?`)."
   [l]
-  (if (map? l) l (not= :push-main l)))
+  (reading/lands-pr? l))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:or :boolean [:map [:error :keyword]]]]}
   names-pr?

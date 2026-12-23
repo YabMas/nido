@@ -7,7 +7,8 @@
    state rule is canvas.claims.qa-walk-supersede's, the newest walk deciding. Each Claim's name is the
    claim's id, its docstring the statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [arc lane-pipeline of]]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.lane.drive :refer [arc lane-pipeline]]
             [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
@@ -38,7 +39,7 @@
 
 (Claim qa-gates-the-candidate
   "A QA reading of :owed or :failed keeps a workstream off :reviewed and off every standard-arc position whose next action is :land — :land-granted, :release-candidate and :published — whether or not its implementation review passed or a merge grant is unspent. With the implementation review passed, :owed places :qa-owed, next :walk-qa, where the newest plan citing the governing design is a :product plan, and :qa-unplanned, next :plan-qa, where it is not — both in :authoring mode, and both next actions in spine stage :qa. Where a :review stands in the trail but the implementation review has not passed — as after a build recorded since it — :owed places :implemented, next :review-implementation; save where that review, recorded after the newest build, ended :agent, which places :review-owed (implementation-review's a-review-owing-the-agent-holds-the-landing). :failed places :qa-failed, next :address-qa in :working-copy mode, in spine stage :implementation. Under :off, :not-applicable or :passed the fold places what it places today."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/reading-pipeline position/of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed
   "The spine is intent, design, implementation, qa; a baseline record, which an older ledger's survey wrote, is grouped under :design. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable has :qa in a sixth state, :off — never :skipped or :ahead; every other workstream has :qa by the arc's existing rule from its position's stage, as every spine stage is."

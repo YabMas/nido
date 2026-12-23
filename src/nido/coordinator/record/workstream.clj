@@ -17,7 +17,9 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [malli.core :as m]
+   [nido.coordinator.reading.goals :as goals]
    [nido.coordinator.reading.ledger :as ledger]
+   [nido.coordinator.reading.pipeline :as pipeline-reading]
    [nido.coordinator.reading.standing :as standing-reading]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.clock :as clock]
@@ -152,10 +154,9 @@
   {:qa (project/qa project) :landing (project/landing project)})
 
 (def ^{:malli/schema :string} unbound-why
-  "Why a workstream bound to no recipe is neither placed nor landed: not knowing whether it takes
-   QA or lands a pull request is not the same as declaring neither."
-  (str "is bound to no recipe yet — the intake host binds it at its next start, or "
-       "bb nido:workstream:bindings :backfill true binds it now"))
+  "Why a workstream bound to no recipe is neither placed nor landed
+   (`pipeline-reading/unbound-why`)."
+  pipeline-reading/unbound-why)
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe [:map [:qa :any] [:landing :any]]]]}
   recipe-binding
@@ -166,7 +167,7 @@
   [project ws-id]
   (some-> (:binding (core-state project ws-id)) (select-keys [:qa :landing])))
 
-(declare read-project closure)
+(declare read-project closure ledger-of)
 
 (defn- unit-sessions
   "The sessions of committed core `state`'s units, as `sessions` answers them."
@@ -536,9 +537,10 @@
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe [:enum :activated :deactivated]]]}
   activation
   "The kind of the newest :activated or :deactivated entry in `w`'s ledger — whether a person's
-   last word on nido's recipe was to run it or to stop it — or nil when neither was ever said."
+   last word on nido's recipe was to run it or to stop it — or nil when neither was ever said
+   (`standing-reading/activation`)."
   [w]
-  (->> (:entries w) (filter #(#{:activated :deactivated} (:kind %))) last :kind))
+  (standing-reading/activation (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
   activate!
@@ -562,11 +564,9 @@
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   pause
   "The person's standing pause on `w`: its newest :paused entry's index row when no :resumed came
-   after it, else nil. A pause is a person's deliberate choice not to push the workstream forward
-   for now — never something nido infers."
+   after it, else nil (`standing-reading/pause`)."
   [w]
-  (let [p (->> (:entries w) (filter #(#{:paused :resumed} (:kind %))) last)]
-    (when (= :paused (:kind p)) p)))
+  (standing-reading/pause (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
   pause!
@@ -627,6 +627,11 @@
   [w seq-n]
   (entry/parsed w seq-n))
 
+(defn- ledger-of
+  "The ledger of record `w`, its entries read as `read-entry-at` reads them, for a pure reading."
+  [w]
+  (ledger/read-by (:project w) (:id w) (:entries w) #(read-entry-at w %)))
+
 (defn- span-of
   "The index rows of `kind` in the current generation's span of `w`, in ledger order — the one
    place the ledger's own checks and readings take designs and their decisions from. A retired
@@ -636,22 +641,16 @@
 
 (def ^:private closure-kinds
   "The kinds whose newest says whether a workstream stands settled (`closure`)."
-  [:closed :reopened :phase-gate])
+  standing-reading/closure-kinds)
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   closure
   "How the ledger says the workstream `w` stands settled: the newest :closed entry, unless a
-   :reopened or a :phase-gate came after it — then nil, since opening the next phase is a reopen
-   by definition. Nil for a workstream that does not exist.
-
-   The newest close is read by its :seq, and when it cannot be read the answer is still closed —
-   `{:seq n :unreadable? true}`, with no outcome — never an older close's payload, which would
-   report an outcome the workstream has since moved past."
+   :reopened or a :phase-gate came after it — then nil. One that cannot be read is still closed,
+   `{:seq n :unreadable? true}` (`standing-reading/closure`). Nil for a workstream that does not
+   exist."
   [w]
-  (let [newest (last (filter #(some #{(:kind %)} closure-kinds) (:entries w)))]
-    (when (= :closed (:kind newest))
-      (or (read-entry-at w (:seq newest))
-          {:seq (:seq newest) :unreadable? true}))))
+  (standing-reading/closure (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   newest-choice
@@ -996,48 +995,11 @@
   (into #{} (keep #(get-in (read-entry-at w (:seq %)) [:supersedes :seq]))
         (filter #(= :intent (:kind %)) (:entries w))))
 
-(def ^:private rests-on
-  "Entry kind → the citations a record of that kind RESTS on, as paths into it.
-
-   A baseline's goal; a design's baseline and goal; and the subject of every
-   record that judges a rung of the arc. A :review names its design only where
-   it carries one.
-
-   Not every citation. :supersedes names what a record REPLACES, and a baseline
-   written because the goal moved supersedes one whose ground moved with it —
-   walking that edge would refuse the one append the amendment exists to make.
-   The trail's facts — :implementation-completed, :pr-opened, :merged — record
-   that something happened rather than that something holds, so they are absent."
-  {:baseline        [[:intent :seq]]
-   :design          [[:baseline :seq] [:intent :seq]]
-   :baseline-review [[:baseline-seq]]
-   :design-decision [[:design-seq]]
-   :design-verdict  [[:design-seq]]
-   :design-approved [[:design :seq]]
-   :review          [[:design :seq]]
-   :design-cleared  [[:design :seq]]})
 
 (defn- goals-reached
-  "Every goal — an :intent, and only an :intent — that `record`, of
-   `kind`, rests on through `rests-on`, however many citations away.
-
-   Follows the kind of the entry each citation resolves to, so a design reached
-   from an approval is walked as a design. A dangling or unreadable entry reaches
-   nothing, which `cites!` has already refused on the edges it checks."
+  "Every goal `record`, of `kind`, rests on over `w`'s entries (`goals/goals-reached`)."
   [w kind record]
-  (loop [todo  (vec (keep #(get-in record %) (rests-on kind)))
-         seen  #{}
-         goals #{}]
-    (if-let [n (peek todo)]
-      (let [todo (pop todo)
-            k    (->> (:entries w) (filter #(= n (:seq %))) first :kind)]
-        (cond
-          (contains? seen n)       (recur todo seen goals)
-          (= :intent k)            (recur todo (conj seen n) (conj goals n))
-          :else
-          (recur (into todo (keep #(get-in (read-entry-at w n) %) (rests-on k)))
-                 (conj seen n) goals)))
-      goals)))
+  (goals/goals-reached (ledger-of w) kind record))
 
 (defn- live-goals
   "Every :intent :seq no later intent replaces, oldest first — the goals a new intent may
@@ -1046,22 +1008,11 @@
   (let [dead (superseded-goals w)]
     (into [] (comp (filter #(= :intent (:kind %))) (map :seq) (remove dead)) (:entries w))))
 
-(defn- intent-supersessions
-  "Each :intent :seq that supersedes another → the :seq it supersedes."
-  [w]
-  (into {} (keep #(when-let [n (get-in (read-entry-at w (:seq %)) [:supersedes :seq])]
-                    [(:seq %) n]))
-        (filter #(= :intent (:kind %)) (:entries w))))
 
 (defn- live-tip
-  "The live goal of the chain `goal-seq` is on — forward along :supersedes until nothing
-   replaces it. Every link was refused unless its target was live, so the chain has one tip;
-   `seen` bounds a cycle only a hand-written ledger could hold."
+  "The live goal of the chain `goal-seq` is on (`goals/live-tip`)."
   [w goal-seq]
-  (let [by-old (into {} (map (fn [[new old]] [old new])) (intent-supersessions w))]
-    (loop [n goal-seq seen #{}]
-      (let [nxt (by-old n)]
-        (if (or (nil? nxt) (seen nxt)) n (recur nxt (conj seen n)))))))
+  (goals/live-tip (ledger-of w) goal-seq))
 
 (declare goal-amendment)
 
@@ -1098,7 +1049,7 @@
    field arrives with this change, so every supersession that will ever exist is
    appended under it."
   [w kind payload]
-  (when (or (= :intent kind) (contains? rests-on kind))
+  (when (or (= :intent kind) (contains? goals/rests-on kind))
     (let [r     (edn/read-string payload)
           goals (if (= :intent kind)
                   (keep identity [(get-in r [:supersedes :seq])])
@@ -1285,98 +1236,16 @@
         (second (report/entry-payload kind (pr-str (assoc r :claims (vec (distinct (mapcat :claims layers)))))))
         payload))))
 
-(def ^:private stands-on
-  "Which citation on each kind reaches the record it stands on.
-
-   A record belongs to the unit its citations reach, so this is the whole of the
-   walk's knowledge about shape. A kind absent here reaches nothing, and every
-   absent kind roots nowhere — a `:triage`, a `:note`, a `:blocker`, a
-   `:review-analysis`. They are the WORKSTREAM's rather than any unit's, and
-   inventing a root for them would put records in units their authors never
-   placed them in.
-
-   THE LANDINGS ARE ABSENT TOO, by a different route to the same answer. A
-   `:pr-opened` and a `:merged` NAME the design whose work they carry and stand
-   on none of it: `/land` collapses a reviewed stack into a SINGLE PR, so one
-   landing may carry work from several units, and a citation that names is not
-   one that rests. Walking it here would seat a landing in whichever unit its
-   citation happened to reach while the arc reports it as the workstream's — one
-   record with two owners. `rests-on` draws the same line between naming and
-   resting for the same two kinds."
-  {:intent          [[:supersedes :seq]]
-   :baseline        [[:intent :seq] [:supersedes :seq]]
-   :design          [[:baseline :seq] [:intent :seq] [:supersedes :seq]]
-   :baseline-review [[:baseline-seq]]
-   :design-decision [[:design-seq]]
-   :design-verdict  [[:design-seq]]
-   :design-approved [[:design :seq]]
-   :design-cleared  [[:design :seq]]
-   :implementation-completed [[:design :seq]]
-   :review          [[:design :seq]]})
 
 (defn- roots-of
-  "Every root this record reaches, as a set. A root is a goal citing no other —
-   an :intent that supersedes nothing. `#{}` means the record reaches none.
-
-   The same ONE kind a baseline's and a design's :intent may cite, and the two
-   sets have to stay equal. A goal kind the citation admits and this walk does
-   not root would make every arc written from it rootless; one this walk roots
-   and the citation refuses could never be reached at all.
-
-   ONE WALK WITH THREE ANSWERS — one root, several, or none — rather than a
-   rule beside the closure that could disagree with it about the same record.
-   ONE is a unit. NONE and SEVERAL are the workstream's: a triage report, a
-   note, a blocker, a landing that names a design without standing on it, or a
-   record descending from one written before the contract. `check-one-root!`
-   is what confines several to that last route.
-
-   Each ledger entry is walked once per `memo`: a design cites its survey and
-   supersedes the design before it, which does the same, so the citations share
-   most of their paths and an unshared walk re-reads each one once per path
-   reaching it — seconds per call on a workstream with a few dozen rounds. The
-   memo holds entry seq → roots for ONE snapshot `w`; a caller asking several
-   questions of the same `w` passes one memo to all of them. An entry reached
-   again while its own walk is in progress is a citation cycle and reaches
-   nothing through that path."
-  ([w record kind] (roots-of w record kind (volatile! {})))
-  ([w record kind memo]
-   (let [by-seq (into {} (map (juxt :seq identity)) (:entries w))]
-     (letfn [(step [k rec]
-               (if (nil? rec)
-                 #{}
-                 (let [targets (keep #(get-in rec %) (get stands-on k))]
-                   (if (and (= :intent k) (empty? targets))
-                     ;; A goal citing nothing IS a root, and :intent is the only
-                     ;; kind that can be one.
-                     #{(:seq rec)}
-                     (into #{} (mapcat at) targets)))))
-             (at [n]
-               (let [known (get @memo n ::unwalked)]
-                 (cond
-                   (= ::walking known)   #{}
-                   (not= ::unwalked known) known
-                   :else
-                   (if-let [e (by-seq n)]
-                     (do (vswap! memo assoc n ::walking)
-                         (let [r (step (:kind e) (read-entry-at w n))]
-                           (vswap! memo assoc n r)
-                           r))
-                     #{}))))]
-       (step kind record)))))
+  "Every root `record`, of `kind`, reaches over `w`'s entries (`goals/roots-of`)."
+  [w record kind]
+  (goals/roots-of (ledger-of w) record kind))
 
 (defn- roots-at
-  "Every root the entry at `seq-n` reaches — `#{}` when no entry is there. `memo`
-   as `roots-of` takes it, shared by a caller asking of several entries of one `w`."
-  ([w seq-n] (roots-at w seq-n (volatile! {})))
-  ([w seq-n memo]
-   (if-let [e (->> (:entries w) (filter #(= seq-n (:seq %))) first)]
-     (let [known (get @memo seq-n)]
-       (if (set? known)
-         known
-         (let [r (roots-of w (read-entry-at w seq-n) (:kind e) memo)]
-           (vswap! memo assoc seq-n r)
-           r)))
-     #{})))
+  "Every root the entry at `seq-n` of `w` reaches (`goals/roots-at`)."
+  [w seq-n]
+  (goals/roots-at (ledger-of w) seq-n))
 
 (defn- check-one-root!
   "A record reaches no more goals than one of its citations already does.
@@ -1406,9 +1275,9 @@
    its own account and is never asked, because it belongs to the workstream
    rather than to a unit that could be in doubt."
   [w kind payload]
-  (when (contains? stands-on kind)
+  (when (contains? goals/stands-on kind)
     (let [record (edn/read-string payload)
-          cited  (keep #(get-in record %) (stands-on kind))
+          cited  (keep #(get-in record %) (goals/stands-on kind))
           roots  (roots-of w record kind)]
       (when (and (seq cited) (not-any? #(= roots (roots-at w %)) cited))
         (throw (ex-info (str "This " (name kind) " reaches " (count roots)
@@ -1717,44 +1586,10 @@
   goal-amendment
   "How far the amendment of the goal at `goal-seq` has got, or nil when there is none to read:
    `{:goal <the live goal> :replaces <the goal it supersedes>
-     :baseline <seq>? :baseline-stale? <bool> :design <seq>? :design-stale? <bool>}`.
-
-   `goal-seq` may name any intent on the amended chain — the goal a record still stands on, or
-   the live one — and the answer is about that chain's unit alone, so a workstream holding several
-   units is told about THIS amendment. :baseline and :design are the unit's newest of each kind,
-   stale while it still reaches a goal the amendment replaced. nil when the goal was never
-   amended, or nothing in the unit was ever built on a goal the amendment replaced: then there is
-   nothing to redo, only the ordinary arc.
-
-   Citation facts, and nothing about what to do with them — which stages they leave owed, and
-   whether a replacement has been judged, are the arc's to say. A replacement counts by the goal
-   it cites: the ledger does not require it to :supersedes what it replaces, so this does not ask."
+     :baseline <seq>? :baseline-stale? <bool> :design <seq>? :design-stale? <bool>}`
+   (`goals/amendment`)."
   [w goal-seq]
-  (let [supers   (intent-supersessions w)
-        goal     (live-tip w goal-seq)
-        replaced (loop [n (supers goal) acc #{}]
-                   (if (or (nil? n) (acc n)) acc (recur (supers n) (conj acc n))))]
-    (when (seq replaced)
-      (let [memo    (volatile! {})
-            root    (roots-at w goal memo)
-            in-unit (fn [kind]
-                      (filterv #(= root (roots-at w (:seq %) memo))
-                               (if (= :design kind)
-                                 (span-of w :design)
-                                 (filter #(= kind (:kind %)) (:entries w)))))
-            stale?  (fn [kind n] (boolean (some replaced (goals-reached w kind (read-entry-at w n)))))
-            bls     (in-unit :baseline)
-            dss     (in-unit :design)]
-        (when (or (some #(stale? :baseline (:seq %)) bls)
-                  (some #(stale? :design (:seq %)) dss))
-          (let [b  (:seq (peek bls))
-                d  (:seq (peek dss))
-                bs (and b (stale? :baseline b))
-                ds (and d (stale? :design d))]
-            (cond-> {:goal goal :replaces (supers goal)
-                     :baseline-stale? (boolean bs) :design-stale? (boolean ds)}
-              b (assoc :baseline b)
-              d (assoc :design d))))))))
+  (goals/amendment (ledger-of w) goal-seq))
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] :boolean]}
   holds-design?
@@ -2694,34 +2529,14 @@
     (entry/parsed-of w kind)
     []))
 
-(def ^:private grant-spent-by
-  "The ledger kinds whose append spends each grantable act (report/grantable-kinds): :intent is
-   spent by the goal amendment the seat appends; :merge by the landing's :merged — whoever
-   records it, the merge poller included — so one grant is one landing, however many times a
-   seat must enqueue before a queue takes it — and by a :sent-back, the person's word taking the
-   candidate they granted back for rework."
-  {:intent #{:intent}
-   :merge  #{:merged :sent-back}})
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:sequential [:map [:kind :keyword] [:seq :int]]]]}
   unspent-grants
   "The grants a person gave the sessions of workstream `ws-id` that are still unspent, oldest
-   first, each as its act (:kind) and the :seq of the entry that gave it: the :grants of its
-   :blocker-answered and :grant entries that are the person's own acts — not an answer nido
-   recorded for an act (:act), an entry nido wrote (:by :nido), or a grant a design round carried
-   forward (:carried) — each unspent until an entry of its act's spending kind follows it. No
-   text is read for a grant. The one reading of a grant's spending: the conductor's refusal and
-   instruction and the pipeline's position all read it here."
+   first, each as its act (:kind) and the :seq of the entry that gave it
+   (`standing-reading/unspent-grants`)."
   [project ws-id]
-  (->> (for [a (mapcat #(entries-of project ws-id %) [:blocker-answered :grant])
-             :when (and (not (:act a)) (not= :nido (:by a)) (not (:carried a)))
-             k (:grants a)
-             :let [spent-by (grant-spent-by k)]
-             :when (and spent-by
-                        (not-any? #(> (:seq %) (:seq a)) (mapcat #(entries-of project ws-id %) spent-by)))]
-         {:kind k :seq (:seq a)})
-       (sort-by :seq)
-       vec))
+  (standing-reading/unspent-grants (ledger-of (read-ws project ws-id))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] [:maybe :LedgerEntry]]}
   entry-at-seq

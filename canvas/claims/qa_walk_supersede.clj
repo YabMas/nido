@@ -10,7 +10,7 @@
    recipe version rather than a governing design. Each Claim's name is the claim's id, its docstring the
    statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.reading.standing :as reading]
             [canvas.coordinator.record.standing :refer [record-standing qa*]]
             [canvas.coordinator.report :refer [coordinator-report]]
@@ -22,8 +22,8 @@
   {:evidence "round" :owner record-standing :reads [record-standing canvas.coordinator.record.standing/qa qa* canvas.coordinator.record.standing/newest-build canvas.coordinator.record.standing/qa-yardstick] :kind "guarantee" :source "judged"})
 
 (Claim qa-has-one-reading-pipeline
-  "lane-pipeline passes the QA reading whether the workstream's recipe binding declares :qa — the registry's `qa` as it stood when the workstream was bound, never the project's current declaration, so an edit to the registry after binding changes no bound workstream's QA — reading it beside the landing the same binding holds, and implementation-review-passed? asks record-standing for the newest build instead of naming the build kinds itself."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline canvas.coordinator.lane.drive/implementation-review-passed?] :kind "guarantee" :source "judged"})
+  "reading-pipeline passes the QA reading whether the workstream's recipe binding declares :qa — the registry's `qa` as it stood when the workstream was bound, never the project's current declaration, so an edit to the registry after binding changes no bound workstream's QA — reading it beside the landing the same binding holds, and implementation-review-passed? asks reading-standing for the newest build instead of naming the build kinds itself."
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/qa position/implementation-review-passed?] :kind "guarantee" :source "judged"})
 
 (Claim qa-has-one-reading-build-kinds
   "Which record kinds are a build is stated once, as report's build-kinds beside the record-kind registry, and every reader that needs it reads it through standing rather than restating it."
@@ -35,7 +35,7 @@
 
 (Claim newest-walk-decides-placement
   "While a workstream's QA reading is :failed or :owed it is placed as [qa-gates-the-candidate] says, at no position whose next action is :land — a drain slice included, whose recipe's landing positions its QA holds as any workstream's — save a slice whose landing is already under way (:slice-landing), whose granted landing is being spent."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline canvas.coordinator.lane.drive/next-action] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim report-is-derived
   "The QA report is one value, derived on read in coordinator-work and stored nowhere, from the QA reading and the plan and walks it names by seq: every plan step in plan order with its number, action and the result the newest counted walk recorded for it (outcome, note, screenshots); every counted walk with its :app and :note and, for a counted walk other than the newest that did not pass, the steps it did not pass with their outcome and note; every walk of the plan recorded before the newest build that did not pass, with its :app and :note and the steps it did not pass with their outcome and note; whether the plan carries Also check items, which no walk carries out; and the tally of passed steps in the newest counted walk."

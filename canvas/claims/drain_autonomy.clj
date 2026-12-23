@@ -8,8 +8,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode!]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
             [canvas.coordinator.record.drain :refer [approve-claim! autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable units]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
@@ -76,7 +76,7 @@
 
 (Claim positions-owed-by-mode
   "Under either mode the pipeline places a slice whose landing is under way, cleared or not, as no person's move, so it raises no gate, is on neither Needs you nor the gate inbox, and shows only on the drain's page, in its landing column, until it lands or its landing fails. Otherwise, on an autonomous drain, a cleared slice that slice-unlandable admits with fewer than three :landing-granted, and an exhausted drain whose exit holds (record-drain's exit-holds?: its newest census under the current recipe reads zero and names no instance unbound), which drain-position places at :drain-closing, are nido's moves; every other cleared slice and exhausted drain is the person's — on a supervised drain every one, placed :drain-exhausted and offered to the person to close; on an autonomous drain a slice whose three requests are spent or that slice-unlandable refuses — nido may not land it, so it is owed as on a supervised drain."
-  {:evidence "round" :owner lane-pipeline :reads [canvas.coordinator.lane.drive/owed-by lane-pipeline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/owed-by position/of] :kind "guarantee" :source "judged"})
 
 (Claim positions-owed-by-mode-under-way
   "landing-grants answers a slice's landing as under way while a unit of it holds a :merge grant — the person's or nido's, on a cleared slice or one the person lands uncleared as an override — whose landing has neither failed since it was given, as [failed-landing-renewed-to-a-cap] says, nor landed, with nido's :landing-granted requests, joining the drain's ledger with the slice's units as record-workstream gives them from the core."

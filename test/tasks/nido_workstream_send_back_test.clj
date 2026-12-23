@@ -9,7 +9,7 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.sent-back-test :as fixture]
-   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
@@ -51,7 +51,7 @@
       (with-redefs [core/nido-root              (constantly (str tmp))
                     project/list-projects       (fn [] {:brian {:directory (str tmp)}})
                     project/landing             (constantly :push-main)
-                    standing/activated?         (constantly true)
+                    reading/activated?         (constantly true)
                     buffer/run-argv             run-verb-in-process]
         (cstate/ensure-dirs!)
         (let [[id] (fixture/candidate!)]

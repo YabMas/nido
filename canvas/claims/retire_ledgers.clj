@@ -4,7 +4,7 @@
    the claim's id, its docstring the statement, and its :reads the elements it is about — the
    same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.record.workstream :refer [record-workstream delete!]]
             [canvas.coordinator.view.workstreams :refer [ws-source]]
             [canvas.core.domain :refer [core-domain]]
@@ -19,8 +19,8 @@
   {:evidence "test" :owner delete! :reads [delete!] :kind "guarantee" :source "judged"})
 
 (Claim no-analysis-position
-  "lane-pipeline has no position of its own for a review-loop analysis ledger: the board places an analysis by no position, origin or band of its own."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
+  "reading-pipeline has no position of its own for a review-loop analysis ledger: the board places an analysis by no position, origin or band of its own."
+  {:evidence "round" :owner position/reading-pipeline :reads [position/reading-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim no-analysis-position-origin
   "ws-source answers no origin of its own for a review run."

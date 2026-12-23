@@ -941,7 +941,7 @@
 (defn ^{:malli/schema [:=> [:cat :Ledger [:maybe :map] :any] :map]}
   qa*
   "The QA reading of a workstream, given a ledger holding its current span, its QA yardstick
-   `yardstick` (what its plans cite — `nido.coordinator.record.standing/qa-yardstick`, or nil) and
+   `yardstick` (what its plans cite — `qa-yardstick`, or nil) and
    whether its project declares :qa — `declared?`, which the caller reads off the registry,
    because standing reads no registry.
 
@@ -996,3 +996,93 @@
                    :blocked {:reason :unreadable-ledger
                              :detail (str "a QA plan or walk could not be read on " (:id ledger)
                                           " — its QA cannot be derived, so it reads owed")}))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
+  slice?
+  "Whether the workstream is a drain's slice: its ledger holds a :slice birth entry."
+  [ledger]
+  (boolean (some #(= :slice (:kind %)) (:entries ledger))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:maybe :map]]}
+  governing-design
+  "The design that governs the workstream, stamped — the one `ledger/current-design` names over the
+   current span — or nil when the span holds none or it does not read."
+  [ledger]
+  (some->> (ledger/current-design ledger) (ledger/cited ledger)))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:maybe :map]]}
+  qa-yardstick
+  "What the workstream's QA plans cite and its QA reading counts them by, over its whole ledger: for
+   a drain slice its batch, {:batch {:plan p}} — the plan it was started from — so a newer recipe
+   version, method under the same claim, withdraws nothing; for every other workstream its governing
+   design, {:design {:seq n}}; nil when it has neither. A slice's yardstick is never a :design."
+  [ledger]
+  (if (slice? ledger)
+    (some->> (first (ledger/of-kind ledger :slice)) :plan (hash-map :plan) (hash-map :batch))
+    (some->> (governing-design ledger) :seq (hash-map :seq) (hash-map :design))))
+
+;; ── what a person said of the whole workstream ───────────────────────────────
+
+(def closure-kinds
+  "The kinds whose newest says whether a workstream stands settled (`closure`)."
+  [:closed :reopened :phase-gate])
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:maybe :map]]}
+  closure
+  "How the ledger says the workstream stands settled: the newest :closed entry, unless a
+   :reopened or a :phase-gate came after it — then nil, since opening the next phase is a reopen
+   by definition. Nil for a workstream that does not exist.
+
+   The newest close is read by its :seq, and when it cannot be read the answer is still closed —
+   `{:seq n :unreadable? true}`, with no outcome — never an older close's payload, which would
+   report an outcome the workstream has since moved past."
+  [ledger]
+  (let [newest (last (filter #(some #{(:kind %)} closure-kinds) (:entries ledger)))]
+    (when (= :closed (:kind newest))
+      (or (ledger/entry-at ledger :closed (:seq newest))
+          {:seq (:seq newest) :unreadable? true}))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:maybe [:enum :activated :deactivated]]]}
+  activation
+  "The kind of the newest :activated or :deactivated entry on the ledger — whether a person's
+   last word on nido's recipe was to run it or to stop it — or nil when neither was ever said."
+  [ledger]
+  (->> (:entries ledger) (filter #(#{:activated :deactivated} (:kind %))) last :kind))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:maybe :map]]}
+  pause
+  "The person's standing pause: the newest :paused entry's index row when no :resumed came
+   after it, else nil. A pause is a person's deliberate choice not to push the workstream forward
+   for now — never something nido infers."
+  [ledger]
+  (let [p (->> (:entries ledger) (filter #(#{:paused :resumed} (:kind %))) last)]
+    (when (= :paused (:kind p)) p)))
+
+(def ^:private grant-spent-by
+  "The ledger kinds whose append spends each grantable act (report/grantable-kinds): :intent is
+   spent by the goal amendment the seat appends; :merge by the landing's :merged — whoever
+   records it, the merge poller included — so one grant is one landing, however many times a
+   seat must enqueue before a queue takes it — and by a :sent-back, the person's word taking the
+   candidate they granted back for rework."
+  {:intent #{:intent}
+   :merge  #{:merged :sent-back}})
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] [:sequential [:map [:kind :keyword] [:seq :int]]]]}
+  unspent-grants
+  "The grants a person gave the workstream's sessions that are still unspent, oldest
+   first, each as its act (:kind) and the :seq of the entry that gave it: the :grants of its
+   :blocker-answered and :grant entries that are the person's own acts — not an answer nido
+   recorded for an act (:act), an entry nido wrote (:by :nido), or a grant a design round carried
+   forward (:carried) — each unspent until an entry of its act's spending kind follows it. No
+   text is read for a grant. The one reading of a grant's spending: the conductor's refusal and
+   instruction and the pipeline's position all read it here."
+  [ledger]
+  (->> (for [a (mapcat #(ledger/of-kind ledger %) [:blocker-answered :grant])
+             :when (and (not (:act a)) (not= :nido (:by a)) (not (:carried a)))
+             k (:grants a)
+             :let [spent-by (grant-spent-by k)]
+             :when (and spent-by
+                        (not-any? #(> (:seq %) (:seq a)) (mapcat #(ledger/of-kind ledger %) spent-by)))]
+         {:kind k :seq (:seq a)})
+       (sort-by :seq)
+       vec))

@@ -217,13 +217,17 @@
 
 (Band Lane
   "The verbs: pickup, promote, spawn, drive, ship, resume, intake, and the housekeeping
-   reconciliations. Each lane advances a workstream from one state to the next."
+   reconciliations. Each lane advances a workstream from one state to the next.
+
+   It reaches Reading because where a workstream stands is derived there: a lane fetches what the
+   position weighs — the ledger, the binding, how the governing design stands, a drain's or a
+   slice's own position, the sessions — and answers with what the reading makes of them."
   {:prefix ["nido.coordinator.lane."]
    ;; Core, for nido.core.client: a lane that names a workstream to the core names it by the
    ;; core's own stream key, so the key's spelling stays the client's.
    ;; Design, for nido.design.check: a drain's exit reads the declared design at a commit — the
    ;; graduation of its computed generics is checked on fukan's element reading of the canvas there.
-   :may-depend [Platform Integration Session Design Record Source View Report Agent Core]})
+   :may-depend [Platform Integration Session Design Record Source View Report Reading Agent Core]})
 
 (Band Control
   "`nido.coordinator.control` — daemon control, as its callers ask for it: is the coordinator

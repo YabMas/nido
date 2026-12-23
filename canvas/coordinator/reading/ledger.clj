@@ -8,10 +8,12 @@
 
 (Kind Ledger
   "A workstream's ledger as a reading is handed it: whose it is, its index rows — nil when there is
-   no such workstream — and, by kind, the entries the reading weighs, each parsed and stamped."
+   no such workstream — and the entries the reading weighs, each parsed and stamped: by kind, or,
+   under :read, by a function that answers the one at a seq."
   [:map [:project :any] [:id :any]
         [:entries [:maybe [:sequential :map]]]
-        [:parsed [:map-of :keyword [:sequential :map]]]])
+        [:parsed [:map-of :keyword [:sequential :map]]]
+        [:read {:optional true} :any]])
 
 (Module reading-ledger
   "What a reading is handed of a workstream, and the one place that ledger is cut into the
@@ -29,6 +31,12 @@
      does not read left out so a reading counting it against the rows sees it missing."
     {:signature [:=> [:catn [:project :any] [:ws-id :any] [:rows [:maybe [:sequential :map]]]
                         [:parsed [:map-of :keyword [:sequential :map]]]] Ledger]})
+  (Operation read-by
+    "The ledger of a workstream from its index rows and a function that answers the parsed entry at a
+     seq, or nil when it does not read: every kind is handed, and an entry read only when asked for."
+    {:signature [:=> [:catn [:project :any] [:ws-id :any] [:rows [:maybe [:sequential :map]]] [:read :any]]
+                 Ledger]
+     :delegates [handed]})
   (Operation of-kind
     "The entries of a kind the ledger was handed, oldest first; refuses a kind nobody handed it, so
      a caller that forgot one is told rather than answered from an emptier ledger."
@@ -40,6 +48,15 @@
     "The entry of a kind at a seq, or nil when it does not read or is not there."
     {:signature [:=> [:catn [:ledger Ledger] [:kind :keyword] [:seq-n :any]] [:maybe :map]]
      :delegates [of-kind]})
+  (Operation cited
+    "The entry at a seq whatever its kind, or nil — what a citation resolves to."
+    {:signature [:=> [:catn [:ledger Ledger] [:seq-n :any]] [:maybe :map]]
+     :delegates [entry-at]})
+  (Operation newest
+    "The newest entry of a kind, or nil when there is none or the newest does not read — never an
+     older one in its place."
+    {:signature [:=> [:catn [:ledger Ledger] [:kind :keyword]] [:maybe :map]]
+     :delegates [entry-at]})
   (Operation generation-of
     "The generation number the entry at `seq` belongs to, or nil for a kind that belongs to none."
     {:signature [:=> [:catn [:entries [:sequential :map]] [:seq :int]] [:maybe :int]]})

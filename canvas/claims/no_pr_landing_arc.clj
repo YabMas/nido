@@ -7,6 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drive :refer [lane-pipeline of]]
             [canvas.coordinator.lane.landing :refer [names-pr?]]
             [canvas.core.buffer :refer [brief]]
@@ -26,7 +27,7 @@
 
 (Claim published-placed-by-what-lands
   "The record that places :published — what a gate's Land is offered from and a note over it is bound by — is the newest :pr-opened standing in the trail, else, where the landing names no PR, the newest :review standing in it."
-  {:evidence "round" :owner lane-pipeline :reads [of lane-pipeline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/reading-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim published-worded-without-a-procedure
   "position-chip and status-heading word a position from ui-components-state's one position-label table, keyed by position alone, and that table's words for :published name no pull request: they say the change awaits the person's Land. The TUI's board row prints the position keyword and is left as it is: :published names no PR."

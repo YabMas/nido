@@ -3,14 +3,15 @@
    (ws, design-seq), `pipeline/of` and `pipeline/status`, and the board row — declared beside the
    R1 slice (`nido.proto.readings.vocab`) as group functions.
 
-   Standing is the pure reading itself (`nido.coordinator.reading.standing`), handed the ledger its
-   relations hold (L3 layer 3). Each of the others is today's function, run inside its group (`nido.proto.readings.group`): the one
-   definition of the reading, handed only what the declaration names —
+   Standing and the position are the pure readings themselves (`nido.coordinator.reading.standing`,
+   `.pipeline`), handed what their relations hold (L3 layers 3 and 5). The board row is today's
+   function, run inside its group (`nido.proto.readings.group`): the one definition of the reading,
+   handed only what the declaration names —
    - its workstream's identity and the part of its state the readings read (`:ws-state`'s :record
      and :core aspects), its ledger (`:ledger-index`), and each entry's content by digest;
    - the R1 cells and the standing rows, which answer the functions that would derive them again
      (`group/run`'s overrides): `standing/of-design` from `:standing`, `ws/closure` and
-     `ws/activation` from `:ws-status`, the unanswered blocker from `:owed-blocker`,
+     `ws/activation` from `:ws-status`, `pipeline/owed-blocker` from `:owed-blocker`,
      `ws/unspent-grants` from `:unspent-grants`, and the board row's `pipeline/status` from
      `:pipeline`;
    - the recipe the workstream runs, bound when it opened, again at each activation, or by the
@@ -33,6 +34,7 @@
    registry is read as each workstream's binding."
   (:require [nido.coordinator.lane.pipeline :as pl]
             [nido.coordinator.reading.ledger :as ledger]
+            [nido.coordinator.reading.pipeline :as pipeline]
             [nido.coordinator.reading.standing :as reading]
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
@@ -88,7 +90,7 @@
         of-design @#'st/of-design
         closure @#'ws/closure
         activation @#'ws/activation
-        unanswered @#'pl/unanswered-blocker
+        owed-blocker @#'pl/owed-blocker
         unspent @#'ws/unspent-grants
         mine? (fn [p id] (and (= (name p) (name (:project g))) (= id (:id g))))]
     (cond-> {#'ws/recipe-binding (let [orig @#'ws/recipe-binding b (binding-of binding)]
@@ -104,8 +106,8 @@
                                      (of-design p id d))))
       status (assoc #'ws/closure (fn [w] (if (whole? whole w) (:closure s) (closure w)))
                     #'ws/activation (fn [w] (if (whole? whole w) (:activation s) (activation w))))
-      owed (assoc #'pl/unanswered-blocker
-                  (fn [p id w] (if (mine? p id) (:seq (first (vals owed))) (unanswered p id w))))
+      owed (assoc #'pl/owed-blocker
+                  (fn [p id] (if (mine? p id) (:seq (first (vals owed))) (owed-blocker p id))))
       grants (assoc #'ws/unspent-grants
                     (fn [p id] (if (mine? p id) (or (:grants (first (vals grants))) []) (unspent p id)))))))
 
@@ -183,14 +185,28 @@
 
 ;; ── pipeline/of and pipeline/status ──────────────────────────────────────────
 
+(defn- ledger-of
+  "The ledger of group workstream `g` as a pure reading is handed it, each entry the parse of the
+   content its digest names."
+  [g]
+  (let [rows (into {} (map (juxt :seq identity)) (get-in g [:whole :entries]))]
+    (ledger/read-by (:project g) (:id g) (get-in g [:whole :entries])
+                    (fn [n]
+                      (let [{:keys [kind at]} (rows n)]
+                        (some-> (rv/parsed kind (get (:digests g) n)) (assoc :seq n :at at)))))))
+
 (defn pipeline-row
-  "`:pipeline`'s group function: the workstream's `pipeline/status`, whose :position is
-   `pipeline/of`, over its units' sessions (`:ws-sessions`), the R1 cells, the standing rows, its
-   binding and — for a drain or a slice — its position across groups."
-  [{k :ws} {:keys [live rec sessions ix] :as reads}]
+  "`:pipeline`'s group function: the pure `reading.pipeline/status` over the workstream's ledger, its
+   binding, the standing rows, its units' sessions (`:ws-sessions`) and — for a drain or a slice —
+   its position across groups."
+  [{k :ws} {:keys [live rec sessions ix standing binding slice-pos drain-pos]}]
   (when-let [g (workstream-of k live rec sessions ix)]
-    (group/run :pipeline k (:state g) (:digests g) (cell-overrides g reads)
-               #(vector {:ws k :status (pl/status (:project g) (:id g))}))))
+    [{:ws k
+      :status (pipeline/status (ledger-of g)
+                               {:binding         (binding-of binding)
+                                :standings       (into {} (map (juxt :design-seq :standing)) (vals standing))
+                                :recipe-position (first (concat (vals drain-pos) (vals slice-pos)))
+                                :sessions        (mapv :name (#'ws/unit-sessions (:state g)))})}]))
 
 ;; ── the board row ────────────────────────────────────────────────────────────
 
@@ -301,9 +317,6 @@
                       :sessions {:rel :ws-sessions :bounded 1}
                       :ix {:rel :ledger-index :bounded ix-bound}
                       :standing {:rel :standing :bounded ix-bound}
-                      :status {:rel :ws-status}
-                      :owed {:rel :owed-blocker}
-                      :grants {:rel :unspent-grants}
                       :binding {:rel :binding}
                       :slice-pos {:rel :slice-position :bounded 1}
                       :drain-pos {:rel :drain-position :bounded 1}}}

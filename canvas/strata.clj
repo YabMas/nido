@@ -7,7 +7,11 @@
   (:require [fukan.common.vocab.code.stratum :refer [Stratum]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.report.model :refer [report-model]]
+            [canvas.coordinator.reading.establish :refer [reading-establish]]
+            [canvas.coordinator.reading.goals :refer [reading-goals]]
             [canvas.coordinator.reading.ledger :refer [reading-ledger]]
+            [canvas.coordinator.reading.pipeline :refer [reading-pipeline]]
+            [canvas.coordinator.reading.reentry :refer [reading-reentry]]
             [canvas.coordinator.reading.standing :refer [reading-standing]]
             [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.coordinator.record.drain :refer [record-drain]]
@@ -57,8 +61,10 @@
 
 (Stratum record-readings
   "What a workstream's ledger says, derived from the ledger handed over and from nothing else: its
-   cut into generations, and whether the records in it still hold. No reading here fetches."
-  {:provided-by [reading-ledger reading-standing]
+   cut into generations, whether the records in it still hold, which goal each serves, and where
+   the work it records is. No reading here fetches."
+  {:provided-by [reading-ledger reading-standing reading-goals reading-establish reading-reentry
+                 reading-pipeline]
    :rests-on    [record-model record-vocabulary]})
 
 (declare core-commit core-rules job-launch job-client)
@@ -93,7 +99,8 @@
    and view-activity reads it beside these record facts. What the board, attach and the driver
    are written in."
   {:provided-by [lane-pipeline lane-reentry]
-   :rests-on    [record-status ledger record-vocabulary]})
+   ;; record-readings directly: the position is derived there, over what is fetched here.
+   :rests-on    [record-status ledger record-readings record-vocabulary]})
 
 (Stratum seats
   "A workstream as the seats an embodiment may occupy: one per id the current generation fixes, or

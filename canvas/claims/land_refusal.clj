@@ -9,10 +9,10 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :as drive]
+            [canvas.coordinator.reading.pipeline :as position]
+            [canvas.coordinator.reading.reentry :as reentry]
             [canvas.coordinator.lane.github :refer [lane-github-merge]]
             [canvas.coordinator.lane.landing :refer [land!]]
-            [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.record.workstream :refer [append-landing-refused!]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.work :refer [coordinator-work]]
@@ -30,8 +30,8 @@
   {:evidence "round" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim refused-candidate-leaves-release
-  "lane-pipeline places :landing-refused where it would otherwise place :land-granted, :release-candidate or :published, while the workstream's current landing — its :refused entries written after its newest :merged, :phase-gate, :reopened and :sent-back, and its :ejected entries that name a PR a :submitted written after that boundary names and are written after that :submitted, which lane-pipeline reads off the ledger itself; a refusal outside it is history and places nothing — holds a refusal newer than its newest :submitted and than every :merge grant the ledger records unspent; that refusal is what placed it. The refusals in a row are those of the current landing written after its newest :renewed; a :submitted does not start them again. Its next is {:stage :clear-refusal :mode :working-copy} while fewer than three are in a row, and {:stage :answer-refusal :mode :human} from the third on."
-  {:evidence "round" :owner drive/lane-pipeline :reads [drive/of drive/next-action] :kind "guarantee" :source "judged"})
+  "reading-pipeline places :landing-refused where it would otherwise place :land-granted, :release-candidate or :published, while the workstream's current landing — its :refused entries written after its newest :merged, :phase-gate, :reopened and :sent-back, and its :ejected entries that name a PR a :submitted written after that boundary names and are written after that :submitted, which reading-pipeline reads off the ledger itself; a refusal outside it is history and places nothing — holds a refusal newer than its newest :submitted and than every :merge grant the ledger records unspent; that refusal is what placed it. The refusals in a row are those of the current landing written after its newest :renewed; a :submitted does not start them again. Its next is {:stage :clear-refusal :mode :working-copy} while fewer than three are in a row, and {:stage :answer-refusal :mode :human} from the third on."
+  {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim refusal-words
   "coordinator-report answers the words of a :landing entry that places :landing-refused, the one reading both the brief and the row quote: a :refused entry's :words; for an :ejected entry, a sentence saying the merge queue removed its PR, followed by GitHub's :reason where the entry carries one, or saying GitHub gave no reason where it carries none."
@@ -51,7 +51,7 @@
 
 (Claim sent-back-restarts
   "A :sent-back is a restart: no trail record before it is a stage passed."
-  {:evidence "round" :owner lane-reentry :reads [canvas.coordinator.lane.reentry/restart canvas.coordinator.lane.reentry/trail-standing] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reentry/reading-reentry :reads [reentry/restart reentry/trail-standing] :kind "guarantee" :source "judged"})
 
 (Claim sent-back-restarts-written-on-the-persons-words
   "A :sent-back is written only from :release-candidate, :published, :land-granted or :landing-refused, by the send-back verb carrying the person's words — which the conductor's send_back tool runs when it hears them, and the person may run in a shell of their own; run as a command in a turn of nido's it is refused [sent-back-restarts-gate-refuses] — and in the same core commit it spends the :merge grant the core held."

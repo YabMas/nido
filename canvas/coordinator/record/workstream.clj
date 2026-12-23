@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.goals :as goals]
             [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.generation :as generation]
@@ -243,7 +244,8 @@
   (Operation activation
     "A person's last word on nido's recipe for a workstream — :activated or :deactivated, the
      newer of the two entries — or nil when neither was said."
-    {:signature [:=> [:catn [:w :any]] [:maybe [:enum :activated :deactivated]]]})
+    {:signature [:=> [:catn [:w :any]] [:maybe [:enum :activated :deactivated]]]
+     :delegates [standing-reading/activation]})
   (Operation activate!
     "Record a person's grant that nido's recipe runs on a workstream: an :activated entry, written
      only while the recipe does not run and never on a closed workstream. Given a function, it runs
@@ -255,7 +257,8 @@
   (Operation pause
     "A person's standing pause on a workstream: its newest :paused index row with no :resumed
      after it, or nil."
-    {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
+    {:signature [:=> [:catn [:w :any]] [:maybe :map]]
+     :delegates [standing-reading/pause]})
   (Operation pause!
     "Record a person's choice not to push a workstream forward for now: a :paused entry with
      their note, written only while no pause stands and never on a closed workstream. Given a
@@ -480,7 +483,7 @@
      position all read it here."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]]
                  [:sequential [:map [:kind :keyword] [:seq :int]]]]
-     :delegates [entries-of]})
+     :delegates [standing-reading/unspent-grants read-ws]})
   (Operation find-by-ref-id
     "The workstream carrying this external id, whichever adapter raised it."
     {:signature [:=> [:catn [:project :project/id] [:external-id :string]] [:maybe Workstream]]
@@ -492,7 +495,8 @@
   (Operation closure
     "The newest :closed entry, unless a :reopened or a :phase-gate came after it — how the ledger
      says a workstream stands settled, read off its entries and never off a stored field."
-    {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
+    {:signature [:=> [:catn [:w :any]] [:maybe :map]]
+     :delegates [standing-reading/closure]})
   (Operation find-or-mint-by-ref!
     "The workstream carrying this external id, minting a minimal one when none does — the spine
      every ticket-keyed write shares, so intake-triage and pickup-drive land on one workstream.
@@ -563,7 +567,7 @@
      Facts only — which stages they leave owed, and whether a replacement was judged, are the
      arc's to say."
     {:signature [:=> [:catn [:w Workstream] [:goal-seq :int]] [:maybe :map]]
-     :delegates [generation/current-span]})
+     :delegates [goals/amendment]})
   (Operation holds-design?
     "Whether a workstream holds a :design at all — a PRESENCE CHECK, and never a citation
      source.

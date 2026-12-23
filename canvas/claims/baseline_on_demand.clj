@@ -7,7 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [next-action amendment-owed]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.reading.standing :refer [of-baseline]]
             [canvas.coordinator.report.model :refer [report-model]]
             [canvas.session.briefing :refer [session-launcher]]
@@ -19,7 +19,7 @@
 
 (Claim arc-goes-baseline-to-design
   "The arc owes no survey stage — neither :verify-baseline nor :rebaseline: a workstream whose survey stands is placed at :baselined owing :design, every position that outranks that — holds, blockers, closure, triage, retractions and re-entries — is placed as it outranks it, a goal amendment's owed chain is :design, then :decide-design, each while still owed, and nothing on the arc routes on whether a review found a survey sufficient."
-  {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [next-action amendment-owed] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/next-action position/amendment-owed] :kind "guarantee" :source "judged"})
 
 (Claim arc-goes-baseline-to-design-of-baseline
   "of-baseline says whether a survey's goal stands and whether a review found it sufficient."

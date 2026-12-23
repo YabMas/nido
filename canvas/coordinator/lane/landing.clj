@@ -2,6 +2,7 @@
   "Self-spec: `nido.coordinator.lane.landing` — landing a workstream by its project's procedure."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.pipeline :as reading]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.integration.github :as github]
             [canvas.platform.project :as project :refer []]))
@@ -37,7 +38,8 @@
   (Operation lands-pr?
     "Whether a landing declaration lands a PR, without saying which procedure it is: true for a PR
      procedure, false for one that pushes main; a refusal answered as that refusal."
-    {:signature [:=> [:catn [:landing :any]] [:or :boolean [:map [:error :keyword]]]]})
+    {:signature [:=> [:catn [:landing :any]] [:or :boolean [:map [:error :keyword]]]]
+     :delegates [reading/lands-pr?]})
   (Operation names-pr?
     "Whether a workstream's landing names a PR — the landing its recipe is bound to: what a caller
      must supply to land! and what the commit gate checks against the workstream's own PR — without

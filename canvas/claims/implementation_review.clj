@@ -4,7 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.coordinator.record.trend]
             [canvas.tasks.nido-envision]))
@@ -27,7 +27,7 @@
 
 (Claim a-review-owing-the-agent-holds-the-landing
   "of places a standard workstream whose newest implementation review standing in its trail, written after its newest build, ended :agent at :review-owed, next :address-findings in :working-copy mode — above QA owed and every position whose next action is a landing, whatever its grants or its landing declaration say, and below a failed QA walk alone, which owes a build and leaves that review to be owed again — so no Land is offered while what the review found is the agent's to settle."
-  {:evidence "round" :owner canvas.coordinator.lane.drive/of :reads [canvas.coordinator.lane.drive/of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/of :reads [position/of] :kind "guarantee" :source "judged"})
 
 (Claim a-review-ends-its-stream-whether-it-returns-or-throws
   "review-cmd ends its review's loop stream with a terminal status before it lets the review claim go, whether the review returned — with the review's status — or threw — :failed — trying an end the core refuses again for up to three minutes; past that it says so and lets the claim go, leaving the stream to intake's sweep (a-dead-reviews-stream-is-ended), so it never hangs on a core it cannot reach and no stream it opened reads as running for ever."

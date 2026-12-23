@@ -140,4 +140,33 @@
      — the newest plan citing that yardstick it stands on, with that plan's surface, the
      plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
     {:signature [:=> [:catn [:ledger Ledger] [:yardstick [:maybe :map]] [:declared? :any]] :map]
-     :delegates [ledger/of-kind ledger/current-span newest-build]}))
+     :delegates [ledger/of-kind ledger/current-span newest-build]})
+  (Operation slice?
+    "Whether the workstream is a drain's slice: its ledger holds a :slice birth."
+    {:signature [:=> [:catn [:ledger Ledger]] :boolean]})
+  (Operation governing-design
+    "The design that governs the workstream — the one the ledger's current-design names over the
+     current span — read whole, or nil when there is none or it does not read."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [ledger/current-design ledger/cited]})
+  (Operation qa-yardstick
+    "What the workstream's QA plans cite and its QA reading counts them by: a slice's batch, else its
+     governing design, else nil."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [slice? governing-design ledger/of-kind]})
+  (Operation closure
+    "The newest :closed entry, unless a :reopened or a :phase-gate came after it; one that does not
+     read is still closed."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]
+     :delegates [ledger/entry-at]})
+  (Operation activation
+    "A person's last word on nido's recipe for the workstream, or nil when neither was said."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe [:enum :activated :deactivated]]]})
+  (Operation pause
+    "A person's standing pause: the newest :paused row with no :resumed after it, or nil."
+    {:signature [:=> [:catn [:ledger Ledger]] [:maybe :map]]})
+  (Operation unspent-grants
+    "The grants a person gave the workstream's sessions that are still unspent, oldest first: each
+     until an entry of its act's spending kind follows it."
+    {:signature [:=> [:catn [:ledger Ledger]] [:sequential [:map [:kind :keyword] [:seq :int]]]]
+     :delegates [ledger/of-kind]}))

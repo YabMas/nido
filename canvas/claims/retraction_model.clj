@@ -4,13 +4,13 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.pipeline :as position]
             [fukan.canvas.core.structure :refer [defrelation]]
             [fukan.common.vocab.role :refer [Role]]
             [fukan.fabric.generic :refer [Generic]]
             [canvas.coordinator.record.drain]
             [canvas.coordinator.record.establish]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline of]]
-            [canvas.coordinator.lane.reentry :refer [lane-reentry]]
+            [canvas.coordinator.lane.drive :refer [of]]
             [canvas.coordinator.reading.standing :refer [reading-standing of-baseline of-design of-intent]]
             [canvas.coordinator.record.standing :refer [record-standing]]
             [canvas.strata :refer [record-status]]))
@@ -28,8 +28,8 @@
   {:evidence "test" :owner record-standing :reads [canvas.coordinator.record.standing/of-design record-standing] :kind "guarantee" :source "judged"})
 
 (Claim position-reads-retraction-through-standing
-  "The pipeline's retracted positions come from standing's blocked reason for the workstream's governing design, as record-standing's governing gives it, else its newest baseline, else its newest intent — :design-retracted, :premise-retracted, or :intent-retracted for :goal-retracted — and a retraction that unseats none of those holds no position. The pipeline reads no :retraction entry."
-  {:evidence "test" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
+  "The pipeline's retracted positions come from standing's blocked reason for the workstream's governing design, as reading-standing's governing-design gives it, else its newest baseline, else its newest intent — :design-retracted, :premise-retracted, or :intent-retracted for :goal-retracted — and a retraction that unseats none of those holds no position. The pipeline reads no :retraction entry."
+  {:evidence "test" :owner position/reading-pipeline :reads [position/reading-pipeline position/of] :kind "guarantee" :source "judged"})
 
 (Claim retracted-position-advises-its-own-repair
   "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :intent-retracted an intent, and :premise-retracted — whose premise lived in no record of its own once the design stage stopped writing a baseline before it — a design envisioned again over the design as it stands now, which is the record that premise is restated in."
@@ -73,4 +73,4 @@
 
 (Claim no-live-workstream-reseated
   "Every workstream on disk when this lands keeps the position it had under the parent change — brian ws-20260921-82071b included: its retracted intent 57 is cited by no baseline or design, so it unseats nothing, and its retracted baseline 73 is not what its current design stands on."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner position/reading-pipeline :reads [position/reading-pipeline] :kind "guarantee" :source "judged"})

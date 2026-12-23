@@ -12,12 +12,12 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.record.drain :refer [record-drain]]
             [canvas.coordinator.lane.drain :refer [advance! lane-drain]]
             [canvas.coordinator.source.drain :refer [source-drain]]
             [canvas.coordinator.view.drains :refer [view-drains]]
             [canvas.coordinator.record.workstream :refer [Workstream]]
-            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.coordinator.view.workstreams :refer [view-workstreams]]
             [canvas.ui.surface :refer [drains-page ui-server]]))
@@ -67,8 +67,8 @@
   {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/plan! canvas.coordinator.lane.drain/withdraw!] :kind "guarantee" :source "judged"})
 
 (Claim recipe-chosen-by-class
-  "The pipeline reads a workstream's position against the recipe of its class. A drain follows the drain recipe (charter, recipe, census, running, closing), a slice follows the slice recipe (slice plan, implementation, review of its batch, ready, landing), and every other workstream follows the standard recipe, whose positions and next actions are unchanged — save that an Establish workstream whose decidable proposal awaits the person, with no blocker put and no findings open, is placed :establish-proposed, its next action the person's :decide-establish, whatever else its records say. A drain's and a slice's positions are read through record-drain's interface, which the record-status stratum the pipeline rests on provides."
-  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
+  "The pipeline reads a workstream's position against the recipe of its class. A drain follows the drain recipe (charter, recipe, census, running, closing), a slice follows the slice recipe (slice plan, implementation, review of its batch, ready, landing), and every other workstream follows the standard recipe, whose positions and next actions are unchanged — save that an Establish workstream whose decidable proposal awaits the person, with no blocker put and no findings open, is placed :establish-proposed, its next action the person's :decide-establish, whatever else its records say. A drain's and a slice's positions are handed to it by lane-pipeline, which reads them through record-drain's interface."
+  {:evidence "round" :owner position/of :reads [position/of] :kind "guarantee" :source "judged"})
 
 (Claim drain-closes-on-observed-exit
   "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining — every instance of its claim live on main, or exempt — and names no instance unbound [an-unbound-instance-keeps-the-drain-open], and the drain owes no graduation it is not given [a-computed-generic-graduates-at-exit], and otherwise appends an :exit-observed naming who closed it and that census's seq (and the charter's exit label, where it has one), then the drain's close; advance! closes an autonomous drain on the first pass on which it holds and no graduation is owed."

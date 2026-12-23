@@ -4,7 +4,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.standing :as reading :refer [Standing]]
-            [canvas.coordinator.record.drain :as drain]
             [canvas.coordinator.record.entry :as entry]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.workstream :as workstream]
@@ -13,8 +12,7 @@
 (Module record-standing
   "Whether a design or baseline record still stands, answered for a workstream the core holds: what
    reading-standing derives, over the ledger fetched for it — the workstream's index rows and the
-   parsed entries of the kinds that reading names. It decides nothing of its own but which design
-   governs a workstream and what its QA plans are counted by, both read here for every reader."
+   parsed entries of the kinds that reading names. It decides nothing of its own."
 
   (Operation of-design
     "Whether a stamped design record still holds, and what its standing rests on — the designs and
@@ -37,7 +35,7 @@
      the current span — read whole, or nil. Every reader of the governing design takes it from
      here or from `governing`, never from the newest :design entry."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
-     :delegates [workstream/read-ws workstream/entry-at-seq generation/current-design]})
+     :delegates [reading/governing-design workstream/read-ws]})
   (Operation governing
     "The governing design with its standing, or nil when none governs."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe [:map [:design :map] [:standing Standing]]]]
@@ -124,12 +122,12 @@
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]
      :delegates [reading/newest-build]})
   (Operation qa-yardstick
-    "What a workstream's QA plan cites and the QA reading counts plans by: for a slice, the recipe
-     version it runs under on its drain, as {:recipe {:seq v}}; for every other workstream its
-     governing design, as {:design {:seq n}} — or nil when it has neither. A slice's yardstick is
+    "What a workstream's QA plan cites and the QA reading counts plans by: for a slice, its
+     batch, as {:batch {:plan p}}; for every other workstream its governing design, as
+     {:design {:seq n}} — or nil when it has neither. A slice's yardstick is
      never a :design, and nothing is written on its ledger to make one."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :map]]
-     :delegates [drain/slice? drain/slice-version governing-design]})
+     :delegates [reading/qa-yardstick]})
   (Operation qa*
     "The QA reading over a workstream's current span and QA yardstick, told by its caller
      whether the project declares :qa: its state — :off, :not-applicable, :owed, :failed or :passed

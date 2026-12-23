@@ -85,11 +85,11 @@
             s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
         (drain/clear-slice! p d s)
         (is (= :slice-cleared (at s)))
-        (let [qa* (var-get #'nido.coordinator.record.standing/qa*)]
-          (with-redefs [nido.coordinator.record.standing/qa* (fn [& args] (assoc (apply qa* args) :state :failed))]
+        (let [qa* (var-get #'nido.coordinator.reading.standing/qa*)]
+          (with-redefs [nido.coordinator.reading.standing/qa* (fn [& args] (assoc (apply qa* args) :state :failed))]
             (is (= :qa-failed (at s)))
             (is (not= :land (next-stage s))))
-          (with-redefs [nido.coordinator.record.standing/qa* (fn [& args] (assoc (apply qa* args) :state :owed))]
+          (with-redefs [nido.coordinator.reading.standing/qa* (fn [& args] (assoc (apply qa* args) :state :owed))]
             (is (#{:qa-owed :qa-unplanned} (at s)))
             (is (not= :land (next-stage s)))
             (testing "a passed review, then a build since (a failed walk's fix): the review is owed again"

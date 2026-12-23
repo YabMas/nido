@@ -3,8 +3,11 @@
    weighs, already parsed — and that ledger cut into the generations of its design.
 
    A reading fetches nothing: whoever asks one hands it this value, and the core's derivation
-   hands it the same value built from relations. `of-kind` refuses a kind nobody handed, so a
-   caller that forgot one is told, and never reads a ledger that merely looks empty.
+   hands it the same value built from relations. It holds the entries either by kind, already
+   parsed (`handed`), or by a function that answers the entry at a seq (`read-by`), for a reading
+   that follows citations or wants one entry of a kind that holds many. `of-kind` refuses a kind
+   nobody handed, so a caller that forgot one is told, and never reads a ledger that merely looks
+   empty.
 
    A :generation entry opens a generation: every entry from it to the next one belongs to it, and
    a ledger holding none is wholly its first. Intents, baselines, their reviews and the retractions
@@ -26,12 +29,27 @@
   [project ws-id rows parsed]
   {:project project :id ws-id :entries rows :parsed parsed})
 
+(defn ^{:malli/schema [:=> [:cat :any :any [:maybe [:sequential :map]] :any] :Ledger]}
+  read-by
+  "The ledger of workstream `ws-id` of `project` over its index `rows`, nil when there is no such
+   workstream, whose entries `read` answers: seq → the entry there, parsed through the read contract
+   and stamped with its :seq and :at, or nil when it does not read. Every kind is handed, and an
+   entry is read only when a reading asks for it."
+  [project ws-id rows read]
+  (assoc (handed project ws-id rows {}) :read read))
+
+(defn- row-at [entries n]
+  (some #(when (= n (:seq %)) %) entries))
+
 (defn ^{:malli/schema [:=> [:cat :Ledger :keyword] [:sequential :map]]}
   of-kind
   "The entries of `kind` the ledger was handed, oldest first. Throws, :reason :kind-not-handed,
    when it was handed none of that kind to look among — which is not the same as there being none."
   [ledger kind]
   (or (get (:parsed ledger) kind)
+      (when-let [read (:read ledger)]
+        (into [] (keep #(read (:seq %)))
+              (->> (:entries ledger) (filter #(= kind (:kind %))) (sort-by :seq))))
       (throw (ex-info (str "a reading asked for the " kind " entries of " (:id ledger)
                            ", which its caller did not hand it")
                       {:reason :kind-not-handed :kind kind :ws-id (:id ledger)}))))
@@ -40,7 +58,26 @@
   entry-at
   "The entry of `kind` at `seq-n`, or nil when it does not read or the ledger holds none there."
   [ledger kind seq-n]
-  (some #(when (= seq-n (:seq %)) %) (of-kind ledger kind)))
+  (if (and (:read ledger) (not (contains? (:parsed ledger) kind)))
+    (when (= kind (:kind (row-at (:entries ledger) seq-n)))
+      ((:read ledger) seq-n))
+    (some #(when (= seq-n (:seq %)) %) (of-kind ledger kind))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :any] [:maybe :map]]}
+  cited
+  "The entry at `seq-n`, whatever its kind, or nil when it does not read or the ledger holds none
+   there — what a citation resolves to."
+  [ledger seq-n]
+  (when-let [row (row-at (:entries ledger) seq-n)]
+    (entry-at ledger (:kind row) seq-n)))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger :keyword] [:maybe :map]]}
+  newest
+  "The newest entry of `kind`, or nil when the ledger holds none or the newest does not read —
+   never an older one in its place."
+  [ledger kind]
+  (when-let [row (->> (:entries ledger) (filter #(= kind (:kind %))) (sort-by :seq) last)]
+    (entry-at ledger kind (:seq row))))
 
 (def status-kinds
   "Entry kinds that record a decision about a workstream's status — settled, reopened, put at a
@@ -59,9 +96,6 @@
 (def ^:private spanless-kinds
   "Kinds that belong to no generation."
   #{:intent :baseline :baseline-review})
-
-(defn- row-at [entries n]
-  (some #(when (= n (:seq %)) %) entries))
 
 (defn- spanless?
   "Whether the index row belongs to no generation: an intent, a baseline, a baseline's review, or
