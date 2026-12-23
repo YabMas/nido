@@ -21,6 +21,7 @@
    [nido.design.check :as design]
    [nido.design.footprint :as footprint]
    [tasks.nido-design :as nido-design]
+   [tasks.nido-envision :as nido-envision]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.platform.clutch :as clutch]
@@ -499,14 +500,10 @@
             r       (impl/route tip agenda {:raised raised :pre (concat (keys (:pre bv)) (keys (:pre bv2)))})]
         {:base base :tip tip :agenda agenda :laws laws :routed r :recorded (:recorded bv2)
          :owed   (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
-         :unseen (cond
-                   (nil? outcome)                 "no review has seen the change as it is"
-                   (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
-                                                          (str/join ", " (:unreadable outcome))
-                                                          ") — review the change again")
-                   (not= :answered (:lens outcome)) "its review's lens answered nothing: no defect search was made"
-                   (seq (:gaps outcome))          (str "its review found claims the design is missing: "
-                                                       (str/join "; " (map :statement (:gaps outcome)))))}))))
+         :unseen (or (impl/unsearched outcome)
+                     (when (seq (:gaps outcome))
+                       (str "its review found claims the design is missing: "
+                            (str/join "; " (map :statement (:gaps outcome))))))}))))
 
 (defn- implementation-verdict
   "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
@@ -1406,10 +1403,31 @@
             (:timed-out r) (do (println "land ran out of its budget") -1)
             :else          (do (println (:message r)) -1)))))
 
+(defn- unreviewed
+  "Why this landing, `args`, may not start: its worktree's change has no review of it as it is, and
+   the one run for it did not end clear (`nido-envision/review-first!`). nil in the landing's own
+   Job, for a landing naming a `:rev`, which the worktree need not hold, and in a clutch that lands
+   nothing — the gate refuses those itself."
+  [args]
+  (let [[_ opts] (task-args/split-args args)]
+    (when-not (or (in-landing-job?) (:rev opts) (not-the-mothership))
+      (nido-envision/review-first! (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))))))
+
+(defn- landing-code
+  "The exit code of landing `args`: refused before any Job opens where `unreviewed` says why, else the
+   landing's own, run as its Job."
+  [args]
+  (if-let [{:keys [refused way-out]} (unreviewed args)]
+    (do (println (str "land REFUSED · " refused))
+        (println (str "\nHow to clear it:\n  " way-out))
+        1)
+    (or (as-landing-job args) (apply land args))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   land-cmd
-  "bb entry point for `land`: run as the :landing Job it is (`as-landing-job`), waiting out a core
-   restart another landing's upgrade makes under it."
+  "bb entry point for `land`: the worktree's change is reviewed as it is first (`unreviewed`), before
+   the landing takes a place in the merge lane; then it runs as the :landing Job it is
+   (`as-landing-job`), waiting out a core restart another landing's upgrade makes under it."
   [& args]
-  (let [code (records/awaiting-core-restart #(or (as-landing-job args) (apply land args)))]
+  (let [code (records/awaiting-core-restart #(landing-code args))]
     (when-not (zero? code) (System/exit code))))

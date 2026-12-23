@@ -286,6 +286,13 @@ touches what they exercise (review, design, the fabric ledger: `fukan-paths` in
 `src/tasks/nido_land.clj`). Those test namespaces mark themselves `^:starts-fukan`, and a suite that
 runs them runs them all in one shard, so it never has two fukans at once.
 
+**The review comes first, and the landing verb sees to it.** `bb nido:land`, and
+`bb nido:workstream:pr:land` whichever way its project lands, first asks whether a review has searched
+the change as it is; where none has, it runs `bb nido:review:loop` before the landing takes a place
+in the merge lane, and stops where that does not end clear. Main moving under a reviewed change
+keeps its review; an edit to the change loses it. A landing given a `:rev` runs no review: the gate
+refuses it when none stands.
+
 `bb nido:land` runs those steps as one verb and refuses, naming the way out,
 before pushing anything it could not show green — a rebase that conflicts is
 undone, not left for you. It is what the catalog's Publish runs. It lands only from

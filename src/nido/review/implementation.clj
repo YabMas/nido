@@ -1038,6 +1038,17 @@
                  (when (and (not conflict?) (same-tree? worktree tip (:tip chg) op)) :stands))
                (catch Exception _ :unknown))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  unsearched
+  "Why review outcome `o`, as `outcome-of` answers it, shows no defect search of the change as it is,
+   or nil when it shows one."
+  [o]
+  (cond
+    (nil? o)                     "no review has seen the change as it is"
+    (= :unreadable (:status o))  (str "the newest review outcome cannot be read ("
+                                      (str/join ", " (:unreadable o)) ") — review the change again")
+    (not= :answered (:lens o))   "its review's lens answered nothing: no defect search was made"))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :string :map] [:maybe :map]]}
   outcome-of
   "The review outcome that stands for the change `chg` (`change`), read in `worktree`, whose

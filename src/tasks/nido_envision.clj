@@ -25,6 +25,7 @@
             [nido.core.client :as client]
             [nido.coordinator.agent :as agent]
             [nido.platform.core :as pcore]
+            [nido.platform.launch :as plaunch]
             [nido.review.implementation :as impl]
             [nido.review.launch :as launch]
             [tasks.nido-design :as nido-design]
@@ -519,3 +520,55 @@
   "The `nido:review:loop` entry point: `review-cmd*` over the command line, exiting with its code."
   [& args]
   (System/exit (review-cmd* (opts-of args))))
+
+(defn- run-review!
+  "Run `bb nido:review:loop` on `worktree` as a process of its own, its output shown as it comes, and
+   answer its exit code."
+  [worktree]
+  (let [config (or (System/getProperty "babashka.config") (str (fs/path (pcore/nido-source-dir) "bb.edn")))]
+    (:exit (plaunch/sh! {:dir worktree :out :inherit :err :inherit
+                         ;; the review keeps its own wall clock; this only outlasts it
+                         :timeout-ms (+ (launch/budget-ms! run-wall-clock) (* 2 job-margin-ms))}
+                        "bb" "--config" config "nido:review:loop" ":cwd" worktree))))
+
+(defn- unsearched-in
+  "Why no review stands for the change `worktree` holds, as `{:why}`, or nil when one does. A change
+   or outcome that cannot be read — jj reads no plain git worktree — is not known to be searched, so
+   it answers why too, with `:unread? true`."
+  [project worktree]
+  (try
+    (when-let [why (impl/unsearched (impl/outcome-of project worktree (impl/change worktree)))]
+      {:why why})
+    (catch Exception e
+      {:why     (str "no review of the change can be read (" (str/trim (or (ex-message e) (str (class e)))) ")")
+       :unread? true})))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :map]]}
+  review-first!
+  "See to it that a review has searched the change the worktree at `cwd` holds, as it is, before that
+   change goes on to land: nil when one has, or when `cwd` is no project's. When none has, or whether
+   one has cannot be read, the review runs here, once, and the outcome is read again for the change
+   as the review left it, since its fixer may have edited it. `{:refused :way-out}` when it did not
+   end clear or still shows no search of the change. Whether the change is clear is the landing
+   check's to say."
+  [cwd]
+  (when-let [[project worktree] (nido-design/coords (or (lifecycle/worktree-from-cwd cwd) cwd))]
+    (let [worktree (str worktree)
+          unread   (str "a review reads a change through jj: make `jj log` work in " worktree
+                        ", or land the change from a jj workspace that holds it")]
+      (when-let [{:keys [why]} (unsearched-in project worktree)]
+        (println (str "review first · " why " — running bb nido:review:loop before landing"))
+        (flush)
+        (let [exit  (run-review! worktree)
+              still (unsearched-in project worktree)]
+          (cond
+            (not (zero? exit))
+            {:refused (str "the review the change needed before landing did not end clear (exit " exit ")"
+                           (when (:unread? still) (str ": " (:why still))))
+             :way-out (if (:unread? still) unread "settle what the review names above, then land again")}
+
+            still
+            {:refused (str "the change was reviewed, and still " (:why still))
+             :way-out (if (:unread? still)
+                        unread
+                        "the change moved while it was reviewed: finish the edit, then land again")}))))))

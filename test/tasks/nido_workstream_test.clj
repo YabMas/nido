@@ -10,13 +10,16 @@
    [nido.coordinator.work]
    [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
+   [tasks.nido-envision]
    [tasks.nido-workstream :as task]))
 
 (use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
-    (try (with-redefs [core/nido-root (constantly (str tmp))]
+    (try (with-redefs [core/nido-root (constantly (str tmp))
+                       ;; the working copy here is this repository's: no test of a verb reviews it
+                       tasks.nido-envision/review-first! (constantly nil)]
            (cstate/ensure-dirs!) (f tmp))
          (finally (fs/delete-tree tmp)))))
 
@@ -339,6 +342,63 @@
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"could not be read" (task/pr-land* {})))
             (is (= 2 (count @told)))
             (is (= :refused (:step (last (ws/entries-of :brian (:id w) :landing)))))))))))
+
+(deftest a-pr-is-reviewed-before-it-lands
+  (with-tmp
+    (fn [_]
+      (let [w    (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#412"}]})
+            did  (atom [])
+            land (fn [answer & [opts]]
+                   (reset! did [])
+                   (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                                 tasks.nido-envision/review-first!   (fn [_] (swap! did conj :review) answer)
+                                 nido.session.change/arc-tip         (fn [_] (swap! did conj :tip) "c")
+                                 nido.coordinator.lane.landing/land! (fn [& _] (swap! did conj :land)
+                                                                       {:status :ok :via :queue})]
+                     (task/pr-land* (or opts {}))))]
+        (land nil)
+        (is (= [:review :tip :land] @did) "before the finished commit is read, which its fixer may add to")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not end clear — settle it"
+                              (land {:refused "the review did not end clear" :way-out "settle it"})))
+        (is (= [:review] @did) "and what it refuses reaches no PR")
+        (is (= :refused (:step (last (ws/entries-of :brian (:id w) :landing)))))
+        (is (thrown? clojure.lang.ExceptionInfo (land nil {:pr "999"})))
+        (is (= [] @did) "a PR that is not its own is refused before any review")
+        (let [bare (ws/create! :brian {})]
+          (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id bare)])
+                        tasks.nido-envision/review-first!   (fn [_] (swap! did conj :review) nil)
+                        nido.session.change/arc-tip         (constantly nil)]
+            (is (not= :ok (:status (task/pr-land* {}))))
+            (is (= [] @did) "with no PR there is nothing to land, so nothing is reviewed")))))))
+
+(deftest a-push-main-change-is-reviewed-before-its-landing-job-opens
+  (with-tmp
+    (fn [_]
+      (let [w    (ws/create! :brian {})
+            did  (atom [])
+            land (fn [answer]
+                   (reset! did [])
+                   (with-redefs [nido.review.cwd/project+ws-from-cwd     (fn [_] [:brian (:id w)])
+                                 nido.coordinator.lane.landing/names-pr? (constantly false)
+                                 tasks.nido-envision/review-first!       (fn [_] (swap! did conj :review) answer)
+                                 nido.coordinator.lane.landing/land!     (fn [& _] (swap! did conj :land)
+                                                                           {:status :ok :via :push})]
+                     (task/pr-land* {})))]
+        (is (= :ok (:status (land nil))))
+        (is (= [:review :land] @did) "land! opens the Job, and in it bb nido:land reviews nothing")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not end clear — settle it"
+                              (land {:refused "the review did not end clear" :way-out "settle it"})))
+        (is (= [:review] @did) "and what it refuses opens no landing Job")
+        (is (= :refused (:step (last (ws/entries-of :brian (:id w) :landing)))))
+        (testing "a refusal that cannot be recorded is warned about, and is the refusal all the same"
+          (doseq [append [(fn [& _] {:refused :no-such-workstream}) (fn [& _] (throw (ex-info "no core" {})))]]
+            (let [err (java.io.StringWriter.)]
+              (with-redefs [ws/append-landing-refused! append]
+                (binding [*err* err]
+                  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not end clear"
+                                        (land {:refused "the review did not end clear" :way-out "settle it"})))))
+              (is (= [:review] @did))
+              (is (seq (str err))))))))))
 
 (deftest pr-land-records-what-land-answered-as-the-landing-step
   (with-tmp

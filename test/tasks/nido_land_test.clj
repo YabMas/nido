@@ -670,3 +670,30 @@
     (is (= :landing (first @seen)) "opened as a :landing Job at the program's entry")
     (is (= ["nido:land" ":rev" "abc"] (vec (take-last 3 (second @seen)))) "running the landing it was asked for")
     (is (= {"NIDO_LANDING_JOB" "1"} (nth @seen 2)) "which, inside that Job, lands rather than opening another")))
+
+(deftest a-landing-is-reviewed-before-it-opens-its-job
+  (let [did (atom [])
+        run (fn [answer in-job? & args]
+              (reset! did [])
+              (with-redefs [tasks.nido-land/in-landing-job?     (constantly in-job?)
+                            tasks.nido-land/not-the-mothership (constantly nil)
+                            tasks.nido-envision/review-first!  (fn [cwd] (swap! did conj [:review cwd]) answer)
+                            nido.boot.jobs/command-runner
+                            (fn [t] (fn [_ _] (swap! did conj t) {:exit 0 :out "" :err ""}))
+                            land/land (fn [& _] (swap! did conj :land) 0)]
+                (let [code (atom nil)
+                      out  (with-out-str (reset! code (#'tasks.nido-land/landing-code args)))]
+                  [@code (mapv #(if (vector? %) (first %) %) @did) out])))]
+    (is (= [0 [:review :landing]] (take 2 (run nil false))) "the review first, then the Job")
+    (let [[code steps out] (run {:refused "it did not end clear" :way-out "settle it"} false)]
+      (is (= [1 [:review]] [code steps]) "what the review leaves open opens no Job")
+      (is (str/includes? out "land REFUSED · it did not end clear"))
+      (is (str/includes? out "settle it")))
+    (is (= [0 [:land]] (take 2 (run nil true))) "inside its Job the landing asks nothing again")
+    (is (= [0 [:landing]] (take 2 (run nil false ":rev" "abc"))) "a named revision is the gate's to refuse")
+    (run nil false ":cwd" "/tmp/elsewhere")
+    (is (= [:review "/tmp/elsewhere"] (first @did)) "the worktree it lands is the one reviewed")
+    (with-redefs [tasks.nido-land/in-landing-job?     (constantly false)
+                  tasks.nido-land/not-the-mothership (constantly {:refused "no"})
+                  tasks.nido-envision/review-first!  (fn [_] (throw (ex-info "reviewed for a clutch that lands nothing" {})))]
+      (is (nil? (#'tasks.nido-land/unreviewed []))))))

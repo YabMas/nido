@@ -187,3 +187,44 @@
   (is (not (str/includes? (with-out-str (#'envision/print-review! {:status :clean :rounds 1 :at-stake [] :live []}))
                           "fabric laws"))
       "no laws, no section"))
+
+(deftest a-change-no-review-searched-is-reviewed-before-it-lands
+  (let [ran  (atom 0)
+        ask  (fn [outcomes exit]
+               (reset! ran 0)
+               (let [left (atom outcomes)]
+                 (with-redefs [lifecycle/worktree-from-cwd (constantly nil)
+                               nido-design/coords          (constantly ["p" "/tmp/wt"])
+                               impl/change                 (constantly {:base "b" :tip "t" :files []})
+                               impl/outcome-of             (fn [& _] (let [o (first @left)] (swap! left rest) o))
+                               envision/run-review!        (fn [_] (swap! ran inc) exit)]
+                   (let [r (atom nil)] (with-out-str (reset! r (envision/review-first! "/tmp/wt"))) @r))))
+        seen {:status :clean :lens :answered}]
+    (is (nil? (ask [seen] 0)))
+    (is (zero? @ran) "a change a review searched as it is asks for none")
+    (is (nil? (ask [(assoc seen :status :agent :gaps [{:statement "x"}])] 0)))
+    (is (zero? @ran) "nor does one whose review found something: that is the gate's to say")
+    (doseq [o [nil {:status :unreadable :unreadable ["/o"]} {:status :clean :lens :none}]]
+      (is (nil? (ask [o seen] 0)))
+      (is (= 1 @ran) (str "reviewed once: " (pr-str o))))
+    (testing "a review that did not end clear lands nothing, and is not run again"
+      (doseq [exit [1 2 3 124]]
+        (is (str/includes? (:refused (ask [nil seen] exit)) (str "exit " exit)))
+        (is (= 1 @ran))))
+    (testing "nor does a change edited while it was reviewed"
+      (is (str/includes? (:refused (ask [nil nil] 0)) "still no review has seen"))
+      (is (= 1 @ran)))
+    (testing "a change jj cannot read, a plain git worktree's, is reviewed once and refused with a way out"
+      (doseq [exit [0 1]]
+        (reset! ran 0)
+        (with-redefs [lifecycle/worktree-from-cwd (constantly nil)
+                      nido-design/coords          (constantly ["p" "/tmp/wt"])
+                      impl/change                 (fn [_] (throw (ex-info "jj log: There is no jj repo in \".\"" {})))
+                      envision/run-review!        (fn [_] (swap! ran inc) exit)]
+          (let [r (atom nil)]
+            (with-out-str (reset! r (envision/review-first! "/tmp/wt")))
+            (is (= 1 @ran))
+            (is (str/includes? (:refused @r) "There is no jj repo"))
+            (is (str/includes? (:way-out @r) "jj workspace"))))))
+    (with-redefs [lifecycle/worktree-from-cwd (constantly nil) nido-design/coords (constantly nil)]
+      (is (nil? (envision/review-first! "/nowhere")) "a directory of no project has no review to ask for"))))
