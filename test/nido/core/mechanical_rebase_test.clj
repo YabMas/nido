@@ -168,6 +168,45 @@
       (let [s (tried (moved) 100 {:outcome :rebased :onto "c1"})]
         (is (= {:from "c0"} (get-in s [:units "u" :moved])))))))
 
+(deftest a-queued-unit-starts-no-turn-on-an-older-main
+  ;; [queued-units-turn-waits-while-behind]
+  (let [queued  (fn [s step] (assoc s :queued-landing {:unit "u" :step step}))
+        admit   {:command :admit-job :job "t" :now 21}
+        waiting (turn-started (moved) "t" 20)]
+    (testing "a new turn waits at every step the queue moves the change through, though no rebase is owed"
+      (doseq [step [:waiting :preparing :ready :landing :pushing]
+              :let [s (queued waiting step)]]
+        (is (empty? (d/rebases-owed s)) (name step))
+        (is (= :queued-unit-is-behind-main (refusal s admit)) (name step))
+        (is (empty? (remove nil? (#'b/dispatch {"nido/ws" {:state s :pos 1}} 21 (constantly true)))) (name step))))
+    (testing "it waits too where a rebase onto that main failed, or the unit has no base"
+      (is (= :queued-unit-is-behind-main
+             (refusal (assoc-in (queued waiting :ready) [:units "u" :rebase-failed] "c1") admit)))
+      (is (= :queued-unit-is-behind-main
+             (refusal (update-in (queued waiting :ready) [:units "u"] dissoc :base) admit))))
+    (testing "it is admitted once the unit is on the newest main, still queued"
+      (is (nil? (refusal (steps (queued waiting :ready) (note "c2" 30 "u")) admit)))
+      (is (nil? (refusal (queued (turn-started (ws) "t" 5) :ready) admit)) "or was never off it"))
+    (testing "another unit's change in the queue holds nothing"
+      (is (nil? (refusal (assoc (steps (turn-started (moved) "t" 20) (note "c2" 30 "u"))
+                                :queued-landing {:unit "other" :step :ready})
+                         admit))))
+    (testing "handed back by the queue it owes the core its rebase, which goes before the turn"
+      (doseq [s [(queued waiting :needs-work) (dissoc (queued waiting :ready) :queued-landing)]]
+        (is (= :unit-is-rebasing (refusal s admit)))
+        (let [s (tried s 22 {:outcome :rebased :onto "c1" :from "c0"})]
+          (is (nil? (refusal s (assoc admit :now 24)))))))))
+
+(deftest a-turn-already-admitted-resumes-though-its-queued-unit-is-behind
+  ;; [queued-units-turn-waits-while-behind]: it holds back only a turn never admitted before
+  (let [s (-> (turning)
+              (steps {:command :record-outcome :job "t" :outcome :asked :call call :now 30})
+              (assoc :queued-landing {:unit "u" :step :ready})
+              (steps {:command :answer-call :job "t" :answer "yes"}
+                     {:command :resume-job :job "t" :now 40}))]
+    (is (= "c0" (get-in s [:units "u" :base])) "behind the noted main")
+    (is (nil? (refusal s {:command :admit-job :job "t" :now 41})))))
+
 (deftest a-conflict-wakes-the-conductor-once-for-that-main
   (let [s (tried (moved) 100 {:outcome :conflicted :onto "c1" :paths ["a.clj" "b.clj"]})]
     (is (= [{:kind :rebase-handed-over :unit "u" :project "p" :onto "c1" :job "u rebase 1" :paths ["a.clj" "b.clj"]}]

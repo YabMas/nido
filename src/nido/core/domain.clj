@@ -316,6 +316,15 @@
   (let [{:keys [unit step]} (:queued-landing state)]
     (boolean (and (= unit-id unit) (landing-underway step)))))
 
+(defn- behind-main?
+  "Whether unit `unit-id`'s base differs from its project's newest noted main, a unit with no base
+   included; false while no main is noted. Unlike `rebases-owed`, whoever is to move it, and
+   whether or not a rebase onto that main failed."
+  [state unit-id]
+  (let [{:keys [project base]} (get-in state [:units unit-id])
+        noted (get-in state [:mains project :commit])]
+    (and (some? noted) (not= noted base))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} rebases-owed
   "The open units that owe a rebase onto their project's newest noted main, as [{:unit :project
    :onto :by}] by unit id: those whose project has a noted main their base differs from — a unit
@@ -638,7 +647,9 @@
 (defn- admission-bar
   "Why unit Job `t` may not be admitted at `now`, or nil: the unit's other Job runs; the core is
    rebasing its unit, or will before anything else starts in it
-   [units-turn-waits-for-the-core-rebase]; or it is the unit's first Job and the unit owes a
+   [units-turn-waits-for-the-core-rebase]; it was never admitted, and the landing queue is moving
+   its unit's change while the unit is not on the newest noted main
+   [queued-units-turn-waits-while-behind]; or it is the unit's first Job and the unit owes a
    rebase, whoever makes it [first-turn-is-not-admitted-while-a-rebase-is-owed]."
   [state {:keys [id unit] :as t} now]
   (when (and unit (not (:unit-of-work state)) (not (client-job? t)) (not (core-rebase? t)))
@@ -647,6 +658,7 @@
         (or (some core-rebase? others)
             (some #(and (= unit (:unit %)) (contains? #{nil :turn-ending} (:bar %))) (core-rebases-owed-now state now)))
         :unit-is-rebasing
+        (and (never-admitted? t) (landing-queued? state unit) (behind-main? state unit)) :queued-unit-is-behind-main
         (and (first-job? state unit id) (owes-rebase? state unit)) :unit-owes-a-rebase
         (some #(active-statuses (:status %)) others)               :unit-has-active-job))))
 
