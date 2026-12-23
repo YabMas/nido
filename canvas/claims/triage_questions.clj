@@ -87,11 +87,11 @@
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim stepper-card
-  "The card shows one question at a time. With several questions it shows a 'Question i of n' line, one marker per question saying whether it is answered and which is shown, and Previous/Next controls. Each option is a button whose first line is its label in bold, then its summary, then its consequence; no letter appears on screen. An option with an :action posts that action. One without marks itself chosen, and choosing it again leaves its question open. The :submit action's row is the one primary button and posts the chosen letters. A pending card shows its questions with no button."
+  "The card shows one question at a time. With several questions it shows a 'Question i of n' line, one marker per question saying whether it is answered and which is shown, and Previous/Next controls. Each option is a button whose first line is its label in bold, then its summary, then its consequence; no letter appears on screen. An option with an :action posts that action. One without marks itself chosen, and choosing it again leaves its question open. The :submit action's row is the one primary button and posts the chosen letters. A pending card shows its questions with no button that answers: its options are drawn without one and its actions are not drawn, while its markers and Previous/Next still move between questions."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim question-line-calm
-  "A question's line is set at --fs-lg, the largest step of the scale, at weight 500 — lighter than the bold title and than the 600 a section heading carries. Its context, recommendation and after-the-answer text follow as body text at --fs-md, the recommendation and the after each led by a short label. No Ask text is set larger than a title."
+  "A question's line is set at --fs-lg, the largest step of the scale, at weight 500 — lighter than the bold a title and a section heading carry. Its context, recommendation and after-the-answer text follow as body text at --fs-md, the recommendation and the after each led by a short label. No Ask text is set larger than a title."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card

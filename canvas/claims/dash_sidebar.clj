@@ -25,5 +25,5 @@
   {:evidence "round" :owner surface/ui-views :reads [surface/shell surface/rail-status-fragment] :kind "guarantee" :source "judged"})
 
 (Claim sidebar-width-stated-once
-  "The side column's open width and collapsed width are each stated once in ui-stylesheet, and every grid-template-columns rule — the base grid and each side-chat variant — reads them, so the side-chat layout follows the sidebar's state."
+  "The side column's open width and collapsed width are each stated once, among the tokens ui-stylesheet hands the library, and every rule laying out the shell's columns — the base grid and each side-chat variant — reads them, so the side-chat layout follows the sidebar's state."
   {:evidence "round" :owner surface/ui-stylesheet :reads [surface/ui-stylesheet] :kind "guarantee" :source "judged"})

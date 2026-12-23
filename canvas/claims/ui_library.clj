@@ -55,7 +55,7 @@
   {:evidence "round" :owner surface/ui-registry :reads [surface/assembled-stylesheet surface/registry] :kind "guarantee" :source "judged"})
 
 (Claim stylesheet-assembled-at-registry-time-one-owner
-  "Every rule nido emits has one owner: a rule a block's registration carries is that block's, and every other, the state marks' included, is ui-stylesheet's."
+  "Every rule nido writes for its own stylesheet has one owner: a rule a block's registration carries is that block's, a rule of the control set is the control set's, which ui-stylesheet passes on beside its own, and every other, the state marks' included, is ui-stylesheet's."
   {:evidence "round" :owner surface/ui-stylesheet :reads [surface/ui-stylesheet surface/stylesheet] :kind "guarantee" :source "judged"})
 
 (Claim stylesheet-assembled-at-registry-time-layers
@@ -99,7 +99,7 @@
   {:evidence "round" :owner presentation/forward :reads [presentation/forward] :kind "guarantee" :source "judged"})
 
 (Claim presentation-frames-the-projects-app-every-request
-  "The dashboard hands forward every request under the Presentation slice's prefix, GET or POST."
+  "The dashboard hands forward every GET and POST under a project's Presentation prefix, /presentation/app/<project>/; the same address without its last slash is redirected to it, since a catalog's relative requests resolve only under the slash."
   {:evidence "round" :owner surface/handle-request :reads [surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim presentation-frames-the-projects-app-relative-paths
