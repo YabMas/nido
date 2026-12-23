@@ -12,6 +12,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.platform.core :as core]
    [nido.platform.launch :as launch]
    [nido.session.state :as state]))
 
@@ -37,16 +38,22 @@
   "The deadline of one jj or git command over a checkout: a read, a workspace add, a merge."
   600000)
 
-(defn- jj!
-  "Run jj in `dir`. `snapshot?` false passes `--ignore-working-copy`, so `dir`'s files are neither
-   read nor written. Throws on a non-zero exit, naming the command and its stderr."
+(defn- jj-result!
+  "Run jj in `dir` and return what it answered, `:out` and `:err`. `snapshot?` false passes
+   `--ignore-working-copy`, so `dir`'s files are neither read nor written. Throws on a non-zero
+   exit, naming the command and its stderr."
   [dir snapshot? & args]
   (let [argv (cond->> args (not snapshot?) (cons "--ignore-working-copy"))
         r    (launch/sh! {:dir (str dir) :timeout-ms vcs-ms} "jj" argv)]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "jj " (str/join " " args) " failed in " dir ": " (str/trim (:err r)))
                       {:reason :jj :dir (str dir) :args (vec args) :err (:err r)})))
-    (str/trim (:out r))))
+    r))
+
+(defn- jj!
+  "What `jj-result!` printed on stdout, trimmed."
+  [dir snapshot? & args]
+  (str/trim (:out (apply jj-result! dir snapshot? args))))
 
 (defn- commit-id [dir snapshot? rev]
   (jj! dir snapshot? "log" "-r" rev "--no-graph" "-T" "commit_id"))
@@ -84,6 +91,26 @@
                 " The runtime keeps serving the checkout it had")
            {:reason :checkout-unsnapshottable :members (mapv members dirs) :dirs (vec dirs)}))
 
+(defn- snapshot!
+  "Snapshot the working copy at `dir`. Returns the files jj left out of it as `path: size` — new
+   ones over its `snapshot.max-new-file-size`, which it names on stderr while exiting 0."
+  [dir]
+  (->> (str/split-lines (str (:err (jj-result! dir true "log" "-r" "@" "--no-graph" "-T" "commit_id"))))
+       (drop-while #(not (str/includes? % "Refused to snapshot")))
+       rest
+       (take-while #(str/starts-with? % "  "))
+       (mapv #(str/trim (first (str/split % #"; the maximum size"))))))
+
+(defn- warn-left-out!
+  "Say, in one line per member, which files a snapshot left out — `left-out`, member's worktree to
+   `path: size` strings — since the merge, and so the runtime, goes without them. The limit stays
+   jj's: raising it would record the file in the member's own commit."
+  [members left-out]
+  (doseq [[dir files] left-out :when (seq files)]
+    (core/log-step (str "warning: the runtime goes without files of " (or (members dir) dir)
+                        " that are over jj's size limit for a new file: "
+                        (str/join ", " (distinct files))))))
+
 (defn- snapshot-members!
   "Snapshot the working copy of every member of `members` (worktree to session name) without
    losing an edit any of them holds, or refuse (`unsnapshottable`). Snapshotting a member rewrites
@@ -93,7 +120,8 @@
    leaves stale, holding nothing unrecorded, is then brought up to date. Members sharing one
    working-copy commit are refused before anything is snapshotted, since the first snapshot would
    strand the other's edits; a member already stale is refused once the others are brought up to
-   date, since only its files carry what it changed since."
+   date, since only its files carry what it changed since. A file jj leaves out of a snapshot for
+   its size refuses nothing: it is named in a warning (`warn-left-out!`)."
   [members]
   (let [dirs      (keys members)
         by-commit (group-by #(commit-id % false "@") dirs)
@@ -103,14 +131,17 @@
         order     (str/split-lines
                    (jj! (first dirs) false "log" "-r" (str/join "|" (keys by-commit))
                         "--no-graph" "-T" "commit_id ++ \"\\n\""))
-        snapped   (group-by #(try (commit-id % true "@") true
+        left-out  (atom {})
+        snap!     (fn [d] (let [files (snapshot! d)] (swap! left-out update d into files)))
+        snapped   (group-by #(try (snap! %) true
                                   (catch clojure.lang.ExceptionInfo e
                                     (if (stale? e) false (throw e))))
                             (mapcat by-commit order))]
     (doseq [d (get snapped true)]
-      (try (commit-id d true "@")
+      (try (snap! d)
            (catch clojure.lang.ExceptionInfo e
              (if (stale? e) (jj! d true "workspace" "update-stale") (throw e)))))
+    (warn-left-out! members @left-out)
     (when-let [stale (seq (get snapped false))]
       (throw (unsnapshottable members stale
                               "another workspace rewrote their commits before this sync")))))

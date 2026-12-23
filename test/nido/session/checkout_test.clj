@@ -174,6 +174,28 @@
                                  "jj" "log" "-r" "@" "--no-graph" "-T" "commit_id"))))
             "and is not left stale"))))
 
+(deftest a-new-file-over-jjs-size-limit-is-named-and-refuses-nothing
+  ;; jj leaves such a file out of the snapshot with a warning on stderr and exit 0, so the runtime
+  ;; would miss it with nobody told.
+  (with-two-workspaces
+    (fn [a b]
+      (spit (str (fs/path a "a.clj")) "(ns a)\n")
+      (fs/write-bytes (fs/path a "big one.bin") (byte-array (* 2 1024 1024)))
+      (let [warnings (fn [f] (filterv #(str/includes? % "size limit") (str/split-lines (with-out-str (f)))))
+            refresh! #(checkout/refresh! "p--ws" {a "a" b "b"})
+            dir      (checkout/checkout-dir "p--ws")
+            named    ["[nido] warning: the runtime goes without files of a that are over jj's size limit for a new file: big one.bin: 2.0MiB (2097152 bytes)"]]
+        (is (= named (warnings refresh!)) "one line, naming the member, the file and its size")
+        (is (fs/exists? (fs/path dir "a.clj")) "the rest of a's changes arrive")
+        (is (not (fs/exists? (fs/path dir "big one.bin"))))
+        (is (= named (warnings refresh!)) "said again by each run that leaves it out")
+        (testing "a start that examines its tree first says it once"
+          (is (= named (warnings #(checkout/refresh! "p--ws" {a "a" b "b"} (fn [_]) (fn [_ _])
+                                                     (checkout/examine! "p--ws" {a "a" b "b"} (fn [_ _])))))))
+        (testing "nothing left out, nothing said"
+          (fs/delete (fs/path a "big one.bin"))
+          (is (= [] (warnings refresh!))))))))
+
 (deftest a-member-another-workspace-left-stale-refuses-the-refresh
   ;; b sits on a. Rewriting a's commit from a rebases b's and leaves b's workspace stale, b's edit
   ;; only on its disk: the refresh is refused, naming b, rather than serving b without it.
