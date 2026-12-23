@@ -85,16 +85,21 @@
   make
   "The Enclosure of `class` for `owner` on this host — an id of its own, which is also the unit
    name its usage is recorded under; the host's driver, or the container driver where `opts` names
-   `:driver :container` (never for a :session Enclosure, which no container encloses); the caps
+   `:driver :container` (never for a :session Enclosure, which no container encloses, and the only
+   driver a caller may name: which of the others encloses is the host's to answer); the caps
    its class takes (`opts` :caps overriding them); and the Capabilities that driver gives it.
    Builds a value; runs no command."
   [owner class opts]
-  (let [driver (or (:driver opts) (host-driver))]
+  (let [named  (:driver opts)
+        _      (when-not (contains? #{nil :container} named)
+                 (throw (ex-info (str "An Enclosure names no driver but the container one, not " (pr-str named)
+                                      ": the host decides which encloses otherwise")
+                                 {:driver named})))
+        driver (or named (host-driver))]
     (when (and (= :container driver) (= :session class))
       (throw (ex-info "A Session's Enclosure never runs under the container driver"
                       {:owner owner :class class})))
     (let [d (get drivers driver)]
-      (when-not d (throw (ex-info (str "No Enclosure driver " (pr-str driver)) {:driver driver})))
       {:id           ((:new-id d) owner class)
        :owner        owner
        :class        class

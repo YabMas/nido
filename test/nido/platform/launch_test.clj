@@ -180,6 +180,14 @@
   (is (thrown? clojure.lang.ExceptionInfo
                (enclosure/make {:kind :session :id "s"} :session {:driver :container}))))
 
+(deftest a-caller-names-no-driver-but-the-container-one
+  ;; Which of the others encloses is what the host's probe found: one named past it could promise
+  ;; caps this host does not enforce.
+  (doseq [d [:systemd :darwin :no-such-driver]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"names no driver but the container one"
+                          (enclosure/make {:kind :job :id "j"} :job {:driver d}))))
+  (is (= :container (:driver (enclosure/make {:kind :job :id "j"} :job {:driver :container})))))
+
 (deftest the-systemd-driver-places-by-class-alone
   (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100 :tasks 7}
               :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}
