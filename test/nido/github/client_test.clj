@@ -164,6 +164,38 @@
                        {:autoMergeAllowed false :squashMergeAllowed true
                         :pullRequest {:id "PR_1" :isMergeQueueEnabled true}}))))
 
+(defn- enqueue-answering
+  "Run land-pr! on PR 7 against a merge queue whose enqueues answer `answers` in turn, the last one
+   from then on; answer [result enqueues pauses], pausing for no time."
+  [& answers]
+  (let [left   (atom answers)
+        pauses (atom 0)]
+    (with-redefs [gh/pause! (fn [_] (swap! pauses inc))]
+      (let [[r calls] (run-gh {:answers {:auto    {:exit 1 :err "Auto merge is not allowed for this repository"}
+                                         :enqueue (fn [_] (let [a (first @left)]
+                                                            (swap! left #(or (next %) %))
+                                                            a))}}
+                              #(gh/land-pr! "o/r" 7))]
+        [r (count (filter #{:enqueue} (map first calls))) @pauses]))))
+
+(def ^:private checks-expected
+  {:exit 1 :out "" :err "gh: Pull request 4 of 4 required status checks are expected."})
+
+(deftest an-enqueue-waits-for-required-checks-that-have-yet-to-report
+  (is (= [{:status :ok :via :queue} 3 2]
+         (enqueue-answering checks-expected checks-expected {:exit 0 :out ""}))))
+
+(deftest an-enqueue-stops-waiting-for-checks-that-never-report
+  (let [[r enqueues pauses] (enqueue-answering checks-expected)]
+    (is (= {:error :gh :reason :merge :detail (:err checks-expected)} r) "GitHub's own words")
+    (is (= [13 12] [enqueues pauses]))))
+
+(deftest an-enqueue-refused-for-any-other-reason-is-not-asked-again
+  (doseq [words ["gh: Pull request 1 of 4 required status checks are failing."
+                 "gh: Pull request is not mergeable"]]
+    (is (= [{:error :gh :reason :merge :detail words} 1 0]
+           (enqueue-answering {:exit 1 :out "" :err words})))))
+
 (deftest land-pr-squash-merges-where-the-repository-has-neither-queue-nor-auto-merge
   ;; brian-study/babel: auto-merge off, no merge queue — gh demands a method, and nothing would
   ;; ever merge a PR left waiting, so the landing is the squash-merge its PRs were merged by.

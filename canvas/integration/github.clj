@@ -33,8 +33,9 @@
      is collapsed first — only when it is the stack's top: the stack record removed (unstack!), its
      base moved to the stack's base (retarget-pr!) — and no merge, auto-merge or enqueue is asked
      for while it is stacked, nor for any other PR. A draft is marked ready. Then: auto-merge, or —
-     where the repository refuses auto-merge — an enqueue on its merge queue, or a squash-merge now
-     where it has neither. {:status :ok :via :auto|:queue|:squash (:collapsed n)} or
+     where the repository refuses auto-merge — an enqueue on its merge queue, asked again for up to
+     three minutes while its required checks have yet to report, or a squash-merge now where it has
+     neither. {:status :ok :via :auto|:queue|:squash (:collapsed n)} or
      {:error :auth|:gh :reason … :detail}, gh's refusal in :detail."
     {:signature [:=> [:catn [:repo :string] [:number :int]] :map]
      :delegates [sh! pr-stack unstack! retarget-pr! squash-pr!]})

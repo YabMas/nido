@@ -281,6 +281,33 @@
   (str "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
        "autoMergeAllowed squashMergeAllowed pullRequest(number:$number){id isMergeQueueEnabled}}}"))
 
+(def ^:private checks-not-in
+  "What GitHub answers an enqueue while a pull request's required checks have not all reported, as
+   they have not in the first minute after a push. A check that failed is worded otherwise."
+  #"(?i)required status checks? .*(expected|pending|in progress)")
+
+(def ^:private checks-wait
+  "How long an enqueue waits for required checks to report: `:tries` requests, `:ms` apart — three
+   minutes, where they take about one."
+  {:tries 13 :ms 15000})
+
+(defn- pause! [ms] (Thread/sleep (long ms)))
+
+(defn- enqueue!
+  "Put the pull request with node id `id` on its base's merge queue, asking again while its required
+   checks have yet to report, for as long as `checks-wait` allows; any other refusal, or that one
+   still standing at the end, is the answer."
+  [id]
+  (loop [left (:tries checks-wait)]
+    (let [q (sh! ["gh" "api" "graphql"
+                  "-f" "query=mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position state}}}"
+                  "-f" (str "id=" id)])]
+      (cond
+        (zero? (:exit q)) {:status :ok :via :queue}
+        (and (< 1 left) (re-find checks-not-in (str (:err q) (:out q))))
+        (do (pause! (:ms checks-wait)) (recur (dec left)))
+        :else (fail :merge q)))))
+
 (defn- merge-by-route!
   "Put pull request `number` of `repo` — one PR, on its base, not a draft — on its way:
    `gh pr merge --auto`, which on a merge-queue branch enqueues it once its checks allow. Where gh
@@ -313,10 +340,7 @@
             (fail :route-read view))
 
           isMergeQueueEnabled
-          (let [q (sh! ["gh" "api" "graphql"
-                        "-f" "query=mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position state}}}"
-                        "-f" (str "id=" id)])]
-            (if (zero? (:exit q)) {:status :ok :via :queue} (fail :merge q)))
+          (enqueue! id)
 
           (:autoMergeAllowed route)
           (fail :merge auto)
@@ -337,7 +361,8 @@
    (retarget-pr!) — so no merge, auto-merge or enqueue is asked for while it is stacked, nor for
    any PR but this one; a stacked PR that is not the top is refused untouched. A draft is then
    marked ready, and the merge goes by the repository's route: auto-merge, its merge queue where
-   it refuses that, or a squash-merge now where it has neither.
+   it refuses that — waiting a few minutes for required checks that have yet to report — or a
+   squash-merge now where it has neither.
    {:status :ok :via :auto|:queue|:squash (:collapsed n)} or {:error :auth|:gh :reason … :detail},
    :reason the step that refused (:stack-read :not-top :unstack :retarget :ready :merge
    :route-read :no-route) and :detail gh's refusal in its own words, since a queue's refusal
