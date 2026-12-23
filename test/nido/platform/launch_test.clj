@@ -144,19 +144,17 @@
         (finally (some-> ^java.lang.ProcessHandle child .destroyForcibly))))))
 
 (deftest an-attempt-s-end-is-asked-again-until-its-driver-confirms-it
-  (let [real enclosure/end!, tries (atom [])]
+  (let [real enclosure/end!, tries (atom 0), enc (job-enclosure "again")]
     (with-redefs [enclosure/end! (fn [call id]
-                                   (swap! tries conj id)
-                                   (if (< (count @tries) 3)
+                                   (if (and (= (:id enc) id) (< (swap! tries inc) 3))
                                      {:ended false :why "ps did not answer within its deadline"}
                                      (real call id)))]
       (binding [launch/*recorder* committed]
-        (let [enc (job-enclosure "again")
-              s   (launch/start-attempt! {:id "again" :attempt 1 :argv ["sleep" "30"]
-                                          :timeouts {:budget 60000 :start-to-close 1000}}
-                                         enc)]
+        (let [s (launch/start-attempt! {:id "again" :attempt 1 :argv ["sleep" "30"]
+                                        :timeouts {:budget 60000 :start-to-close 1000}}
+                                       enc)]
           (is (= {:ended :clock :clock :start-to-close} (launch/await-outcome! s)))
-          (is (= [(:id enc) (:id enc) (:id enc)] @tries)))))))
+          (is (= 3 @tries)))))))
 
 (deftest a-member-nothing-named-in-time-still-goes-with-its-attempt
   ;; No reading of the members is answered through the grace; the wrapper is what names the orphan.
@@ -321,8 +319,12 @@
 
 (deftest a-member-first-read-that-is-no-member-at-the-kill-is-not-killed
   ;; A driver whose membership is exact names the child at first and, once the grace is past, not:
-  ;; it is another Enclosure's by then.
-  (let [child   (.start (ProcessBuilder. ^java.util.List ["sh" "-c" "trap '' TERM; while :; do sleep 1; done"]))
+  ;; it is another Enclosure's by then. Every other Enclosure keeps its own driver: another thread
+  ;; of the suite may be reading or ending one meanwhile.
+  (let [id      "nido-jobs-first-read-only"
+        members enclosure/members
+        end!    enclosure/end!
+        child   (.start (ProcessBuilder. ^java.util.List ["sh" "-c" "trap '' TERM; while :; do sleep 1; done"]))
         reads   (atom 0)
         wrapper (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
         dir     (doto (java.io.File. (str *root*) "exact") .mkdirs)]
@@ -330,9 +332,12 @@
       (Thread/sleep 300) ; the child's trap is set
       (spit (java.io.File. dir "pid") (str (.pid wrapper)))
       (spit (java.io.File. dir "spec.edn")
-            (pr-str {:enclosure {:id "nido-jobs-x" :driver :systemd :capabilities {:membership :exact}}}))
-      (with-redefs [enclosure/members (fn [_ _] {:members (if (= 1 (swap! reads inc)) [(.pid child)] [])})
-                    enclosure/end!    (fn [_ _] {:ended true})]
+            (pr-str {:enclosure {:id id :driver :systemd :capabilities {:membership :exact}}}))
+      (with-redefs [enclosure/members (fn [call i]
+                                        (if (= id i)
+                                          {:members (if (= 1 (swap! reads inc)) [(.pid child)] [])}
+                                          (members call i)))
+                    enclosure/end!    (fn [call i] (if (= id i) {:ended true} (end! call i)))]
         (binding [launch/*kill-grace-ms* 500]
           (#'launch/end-attempt! ["exact" 1] dir)))
       (is (= 2 @reads))
@@ -342,19 +347,22 @@
 
 (deftest an-interrupt-while-an-attempt-is-ended-does-not-cut-its-end-short
   ;; The driver confirms nothing until the bounded grace is past, so the background retry must.
-  (let [real enclosure/end!, tries (atom 0), confirm? (atom false), confirmed (promise)]
+  (let [real enclosure/end!, tries (atom 0), confirm? (atom false), confirmed (promise)
+        enc  (job-enclosure "twice")]
     (with-redefs [enclosure/end! (fn [call id]
-                                   (swap! tries inc)
-                                   (if @confirm?
-                                     (let [r (real call id)]
-                                       (when (:ended r) (deliver confirmed true))
-                                       r)
-                                     {:ended false :why "not yet"}))]
+                                   (if (not= (:id enc) id)
+                                     (real call id)
+                                     (do (swap! tries inc)
+                                         (if @confirm?
+                                           (let [r (real call id)]
+                                             (when (:ended r) (deliver confirmed true))
+                                             r)
+                                           {:ended false :why "not yet"}))))]
       (binding [launch/*recorder* committed
                 launch/*kill-grace-ms* 1500]
         (let [s       (launch/start-attempt! {:id "twice" :attempt 1 :argv ["sleep" "30"]
                                               :timeouts {:budget 60000}}
-                                             (job-enclosure "twice"))
+                                             enc)
               outcome (promise)
               waiter  (Thread. ^Runnable (bound-fn []
                                            (deliver outcome
@@ -376,12 +384,14 @@
   ;; The runtime answers its VM's pids; here one that also names a live host process.
   (let [bystander (.start (ProcessBuilder. ^java.util.List ["sleep" "60"]))
         ended     (atom [])
-        enc       (enclosure/make {:kind :job :id "ctr"} :job {:driver :container})]
+        enc       (enclosure/make {:kind :job :id "ctr"} :job {:driver :container})
+        ;; Every other Enclosure keeps its own driver.
+        own       (fn [real f] (fn [call id] (if (= (:id enc) id) (f id) (real call id))))]
     (try
       (with-redefs [enclosure/wrap    (fn [_ argv] {:argv argv :env {}})
-                    enclosure/members (fn [_ _] {:members [(.pid bystander)]})
-                    enclosure/sample  (fn [_ _] {:usage {}})
-                    enclosure/end!    (fn [_ id] (swap! ended conj id) {:ended true})]
+                    enclosure/members (own enclosure/members (fn [_] {:members [(.pid bystander)]}))
+                    enclosure/sample  (own enclosure/sample (fn [_] {:usage {}}))
+                    enclosure/end!    (own enclosure/end! (fn [id] (swap! ended conj id) {:ended true}))]
         (binding [launch/*recorder* committed]
           (let [s (launch/start-attempt! {:id "ctr" :attempt 1 :argv ["sleep" "30"]
                                           :timeouts {:budget 60000 :start-to-close 1000}}
