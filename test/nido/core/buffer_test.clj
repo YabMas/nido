@@ -549,6 +549,33 @@
     (is (not (str/includes? (said "nido") "the person pressed Land")))
     (is (str/includes? (said "person") "the person pressed Land"))))
 
+;; Slices of brian's drain spent one of nido's three landing requests on a landing refused for want
+;; of a pull request (2026-12-23).
+(deftest a-granted-landing-directs-the-pull-request-it-owes-first
+  (let [said (fn [landing & kinds]
+               (b/brief "brian/ws" (cond-> {:units {} :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))}
+                                     landing (assoc :binding {:qa :none :landing landing :by "nido"}))
+                        [{:kind :landing-granted :by "nido"}]))
+        opens? #(str/includes? % "open it with /prepare-draft-pr first")]
+    (doseq [l [:pr-auto :pr-squash]]
+      (is (opens? (said l :slice :review)) (str l " with no PR recorded"))
+      (is (not (opens? (said l :slice :review :pr-opened))) (str l " with one recorded")))
+    (is (not (str/includes? (said :push-main :slice :review) "/prepare-draft-pr"))
+        "[no-pr-step-without-a-pr-landing-brief-and-procedure]")
+    (is (not (opens? (said nil :slice :review))) "nothing says how it lands")
+    (testing "and says it again in every later brief that directs the landing"
+      (let [later (fn [owed & kinds]
+                    (b/brief "brian/ws" {:units {} :grants {:merge {:by "nido" :occurrence 1}}
+                                         :binding {:qa :none :landing :pr-auto :by "nido"}
+                                         :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k})
+                                                                   (into [:activated :design :design-cleared :review] kinds)))}
+                             [{:kind :job-ended :unit "u1" :job "u1-a" :outcome :failed}] owed))]
+        (doseq [owed [{:at :published :stage :land :mode :human :person :person :project :brian :ws-id "ws"}
+                      {:at :landing-refused :stage :clear-refusal :mode :working-copy :project :brian :ws-id "ws"
+                       :refusal {:words "no pull request" :in-a-row 1 :row []}}]]
+          (is (opens? (later owed)) (str (:at owed) " with no PR recorded"))
+          (is (not (opens? (later owed :pr-opened))) (str (:at owed) " with one recorded")))))))
+
 ;; Four granted landings sat for a day (2026-12-19): the grant was told once, its landing was cut off,
 ;; and every later brief said the person lands it with Land, which the board no longer offered.
 (deftest a-held-land-is-directed-in-every-brief-until-it-merges
@@ -727,7 +754,7 @@
 (deftest each-position-owing-address-findings-is-told-its-own-record
   ;; :findings-open and :review-owed share the stage, but what settles each is a different record
   (let [told (fn [at] (#'b/owed-direction {:at at :stage :address-findings :mode :working-copy
-                                           :project :nido :ws-id "ws-1"} false))
+                                           :project :nido :ws-id "ws-1"} false false))
         findings (told :findings-open)
         review   (told :review-owed)]
     (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")
