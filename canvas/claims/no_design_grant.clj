@@ -22,7 +22,7 @@
   {:evidence "round" :owner canvas.coordinator.work/gate-actions :reads [canvas.coordinator.work/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim old-grants-still-read
-  "of-design still reads a :design-approved already on a ledger: it validates, it makes the design it names buildable while nothing blocks it, and it answers an invalidating verdict appended before it. It confirms no premise, so a granted design is :cleared? only once a clearance has confirmed, or ruled out of the code's reach, every premise it rests on."
+  "of-design still reads a :design-approved already on a ledger: it validates, it makes the design it names buildable while nothing blocks it, and it answers an invalidating verdict appended before it. It confirms no premise, so a granted design that rests on premises is :cleared? only once a clearance has confirmed, or ruled out of the code's reach, every one of them; one that rests on none has nothing to confirm, and is :cleared? while it is buildable."
   {:evidence "round" :owner of-design :reads [of-design] :kind "guarantee" :source "judged"})
 
 (Claim invalidation-routes-back
