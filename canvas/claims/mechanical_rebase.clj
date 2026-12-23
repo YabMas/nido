@@ -94,7 +94,7 @@
 ;; ── what the rebase leaves alone ────────────────────────────────────────────
 
 (Claim units-turn-waits-for-the-core-rebase
-  "decide admits no agent Job of a unit while a rebase Job of the core's for that unit runs or core-rebases-due names the unit."
+  "decide admits no agent Job of a unit while a rebase Job of the core's for that unit runs, core-rebases-due names the unit, or core-rebases-due would name it but for cancelled Jobs of the unit whose processes are being ended."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
 (Claim queued-units-turn-waits-while-behind
