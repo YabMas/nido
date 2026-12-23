@@ -1963,11 +1963,13 @@
    call (git, jj, rg, ps, systemctl and the like) matches none, whatever its arguments name, and
    neither does an agent's CLI asked about itself (`claude --version`, a provider's health probe):
    an agent run is the form the executors start one as — `claude -p|--print …`, `codex exec …` —
+   the one `nido work` hands a terminal to — `claude --session-id|--resume …`, `codex --cd …` —
    or the ACP adapter a chat's agent runs as (`npx … @agentclientprotocol/claude-agent-acp@…`, and
    the `claude-agent-acp` script npx starts)."
   [[:agent-run #(case (:program %)
-                  "claude" (boolean (some #{"-p" "--print"} (:args %)))
-                  "codex"  (= "exec" (first (remove (fn [a] (str/starts-with? a "-")) (:args %))))
+                  "claude" (boolean (some #{"-p" "--print" "--resume" "--session-id"} (:args %)))
+                  "codex"  (or (= "exec" (first (remove (fn [a] (str/starts-with? a "-")) (:args %))))
+                               (boolean (some #{"--cd"} (:args %))))
                   "claude-agent-acp" true
                   "npx"    (boolean (some-> (first (remove (fn [a] (str/starts-with? a "-")) (:args %)))
                                             (str/replace #"@[^/@]*$" "")

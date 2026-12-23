@@ -1773,6 +1773,7 @@
                   ;; an agent's CLI asked about itself: a provider's health probe, not a run
                   {:pid 22 :ppid 10 :command "claude --version"}
                   {:pid 23 :ppid 10 :command "codex --version"}
+                  {:pid 24 :ppid 10 :command "claude agents --json --all"}
                   ;; an agent run the intake host started outside every allocation
                   {:pid 30 :ppid 10 :command "/usr/local/bin/claude -p stray"}
                   ;; a tool call, and a light verb the service runs
@@ -1788,6 +1789,10 @@
                   {:pid 62 :ppid 10 :command "claude -p Please investigate nido:ui today"}
                   {:pid 63 :ppid 10 :command "node /opt/homebrew/bin/codex exec go"}
                   {:pid 64 :ppid 10 :command "java -cp x clojure.main -m fukan.cli check"}
+                  ;; the chats `nido work` hands a terminal to, begun and resumed
+                  {:pid 65 :ppid 10 :command "claude --dangerously-skip-permissions --session-id 0f-1 --name x"}
+                  {:pid 66 :ppid 10 :command "claude --resume 0f-1 --dangerously-skip-permissions"}
+                  {:pid 67 :ppid 10 :command "codex --cd /wt --sandbox workspace-write"}
                   ;; a start still waiting at the gate
                   {:pid 70 :ppid 10 :command "bb nido:test"}
                   ;; a process in a Job's Enclosure that no admitted start holds
@@ -1800,11 +1805,12 @@
     (is (= [80 81] (map :pid (:jobs-slice c)))
         "a process in a Job's Enclosure no admitted start holds, its untagged helper with it, and
          not one its lease holds")
-    (is (= #{30 50 60 62 63 64} (set (map :pid (:started-by-services c))))
+    (is (= #{30 50 60 62 63 64 65 66 67} (set (map :pid (:started-by-services c))))
         "an agent run, a fukan reading and a heavy verb a service started outside every
          allocation; not a tool call, a light verb, a start waiting at the gate, or what no
          service started")
-    (is (= {30 :agent-run 50 :nido-verb 60 :agent-run 62 :agent-run 63 :agent-run 64 :fukan}
+    (is (= {30 :agent-run 50 :nido-verb 60 :agent-run 62 :agent-run 63 :agent-run 64 :fukan
+            65 :agent-run 66 :agent-run 67 :agent-run}
            (into {} (map (juxt :pid :kind)) (:started-by-services c))))
     (is (every? #(= :intake (:service %)) (:started-by-services c)))))
 
