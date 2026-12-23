@@ -467,6 +467,9 @@
     {:signature [:function [:=> [:catn [:routed :map] [:target :map]] :map]
                  [:=> [:catn [:routed :map] [:target :map] [:choose fn?]] :map]]
      :delegates [fire-key start-reaction!]})
+  (Operation attempt-admitted?
+    "Whether the core holds the turn, the unit or the run a planned retry attempt makes."
+    {:signature [:=> [:catn [:project :project/id] [:plan :map]] :boolean]})
   (Operation triage-settled?
     "Whether a bug-report triage reaction is settled, over the ticket's workstream with the retry
      rule's own entries left out: a standing verdict, or a status past investigating."

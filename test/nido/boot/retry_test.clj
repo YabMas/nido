@@ -695,6 +695,70 @@
             (is (= {:unit (:unit target) :turn turn} (select-keys (:target (the-record)) [:unit :turn]))
                 "dispatched again, it records the turn it admitted, not a unit the core never made")))))))
 
+(defn- stopped-after-admission!
+  "Deliver, fail the first reaction of `trigger` and stop the host just after the core admitted its
+   first retry, before the record counted it. Answers that attempt's planned target."
+  [c trigger]
+  (deliver! "page-1@E1")
+  (intake/dispatch-claims! (tbp trigger))
+  (end-turn! c (:target (the-record)) :failed)
+  (intake/retry-pass! (tbp trigger))
+  (make-due!)
+  (with-redefs [retry/attempted! (fn [& _] (throw (ex-info "stopped" {})))]
+    (intake/retry-pass! (tbp trigger)))
+  (is (= 0 (:ordinal (the-record))) "admitted, not yet counted")
+  (get-in (the-record) [:plans [1 0] :target]))
+
+(deftest an-attempt-cut-off-after-its-admission-is-counted-whatever-became-of-it
+  ;; [failed-reaction-retried] [retry-state-durable]: the ordinal counts every attempt admitted.
+  (doseq [trigger [watched watched-run]]
+    (testing (str (:name trigger) ": it succeeded meanwhile")
+      (with-home
+        (fn [c]
+          (let [planned (stopped-after-admission! c trigger)]
+            (end-turn! c planned :completed)
+            (intake/retry-pass! (tbp trigger))
+            (is (= [:settled 1 1 planned] ((juxt :state :ordinal :attempts :target) (the-record))))))))
+    (testing (str (:name trigger) ": it still runs, and is awaited")
+      (with-home
+        (fn [c]
+          (let [planned (stopped-after-admission! c trigger)]
+            (intake/retry-pass! (tbp trigger))
+            (is (= [:pending true 1 1 planned]
+                   ((juxt :state :awaiting? :ordinal :attempts :target) (the-record)))))))))
+  (testing "its owner closed meanwhile"
+    (with-home
+      (fn [c]
+        (let [planned (stopped-after-admission! c watched)]
+          (ws/close! :brian (:ws-id planned) :done)
+          (intake/retry-pass! (tbp watched))
+          (is (= [:settled 1 1] ((juxt :state :ordinal :attempts) (the-record))))))))
+  (testing "a newer change took the reaction over meanwhile"
+    (with-home
+      (fn [c]
+        (let [planned (stopped-after-admission! c watched)]
+          (deliver! "page-1@E2")
+          (intake/dispatch-claims! (tbp watched))
+          (let [[old new] (map #(retry/record :brian :watch %) ["page-1@E1" "page-1@E2"])]
+            (is (= [:superseded 1] ((juxt :state :ordinal) old)))
+            (is (= planned (:target new)) "and what it takes over is the attempt really made")))))))
+
+(deftest an-attempt-planned-but-never-admitted-is-not-counted
+  (with-home
+    (fn [c]
+      (deliver! "page-1@E1")
+      (intake/dispatch-claims! (tbp watched))
+      (let [first-target (:target (the-record))]
+        (end-turn! c first-target :failed)
+        (intake/retry-pass! (tbp watched))
+        (make-due!)
+        (with-redefs [wcore/act! (fn [& _] (throw (ex-info "stopped" {})))]
+          (intake/retry-pass! (tbp watched)))
+        (is (some? (get-in (the-record) [:plans [1 0]])))
+        (ws/close! :brian (:ws-id first-target) :done)
+        (intake/retry-pass! (tbp watched))
+        (is (= [:settled 0 0] ((juxt :state :ordinal :attempts) (the-record))))))))
+
 (deftest a-run-attempt-cut-off-before-its-command-starts-the-run-it-recorded
   (with-home
     (fn [c]

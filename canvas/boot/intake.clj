@@ -63,7 +63,8 @@
      what they recorded ([applied-once-per-identity])."
     {:signature [:=> [:catn [:project :project/id] [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
   (Operation retry-pass!
-    "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
+    "One pass of the retry rule beside dispatch: count each attempt a stop cut off after its
+     admission, hear how each awaited reaction ended, put each
      exhausted one to the person on its owner, read the answers to the blockers it kept, and
      dispatch each attempt due — through the trigger's breaker, not the triage gate, only while
      its reaction is idle and unsettled. A closed or deactivated owner settles its reaction."

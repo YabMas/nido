@@ -294,6 +294,18 @@
   [r n]
   (get-in r [:refusals n] 0))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  unfinished
+  "The attempt of record `r` a stop may have cut off between its admission and `attempted!`, as
+   {:attempt :plan}: the plan recorded for the record's next ordinal, under the refusals counted
+   so far. Nil when none was planned, or the record waits on an outcome or is no longer :pending.
+   Whether the core admitted it is the host's to read."
+  [{:keys [state awaiting? ordinal] :as r}]
+  (let [n (inc (or ordinal 0))]
+    (when (and (= :pending state) (not awaiting?))
+      (when-let [plan (get-in r [:plans [n (refusals r n)]])]
+        {:attempt n :plan plan}))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   settle!
   "Settle a reaction whose owner closed or a person deactivated: it is neither attempted nor asked."

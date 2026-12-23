@@ -57,6 +57,10 @@
     {:signature [:=> [:catn [:record :map]] :map]})
   (Operation exhausted! "Mark a reaction past its cap :exhausted with its owner, answering the blocker to append."
     {:signature [:=> [:catn [:record :map] [:owner :string]] :map]})
+  (Operation unfinished
+    "The attempt a stop may have cut off between its admission and its count: the plan recorded for
+     the record's next ordinal, or nil."
+    {:signature [:=> [:catn [:record :map]] [:maybe :map]]})
   (Operation blocker-kept! "Keep the seq of the blocker appended for an :exhausted record."
     {:signature [:=> [:catn [:record :map] [:seq :int]] :map]})
   (Operation answered! "A kept blocker's answer, answering :pending (budget renewed, ordinal kept), :dropped or a fresh blocker to append."

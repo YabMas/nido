@@ -249,6 +249,16 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
   (when-let [p (and event-id (retry/policy (:retry trigger)))]
     (retry/arm! (assoc (reaction-of routed p) :target target :owner owner))))
 
+(defn- counted!
+  "Retry record `r`, an attempt of it a stop cut off after the core admitted it and before the
+   record counted it counted first (`retry/unfinished`), so whatever is decided of `r` next — that
+   it is settled, taken over, or due again — is decided of the attempt it is really on."
+  [r]
+  (let [{:keys [attempt plan]} (retry/unfinished r)]
+    (if (and plan (work/attempt-admitted? (keyword (:project r)) plan))
+      (retry/attempted! r attempt (:target plan))
+      r)))
+
 (defn- arrival
   "What an opted-in fire `routed` is to the retry rule, told apart before any first-fire guard:
    :replay — its identity already holds a retry record, so it starts nothing; :newer — its item's
@@ -337,7 +347,10 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
           (= :newer (arrival routed))
           ;; A dry run's newer change takes the retry over too, and is attempted only once the
           ;; trigger is no longer one (`retry-pass!`).
-          (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
+          (do (doseq [older (retry/older (:project routed) tname (:id (work/external-ref (:payload routed)))
+                                         (:event-id routed))]
+                (counted! older))
+              (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
               (if dry? (say-dry! "a newer change; takes over its item's retry")
                   (println "nido intake:" label "newer change takes over its retry" (:event-id routed))))
           ;; A dry run's fire is only ever said, held or not.
@@ -405,8 +418,8 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   retry-pass!
-  "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
-   exhausted one to the person, read the person's answers to the blockers it kept, and dispatch
+  "One pass of the retry rule beside dispatch: count each attempt a stop cut off after its
+   admission (`counted!`), hear how each awaited reaction ended, put each exhausted one to the person, read the person's answers to the blockers it kept, and dispatch
    each attempt now due — through the trigger's breaker, not the triage gate, admitted only while
    its reaction is idle and unsettled and its trigger is no dry run. An attempt held back waits
    and is not counted. A reaction
@@ -416,7 +429,8 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
   (retry/heal!)
   (doseq [r (retry/records)]
     (try
-      (let [project (keyword (:project r))]
+      (let [project (keyword (:project r))
+            r       (counted! r)]
         (cond
           (and (= :superseded (:state r)) (not (:stale-answered? r)))
           (do (answer-superseded! r) (retry/stale-answered! r))
@@ -456,8 +470,10 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
     (try
       (let [project (keyword (:project record))
             trigger (trigger-of triggers-by-project project (:trigger record))
+            record  (counted! record)
             reading (work/reaction-reading project (:target record))]
         (cond
+          (:awaiting? record) nil                             ; made already: the next pass hears it
           (nil? (retry/policy (:retry trigger))) nil          ; no longer opted in: waits
           (breakers/tripped? project (:name trigger)) nil
           ;; A dry run's fire is only ever said: its attempt waits, uncounted, as the breaker's does.

@@ -4112,6 +4112,17 @@
                 (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) (fire-unit routed (:unit t) goal) {:key k})))
                   :opened :refused)))})))
 
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :boolean]}
+  attempt-admitted?
+  "Whether the core holds what the retry attempt planned as `plan` ({:branch :target}, `attempt!`)
+   makes: its turn, its unit or its run, each named for that attempt alone."
+  [project {:keys [branch target]}]
+  (let [{:keys [ws-id unit run-id turn]} target]
+    (case branch
+      :run  (some? (:unit-of-work (:state (wcore/request! {:op :state :ws (core-client/unit-of-work-key project run-id)}))))
+      :turn (contains? (:jobs (wcore/state project ws-id)) turn)
+      :unit (contains? (:units (wcore/state project ws-id)) unit))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :map [:set :int]] :boolean]}
   triage-settled?
   "Whether a bug-report triage reaction to `payload` is settled, over the ticket's workstream with
