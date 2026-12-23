@@ -267,6 +267,31 @@
     (is (= #{["brian--quiz"] ["brian--conflicted"]}
            (set (map second (filter #(= :settle (first %)) @calls)))))))
 
+(deftest revive-reopens-the-conversation-of-a-session-whose-services-do-not-start
+  (let [run (fn [running up!]
+              (let [calls (atom [])]
+                [(revive-world
+                  calls
+                  (fn []
+                    (with-redefs-fn {#'task/running-conversations (constantly running)
+                                     #'lifecycle/up! (fn [s _] (swap! calls conj [:up s]) (up!))}
+                      #(with-out-str (task/revive ":only" "[quiz]")))))
+                 @calls]))
+        fails #(throw (ex-info "no memory" {}))
+        of    (fn [k calls] (filter #(= k (first %)) calls))]
+    (testing "the start fails: the conversation opens, the services are said to be down"
+      (let [[out calls] (run {} fails)]
+        (is (= ["quiz"] (map second (of :tab calls))))
+        (is (str/includes? out "quiz: services are down — could not be brought up: no memory"))
+        (is (empty? (of :settle calls)) "it stays owed a revive")))
+    (testing "revived again with the conversation running: the services alone are tried"
+      (let [[out calls] (run {"c-quiz" {:cwd "/running"}} fails)]
+        (is (= [[:up "quiz"]] calls) "no second tab, and still owed")
+        (is (str/includes? out "already running in /running")))
+      (let [[_ calls] (run {"c-quiz" {:cwd "/running"}} (constantly nil))]
+        (is (= [[:up "quiz"] [:settle ["brian--quiz"]]] calls)
+            "a start that succeeds settles it, with no second tab")))))
+
 (deftest revive-outside-warp-prints-the-command-and-opens-nothing
   (let [calls (atom [])
         out   (revive-world calls

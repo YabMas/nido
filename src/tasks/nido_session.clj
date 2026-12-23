@@ -370,11 +370,24 @@
     (println (str "    " session ": cd " (:cwd conversation) " && "
                   (resume-command project instance-id (:id conversation))))))
 
+(defn- revived-services?
+  "Bring the services of `session` of `project` up on its workstream's runtime. False when the
+   start failed, having said why, that the services are down, and what tries them again."
+  [project session]
+  (println (str "  ↑ " project "/" session))
+  (try (lifecycle/up! session (on-its-workstream project session {:project project}))
+       true
+       (catch Exception e
+         (println (str "    " session ": services are down — could not be brought up: " (ex-message e)
+                       " — `nido session:revive` tries them again"))
+         false)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   revive
   "Bring back the workstreams that died with the host: plan from those owed a revive — open, and
    holding a session a person works in — bring the admitted ones up in order on that session, and
-   reopen its latest conversation where it ran. A workstream only Runs worked, and a conductor, are
+   reopen its latest conversation where it ran, also when its services could not be started: they
+   are said to be down, and the next revive tries them again. A workstream only Runs worked, and a conductor, are
    the daemon's, never revived here. A dry run prints the plan and changes nothing.
 
      bb nido:session:revive                       # newest first, under the memory budget
@@ -428,18 +441,20 @@
             (if-not s
               (println (str "    " (get-in facts [:casualty :instance-id])
                             ": no session name for its worktree — left down"))
-              (try
-                (when (= :revive row)
-                  (println (str "  ↑ " (get-in facts [:casualty :project]) "/" s))
-                  (let [project (get-in facts [:casualty :project])]
-                    (lifecycle/up! s (on-its-workstream project s {:project project}))))
-                ;; The reopened conversation is the Session's chat again: the command reopening it
-                ;; records it on the Session and starts it in the Session's chat Enclosure.
-                (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
-                         s (:conversation facts) running)
-                (casualties/settle! [(:casualty facts)])
-                (catch Exception e
-                  (println (str "    " s ": could not be brought up — " (ex-message e))))))))))
+              (let [started? (or (= :conversation-only row)
+                                 (revived-services? (get-in facts [:casualty :project]) s))]
+                (try
+                  ;; The reopened conversation is the Session's chat again: the command reopening it
+                  ;; records it on the Session and starts it in the Session's chat Enclosure. It
+                  ;; needs none of the services, so a start that failed does not keep it closed.
+                  (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
+                           s (:conversation facts) running)
+                  ;; Left unsettled, the casualty is offered again, and the next revive retries the
+                  ;; services while it finds the conversation running.
+                  (when started? (casualties/settle! [(:casualty facts)]))
+                  (catch Exception e
+                    (println (str "    " s ": conversation could not be reopened — "
+                                  (ex-message e)))))))))))
     nil))
 
 (defn- goal-instruction
