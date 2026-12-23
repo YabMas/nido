@@ -387,15 +387,24 @@
   [a]
   (contains? machine-ask-kinds (:kind a)))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-recorded?
+  "Whether job `t`'s current Attempt has its record committed (`:record-attempt`): once it has, a
+   process of it may have started, so it is never started again."
+  [t]
+  (= (:attempt t) (get-in t [:launch :attempt])))
+
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-awaited?
   "Whether the core still awaits the end of job `t`'s current Attempt: the job runs or was
    cancelled — a store that cancels a running job leaves its Attempt's process to end — and no
    exit of that Attempt is recorded (`:exited`, which every recorded outcome of an Attempt sets).
    An asked, resolved or finished job recorded its Attempt's exit, and a job its machine has not
-   admitted to this Attempt has not begun it. These are the Attempts the runner starts, a
-   stuck report concerns, and a starting daemon takes back."
+   admitted to this Attempt has not begun it. Nor is one awaited of a job cancelled, whatever
+   cancelled it, before its Attempt's record was committed: no process of it was started, and none
+   will be, since the record a start waits on is refused a cancelled job. These are the Attempts
+   the runner starts, a stuck report concerns, and a starting daemon takes back."
   [t]
   (boolean (and (#{:running :cancelled} (:status t)) (not= (:attempt t) (:exited t))
+                (or (= :running (:status t)) (nil? (:machine t)) (attempt-recorded? t))
                 ;; admitted: the machine began the Attempt the job is on (none before Jobs were
                 ;; admitted) — a job cancelled before it was admitted began none
                 (or (nil? (:machine t)) (>= (count (get-in t [:machine :attempts])) (:attempt t))))))
@@ -2433,12 +2442,6 @@
                     (and (client-job? t) (map? exit)) (assoc :exit exit))]
         (accept ended))
       :else                                (refuse :unknown-outcome :outcome outcome))))
-
-(defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-recorded?
-  "Whether job `t`'s current Attempt has its record committed (`:record-attempt`): once it has, a
-   process of it may have started, so it is never started again."
-  [t]
-  (= (:attempt t) (get-in t [:launch :attempt])))
 
 (defmethod decide :record-attempt [state {:keys [job attempt enclosure bound executor-state now]}]
   (let [t (get-in state [:jobs job])]

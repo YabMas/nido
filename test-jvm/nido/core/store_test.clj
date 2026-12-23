@@ -283,6 +283,9 @@
                                          :limits {:budget-ms 1000}}}
                      "b" {:command :start-job :job job :unit "n-1" :spec spec}
                      "c" {:command :admit-job :job job}
+                     ;; no process of it starts, so none reports, until this has committed
+                     "c2" {:command :record-attempt :job job :attempt 1 :enclosure "e1"
+                           :bound {:launcher {:host "h" :pid 1 :process-started 0}}}
                      "d" {:command :expire-job :job job :clock :budget}
                      "e" {:command :record-outcome :job job :attempt 1 :outcome :cancelled
                           :output {:subject "abc"}}}]

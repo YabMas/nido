@@ -298,8 +298,8 @@
    it, the Enclosure port answering `live` and `end!`; the attempts the removal port was handed.
    `outcome` is what a removal reports (default :done), `submitted` collects the provision
    outcomes submitted."
-  [st live end! & {:keys [stop? control now outcome submitted]
-                   :or {now 5000 outcome {:outcome :done}}}]
+  [st live end! & {:keys [stop? control now outcome submitted alive?]
+                   :or {now 5000 alive? (constantly true) outcome {:outcome :done}}}]
   (let [removed (atom [])]
     (reconcile/reap! {:states   #(hash-map "p/ws" @st)
                       :submit   (fn [{:keys [command]}]
@@ -308,7 +308,7 @@
                                   (swap! st step! (assoc command :now 200))
                                   ;; answered as the writer answers a commit
                                   (doto (promise) (deliver {:events []})))
-                      :alive?   (constantly true)
+                      :alive?   alive?
                       :live     live
                       :end!     end!
                       :control  control
@@ -381,6 +381,91 @@
       (is (= :cancelled (get-in @st [:jobs "j" :status])) "the close ended the Job it owned")
       (is (= [[:end "e1"] [:remove "u"]] @log))
       (is (= :destroyed (get-in @st [:units "u" :session :status]))))))
+
+(deftest a-cancel-before-an-attempts-record-leaves-nothing-to-end
+  ;; [owner-ends-state-ends] A Job admitted holds no process until its Attempt's record commits, so
+  ;; whichever of the cancel and the record commits first decides whether an end is awaited.
+  (let [record   {:command :record-attempt :job "t" :attempt 1 :enclosure "e1" :bound {:launcher launcher} :now 130}
+        admitted (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                     (step! {:command :open-unit :unit "u" :project "p" :goal "g"
+                             :limits {:budget-ms 1000}})
+                     (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done :cwd "/wt/u"})
+                     (step! {:command :start-job :job "t" :unit "u" :spec {:instructions "go"} :now 100})
+                     (step! {:command :admit-job :job "t" :now 110}))
+        cancels  {"a close told to stop"    {:command :close-workstream :stop? true :now 120}
+                  "a close after its merge" [{:command :record-merge :unit "u"} {:command :close-workstream :stop? true :now 120}]
+                  "a hold"                  {:command :hold-unit :unit "u" :now 120}
+                  "its budget"              {:command :expire-job :job "t" :clock :budget :now 999999}
+                  "a question to the person that holds its unit"
+                  [{:command :start-job :job "k" :unit nil :spec {:instructions "conduct"} :now 112}
+                   {:command :record-outcome :job "k" :outcome :asked :call {:id "c" :question "Go?"} :now 114}
+                   {:command :raise-operator-ask :ask "a" :binds ["k"] :concerns "u" :now 120
+                    :content {:question "Go?" :explored "x" :options [{:option "y" :consequence "It goes."}]}}]}
+        cancel   (fn [s c] (reduce step! s (if (map? c) [c] c)))
+        job      #(get-in % [:jobs "t"])]
+    (is (d/attempt-awaited? (job admitted)) "admitted, it is the runner's to start")
+    (doseq [[what c] cancels]
+      (testing what
+        (testing "cancelled first: nothing is awaited, and the start under way is refused its record"
+          (let [s (cancel admitted c)]
+            (is (= :cancelled (:status (job s))))
+            (is (not (d/attempt-awaited? (job s))))
+            (is (d/job-settled? (job s)))
+            (is (= :job-not-running (:reason (nth (d/step s record) 2))))
+            (is (empty? (d/violations s)))))
+        (testing "recorded first: its process may run, so its end is awaited until it is recorded"
+          (let [s (cancel (step! admitted record) c)]
+            (is (= :cancelled (:status (job s))))
+            (is (d/attempt-awaited? (job s)))
+            (is (not (d/attempt-awaited? (job (step! s {:command :record-outcome :job "t" :attempt 1
+                                                        :outcome :cancelled :now 1000000})))))))))
+    (testing "a core that starts again after the close removes its session either way"
+      (doseq [[what before ends] [["never recorded" admitted []] ["recorded" (step! admitted record) ["e1"]]]]
+        (testing what
+          (let [st      (atom (cancel before (cancels "a close told to stop")))
+                log     (atom [])
+                removed (reap-removing! st (constantly {:live (set ends)})
+                                        (fn [id] (swap! log conj id) {:ended true})
+                                        ;; the core that launched it is gone
+                                        :alive? (constantly false))]
+            (is (= ends (vec (distinct @log))))
+            (is (= ["u"] (map :unit removed)))
+            (is (= :destroyed (get-in @st [:units "u" :session :status])))))))))
+
+(deftest a-dropped-drain-leaves-no-session-behind
+  ;; [owner-ends-state-ends] A drop closes the drain without stopping the conductor's turn it finds
+  ;; under way, which runs out; the Jobs opened on the drain end with it, their Enclosures ended by
+  ;; the reaper before the session goes.
+  (let [record  (fn [j e] {:command :record-attempt :job j :attempt 1 :enclosure e :bound {:launcher launcher} :now 130})
+        drain   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                    (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                    (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done :cwd "/wt/u"})
+                    (step! {:command :retract-unit-goal :unit "u"})
+                    (step! {:command :start-job :job "k" :unit nil :spec {:instructions "conduct"} :now 100})
+                    (step! {:command :admit-job :job "k" :now 110})
+                    (step! {:command :open-job :job "r" :type :review-judge :owner {:kind :workstream :id "p/ws"}
+                            :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
+                    (step! {:command :admit-job :job "r" :now 110}))
+        drop!   #(step! % {:command :close-workstream :outcome :dropped :now 140})
+        reap!   (fn [st live & [confirmed?]]
+                  (let [passes (atom 0)]
+                    (reap-removing! st (constantly {:live live}) (fn [_] {:ended (not (false? confirmed?))})
+                                    :stop? #(> (swap! passes inc) 3))))]
+    (doseq [[what before live] [["dropped before either Attempt's record" drain #{}]
+                                ["dropped after both" (-> drain (step! (record "k" "ek")) (step! (record "r" "er"))) #{"ek" "er"}]]]
+      (testing what
+        (let [st (atom (drop! before))]
+          (is (= {"k" :running "r" :cancelled} (update-vals (:jobs @st) :status)))
+          (is (not (d/attempt-awaited? (get-in @st [:jobs "r"]))))
+          (is (empty? (reap! st live)) "the turn under way still holds the session")
+          (when (empty? live)
+            (is (= :job-not-running (:reason (nth (d/step @st (record "r" "er")) 2))) "the opened Job never starts")
+            (swap! st step! (record "k" "ek")))
+          (swap! st step! {:command :record-outcome :job "k" :attempt 1 :outcome :completed :now 150})
+          (when (seq live)
+            (is (empty? (reap! st live false)) "nor is it removed while an Enclosure is not confirmed ended"))
+          (is (= ["u"] (map :unit (reap! st live))))
+          (is (= :destroyed (get-in @st [:units "u" :session :status]))))))))
 
 (deftest a-failed-removal-is-made-again-after-its-backoff-and-written-only-when-it-adds-something
   (let [st        (atom (closed-with-a-job))
