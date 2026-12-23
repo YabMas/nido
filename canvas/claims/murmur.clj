@@ -61,7 +61,7 @@
   {:evidence "round" :owner lib/murmur-store :reads [lib/rebuild! lib/cold-start] :kind "guarantee" :source "judged"})
 
 (Claim traces-are-group-level
-  "Each group a maintained derived relation holds keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; a pass-through union, whose rows are its inputs' own, holds no group and keeps none. explain answers why a row holds by re-running its group's derivation with read-recording on, a pass-through union's over its inputs, returning the rows of each slice it read, and fails as :explain-diverged only where that run does not reproduce the row."
+  "Each group a maintained derived relation holds keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; a group restored from the store holds its changed-at alone until a step or a read computes it again, and is reported stale until then, though its rows are current at the store's cut; a pass-through union, whose rows are its inputs' own, holds no group and keeps none. explain answers why a row holds by re-running its group's derivation with read-recording on, a pass-through union's over its inputs, returning the rows of each slice it read, and fails as :explain-diverged only where that run does not reproduce the row."
   {:evidence "round" :owner lib/murmur-trace :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
 
 (Claim cold-groups-skip-broadcasts

@@ -482,8 +482,40 @@
       (fn [r _ _ _]
         (is (= [:both :duplicate-key 3] ((juxt :rel :rule :pos) (:failed r))) (pr-str r))))))
 
+;; A mended union hands its readers what every input moved at a key, whichever inputs moved.
+
+(def ^:private with-sums
+  (:ok (vocab/vocabulary
+        (-> decl
+            (update :base merge (zipmap [:p :q] (repeat {:key [:s :n] :attrs {:s :string :n :int :v :int}})))
+            (assoc-in [:derived :both] {:union [:p :q] :key [:s :n]})
+            (assoc-in [:derived :sums] {:group-by {:from :both :by [:s] :agg {:total [:sum :v]}}})
+            (assoc :admission {:attr :s :admits `admits?} :residency {})))))
+
+(deftest a-mended-union-hands-its-readers-every-input-s-move
+  (let [put (fn [rel v] {:op :assert :rel rel :key ["w1" 9] :row {:s "w1" :n 9 :v v}})]
+    (doseq [[what txs total]
+            [["the second input leaves" [[(put :p 3) (put :q 4)] [(side-drop :q)]] 3]
+             ["the first input leaves" [[(put :p 3) (put :q 4)] [(side-drop :p)]] 4]
+             ["the row held before moves to the other input"
+              [[(put :p 3)] [(put :q 4)] [(side-drop :p)]] 4]
+             ["both move in the step that mends it"
+              [[(put :p 3)] [(put :q 4)] [(side-drop :p) (put :q 5)]] 5]
+             ["the row held before stays"
+              [[(put :p 3)] [(put :q 4)] [(side-drop :q)]] 3]]]
+      (testing what
+        (let [lg (log/in-memory with-sums)
+              g (groups/open-store (str (tmp) "/store.db"))]
+          (try
+            (run! #(log/append! lg %) txs)
+            (let [{start :ok :as r} (store/cold-start {:log lg :vocab with-sums :store g})]
+              (is (some? start) (pr-str r))
+              (when start
+                (is (= {["w1"] {:s "w1" :total total}} (:ok (engine/read-rel start :sums {}))))))
+            (finally (groups/close-store! g))))))))
+
 ;; Random stretches: :both and :pair fail while two inputs hold one key, :few — which :over reads,
-;; so it goes and comes back with it — while a slice of :p is over its bound.
+;; so it goes and comes back with it — while a slice of :p is over its bound. :sums reads :both.
 
 (defn few [{:keys [s]} {:keys [p]}] [{:s s :total (reduce + (map :v (vals p)))}])
 (defn over [{:keys [s]} {:keys [few]}] (for [r (vals few)] {:s s :twice (* 2 (:total r))}))
@@ -496,6 +528,7 @@
               (update :derived assoc
                       :both {:union [:p :q] :key [:s :n]}
                       :pair {:union [:c :d] :key [:s :n]}
+                      :sums {:group-by {:from :both :by [:s] :agg {:total [:sum :v]}}}
                       :few  {:group [:s] :key [:s] :fn `few :reads {:p {:rel :p :bounded 1}}}
                       :over {:group [:s] :key [:s] :fn `over :reads {:few {:rel :few :bounded 1}}})
               (assoc :admission {:attr :s :admits `admits?} :residency {}))))))
@@ -511,12 +544,12 @@
   (let [facts (txs-of (map (fn [[fs _]] [fs nil]) g))
         sides (mapv (fn [[_ ss]] (vals (into {} (for [[rel s n put?] ss]
                                                   [[rel s n] (if put?
-                                                               {:op :assert :rel rel :key [s n] :row {:s s :n n :v n}}
+                                                               {:op :assert :rel rel :key [s n] :row {:s s :n n :v (if (= :q rel) (+ 10 n) n)}}
                                                                {:op :retract :rel rel :key [s n]})]))) ) g)
         ;; the sides end as they stand save the failing ones, dropped in the last transaction
         ends  (for [s ["w1" "w2"] [rel n] [[:q 1] [:q 2] [:d 1] [:d 2] [:p 2]]] {:op :retract :rel rel :key [s n]})
         lg (log/in-memory with-dependents) tlg (log/in-memory with-dependents)
-        rels (into compared [:both :pair :few :over])
+        rels (into compared [:both :pair :sums :few :over])
         rows (fn [e] (into {} (for [rel rels] [rel (:ok (engine/read-rel e rel {}))])))
         g* (groups/open-store (str (tmp) "/store.db"))]
     (try
@@ -912,3 +945,95 @@
   (let [r (tc/quick-check 300 (prop/for-all [g span-gen cut (gen/choose 0 18)] (spanning-start-reads-as-the-twin? g cut))
                           :seed 20261222)]
     (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))
+
+;; ── traces and explanation [traces-are-group-level] ──────────────────────────
+
+(deftest a-pass-through-union-is-explained-by-its-inputs-rows
+  (let [attrs {:id :string :v :int}
+        decl {:base {:a {:key [:id] :attrs attrs} :b {:key [:id] :attrs attrs}}
+              :derived {:u {:union [:a :b] :key [:id]}}}
+        put (fn [rel id v] {:op :assert :rel rel :key [id] :row {:v v}})]
+    (doseq [[what decl] {"no other reader indexing its inputs" decl
+                         "another reader indexing one"
+                         (assoc-in decl [:derived :n] {:group-by {:from :a :by [:id] :agg {:n :count}}})}]
+      (testing what
+        (let [v (:ok (vocab/vocabulary decl))
+              lg (log/in-memory v)
+              e (engine/engine {:log lg :vocab v :policies {}})
+              explained #(let [r (trace/explain e :u [%])]
+                           (if (:ok r) (into #{} (mapcat val) (:ok r)) r))]
+          (log/append! lg [(put :a "x" 1) (put :b "y" 2)])
+          (engine/step! e)
+          (is (some? (get-in v [:plans :u :pass-through])))
+          (is (= #{[["x"] {:id "x" :v 1}]} (explained "x")))
+          (is (= #{[["y"] {:id "y" :v 2}]} (explained "y")))
+          (is (= {:absent ["z"]} (explained "z")))
+          (log/append! lg [{:op :retract :rel :a :key ["x"]} (put :b "x" 3)])
+          (engine/step! e)
+          (is (= #{[["x"] {:id "x" :v 3}]} (explained "x")) "at the input that holds it now")))))
+  (testing "one of an evicted key, which explaining brings back"
+    (let [v (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits?} :residency {})))
+          lg (log/in-memory v)
+          g (groups/open-store (str (tmp) "/store.db"))
+          e (:ok (store/cold-start {:log lg :vocab v :store g}))]
+      (try
+        (log/append! lg [{:op :assert :rel :ev :key ["w1" 1] :row {:v 4}}])
+        (engine/step! e)
+        (let [before (trace/explain e :fact ["w1" 1])]
+          (is (= #{[["w1" 1] {:s "w1" :n 1 :v 4}]} (into #{} (mapcat val) (:ok before))))
+          (engine/evict! e ["w1"])
+          (is (= before (trace/explain e :fact ["w1" 1]))))
+        (finally (groups/close-store! g))))))
+
+(deftest a-restored-group-keeps-of-its-trace-where-its-output-last-changed
+  (let [v (:ok (vocab/vocabulary {:base {:p {:key [:id] :attrs {:id :string :g :string}}}
+                                  :derived {:by-g {:group-by {:from :p :by [:g] :agg {:n :count}}}}}))
+        lg (log/in-memory v)
+        g (groups/open-store (str (tmp) "/store.db"))
+        start #(:ok (store/cold-start {:log lg :vocab v :store g}))
+        put (fn [id grp] (log/append! lg [{:op :assert :rel :p :key [id] :row {:g grp}}]))
+        traced (fn [e grp] (get-in (engine/value e) [:state :rels :by-g [grp] :trace]))
+        n (fn [e grp] (get-in (engine/read-rel e :by-g {}) [:ok [grp] :n]))]
+    (try
+      (put "1" "x")
+      (put "2" "y")
+      (let [e (start)
+            held (mapv #(traced e %) ["x" "y"])]
+        (is (= #{:reads :def :changed-at :verified-at} (set (keys (first held)))))
+        (engine/flush! e)
+        (let [e (start)]
+          (is (= (mapv #(select-keys % [:changed-at]) held) (mapv #(traced e %) ["x" "y"])))
+          (put "3" "x")
+          (engine/step! e)
+          (is (= [2 1] [(n e "x") (n e "y")]) "a step repairs a restored group by what moved, not by its trace")
+          (is (= #{:reads :def :changed-at :verified-at} (set (keys (traced e "x")))) "and traces it whole again")
+          (is (= (select-keys (second held) [:changed-at]) (traced e "y")) "the other's is as it was restored")))
+      (finally (groups/close-store! g)))))
+
+(deftest a-group-back-from-eviction-is-stale-until-it-is-computed-again
+  (let [v (:ok (vocab/vocabulary {:base {:ev {:key [:s :n] :attrs {:s :string :n :int}}}
+                                  :derived {:by-s {:group-by {:from :ev :by [:s] :agg {:c :count}}}}
+                                  :admission {:attr :s :admits `admits?} :residency {}}))
+        lg (log/in-memory v)
+        g (groups/open-store (str (tmp) "/store.db"))
+        put (fn [n] (log/append! lg [{:op :assert :rel :ev :key ["w1" n] :row {}}]))
+        whole #{:reads :def :changed-at :verified-at}]
+    (try
+      (let [e (:ok (store/cold-start {:log lg :vocab v :store g}))
+            traced #(get-in (engine/value e) [:state :rels :by-s ["w1"] :trace])
+            stale? #(trace/stale? (traced) (get-in (engine/value e) [:state :moved]) (get-in v [:hashes :by-s]))]
+        (put 1)
+        (engine/step! e)
+        (let [held (traced)]
+          (is (= whole (set (keys held))))
+          (is (not (stale?)))
+          (engine/evict! e ["w1"])
+          (is (nil? (traced)) "its group left with its key")
+          (is (= {["w1"] {:s "w1" :c 1}} (:ok (engine/read-rel e :by-s {:s "w1"}))) "its rows are current")
+          (is (= (select-keys held [:changed-at]) (traced)))
+          (is (stale?)))
+        (put 2)
+        (engine/step! e)
+        (is (= whole (set (keys (traced)))) "a step traces it whole again")
+        (is (not (stale?))))
+      (finally (groups/close-store! g)))))

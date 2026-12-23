@@ -1231,9 +1231,12 @@
                 (vals (:reads plan))))))
 
 (defn- stored-group
-  "Group `g` as the store keeps it: a fold's sorted rows kept as the vector of their entries."
+  "Group `g` as the store keeps it: a fold's sorted rows kept as the vector of their entries, and of
+   its trace only where its output last changed. The slices it read moved in a run the store
+   outlives, or while its key was away, but early cutoff answers that position once it is restored."
   [g]
-  (if-let [ms (:ms g)] (-> g (dissoc :ms) (assoc :ms-entries (vec ms))) g))
+  (let [g (update g :trace select-keys [:changed-at])]
+    (if-let [ms (:ms g)] (-> g (dissoc :ms) (assoc :ms-entries (vec ms))) g)))
 
 (defn- held-group
   "A stored group as the engine holds it."
@@ -1315,10 +1318,7 @@
                    (concat (for [[rel gkey] live
                                  :let [[owner :as owned] (owner-of vocab state rel gkey)]]
                              (cond-> {:rel rel :gkey gkey :defkey (get-in vocab [:hashes rel])
-                                      ;; of its trace a group keeps only where its output last changed: the
-                                      ;; slices it read moved in a run the store outlives, but early cutoff
-                                      ;; answers that position across a restart
-                                      :state (stored-group (update (get-in state [:rels rel gkey]) :trace select-keys [:changed-at]))}
+                                      :state (stored-group (get-in state [:rels rel gkey]))}
                                owned (assoc :owner owner)))
                            base)
                    (concat gone emptied)
@@ -1817,9 +1817,12 @@
            (reduce (fn [owed rel]
                      (let [{:keys [reads tier pass-through] :as plan} (get-in vocab [:plans rel])
                            touched (if pass-through
-                                     (into {} (for [in pass-through [k {:keys [op before after change]}] (get pending in)
-                                                    :let [[b a] (case op :added [nil after] :removed [before nil] :changed change)]]
-                                                [k (cond-> [] b (conj [:retract [in k] b]) a (conj [:add [in k] a]))]))
+                                     ;; several inputs may move at one key: each keeps its own operations
+                                     (reduce (fn [m [k ops]] (update m k (fnil into []) ops))
+                                             {}
+                                             (for [in (distinct pass-through) [k {:keys [op before after change]}] (get pending in)
+                                                   :let [[b a] (case op :added [nil after] :removed [before nil] :changed change)]]
+                                               [k (cond-> [] b (conj [:retract [in k] b]) a (conj [:add [in k] a]))]))
                                      (touched-groups vocab state rel plan pending))
                            ;; a group is listed for a broadcast only where it held, so any may be moved by one
                            lates (when (and late (not pass-through)) (keys (touched-groups vocab state rel plan late)))
@@ -2967,6 +2970,18 @@
     (locking (:lock engine) (read-at engine v rel where))
     (read-at engine v rel where))))
 
+(defn- with-input-slices
+  "State `state` holding, for the pass-through union `plan`, the slice each of its reads takes at
+   the row key `gkey`: a union whose rows are its inputs' own has them indexed for no step, and is
+   keyed as they are, so each slice is the one row the input holds there, or none."
+  [state {:keys [group reads]} gkey]
+  (let [gm (zipmap group gkey)]
+    (reduce (fn [st {:keys [rel by on]}]
+              (if-let [[k row] (find (get-in st [:base rel]) gkey)]
+                (assoc-in st [:idx [rel by] (mapv gm on)] {k row})
+                st))
+            state (vals reads))))
+
 (defn- explain-support
   "What explain needs of an engine, handed to it as capabilities so the trace module never reaches
    the engine's state itself: pin the engine's value now, locate a row's group in a pinned value,
@@ -2995,7 +3010,8 @@
                      :else {:gkey (with-meta (mapv gm group) {::read-at v}) :key k :row (get (:ok r) k)})))))
    :rerun (fn rerun [v rel gkey record]
             (let [{:keys [vocab state] :as v} (::read-at (meta gkey) v)
-                  plan (get-in vocab [:plans rel])]
+                  plan (get-in vocab [:plans rel])
+                  state (cond-> state (:pass-through plan) (with-input-slices plan gkey))]
               (try
                 ;; locked: the store the evicted keys' rows are read from does not move on meanwhile
                 (locking (:lock engine)
