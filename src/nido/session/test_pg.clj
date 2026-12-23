@@ -22,7 +22,8 @@
    [nido.platform.process :as proc]
    [nido.session.service :as service]
    [nido.session.services.postgresql :as pg]
-   [nido.session.shared-pg :as shared])
+   [nido.session.shared-pg :as shared]
+   [nido.session.state :as state])
   (:import
    [java.util.zip CRC32]))
 
@@ -297,6 +298,38 @@
   [stem instance-id]
   (db-name-of stem instance-id (instance-hash instance-id)))
 
+(defn- known-ids
+  "Every id nido holds a record of on this home: the runtimes' (their state dirs) and the
+   sessions' own (their profiles), the two a test database is keyed by."
+  []
+  (let [names (fn [dir f] (when (fs/exists? dir) (map (comp str f) (fs/list-dir dir))))]
+    (concat (names (state/state-dir) fs/file-name)
+            (names (fs/path (core/nido-home) "profiles") (comp fs/strip-ext fs/file-name)))))
+
+(defn- drop-unrecorded-db!
+  "Drop the database `instance-id` was handed before nido recorded whose each one is. Nothing on it
+   says whose it is, so it goes only when no other id nido knows (`known-ids`) gives its name: a
+   session made since was never handed one. Left, too, while anything is connected to it, unless
+   `force?`: its session may still be working against it, and its next start tries again."
+  [port db-user stem instance-id {:keys [force?]}]
+  (let [db-name (unrecorded-db-name stem instance-id)
+        leave!  #(core/log-step (str "Leaving old test database " db-name ": " %))]
+    (when (database-exists? port db-user db-name)
+      (cond
+        (some #(and (not= instance-id %) (= db-name (unrecorded-db-name stem %))) (known-ids))
+        (leave! "another session's id gives the same name")
+
+        (and (not force?)
+             (not= "0" (str/trim (psql! port db-user "postgres"
+                                        (str "select count(*) from pg_stat_activity where datname = '"
+                                             db-name "'")))))
+        (leave! "it is in use")
+
+        :else
+        (do (core/log-step (str "Dropping old test database " db-name))
+            (psql! port db-user "postgres"
+                   (str "DROP DATABASE IF EXISTS " db-name (when force? " WITH (FORCE)"))))))))
+
 (defn- owner-of
   "The instance id session database name `db-name` is taken by: as the comment on the database
    records, else as `owners-file` does — the database is gone, or the project's fixture made it
@@ -334,7 +367,8 @@
    Idempotent: an existing database is left as the session last left it. The
    database records whose it is, as `owners-file` does while there is none, and
    a name that is another session's, whose id gave the same one, is refused
-   rather than shared.
+   rather than shared. The one the session had before nido recorded owners is
+   dropped (`drop-unrecorded-db!`); failing to costs the start nothing.
    opts: those of `ensure-ready!`, plus :db-stem and :instance-id.
    Returns {:port p :db-name n}."
   [project-name {:keys [db-user schema db-stem instance-id] :or {db-user "user"} :as opts}]
@@ -360,14 +394,17 @@
               (psql! port db-user "postgres"
                      (str "ALTER DATABASE " db-name " SET search_path TO " schema ", public"))))
           (own! port db-user db-name instance-id)
+          (try (drop-unrecorded-db! port db-user db-stem instance-id {})
+               (catch Exception e
+                 (core/log-step (str "warning: dropping the session's old test database: " (ex-message e)))))
           {:port port :db-name db-name})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   drop-session-db!
   "Drop a session's test database if it exists, bringing the test cluster up
    to do so, and free its name; one that is another session's
-   (`ensure-session-db!`) is left. So is dropped the one a session of before
-   nido recorded owners was handed, under its name of then. A project with no
+   (`ensure-session-db!`) is left. So is dropped the one it had before nido
+   recorded owners (`drop-unrecorded-db!`). A project with no
    test cluster has no database to drop.
    opts: :db-user, :max-connections, :settings, :locale, :db-stem, :instance-id."
   [project-name {:keys [db-user db-stem instance-id] :or {db-user "user"} :as opts}]
@@ -376,12 +413,12 @@
       (with-start-lock project-name
         (fn []
           (let [port (up! project-name opts)]
-            (doseq [n [db-name (unrecorded-db-name db-stem instance-id)]]
-              (if (contains? #{nil instance-id} (owner-of project-name port db-user n))
-                (do (core/log-step (str "Dropping test database " n " (if exists)"))
-                    (psql! port db-user "postgres"
-                           (str "DROP DATABASE IF EXISTS " n " WITH (FORCE)")))
-                (core/log-step (str "Leaving test database " n ", another session's"))))))))
+            (if (contains? #{nil instance-id} (owner-of project-name port db-user db-name))
+              (do (core/log-step (str "Dropping test database " db-name " (if exists)"))
+                  (psql! port db-user "postgres"
+                         (str "DROP DATABASE IF EXISTS " db-name " WITH (FORCE)")))
+              (core/log-step (str "Leaving test database " db-name ", another session's")))
+            (drop-unrecorded-db! port db-user db-stem instance-id {:force? true})))))
     (when (fs/exists? (owners-file project-name))
       (with-lock project-name #(release-name! project-name db-name instance-id)))))
 

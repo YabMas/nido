@@ -38,7 +38,7 @@
   {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
 (Claim template-is-nidos-alone
-  "The template database every session's test database is cloned from is built by nido from the baseline main@origin holds and migrated to main@origin only, and no session's service context names it. A template built from any other baseline is built again at the next session start, never while a session's database is being cloned from it, and no session's database is dropped for it. Where main@origin holds no baseline there is no template: a session is given a database built from its own checkout's baseline, which no other session's is cloned from. Where main@origin cannot be read the start is refused, saying so. Only a project with no source repository to read main from has its template built from a session's checkout."
+  "The template database every session's test database is cloned from is built by nido from the baseline main@origin holds and migrated to main@origin only, and no session's service context names it. Nido's build and its advance are all that write to it, and the advance reads every migration it applies at main@origin, so a branch's own migration has no way in. A template built from any other baseline is built again at the next session start, never while a session's database is being cloned from it, and no session's database is dropped for it. Where main@origin holds no baseline there is no template: a session is given a database built from its own checkout's baseline, which no other session's is cloned from. Where main@origin cannot be read the start is refused, saying so. Only a project with no source repository to read main from has its template built from a session's checkout."
   {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-connections-bounded-apart
@@ -46,7 +46,7 @@
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-db-ends-with-its-session
-  "The session destroy verb drops the session's test database, bringing the project's test cluster up to do so when it is down; stopping a session keeps it, unless the test cluster itself is reset or rebuilt meanwhile, which takes every session's test database with it. A session that ends without the destroy verb leaves its test database in the test cluster until the cluster is reset or rebuilt."
+  "The session destroy verb drops the session's test database, bringing the project's test cluster up to do so when it is down; stopping a session keeps it, unless the test cluster itself is reset or rebuilt meanwhile, which takes every session's test database with it. The one a session had before nido recorded whose each is goes at the session's next start, or with its destroy, unless another session nido knows of gives the same name, and at a start only while nothing is connected to it. A session that ends without the destroy verb leaves its test database in the test cluster until the cluster is reset or rebuilt."
   {:evidence "round" :owner tpg/session-test-pg :reads [drop-session-db! ensure-session-db!] :kind "guarantee" :source "judged"})
 
 (Claim test-run-uses-only-its-own-db

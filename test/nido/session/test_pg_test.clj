@@ -105,14 +105,59 @@
                 (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id x})
                 (is (= name (db y)) "a destroyed session's name is free")
                 (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id y})))
-            (testing "a database of before owners were recorded is handed to nobody, and goes with its session"
-              (let [old (#'test-pg/unrecorded-db-name "app_test" "tpgproj--old")
-                    n   #(psql port "postgres" (str "select count(*) from pg_database where datname = '" old "'"))]
-                (psql port "postgres" (str "create database " old))
-                (is (not= old (get-in (service/start-service! def (ctx "tpgproj--old") {}) [:context :db-name])))
-                (is (= "1" (n)))
-                (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id "tpgproj--old"})
-                (is (= "0" (n)))))
+            (testing "a database of before owners were recorded is handed to nobody, and goes once its session has another"
+              (let [id    "tpgproj--old"
+                    old   (#'test-pg/unrecorded-db-name "app_test" id)
+                    n     #(psql port "postgres" (str "select count(*) from pg_database where datname = '" old "'"))
+                    make! #(psql port "postgres" (str "create database " old))
+                    drop! #(test-pg/drop-session-db! project {:db-stem "app_test" :instance-id id})
+                    start! #(get-in (service/start-service! def (ctx id) {}) [:context :db-name])]
+                (make!)
+                (is (not= old (start!)))
+                (is (= "0" (n)) "dropped at the start that made the new one")
+                (testing "kept by a start while it is in use, dropped by the destroy"
+                  (make!)
+                  (let [conn (process {:out :string :err :string}
+                                      (pg/pg-cmd (pg/find-pg-bin-dir) "psql")
+                                      "-h" "127.0.0.1" "-p" (str port) "-U" "user" "-d" old)]
+                    (loop [t 50]
+                      (when (and (pos? t) (= "0" (psql port "postgres" (str "select count(*) from pg_stat_activity where datname = '" old "'"))))
+                        (Thread/sleep 100) (recur (dec t))))
+                    (start!)
+                    (is (= "1" (n)))
+                    (drop!)
+                    (is (= "0" (n)))
+                    (.close ^java.io.OutputStream (:in conn))
+                    @conn))
+                (testing "kept while another session nido knows gives its name"
+                  (let [id    #(str "r--" (apply str (repeat 55 "a")) %)
+                        x     (id "44fk8rjyprxo")
+                        y     (id "xhm3evmr4bfq")
+                        old   (#'test-pg/unrecorded-db-name "app_test" x)
+                        n     #(psql port "postgres" (str "select count(*) from pg_database where datname = '" old "'"))
+                        known (fs/path home "profiles" (str y ".edn"))]
+                    (is (= old (#'test-pg/unrecorded-db-name "app_test" y)) "the ids do collide")
+                    (fs/create-dirs (fs/parent known))
+                    (spit (str known) "{}")
+                    (psql port "postgres" (str "create database " old))
+                    (service/start-service! def (ctx x) {})
+                    (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id x})
+                    (is (= "1" (n)))
+                    (fs/delete known)
+                    (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id x})
+                    (is (= "0" (n)))))))
+            (testing "with no source repo, the template follows the checkout's baseline"
+              ;; [template-is-nidos-alone]
+              (let [has #(psql port %1 (str "select count(*) from pg_tables where tablename = '" %2 "'"))]
+                (psql port "nido_test_template" "create table app.kept (id int)")
+                (service/start-service! def (ctx "tpgproj--c") {})
+                (is (= "1" (has "nido_test_template" "kept")) "kept while the baseline is the same")
+                (spit baseline "CREATE TABLE app.later (id int);\n" :append true)
+                (let [d (service/start-service! def (ctx "tpgproj--d") {})]
+                  (is (= ["0" "1"] (map #(has (get-in d [:context :db-name]) %) ["kept" "later"]))
+                      "built again once it changed")
+                  (is (= "1" (psql port (get-in a [:context :db-name]) "select count(*) from thing"))
+                      "and no session's database is dropped for it"))))
             (testing "drop-session-db! drops that session's database and no other"
               (test-pg/drop-session-db! project {:db-stem "app_test" :instance-id "tpgproj--a"})
               (is (= "" (psql port "postgres"
