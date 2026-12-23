@@ -6,6 +6,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.report.ask :as ask]
+            [canvas.coordinator.report.ask-guidance :as ask-guidance]
             [canvas.coordinator.work :as work]
             [canvas.ui.surface :as surface]))
 
@@ -35,8 +36,8 @@
 
 (Claim authors-told-one-question
   "The asking briefing (resources/asking/ask.md, through guidance) tells its reader to ask each thing the person must decide as its own question — one in :needs, several in :questions, each in its parts — and never to pack several into one line."
-  {:evidence "round" :owner ask/guidance :reads [ask/guidance] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ask-guidance/guidance :reads [ask-guidance/guidance] :kind "guarantee" :source "judged"})
 
 (Claim authors-told-one-question-escalation-brief-carries
   "The conductor's escalation brief carries the asking briefing that tells its reader to ask each thing the person must decide as its own question."
-  {:evidence "round" :owner ask/report-ask :reads [ask/guidance ask/report-ask] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ask-guidance/guidance :reads [ask-guidance/guidance] :kind "guarantee" :source "judged"})

@@ -12,7 +12,7 @@
             [canvas.platform.admission :refer [platform-admission wrap-command]]
             [canvas.integration.acp :refer [acp-client]]
             [canvas.ui.surface :refer [ui-server]]
-            [canvas.coordinator.view.activity :refer [view-activity of Observation Activity]]))
+            [canvas.coordinator.reading.activity :refer [reading-activity of Observation Activity]]))
 
 (Claim suite-runs-concurrently
   "One `bb nido:test` runs its JVM suite while its bb shards run, not after them, and each bb shard is a bb process of its own."
@@ -44,7 +44,7 @@
 
 (Claim facet-invariants-intact
   "nido.coordinator.view.activity-test/the-facets-cannot-disagree applies `of` to every observation of the cartesian product of the Observation's facets — every deliberate wait and the :establish-proposed position among them — and checks every one of its seventeen invariants against every one of them; Activity and Observation are validated by validators compiled once; a violated invariant fails the test naming that invariant and printing at least one violating observation with its activity, and no message is built for an observation that violates nothing."
-  {:evidence "round" :owner view-activity :reads [of Observation Activity] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-activity :reads [of Observation Activity] :kind "guarantee" :source "judged"})
 
 (Claim acp-timeout-on-time
   "A request with a timeout that gets no answer, while held? says nothing is still starting, throws its timeout no sooner than its timeout, its wait ended by that deadline rather than by a later poll — late only by what the host's timers add, which a detached process's coalesced timers can make some hundreds of milliseconds, and by the one reading of held? at the deadline, which decides whether a process still starting extends it."

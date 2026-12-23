@@ -8,7 +8,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.boot.intake :refer [boot-intake event-watches!]]
             [canvas.coordinator.source.core :refer [source-registry]]
-            [canvas.coordinator.view.activity :refer [of]]
+            [canvas.coordinator.reading.activity :refer [of]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.buffer :refer [core-buffer call-tool brief]]
             [canvas.core.domain :refer [core-domain Watch watch-fires watch-next-due]]
@@ -65,7 +65,7 @@
 
 (Claim watched-is-not-stalled
   "An unsettled workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch — unless its landing is under way, a slice's or a change the landing queue moves on, or nido's drain pass moves it, a slice or a drain that is closing, which is then the wait it names — and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
-  {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.reading.activity/reading-activity :reads [of canvas.coordinator.reading.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch
   "A workstream holds at most one open watch waiting for any one unit's session to be ready, its own unit's or another workstream's, whoever set it; two workstreams may each hold one, each waking its own conductor. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when the workstream already holds an open readiness watch on that session, removes the open one and adds the new one in the same events, so the session coming up puts one item in the conductor's inbox, the firing of that watch, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."

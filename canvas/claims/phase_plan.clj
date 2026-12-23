@@ -5,11 +5,12 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.phase :refer [progress]]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.reading.reentry :as reentry]
             [canvas.coordinator.lane.github :refer [on-merged!]]
             [canvas.coordinator.lane.work :refer [advance! file! resolve!]]
-            [canvas.coordinator.record.phase :refer [record-phase landing-outcome progress]]
+            [canvas.coordinator.record.phase :refer [record-phase landing-outcome]]
             [canvas.coordinator.record.generation :refer [current-design]]
             [canvas.coordinator.record.standing :refer [governing-design]]
             [canvas.coordinator.record.workstream :refer [append-entry! open-phase! reopen!]]
@@ -19,7 +20,7 @@
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
 (Claim phase-read-from-gates
-  "record-phase/progress answers, for a workstream whose standing design carries :phases, that the current phase is the furthest phase of that plan a :phase-gate entry opens, the first when none does, and that it has landed when a :merged was appended after the newest :phase-gate; the number of :merged entries never decides which phase is current."
+  "reading-phase/progress answers, for a workstream whose standing design carries :phases, that the current phase is the furthest phase of that plan a :phase-gate entry opens, the first when none does, and that it has landed when a :merged was appended after the newest :phase-gate; the number of :merged entries never decides which phase is current."
   {:evidence "round" :owner progress :reads [progress] :kind "guarantee" :source "judged"})
 
 (Claim gate-checked-on-append

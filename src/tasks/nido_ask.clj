@@ -7,6 +7,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.report.ask :as ask]
+   [nido.coordinator.report.ask-guidance :as ask-guidance]
    [nido.platform.task-args :as task-args]))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -18,7 +19,7 @@
         k     (keyword (str/replace (str (or kind "generic")) #"^:" ""))
         known (conj (set (ask/kinds)) :escalation)]
     (if (known k)
-      (println (ask/guidance k))
+      (println (ask-guidance/guidance k))
       (do (println (str "No question kind " k " — one of: "
                         (str/join ", " (map name (sort known)))))
           (System/exit 1)))))

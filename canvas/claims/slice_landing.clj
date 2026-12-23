@@ -10,7 +10,7 @@
             [canvas.coordinator.lane.drain :refer [land!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline status]]
             [canvas.coordinator.record.drain :refer [slice-position]]
-            [canvas.coordinator.view.activity :refer [view-activity of]]
+            [canvas.coordinator.reading.activity :refer [of]]
             [canvas.coordinator.work :refer [coordinator-work core-resolve! read-gates]]))
 
 (Claim reviewed-slice-owes-the-persons-land

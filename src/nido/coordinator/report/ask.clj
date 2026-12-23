@@ -10,14 +10,12 @@
    no kind.
 
    Pure: the caller hands `ask` the record the owed move's question lives in, the workstream's live
-   intent, the actions the gate offers and any conductor note. It reads nothing but the guidance
-   files, and `guidance` is the only function that does."
+   intent, the actions the gate offers and any conductor note. It reads nothing; the guidance files
+   are `nido.coordinator.report.ask-guidance`'s to read, by the addendum named here."
   (:require
-   [babashka.fs :as fs]
    [clojure.string :as str]
    [malli.core :as m]
-   [nido.coordinator.report :as report]
-   [nido.platform.core :as core]))
+   [nido.coordinator.report :as report]))
 
 ;; ── the shape ───────────────────────────────────────────────────────────────
 
@@ -379,19 +377,13 @@
 
 ;; ── guidance ────────────────────────────────────────────────────────────────
 
-(defn- asking-file [n]
-  (str (fs/path (core/loaded-root) "resources" "asking" (str n ".md"))))
-
-(defn ^{:malli/schema [:=> [:cat :keyword] :string]}
-  guidance
-  "The guidance an author of a `kind` question is briefed with: the generic asking guidance, then
-   the kind's addendum when it has one. `:escalation` and `:design-question` are kinds here though
-   no move is owed for either: the first is the conductor's own way of asking, the second a design
-   round's, whose question reaches the person as the blocker the driver parks on it."
+(defn ^{:malli/schema [:=> [:cat :keyword] [:maybe :string]]}
+  addendum
+  "The name of the guidance addendum an author of a `kind` question is briefed with beside the
+   generic asking guidance (`nido.coordinator.report.ask-guidance`), or nil. `:escalation` and
+   `:design-question` are kinds here though no move is owed for either: the first is the
+   conductor's own way of asking, the second a design round's, whose question reaches the person as
+   the blocker the driver parks on it."
   [kind]
-  (let [addendum (or (get-in registry [kind :guidance])
-                     ({:escalation "escalation" :design-question "design-question"} kind))]
-    (str/join "\n\n"
-              (cond-> [(str/trim (slurp (asking-file "ask")))]
-                (and addendum (fs/exists? (asking-file addendum)))
-                (conj (str/trim (slurp (asking-file addendum))))))))
+  (or (get-in registry [kind :guidance])
+      ({:escalation "escalation" :design-question "design-question"} kind)))

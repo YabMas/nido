@@ -3,7 +3,7 @@
    a review loop's claim, stream and history live in the core. Each Claim's name is the claim's id,
    its docstring the statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.view.activity :refer [view-activity]]
+            [canvas.coordinator.view.activity :refer [observe]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.feed :refer [core-feed]]
             [canvas.core.store :refer [core-store]]
@@ -30,8 +30,8 @@
   {:evidence "round" :owner core-feed :reads [core-feed canvas.core.feed/publish!] :kind "guarantee" :source "judged"})
 
 (Claim row-label-from-core
-  "A row's working label and round progress come from the workstream's review claim and its loop stream's newest progress record, and the row is recomputed when the core's position for either moves or the holding claim's lease ends; no run-directory file, and no mtime of the workstream directory, its runs/ directory or a run directory, enters it."
-  {:evidence "round" :owner view-activity :reads [view-activity canvas.coordinator.view.activity/of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
+  "A row's working label and round progress come from the workstream's review claim and its loop stream's newest progress record; no run-directory file, and no mtime of the workstream directory, its runs/ directory or a run directory, enters it."
+  {:evidence "round" :owner observe :reads [observe] :kind "guarantee" :source "judged"})
 
 (Claim dead-loop-ends-by-lapse-tree
   "reap-ended! removes a reading tree only once the loop stream of the run it was read for has ended and no unexpired claim names that run; a re-survey run inside a design review reads for the design review's run. The one other removal is by hand, remove-reading!, which checks neither and is run only by a clutch's adopt or split, each refusing while any turn or session of the projects it moves runs, so no live loop's tree is taken from under it."

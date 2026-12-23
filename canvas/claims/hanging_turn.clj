@@ -5,7 +5,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.view.activity :refer [view-activity]]
+            [canvas.coordinator.reading.activity :refer [reading-activity]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.executor-claude :refer [executor-claude]]
@@ -30,7 +30,7 @@
 
 (Claim a-run-that-will-not-end-reads-stuck-surface
   "A workstream whose core activity is :stuck, or whose open ask carries a stuck run, reads as stuck and never live."
-  {:evidence "test" :owner canvas.coordinator.view.activity/of :reads [canvas.coordinator.view.activity/of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.coordinator.reading.activity/of :reads [canvas.coordinator.reading.activity/of] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck-board-row
   "A board row of a stuck workstream carries the stuck mark, titled that its process will not exit, beside the mark of the category the person is needed in when an ask is open — the raised hand for a question, the system-error octagon for a stopped conductor."

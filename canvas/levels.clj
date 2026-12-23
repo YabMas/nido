@@ -34,9 +34,11 @@
             [canvas.coordinator.lane.restore :as coordinator-lane-restore]
             [canvas.coordinator.lane.start :as coordinator-lane-start]
             [canvas.coordinator.lane.work :as coordinator-lane-work]
+            [canvas.coordinator.reading.activity :as coordinator-reading-activity]
             [canvas.coordinator.reading.establish :as coordinator-reading-establish]
             [canvas.coordinator.reading.goals :as coordinator-reading-goals]
             [canvas.coordinator.reading.ledger :as coordinator-reading-ledger]
+            [canvas.coordinator.reading.phase :as coordinator-reading-phase]
             [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
             [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
             [canvas.coordinator.reading.standing :as coordinator-reading-standing]
@@ -57,6 +59,7 @@
             [canvas.coordinator.record.workstream :as coordinator-record-workstream]
             [canvas.coordinator.report :as coordinator-report]
             [canvas.coordinator.report.ask :as coordinator-report-ask]
+            [canvas.coordinator.report.ask-guidance :as coordinator-report-ask-guidance]
             [canvas.coordinator.report.model :as coordinator-report-model]
             [canvas.coordinator.source.core :as coordinator-source-core]
             [canvas.coordinator.source.drain :as coordinator-source-drain]
@@ -224,9 +227,11 @@
             coordinator-lane-restore/lane-restore
             coordinator-lane-start/lane-start
             coordinator-lane-work/lane-findings coordinator-lane-work/lane-phase
+            coordinator-reading-activity/reading-activity
             coordinator-reading-establish/reading-establish
             coordinator-reading-goals/reading-goals
             coordinator-reading-ledger/reading-ledger
+            coordinator-reading-phase/reading-phase
             coordinator-reading-pipeline/reading-pipeline
             coordinator-reading-reentry/reading-reentry
             coordinator-reading-standing/reading-standing
@@ -247,6 +252,7 @@
             coordinator-record-workstream/record-workstream
             coordinator-report/coordinator-report
             coordinator-report-ask/report-ask
+            coordinator-report-ask-guidance/report-ask-guidance
             coordinator-report-model/report-model
             coordinator-source-core/source-events coordinator-source-core/source-queue coordinator-source-core/source-registry
             coordinator-source-drain/source-drain

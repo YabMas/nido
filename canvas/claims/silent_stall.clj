@@ -6,7 +6,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.view.activity :refer [of]]
+            [canvas.coordinator.reading.activity :refer [of]]
             [canvas.coordinator.work :refer [coordinator-work resolve-gate!]]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.core.domain :refer [core-domain]]
@@ -22,7 +22,7 @@
 
 (Claim stall-needs-you-as-error
   "of reads a workstream as :stalled when nido owes its next move and nothing will make it: the core holds it, with the recipe activated on it or an open unit of it nobody holds; the move is an agent's or the machine's; the core does nothing — a unit's running rebase is a Job of it like any other, so it reads as :working — and is owed nothing, nothing is underway (a merge waiting its turn included), no pause stands and no failure only the person clears stands; and its observation's :waits-on names no deliberate wait. A stalled answer has :needs-you, :needs :system-error and :owed-by :person, and needs-categories stays :ask, :landing and :system-error."
-  {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Observation] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.coordinator.reading.activity/reading-activity :reads [of canvas.coordinator.reading.activity/Observation] :kind "guarantee" :source "judged"})
 
 (Claim stall-needs-you-as-error-four-waits
   "coordinator-work sets an observation's :waits-on for five waits only, each a move something other than the idle core makes: :watch for a workstream the core holds with an open watch [watched-is-not-stalled], whose lapse or fire moves it, named by the why of the one that lapses soonest; :landing-under-way for a slice at :slice-landing, whose merge or landing failure moves it, or a change the landing queue moves on by itself, as landing/moves-on? says; :drain-pass for a slice at :slice-autonomous — a cleared slice nido may land, slice-unlandable admitting it — or a drain at :drain-closing — an exhausted autonomous drain whose exit holds and that owes no graduation, the only drain record-drain's drain-position places there — which nido's drain pass (lane-drain's advance!) moves; :person-act for a row on an intake band (:incoming, :triage or :ready), where the board offers the person the Promote or Apply that moves it; and :open-slice for a drain while a slice of it is open, that slice read by the same rule. A :landing-under-way or :drain-pass outranks an open watch, which outranks the rest."

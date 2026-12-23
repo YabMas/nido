@@ -54,10 +54,9 @@
                                            [:intent {:optional true} :map]
                                            [:note {:optional true} :string]]]]
                  Ask]})
-  (Operation guidance
-    "The guidance an author of a kind's question is briefed with: the generic asking guidance
-     followed by that kind's addendum."
-    {:signature [:=> [:catn [:kind :keyword]] :string]})
+  (Operation addendum
+    "The name of the guidance addendum an author of a kind's question is briefed with, or nil."
+    {:signature [:=> [:catn [:kind :keyword]] [:maybe :string]]})
   (Operation kinds
     "The kinds of question registered, each with its guidance addendum."
     {:signature [:=> [:catn] [:vector :keyword]]}))

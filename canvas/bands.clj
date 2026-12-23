@@ -211,9 +211,12 @@
    It reaches Metrology for the read models that join what Metrology measured — the machine's
    units, the agent conversations' tokens — to the work that caused it, above both, so Metrology
    keeps knowing nothing of work and the records keep knowing nothing of what it measures. A
-   person's page and an agent's verb read the one model each join produces."
+   person's page and an agent's verb read the one model each join produces.
+
+   It reaches Reading because what a workstream's observation says is derived there: a view fetches
+   and answers with what the reading makes of it."
   {:prefix ["nido.coordinator.view."]
-   :may-depend [Platform Record Source Daemon Report Metrology]})
+   :may-depend [Platform Record Source Daemon Report Reading Metrology]})
 
 (Band Lane
   "The verbs: pickup, promote, spawn, drive, ship, resume, intake, and the housekeeping

@@ -5,7 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.report :refer [coordinator-report validate-event]]
-            [canvas.coordinator.report.ask :refer [report-ask ask guidance Ask]]
+            [canvas.coordinator.report.ask :refer [report-ask ask Ask]]
             [canvas.coordinator.work :refer [coordinator-work gates Gate]]
             [canvas.ui.surface :refer [needs-fragment]]))
 

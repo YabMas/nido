@@ -7,7 +7,8 @@
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
    [nido.coordinator.report :as report]
-   [nido.coordinator.report.ask :as ask]))
+   [nido.coordinator.report.ask :as ask]
+   [nido.coordinator.report.ask-guidance :as ask-guidance]))
 
 (def ^:private intent
   {:format :intent :goal "Let a teacher embed interactive elements."
@@ -207,18 +208,18 @@
                                                                :note "The conductor adds: approve it."})))))
 
 (deftest guidance-is-generic-plus-the-kinds-addendum
-  (let [g (ask/guidance :answer-blocker)]
+  (let [g (ask-guidance/guidance :answer-blocker)]
     (is (str/starts-with? g "# Asking the person a question"))
     (is (str/includes? g "When you halt on a blocker")))
-  (is (str/includes? (ask/guidance :escalation) "When you escalate"))
-  (is (not= (ask/guidance :design-question) (str/trim (ask/guidance :generic)))
+  (is (str/includes? (ask-guidance/guidance :escalation) "When you escalate"))
+  (is (not= (ask-guidance/guidance :design-question) (str/trim (ask-guidance/guidance :generic)))
       "a design round's question is briefed with its own addendum")
-  (is (= (ask/guidance :assert-gate) (str/trim (ask/guidance :generic)))
+  (is (= (ask-guidance/guidance :assert-gate) (str/trim (ask-guidance/guidance :generic)))
       "a kind with no addendum is briefed with the generic guidance alone"))
 
 (deftest guidance-names-every-part-a-triage-question-is-written-in
   (doseq [[field] (m/children report/TriageQuestion)]
-    (is (str/includes? (ask/guidance :accept-triage) (str "`" field "`")))))
+    (is (str/includes? (ask-guidance/guidance :accept-triage) (str "`" field "`")))))
 
 (deftest a-headline-is-one-line
   (let [a (ask/ask :generic {:report {:summary "First line\n  Second line\r\nThird"} :actions []})]

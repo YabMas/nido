@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the modules
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.activity :as activity]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drive :refer [status]]
             [canvas.coordinator.lane.github-issue-intake :refer [on-assignment!]]
@@ -15,7 +16,6 @@
             [canvas.coordinator.record.tickets :refer [record-tickets status-of]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
-            [canvas.coordinator.view.activity :as activity]
             [canvas.coordinator.view.workstreams :refer [workstream-row]]))
 
 (Claim one-status
@@ -93,7 +93,7 @@
 
 (Claim board-stage-from-records
   "of answers needs-you off and engagement :settled for every observation of a row observed closed; for any other, needs-you is whether the activity names a category the person is needed in — an ask, a landing or a system error — and engagement is read off that same activity."
-  {:evidence "round" :owner activity/view-activity :reads [activity/of activity/Activity] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner activity/reading-activity :reads [activity/of activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim board-stage-from-records-one-activity
   "A non-bare board row's needs-you, the category it needs the person in, engagement, live and what is underway are fields of one activity, of over the row's one observation."

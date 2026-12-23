@@ -10,6 +10,7 @@
             [canvas.coordinator.reading.establish :refer [reading-establish]]
             [canvas.coordinator.reading.goals :refer [reading-goals]]
             [canvas.coordinator.reading.ledger :refer [reading-ledger]]
+            [canvas.coordinator.reading.phase :refer [reading-phase]]
             [canvas.coordinator.reading.pipeline :refer [reading-pipeline]]
             [canvas.coordinator.reading.reentry :refer [reading-reentry]]
             [canvas.coordinator.reading.standing :refer [reading-standing]]
@@ -63,10 +64,10 @@
 
 (Stratum record-readings
   "What a workstream's ledger says, derived from the ledger handed over and from nothing else: its
-   cut into generations, whether the records in it still hold, which goal each serves, and where
-   the work it records is. No reading here fetches."
+   cut into generations, whether the records in it still hold, which goal each serves, where
+   the work it records is and which phase of its plan it is in. No reading here fetches."
   {:provided-by [reading-ledger reading-standing reading-goals reading-establish reading-reentry
-                 reading-pipeline]
+                 reading-pipeline reading-phase]
    :rests-on    [record-model record-vocabulary]})
 
 (declare core-commit core-rules job-launch job-client)

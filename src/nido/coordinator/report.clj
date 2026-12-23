@@ -4947,7 +4947,7 @@
                      [:vector {:min 1} [:map {:closed true} [:seat SeatId] [:slice {:optional true} [:string {:min 1}]]
                                         [:text [:string {:min 1}]]]]]
                     ;; :summary and :options are the blocker's own, for an escalation that
-                    ;; becomes the question (`ask/guidance :escalation`); one riding on a move
+                    ;; becomes the question (`ask-guidance/guidance :escalation`); one riding on a move
                     ;; already owed is a note, and only its :needs is read.
                     ;; An escalation that parks is a question in its parts, like the blocker it parks
                     ;; (`enforce-blocker-parts`): the one-sentence question, its context, the
