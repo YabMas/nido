@@ -56,7 +56,7 @@
   {:evidence "round" :owner record-standing :reads [canvas.coordinator.record.standing/open-findings record-standing] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status
-  "No workstream record holds a value status derives — no stored :stage, findings tracker or :closed, and no ticket :status: close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are ledger entries, and that a one-off was born disposable is the :scratch entry its birth appends."
+  "No workstream record holds a value status derives — no stored :stage, findings tracker or :closed: close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are ledger entries, and that a one-off was born disposable is the :scratch entry its birth appends."
   {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/Workstream canvas.coordinator.record.workstream/LedgerEntry record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status-session
