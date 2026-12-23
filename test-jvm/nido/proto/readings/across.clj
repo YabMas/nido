@@ -15,7 +15,8 @@
      then `:slice-position` is today's `drain/slice-position` over the slice's own cells and those
      relations joined on slice id, and `:drain-position` today's `drain/drain-position` over the
      drain's own ledger and its landed slices (`:roster-landed`). Neither reads another
-     workstream's group.
+     workstream's group. `:open-slice` is the slices a drain started that none of `:slice-shut`
+     says are closed: today's `work/open-slice?`, one row per open one.
    - LOOP PROGRESS. `:loop-progress`, the newest :progress record of each loop stream, joined on the
      loop a workstream's review claim names (`:claim-loop`) as `:claim-progress`.
    - MAIN → OPEN UNITS. `:project-main`, the newest main noted of each project (a fact about the
@@ -150,6 +151,18 @@
   (when (and (live? live)
              (or (seq merged) (= :done (get-in (first (vals status)) [:closure :outcome]))))
     [{:ws k}]))
+
+(defn closed-head? [row] (and (= :head (:aspect row)) (:closed row)))
+
+(defn slice-shut
+  "`:slice-shut`: the workstream reads closed to the drain that started it, as `work/open-slice?`
+   reads a slice: the core closed it, whether or not its ledger says so and whether or not it still
+   reads as a workstream; or, while it does, its ledger closed it for good — closed :between-phases
+   it is still open."
+  [{k :ws} {:keys [live status closed]}]
+  (let [closure (when (live? live) (:closure (first (vals status))))]
+    (when (or (seq closed) (and closure (not= :between-phases (:outcome closure))))
+      [{:ws k}])))
 
 (defn- batch-here
   "`ws/slice-batch-here` over the relations about the slice: the instances its plan holds (`rests`)
@@ -376,6 +389,14 @@
                     :merged {:rel :merged-entries :bounded ix-bound}}}
    :roster-landed {:join {:left :roster :right :landed :on [[:roster-slice :ws]] :bounded {:left 64}}
                    :key [:ws :seq :roster-slice]}
+   ;; the core's closure, off the stream's head: the one aspect a discarded stream keeps
+   :core-closed {:select {:from :ws-state :where `closed-head?}}
+   :slice-shut {:group [:ws] :key [:ws] :fn `slice-shut
+                :reads {:live {:rel :ws-live :bounded 1} :status {:rel :ws-status}
+                        :closed {:rel :core-closed :bounded 1}}}
+   ;; a slice no row shuts is open, one the core never heard of included
+   :open-slice {:anti-join {:left :roster :right :slice-shut :on [[:roster-slice :ws]] :bounded {:left 64}}
+                :key [:ws :seq :roster-slice]}
    :slice-drain-mode {:join {:left :slice-of :right :drain-mode :on [[:drain :ws]] :bounded {:left 4096}}
                       :key [:ws :drain]}
    :slice-rests {:join {:left :slice-of :right :slice-plan :on [[:drain :ws] [:plan :planned]]
@@ -447,7 +468,8 @@
   {:binding [:binding :binding-live]
    :drain-slice [:drain-entries :slice-births :clearances :slice-returns :landing-requests :mode-entries :slice-starts
                  :slice-plans :batch-moves :merged-entries :slice-of :cleared :landing-request :roster :slice-plan
-                 :batch-move :slice-moves :drain-mode :landed :roster-landed :slice-drain-mode :slice-rests :slice-siblings-landed
+                 :batch-move :slice-moves :drain-mode :landed :roster-landed :core-closed :slice-shut :open-slice
+                 :slice-drain-mode :slice-rests :slice-siblings-landed
                  :slice-position :drain-position]
    :loop-progress [:loop-progress :claim-loop :claim-progress]
    :main-broadcast [:project-main :open-unit :units-cold :rebases-owed]

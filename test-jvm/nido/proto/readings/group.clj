@@ -58,9 +58,53 @@
                    (str kind ":…")
                    "<another workstream>"))))
 
+(def ^:dynamic *asking*
+  "Which of today's functions is asking, for a read whose request alone does not say
+   (`asking-as`); nil outside one."
+  nil)
+
+(defn asking-as
+  "Today's function `f`, every read made inside it recorded as `who`'s — the outermost asker's,
+   where one asks inside another."
+  [who f]
+  (fn [& args] (binding [*asking* (or *asking* who)] (apply f args))))
+
+(defn- held-start-read?
+  "Whether core request `req` is one of the reads `work/held-start?` makes: the recovery journal of
+   each project, and its stamp with those of its archives; the recovery runs, archived or not
+   (`work:`); and the release the core recorded as running."
+  [{:keys [op ws prefix project]}]
+  (let [is? (fn [re s] (boolean (and s (re-matches re s))))]
+    (case op
+      :records   (or (is? #"journal:[^/]+/archive/|work:[^/]+/" prefix) (is? #"journal:[^/]+/recovery" ws))
+      :stamp     (or (is? #"journal:[^/]+/archive/|work:[^/]+/|journal:[^/]+/recovery" prefix)
+                     (= d/release-stream ws))
+      :state     (= d/release-stream ws)
+      :summaries (is? #"work:[^/]+" project)
+      false)))
+
+(defn- known-exception
+  "The one read no relation declares yet, by name, when `read`, made by relation or reading `by`, is
+   it; else nil. :held-start: the board row asks whether a failed start is held on a nido defect,
+   which L3's layer 12 derives. Only a read made inside that question, and only one of the requests
+   it makes, is it."
+  [by read]
+  (when (and (= :board-row by) (= :held-start (:asked-by read)) (held-start-read? read))
+    :held-start))
+
+(defn named
+  "Read `what` — a core request or an outside input — as it is recorded when made by relation or
+   reading `by`: what names it, the function asking (:asked-by, `asking-as`) and the known exception
+   it is (:exception), where it is one."
+  [by what]
+  (let [read (cond-> (select-keys what [:op :ws :prefix :project :what])
+               *asking* (assoc :asked-by *asking*))
+        exception (known-exception by read)]
+    (cond-> read exception (assoc :exception exception))))
+
 (defn- record! [k what]
   (when *undeclared*
-    (swap! *undeclared* update [*rel* (generic what)]
+    (swap! *undeclared* update [*rel* (generic (named *rel* what))]
            (fn [e] (-> (or e {:first-at (*at*) :ws #{}})
                        (update :count (fnil inc 0))
                        (update :ws conj k))))))
@@ -81,7 +125,7 @@
                                           :let [t (rv/*fetch* dg)]
                                           :when t]
                                       [n t]))})
-      (do (record! k (select-keys req [:op :ws :prefix :project]))
+      (do (record! k req)
           ;; a foreign read: what an empty core answers
           (let [cores @#'local/cores saved @cores]
             (reset! cores {})

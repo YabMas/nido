@@ -32,7 +32,8 @@
             [nido.libraries.murmur.log :as mlog]
             [nido.coordinator.record.entry]
             [nido.platform.clutch :as clutch]
-            [nido.proto.readings.deep :as deep]))
+            [nido.proto.readings.deep :as deep]
+            [nido.proto.readings.group :as group]))
 
 (defn- canonical [p] (.getCanonicalPath (io/file (str p))))
 
@@ -109,16 +110,21 @@
 
 (defn- answered-by
   "Call `f` with every core request answered by `answer`, every one not about stream `k` recorded
-   into `reads` with the reading `reading` names, and every outside input read recorded too."
+   into `reads` with the reading `reading` names (`group/named`), and every outside input read
+   recorded too."
   [answer k reads reading f]
   (let [observed replica/observed]
-    (with-redefs [local/answer (fn [req]
-                                 (when-not (and (= k (:ws req)) (own-ops (:op req)))
-                                   (swap! reads conj (assoc (select-keys req [:op :ws :prefix :project])
-                                                            :reading @reading)))
-                                 (answer req))
-                  replica/observed (fn [kk] (swap! reads conj {:op :observed :what kk :reading @reading}) (observed kk))]
-      (f))))
+    (with-redefs-fn
+      (merge (deep/askers)
+             {#'local/answer (fn [req]
+                               (when-not (and (= k (:ws req)) (own-ops (:op req)))
+                                 (swap! reads conj (assoc (group/named @reading req) :reading @reading)))
+                               (answer req))
+              #'replica/observed (fn [kk]
+                                   (swap! reads conj (assoc (group/named @reading {:op :observed :what kk})
+                                                            :reading @reading))
+                                   (observed kk))})
+      f)))
 
 (defn readings
   "Today's readings of workstream `k` on the store `s`, every core request answered by `answer`
@@ -169,6 +175,7 @@
           :slice-position (try* :slice-position #(when slice? (dr/slice-position project w)))
           :drain-position (try* :drain-position #(when drain? (dr/drain-position project w)))
           :drain-mode (try* :drain-mode #(when drain? (dr/autonomy w)))
+          :open-slice (try* :open-slice #(when (#'work/open-slice? project ws-id) true))
           :landed (try* :landed #(when (ws/stands-landed? project ws-id) true))
           :claim-progress (try* :claim-progress #(:progress (#'act/with-progress project (claims/read-live project ws-id))))
           :rebases-owed (try* :rebases-owed #(not-empty (vec (sort-by :unit (d/rebases-owed st)))))

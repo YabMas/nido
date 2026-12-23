@@ -18,9 +18,10 @@
      backfill (`:binding`, over the writer's `:recipe-bound` facts), which answers
      `ws/recipe-binding` — and so R2's registry broadcast (`:declared`) is gone;
    - the cross-workstream readings R3 declares (`nido.proto.readings.across`): a drain's or a
-     slice's position (`:drain-position`, `:slice-position`) and the claim's loop progress
-     (`:claim-progress`), which answer `drain/drain-position`, `drain/slice-position` and the
-     activity reading's progress;
+     slice's position (`:drain-position`, `:slice-position`), a drain's open slices
+     (`:open-slice`) and the claim's loop progress (`:claim-progress`), which answer
+     `drain/drain-position`, `drain/slice-position`, `work/open-slice?` and the activity reading's
+     progress;
    - the discard rule (`:ws-live`): a stream that does not read as a workstream answers nothing,
      as `ws/read-ws` answers nil for it.
    Every other read is undeclared: recorded and answered as nothing. The oracle answers it from
@@ -38,6 +39,7 @@
             [nido.coordinator.reading.ledger :as ledger]
             [nido.coordinator.reading.pipeline :as pipeline]
             [nido.coordinator.reading.standing :as reading]
+            [nido.coordinator.record.records :as records]
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.record.drain :as dr]
@@ -235,18 +237,32 @@
         {:ask (tag (board/core-gate in row))
          :needs (tag (board/needs-gate in row))}))))
 
+(defn askers
+  "Today's functions whose reads their requests alone do not tell apart, each recorded as its own
+   (`group/asking-as`): whether a failed start is held, whether a drain's slice is open, and the
+   newest record of one kind, whose request names a seq and never the kind."
+  []
+  {#'work/held-start? (group/asking-as :held-start @#'work/held-start?)
+   #'work/open-slice? (group/asking-as :open-slice @#'work/open-slice?)
+   #'records/newest-record (let [newest @#'records/newest-record]
+                             (fn [k kind] ((group/asking-as [:newest-record kind] newest) k kind)))})
+
 (defn board-row
   "`:board-row`'s group function: the workstream's held board row, over its `:pipeline` row (the
    status `with-status` reads for an unsettled row; a settled row short-circuits on its closure,
-   `work/finished?`, and reads none), the R1 cells, the standing rows, its binding and its claim's
-   loop progress."
-  [{k :ws} {:keys [live rec core ix pipeline progress] :as reads}]
+   `board/finished?`, and reads none), the R1 cells, the standing rows, its binding, its claim's
+   loop progress and a drain's open slices. Whether its failed start is held is the one read no
+   relation declares yet (`group/known-exception`)."
+  [{k :ws} {:keys [live rec core ix pipeline progress open-slices] :as reads}]
   (when-let [g (workstream-of k live rec core ix)]
     (let [status (:status (first (vals pipeline)))
           pl-status @#'pl/status
+          open-slice? @#'work/open-slice?
           p (:progress (first (vals progress)))]
       (group/run :board-row k (:state g) (:digests g)
-                 (assoc (cell-overrides g reads)
+                 (assoc (merge (askers) (cell-overrides g reads))
+                        ;; a drain's slices, from their own closures and core states (`:open-slice`)
+                        #'work/open-slice? (fn [p id] (if (= id (:id g)) (boolean (seq open-slices)) (open-slice? p id)))
                         #'pl/status (fn [p id] (if (and status (= id (:id g))) status (pl-status p id)))
                         ;; the claim's round's progress, from its loop's newest :progress record
                         ;; joined on the claim's loop (`:claim-progress`)
@@ -331,7 +347,8 @@
                        :binding {:rel :binding}
                        :slice-pos {:rel :slice-position :bounded 1}
                        :drain-pos {:rel :drain-position :bounded 1}
-                       :progress {:rel :claim-progress :bounded 1}}}})
+                       :progress {:rel :claim-progress :bounded 1}
+                       :open-slices {:rel :open-slice :bounded 4096}}}})
 
 (def relations
   "The R2 relations, in the order the report lists them."

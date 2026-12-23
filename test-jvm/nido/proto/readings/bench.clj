@@ -27,8 +27,9 @@
       every step each aspect the step's facts did not name — and at the head the claims the engine
       holds against control's leases, by workstream and loop (`lease-at-head`; control's until is
       posted as a renewal, so the due-at itself is not checked). Every input a group function read
-      that its declaration does not name is listed (:engine-undeclared), as is every cross-stream
-      read the oracle's functions made, with the relation that declares it.
+      that its declaration does not name is listed (:engine-undeclared) and fails the run, but for
+      the one known exception (`group/known-exception`, named in the row); so is every cross-stream
+      read the oracle's functions made, with the relation that declares it, listed.
    Writes every number and every disagreement as EDN to :out (default <copy>/../<name>-r3.edn),
    readable by its owner alone, with what `failures` counts under :failures; a run with any exits 1.
    A reading neither side ever derives a value for is reported as :not-exercised, not failed. The
@@ -352,10 +353,11 @@
 
 (def r3-readings
   "The readings R3 compares, each a workstream's: its binding, its drain and its position on a
-   drain or as a slice, its drain's mode, whether it stands landed, its claim's loop progress, the
+   drain or as a slice, its drain's mode, whether a slice of it is open, whether it stands landed,
+   its claim's loop progress, the
    rebases its units owe, the review claim it holds, and its Needs you card (as its board row holds
    it, and as the keyed union of the ask's card and its needs' card)."
-  [:binding :slice-of :slice-position :drain-position :drain-mode :landed :claim-progress
+  [:binding :slice-of :slice-position :drain-position :drain-mode :open-slice :landed :claim-progress
    :rebases-owed :claim-held :gate :gate-ops])
 
 (def ^:private consumer-readings
@@ -387,6 +389,7 @@
                 :slice-pos (by-ws (rd :slice-position))
                 :drain-pos (by-ws (rd :drain-position))
                 :drain-mode (by-ws (rd :drain-mode))
+                :open-slice (by-ws (rd :open-slice))
                 :landed (by-ws (rd :landed))
                 :progress (by-ws (rd :claim-progress))
                 :rebases (group-by :ws (vals (rd :rebases-owed)))
@@ -402,7 +405,7 @@
      (into {} (for [k wss
                     :let [s (get status k)
                           {:keys [standing pipeline board live binding slice-of slice-pos drain-pos
-                                  drain-mode landed progress rebases held gate gate-ops]} r23]]
+                                  drain-mode open-slice landed progress rebases held gate gate-ops]} r23]]
                 [k (cond-> {:activation (:activation s)
                             :pause-seq (:pause-seq s)
                             :closure (:closure s)
@@ -422,6 +425,7 @@
                             :slice-position (get-in slice-pos [k :position])
                             :drain-position (get-in drain-pos [k :position])
                             :drain-mode (when (get drain-pos k) (some-> (get drain-mode k) (dissoc :ws)))
+                            :open-slice (when (get open-slice k) true)
                             :landed (when (get landed k) true)
                             :claim-progress (get-in progress [k :progress])
                             :rebases-owed (->> (get rebases k) (sort-by :unit)
@@ -603,7 +607,8 @@
    that never agreed on a value that is not nil (`exercised`'s :never-agreed) — a reading neither
    side derived anything for at any position the run looked at is reported as :not-exercised, never
    failed; every reading today's functions threw on at any position the oracle read
-   (:oracle-threw); every disagreement at any
+   (:oracle-threw); every read an engine group made that no relation declares, but the known
+   exception (:undeclared); every disagreement at any
    position read that no class explains (:unexplained); every reading the engine derives, through
    the discard rule, for a workstream today's functions read as none (:derived-for-gone); every
    aspect of a stream's state the engine holds otherwise than extracting it again gives (:touches,
@@ -614,6 +619,9 @@
   [{:keys [step-1 step-2]}]
   (let [all-oracles (concat (:oracle step-2) (:extra step-2))]
     (-> (if (and step-1 (empty? (:agreement step-1))) [{:step 1 :compared-nothing true}] [])
+        ;; a read the engine's groups made that no relation declares, but the known exception
+        (into (for [{:keys [rel read count]} (:engine-undeclared step-2) :when (not (:exception read))]
+                {:undeclared read :rel rel :count count}))
         ;; a stream's state the engine folds otherwise than the store, beyond resolving paths
         (into (for [{:keys [ws class]} (:non-path step-1) :when (not= :control-only class)]
                 {:step 1 :ws ws :non-path true}))
@@ -743,10 +751,9 @@
   [e rel]
   (reduce + 0 (map (comp count pr-str) (vals (read-ok e rel)))))
 
-(def ^:private declared-as
-  "Each cross-stream read today's functions make, by the reading that makes it and the request
-   (`group/generic`), and the relation R3 declares in its place — read by the engine, never asked
-   of the core."
+(def ^:private declared-reads
+  "The cross-stream reads today's functions make that the reading and the request's operation tell
+   apart, and the relation R3 declares in the place of each."
   {[:binding :observed] :binding [:pipeline-of :observed] :binding [:pipeline-status :observed] :binding
    [:board-row :observed] :binding
    [:slice-position :state] :slice-position [:slice-position :entries] :slice-position
@@ -754,8 +761,22 @@
    [:pipeline-of :entries] :slice-position [:pipeline-status :state] :slice-position
    [:pipeline-status :entries] :slice-position [:drain-position :state] :drain-position
    [:drain-position :entries] :drain-position [:drain-position :stamp] :drain-position
-   [:landed :state] :landed [:claim-progress :state] :claim-progress [:claim-progress :records] :claim-progress
-   [:board-row :records] :claim-progress})
+   [:landed :state] :landed})
+
+(defn- declared-as
+  "The relation R3 declares in the place of the cross-stream read `read` (`group/generic`) that
+   `reading` makes — read by the engine, never asked of the core — or nil when it declares none. A
+   loop's read is the claim's progress only where its newest :progress record is what is asked for,
+   and another workstream's a drain's open slice only inside that question (`deep/askers`); a known
+   exception is declared by nothing."
+  [reading {:keys [op ws asked-by exception]}]
+  (cond
+    exception                                nil
+    (and (= [:newest-record :progress] asked-by)
+         (= "loop:…" ws))                    :claim-progress
+    (and (= :open-slice asked-by)
+         (= "<another workstream>" ws))      :open-slice
+    :else                                    (declared-reads [reading op])))
 
 (defn- oracle-undeclared
   "Every cross-stream read the oracle recorded over workstreams' readings `o`, by reading and the
@@ -767,8 +788,8 @@
                                                             u (distinct (map #(cond-> % (vector? (:what %)) (update :what (comp vec (partial take 2))))
                                                                              undeclared))]
                                                         [(:reading u) (group/generic (dissoc u :reading))]))]
-                  (cond-> {:reading reading :read what :workstreams n}
-                    (declared-as [reading (:op what)]) (assoc :declared-as (declared-as [reading (:op what)])))))))
+                  (let [rel (declared-as reading what)]
+                    (cond-> {:reading reading :read what :workstreams n} rel (assoc :declared-as rel)))))))
 
 (def ^:private r3-shape
   "How `:ws-state` is cut into aspects in R3's shape: what a fact touches, how an aspect is
@@ -1460,6 +1481,13 @@
                       (when out (spit-private! out (with-out-str (pprint/pprint r))))
                       (shutdown-agents)
                       (System/exit (if (:ok r) 0 1)))
+      "slice-props" (let [{:keys [seeds n out]} (parse-args (rest args))
+                          r ((requiring-resolve 'nido.proto.readings.slice-props/run)
+                             (cond-> {} seeds (assoc :seeds (parse-long seeds)) n (assoc :n (parse-long n))))]
+                      (pprint/pprint r)
+                      (when out (spit-private! out (with-out-str (pprint/pprint r))))
+                      (shutdown-agents)
+                      (System/exit (if (:ok r) 0 1)))
       "holds" (let [{:keys [home out]} (parse-args (rest args))
                     home (use-home! home)
                     scenario (requiring-resolve 'nido.proto.readings.holds/scenario)
@@ -1485,8 +1513,10 @@
           (println "       measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
           (println "       l2a :home <copy> [:mode memory|check] [:idle-days 7] [:sweep 1000] [:budget-mb 64] [:out <file>]")
           (println "       props [:seeds 20] [:n 400] [:out <file>]")
+          (println "       standing-props [:seeds 150] [:n 40] [:out <file>]")
           (println "       close-props [:seeds 8] [:n 40] [:out <file>]")
           (println "       clear-props [:seeds 8] [:n 40] [:out <file>]")
+          (println "       slice-props [:seeds 6] [:n 30] [:out <file>]")
           (println "       repl [port] [:home <copy>]")
           (System/exit 2)))
     (catch clojure.lang.ExceptionInfo e
