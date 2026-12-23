@@ -429,7 +429,7 @@
      .error-mark { margin-right:var(--space-6); }
      .error-block { border-color:var(--failed-border); }
      .error-block p { max-width:var(--measure); }
-     .error-failures { font-size:var(--fs-sm); padding-left:var(--space-16); }
+     .error-failures { font-size:var(--fs-sm); padding-left:var(--space-16); max-width:var(--measure); }
      .error-stderr { font-size:var(--fs-xs); white-space:pre; max-height:12em; overflow:auto;
                      background:var(--neutral-bg); padding:var(--space-6); margin:var(--space-4) 0; }
      .rail-badge.unread { background:var(--neutral-bg); color:var(--accent-strong); font-style:italic; }
