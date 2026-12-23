@@ -239,7 +239,9 @@
       (let [run (fn [e cmd env] (:out (launch/sh! {:timeout-ms 5000 :env env}
                                                   (concat (drop-while #(not= "sh" %) (:argv ((:wrap systemd/driver) e ["sh" "-c" cmd])))))))
             ;; the wrapped argv after systemd-run's own: sh -c <rank script> sh <argv…>
-            jobbed (run job "echo \"$JAVA_TOOL_OPTIONS|${NIDO_PRE_JOB_JAVA_TOOL_OPTIONS-unset}\"" {"JAVA_TOOL_OPTIONS" "-Da=1"})]
+            ;; As the outermost job: the one this suite may itself run in has kept its own already.
+            jobbed (run job "echo \"$JAVA_TOOL_OPTIONS|${NIDO_PRE_JOB_JAVA_TOOL_OPTIONS-unset}\""
+                        {"JAVA_TOOL_OPTIONS" "-Da=1" "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS" nil})]
         (is (= "-Da=1 -XX:MaxRAMPercentage=75|x-Da=1\n" jobbed))))))
 
 (deftest the-systemd-probe-encloses-only-where-its-scope-ran
