@@ -66,7 +66,7 @@
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim fukan-runs-as-a-capped-job
-  "Where the systemd driver encloses, design-check runs every fukan verb as a Job in a :job Enclosure of its own in nido-jobs.slice with MemoryMax=8G, MemorySwapMax=0, OOMPolicy=kill and oom_score_adj 900, wherever it is called from — a Job, a session briefing in the core, a person's shell — and bb nido:design:check on nido's own tree completes within that cap; under the darwin driver the cap is its watchdog's [darwin-is-honest]."
+  "Where the systemd driver encloses, design-check runs every fukan verb as a Job in a :job Enclosure of its own in nido-jobs.slice with MemoryMax=8G, MemorySwapMax=0, OOMPolicy=kill and the rank its class asks for [ranks-order-the-host-oom], wherever it is called from — a Job, a session briefing in the core, a person's shell. A verb that needs more than the cap is ended alone [a-capped-job-dies-alone], and a check so ended is undecidable, never satisfied [a-capped-job-dies-alone-check-undecidable]: bb nido:design:check exits 2, saying nobody could tell, and bb nido:land:check refuses the landing. Under the darwin driver the cap is its watchdog's [darwin-is-honest]."
   {:evidence "test" :owner check/design-check :reads [check/check check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-jvm-sizes-to-its-cap
