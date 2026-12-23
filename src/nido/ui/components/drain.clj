@@ -106,11 +106,15 @@
      (when notice [:p.meta.meta-failed notice])
      (for [{:keys [project unreadable]} bad]
        [:p.meta.meta-failed (str project "'s drains could not be read: " unreadable)])
-     (if (empty? ok)
-       [:p.ops-empty "No drain is open. Start one below once a pattern is established."]
+     (cond
+       (seq ok)
        [:table.drain-index
         [:thead [:tr [:th "drain"] [:th "progress"] [:th "census"] [:th "slices"] [:th "exempt"] [:th "needs you"]]]
-        [:tbody (map #(index-row (routed % router)) ok)]]))))
+        [:tbody (map #(index-row (routed % router)) ok)]]
+
+       ;; a project that could not be read may have drains open
+       (empty? bad)
+       [:p.ops-empty "No drain is open. Start one below once a pattern is established."]))))
 
 (defn ^{:malli/schema [:=> [:cat fn? :map :boolean [:sequential :map]] :any]}
   start-form

@@ -55,6 +55,13 @@
         (is (str/includes? html "nido&apos;s drains could not be read: ledger gone"))
         (is (str/includes? html "<meter"))))))
 
+(deftest an-unreadable-project-is-never-said-to-have-no-drain
+  ;; [index-row-per-drain]
+  (is (str/includes? (views/drains-fragment []) "No drain is open"))
+  (let [html (views/drains-fragment [{:project "nido" :unreadable "ledger gone"}])]
+    (is (str/includes? html "could not be read: ledger gone"))
+    (is (not (str/includes? html "No drain is open")))))
+
 (deftest the-header-is-on-every-tab-and-each-tab-is-a-link
   (with-tmp
     (fn []

@@ -140,7 +140,7 @@
   {:evidence "round" :owner drain-page :reads [drain-page] :kind "guarantee" :source "judged"})
 
 (Claim index-row-per-drain
-  "/structure/drains lists one row per open drain, and no closed one: its exit criterion, a meter of drained over start, its readings under the current recipe as a sparkline, its count of slices in flight ([slice-column-follows-its-position], so no closed slice), its exempt figure from [progress-measured-from-the-version-start] — the count, or \"exemptions not reported\" — a needs-you badge with the count of :needs when any, and a flagged rise; each row links to /structure/drains/<project>/<ws-id>. A project whose drains coordinator-work's drains could not read is listed with why, never shown as having none."
+  "/structure/drains lists one row per open drain, and no closed one: its exit criterion, a meter of drained over start, its readings under the current recipe as a sparkline, its count of slices in flight ([slice-column-follows-its-position], so no closed slice), its exempt figure from [progress-measured-from-the-version-start] — the count, or \"not reported\" — a needs-you badge with the count of :needs when any, and a flagged rise; each row links to /structure/drains/<project>/<ws-id>. A project whose drains coordinator-work's drains could not read is listed with why, never shown as having none."
   {:evidence "round" :owner ui-views :reads [drains-page drains-fragment] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components
