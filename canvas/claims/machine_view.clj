@@ -38,7 +38,7 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/Figure vm/model] :kind "guarantee" :source "judged"})
 
 (Claim lifetime-from-final-counters
-  "A unit's lifetime CPU-seconds, peak memory and I/O bytes are the newest values its cpu-usec, memory.peak and I/O series hold in gather's history, because a scope's counters count from its creation. Each is partial, saying why, where the newest point or bucket holding that series ends — a point at its time, a bucket at its start plus its width — more than two fast intervals before the unit's vanished event, and lifetime I/O is partial wherever its newest point is; a unit never sampled has no figures."
+  "A unit's lifetime CPU-seconds, peak memory and I/O bytes are the newest values its cpu-usec, memory.peak and I/O series hold in gather's history, because a scope's counters count from its creation. Each is partial, saying why, where the newest point or bucket holding that series ends — a point at its time, a bucket at its start plus its width — more than two fast intervals before the unit's vanished event, and lifetime I/O is partial, saying why, where its newest reading was itself recorded as partial — read from the unit's live members alone — and is a plain number where it was not; a unit never sampled has no figures."
   {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim window-figures-by-increase
