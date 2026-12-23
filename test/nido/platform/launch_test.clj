@@ -140,6 +140,22 @@
       (Thread/sleep 300)
       (is (= {:exit 143} (launch/exit-of dir)) "SIGTERM forwarded to the program, its exit kept"))))
 
+(deftest a-service-whose-wrapper-has-kept-no-pid-yet-reads-running
+  ;; The wrapper keeps its pid once its driver and its interpreter are up; until then the start was
+  ;; answered and nothing of it is gone. Stood in for by a process that never keeps one.
+  (binding [launch/*recorder* committed]
+    (let [spawned (atom nil)]
+      (with-redefs-fn {#'launch/spawn! (fn [& _] (reset! spawned (.start (ProcessBuilder. ["sleep" "30"]))))}
+        #(launch/start-service! {:id "slow" :attempt 1 :session "s1" :argv ["true"]}
+                                (enclosure/make {:kind :session :id "s1"} :session {})))
+      (let [^Process p @spawned
+            dir (io/file *root* "launch" "jobs" "slow" "attempt-1")]
+        (try
+          (is (not (.exists (io/file dir "pid"))))
+          (is (= {:running true} (launch/exit-of (str dir))))
+          (finally (.destroyForcibly p) (.waitFor p)))
+        (is (= {:unrecorded true} (launch/exit-of (str dir))) "gone before it kept anything")))))
+
 (deftest an-owned-process-speaks-over-its-pipes
   (binding [launch/*recorder* committed]
     (let [enc (enclosure/make {:kind :operator :id "c"} :operator {})

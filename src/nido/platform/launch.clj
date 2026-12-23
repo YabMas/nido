@@ -340,6 +340,13 @@
   [^Process p]
   (try (some-> p .toHandle .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil)))
 
+(defn- note-spawned!
+  "Keep in run directory `dir` the pid the wrapper of the just started Process `p` runs as, and when:
+   what tells it runs until it has kept its own (`wrapper-alive?`), which it does only once its
+   driver and its interpreter are up."
+  [^File dir ^Process p]
+  (spit (file-in dir "spawned") (str (.pid p) " " (System/currentTimeMillis))))
+
 (def ^:private live-attempts
   "The Process of every Attempt this process started and has not yet seen end, by [job n]."
   (atom {}))
@@ -374,6 +381,7 @@
               (if-let [why (:host-refused p)]
                 {:started false :refused :host-refused :because why}
                 (let [^Process p p]
+                  (note-spawned! rdir p)
                   (when awaited?
                     (swap! live-attempts assoc [id attempt] p)
                     ;; Said once its top process runs, so its Job's lease holds from now on while
@@ -779,12 +787,16 @@
     (try (if-let [l (.tryLock ch 0 1 false)] (do (.release l) true) false)
          (catch IllegalStateException _ false))))
 
-(defn- pid-alive?
-  "Whether the wrapper whose pid `dir` records still runs, and it is that process: its start no
-   earlier than the launch it recorded."
+(defn- wrapper-alive?
+  "Whether the wrapper of run directory `dir` still runs, by the pid it recorded or, until it has
+   recorded one, the pid it was spawned as (`note-spawned!`), and it is that process: its start no
+   later than the launch recorded with it."
   [^File dir]
-  (let [pid      (some-> (read-trimmed (file-in dir "pid")) parse-long)
-        launched (some-> (read-trimmed (file-in dir "launched")) parse-long)]
+  (let [[spawned at] (some-> (read-trimmed (file-in dir "spawned")) (str/split #" "))
+        own      (some-> (read-trimmed (file-in dir "pid")) parse-long)
+        pid      (or own (some-> spawned parse-long))
+        launched (or (some-> (read-trimmed (file-in dir "launched")) parse-long)
+                     (some-> at parse-long))]
     (boolean
      (when pid
        (when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
@@ -808,13 +820,18 @@
   "How a service Attempt or an owned process ended, from the exit record its wrapper kept. `kept`
    names an Attempt — \"attempt:<n>:<job>\", Attempt n of the Job it was started under, or its run
    directory's absolute path — or an owned process, \"<enclosure>/<pid>\".
-   Its exit code once it has ended; :running while its wrapper still runs; :unrecorded once it is
-   gone with no exit written — a SIGKILL or an out-of-memory kill."
+   Its exit code once it has ended; :running while its wrapper still runs, an Attempt's from the
+   moment its start was answered; :unrecorded once it is gone with no exit written — a SIGKILL or
+   an out-of-memory kill."
   [kept]
-  (let [dir (kept-dir kept)]
-    (if-let [code (some-> (read-trimmed (file-in dir "exit")) parse-long)]
-      {:exit code}
-      (if (pid-alive? dir) {:running true} {:unrecorded true}))))
+  (let [dir  (kept-dir kept)
+        code #(some-> (read-trimmed (file-in dir "exit")) parse-long)]
+    (if-let [c (code)]
+      {:exit c}
+      (if (wrapper-alive? dir)
+        {:running true}
+        ;; Read again: a wrapper that ended since the first look wrote its exit before it went.
+        (if-let [c (code)] {:exit c} {:unrecorded true})))))
 
 (defn- tail [^String s n]
   (when s (subs s (max 0 (- (count s) n)))))
