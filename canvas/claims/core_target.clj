@@ -121,7 +121,7 @@
   {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/reap!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles
-  "core-buffer has the workstream's conductor settle each unknown attempt or turn action before anything on that unit proceeds — an attempt by carrying it out again where its receiver deduplicates on its key, otherwise by observing the outside world, or, where that cannot settle it, by an operator ask its conductor turn raises as its own [conductor-asks-go-to-the-person] — so no effect takes place twice for one recorded command, and none is lost without an operator ask saying so. Nothing is admitted on a unit while an unknown on it stands [unknowns-settled-admit-again]."
+  "A unit with an effect whose outcome is unknown starts and resumes nothing until the workstream's conductor settles that unknown [unknowns-settled-admit-again]. core-buffer tells the conductor of each: the key to settle it under, the unit's worktree where its session has one, to find out what happened before settling it, and to ask the person, by an ask of its own [conductor-asks-go-to-the-person], only when an effect outside the worktree may have happened, nothing it can read tells whether it did, and doing it twice would matter. The conductor settles it by saying how it established what happened, and that is recorded as it said it; the core does not check it, so whether an effect is repeated or missed rests on what the conductor found."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim unknowns-settled-admit-again

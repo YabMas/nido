@@ -999,6 +999,16 @@
                (str "- " (:id w) " (set by " (name (:by w)) "): until " (:why w) " — " (pr-str (:on w))))))
      (when (or claim (seq watches)) [""]))))
 
+(def ^:private settle-unknown-rule
+  "How a conductor settles a unit's unknown. Said beside the units that have one, so every
+   conductor is told it, a drain's too, exactly while there is one to settle."
+  (str "A unit with an unknown runs nothing until you settle it (settle_unknown, under its key) by observing what happened. "
+       "A restart of nido's core cuts every running job off and leaves one, so most say nothing about the work itself. "
+       "Look before you settle: the job tool says how it ended, and the unit's worktree, where one is named beside it, holds "
+       "what it changed — reading there, its log included, is not acting. Settle it saying what you found and how, then start the "
+       "unit's next job from there, telling it what was already done. Ask the person, by an ask of your own (mcp__nido__ask), only "
+       "when an effect outside the worktree may have happened, nothing you can read tells whether it did, and doing it twice would matter."))
+
 (defn- since-and-now
   "What a conductor job has not yet heard, and the workstream now: its units and its recipe."
   [state items owed]
@@ -1015,6 +1025,8 @@
           (when-let [ks (seq (sort (:unknowns u)))]
             (str " — UNKNOWN, to settle: " (str/join ", " (map pr-str ks))
                  (when-let [d (get-in u [:session :cwd])] (str "; its worktree is " d))))))
+   (when (some (comp seq :unknowns) (vals (:units state)))
+     ["" settle-unknown-rule])
    (rebase-lines state)
    [""]
    (recipe-lines state owed)))
@@ -1037,12 +1049,6 @@
      ask-cancels-rule
      design-run-rule
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
-     (str "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened. "
-          "A restart of nido's core cuts every running job off and leaves one, so most say nothing about the work itself. "
-          "Look before you settle: the job tool says how it ended, and the unit's worktree, named beside it below, holds "
-          "what it changed — reading there, its log included, is not acting. Settle it with what you found, then start the "
-          "unit's next job from there, telling it what was already done. Raise it to the person only when an effect outside "
-          "the worktree may have happened, nothing you can read tells whether it did, and doing it twice would matter.")
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
      "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."

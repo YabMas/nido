@@ -515,6 +515,22 @@
     (doseq [unit-rule ["answer_call" "start_unit_job" "settle_unknown" "Never ask the person whether to land"]]
       (is (not (str/includes? i unit-rule)) (str "no generic Rule for conducting units: " unit-rule)))))
 
+(deftest every-conductor-is-told-how-to-settle-a-unit-s-unknown
+  (let [f       (b/conductor-spec-fn {:socket "/s" :bb-bin "bb" :ws-dir (constantly "/ws")
+                                      :drain-brief (constantly coord-brief)})
+        unknown #(assoc-in % [:units "u"] {:id "u" :status :open :project "brian" :goal "g"
+                                           :session {:status :ready :cwd "/wt/u"}
+                                           :unknowns #{"attempt/j/1"}})
+        told    #(:instructions (f "brian/ws" "conductor-1" % (vals (:inbox %))))
+        plain   (state-after [{:command :hand-over :summary "x"}])]
+    (doseq [[who s] {"a drain's" (drain-state) "any other" plain}]
+      (testing who
+        (let [i (told (unknown s))]
+          (is (str/includes? i "UNKNOWN, to settle: \"attempt/j/1\"; its worktree is /wt/u"))
+          (is (str/includes? i "until you settle it (settle_unknown, under its key) by observing what happened"))
+          (is (str/includes? i "by an ask of your own (mcp__nido__ask), only when an effect outside the worktree may have happened")))
+        (is (not (str/includes? (told s) "settle_unknown")) "nothing to settle, nothing said")))))
+
 (deftest any-other-conductor-is-briefed-as-before-and-the-reader-is-not-asked
   (let [asked (atom 0)
         f     (b/conductor-spec-fn {:socket "/s" :bb-bin "bb" :ws-dir (constantly "/ws")
