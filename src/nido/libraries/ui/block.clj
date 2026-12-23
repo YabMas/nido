@@ -4,7 +4,7 @@
    A block is a map built once, at registry time:
      :id       a keyword, which is also the scope every name it emits is derived under
      :render   (fn [kit] hiccup) — `kit` holds the instance's :id, its :props, the explicit :ctx
-               (now, locale), the caller's :router, and three derivations: (part p) the attrs a
+               (now, locale, :also — the signals of its page every action sends), the caller's :router, and three derivations: (part p) the attrs a
                part spreads, (signal k) a signal path in the instance's namespace, and
                (action k opts?) the Datastar expression for one of the block's declared actions
      :props    the malli schema its props satisfy
@@ -135,11 +135,13 @@
 (defn ^{:malli/schema [:=> [:cat :map :string :map :map :any] :map]}
   kit
   "The kit instance `id` of `blk` renders with (see the namespace doc), over `props`, `ctx` and
-   `router`, unchecked. For a block that renders one of its parts on its own — a stream patching
-   that part in place — so the part carries the names a whole render gives it; `render` is the
-   way to render the whole block."
+   `router`, unchecked. A `ctx` carrying `:also` has every action send those signals beside the
+   instance's own (`action/expression`). For a block that renders one of its parts on its own — a
+   stream patching that part in place — so the part carries the names a whole render gives it;
+   `render` is the way to render the whole block."
   [blk id props ctx router]
-  (let [scope (:id blk)]
+  (let [scope (:id blk)
+        opts  (cond-> {:scope scope :id id} (:also ctx) (assoc :also (:also ctx)))]
     {:id     id
      :props  props
      :ctx    ctx
@@ -147,9 +149,8 @@
      :part   (fn [p] (names/part-attrs scope id p))
      :signal (fn [k] (names/signal scope id k))
      :action (fn
-               ([k] (action/expression (get-in blk [:actions k]) router {:scope scope :id id}))
-               ([k opts] (action/expression (get-in blk [:actions k]) router
-                                            (merge {:scope scope :id id} opts))))}))
+               ([k] (action/expression (get-in blk [:actions k]) router opts))
+               ([k more] (action/expression (get-in blk [:actions k]) router (merge opts more))))}))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :map :map :any] :any]}
   render

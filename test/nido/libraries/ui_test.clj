@@ -91,6 +91,10 @@
       "an event field is one property path")
   (is (not (m/validate action/Action [:put :reply {}]))))
 
+(deftest an-action-sends-the-signals-its-caller-names-beside-the-instance-s
+  (is (str/includes? (action/expression [:post :go {}] (constantly "/x") {:scope :card :id "w1" :also ["page.name"]})
+                     "filterSignals: {include: /^(?:card\\.w1|page\\.name)(\\.|$)/}")))
+
 ;; ---------------------------------------------------------------------------
 ;; blocks
 

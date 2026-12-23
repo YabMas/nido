@@ -2046,11 +2046,16 @@
   [_action {:keys [project ws-id action]}]
   (pane-route project ws-id action))
 
+(def ^:private ask-ctx
+  "What the ask blocks render with: every post of theirs says which page it came from, so the
+   server answers with that page's regions."
+  {:also [frame/page-signal]})
+
 (defn- ask-bar
   "The gate's action set, rendered through the ask's bar registration on the workstream's id."
   [project ws-id actions session]
   (block/render ask/bar ws-id {:project project :ws-id ws-id :actions (vec actions) :session session}
-                {} gate-router))
+                ask-ctx gate-router))
 
 (defn- plan-block
   "A phased workstream's plan, phase by phase: which landed, which is underway, which
@@ -2168,7 +2173,7 @@
                 {:project project :ws-id ws-id :ask (:ask gate) :actions (vec (:actions gate))
                  :pending? (boolean (or (:working? gate) pending?))
                  :error-msg error-msg :session (:session gate)}
-                {} gate-router))
+                ask-ctx gate-router))
 
 (defn- pane-regions
   "The pane of workstream `ws` as its regions, or nil for a ws with no label: `:attrs` of #ws-pane,

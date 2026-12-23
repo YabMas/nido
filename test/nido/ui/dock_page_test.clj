@@ -117,6 +117,33 @@
                                (.getBytes (json/generate-string page-signals)))}))]
       (is (str/includes? body "/_fragment/workstream-page/nido/ws-9")))))
 
+(defn- sent
+  "The signals of `sigs`, one map level per path segment, that the browser posts through the
+   signal filter of the control in `html` posting to `uri` — Datastar tests each leaf's path."
+  [html uri sigs]
+  (let [html   (str/replace html "&apos;" "'")
+        at     (str/index-of html (str "@post('" uri))
+        filt   (re-pattern (second (re-find #"include: /(.*?)/\}" (subs html at))))
+        leaves (fn leaves [path m] (mapcat (fn [[k v]] (let [p (conj path k)] (if (map? v) (leaves p v) [[p v]]))) m))]
+    (reduce (fn [acc [p v]] (cond-> acc (re-find filt (str/join "." (map name p))) (assoc-in p v)))
+            {} (leaves [] sigs))))
+
+(deftest an-answer-given-on-the-page-refreshes-the-page
+  (with-redefs [work/resolve-gate! (fn [& _] {:decision :applied})
+                work/read-gates    (fn [] {:gates [] :unavailable {}})]
+    (let [uri  (str "/workstreams/nido/ws-9/gate/" (name (:id (first (get-in asking [:gate :actions])))))
+          page (:body (server/handle-request {:request-method :get :uri "/_fragment/workstream-page/nido/ws-9"}))
+          post (fn [sigs] (:body (server/handle-request
+                                  {:request-method :post :uri uri
+                                   :body (java.io.ByteArrayInputStream.
+                                          (.getBytes (json/generate-string (sent page uri sigs))))})))]
+      (testing "the card's own filter lets the page's name through, and nothing else of the page"
+        (is (= page-signals (sent page uri (assoc page-signals :findings "x")))))
+      (let [body (post page-signals)]
+        (is (= #{"ws-pane" "ws-pane-tail" "ws-ask"} (patched body)))
+        (is (str/includes? body "/_fragment/workstream-page/nido/ws-9")))
+      (is (= #{"ws-pane"} (patched (post {}))) "the same card on the board answers the pane"))))
+
 (deftest the-dashboard-serves-the-frame-s-assets
   (doseq [[asset type] [["dockview.js" "text/javascript"] ["dock.js" "text/javascript"] ["dock.css" "text/css"]]]
     (let [resp (server/handle-request {:request-method :get :uri (str "/_dock/" asset)})]

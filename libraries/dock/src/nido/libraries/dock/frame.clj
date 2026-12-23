@@ -64,6 +64,11 @@
    dockview's bundle injects its own stylesheet; the frame's script moves it into this layer."
   "dock")
 
+(def page-signal
+  "The path of the signal `frame` puts its page's name in, which `page-of` reads: a request that
+   sends chosen signals only must choose this one too, or it seems to come from no frame."
+  "dock.page")
+
 (defn ^{:malli/schema [:=> [:cat [:map [:page :string] [:assets :string] [:default :map]] [:* :any]] :any]}
   frame
   "A frame for page `page` around `contents`, each an element carrying `panel`'s attributes, its

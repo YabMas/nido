@@ -9,9 +9,10 @@
    the request may leave out. That map is the one place a posted name is spelled.
 
    HIDES how an action becomes a Datastar expression and how a posted body is read. The expression
-   sends only the instance's own signals, an event's value travelling as one of them, so the
-   decoder reads one subtree; and the decoder is derived from the same declaration, so an
-   untrusted body is parsed by nothing else and a handler sees only declared, validated fields."
+   sends only the instance's own signals, an event's value travelling as one of them, and those
+   the caller names beside them, so the decoder reads one subtree; and the decoder is derived from
+   the same declaration, so an untrusted body is parsed by nothing else and a handler sees only
+   declared, validated fields."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [malli.core :as m]
@@ -58,21 +59,22 @@
   "The Datastar expression performing `action` for one instance. `router` is a function of the
    action's name and `(:params opts)` returning its URL; `opts` carries the instance — `:scope`
    and `:id` — and may carry `:params` for the router and `:query`, a map appended to the URL as
-   its query string, and `:cleanup?`, true for a request that ends when the element issuing it
-   leaves the page — a stream whose panel is replaced, which would otherwise hold its connection
-   open for good. Event fields are copied into the instance's namespace first, so the request
-   sends the instance's signals and nothing else."
+   its query string, `:also`, the paths of signals outside the instance the request carries too —
+   what a page states about itself, read by the server and by no decoder — and `:cleanup?`, true
+   for a request that ends when the element issuing it leaves the page — a stream whose panel is
+   replaced, which would otherwise hold its connection open for good. Event fields are copied into the instance's namespace first, so the request
+   sends the instance's signals, those `:also` names and nothing else."
   ([action router] (expression action router {}))
-  ([[method action-name fields] router {:keys [scope id params query cleanup?]}]
+  ([[method action-name fields] router {:keys [scope id params query also cleanup?]}]
    (let [url     (url-with-query (router action-name params) query)
          prefix  (if scope (names/signal-root scope id) [])
          copies  (for [[_ [source k :as field]] fields
                        :when (= :event source)]
                    (str "$" (str/join "." (concat prefix (map name (field-path field))))
                         " = evt." (name k)))
-         root    (str/join "\\." prefix)
+         sent    (str/join "|" (map #(str/replace % "." "\\.") (cons (str/join "." prefix) also)))
          options (cond-> []
-                   (and scope id) (conj (str "filterSignals: {include: /^" root "(\\.|$)/}"))
+                   (and scope id) (conj (str "filterSignals: {include: /^" (if (seq also) (str "(?:" sent ")") sent) "(\\.|$)/}"))
                    cleanup?       (conj "requestCancellation: 'cleanup'"))
          request (str "@" (name method) "(" (js-string url)
                       (when (seq options) (str ", {" (str/join ", " options) "}"))
