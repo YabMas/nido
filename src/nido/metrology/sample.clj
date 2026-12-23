@@ -1123,6 +1123,17 @@
          (cond-> acc (seq toks) (assoc id toks))))
      {} (group-by :id (filter :id files)))))
 
+(defn- file-data-whole
+  "What `file-data` makes of file `path`, throwing where that is not all the file holds: a line
+   the fold could not read whole (:bad-lines), or a last one no newline ends, may carry spend no
+   figure would show."
+  [kind path]
+  (let [d (file-data kind path)
+        c (get @file-cache path)]
+    (when (or (seq (:bad-lines d)) (nil? c) (< (:pos c) (:size c)))
+      (throw (ex-info "a transcript holds lines that do not read" {:path path :lines (:bad-lines d)})))
+    d))
+
 (defn ^{:malli/schema [:=> [:cat :string :string :string [:maybe :int]]
                        [:map-of :string [:map-of :keyword :int]]]}
   conversation-tokens
@@ -1133,14 +1144,16 @@
    its earliest time, as the :agents pass counts it. A conversation resumed by a later call is one
    transcript, so `since-ms` is what tells that call's messages from those before it. {} where the
    host holds no transcript of it, and for an id that is not a conversation's — a UUID, as both
-   providers name theirs. Throws where a transcript the host holds does not read: what it spent is
-   then unknown, never nothing."
+   providers name theirs. Throws where a transcript the host holds does not read whole — a file that
+   fails, a line in it that does not read, whose time, and so whose call, is not known either, or a
+   later rollout that cannot say which of its responses an earlier one holds: what it spent is then
+   unknown, never nothing and never the part that read."
   [claude-root codex-root id since-ms]
   (if-not (re-matches #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" (str id))
     {}
     (let [after? (fn [at] (or (nil? since-ms) (>= (or at Long/MAX_VALUE) since-ms)))
           ;; one file per project directory at most, so each is looked for, not the tree walked
-          claude (keep #(file-data :claude (str %))
+          claude (keep #(file-data-whole :claude (str %))
                        (when (fs/directory? claude-root)
                          (for [d (fs/list-dir claude-root)
                                :when (fs/directory? d)
@@ -1153,10 +1166,12 @@
         (let [times (apply merge-with min {} (map :times claude))
               msgs  (apply merge-with merge-usage {} (map :msgs claude))]
           (tally (for [[mid u] msgs :when (after? (get times mid))] u) nil))
-        (codex-tally (keep #(file-data :codex (str %))
-                           (when (fs/directory? codex-root)
-                             (glob codex-root (str "**/rollout-*" id ".jsonl"))))
-                     #(after? (:at %)))))))
+        (let [ds (mapv #(file-data-whole :codex (str %))
+                       (when (fs/directory? codex-root)
+                         (sort (glob codex-root (str "**/rollout-*" id ".jsonl")))))]
+          (when (some :unplaced (rest ds))
+            (throw (ex-info "a later rollout does not place its responses" {:conversation id})))
+          (codex-tally ds #(after? (:at %))))))))
 
 (defn- codex-points
   "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response

@@ -1110,6 +1110,47 @@
         (doseq [f held] (.setReadable (java.io.File. ^String f) true false))
         (fs/delete-tree tmp)))))
 
+(deftest a-transcript-read-only-in-part-is-never-counted-as-what-was-spent
+  ;; [tokens-only-from-the-store]: a line that does not read may carry spend, so the part that
+  ;; reads is no count of the Attempt: this throws, and the executor's report stands.
+  (let [tmp    (str (fs/create-temp-dir))
+        claude (str tmp "/claude")
+        codex  (str tmp "/codex")
+        id     "0199aaaa-bbbb-cccc-dddd-eeeeffff0205"
+        cx     "0199aaaa-bbbb-cccc-dddd-eeeeffff0206"
+        main   (str claude "/-proj/" id ".jsonl")
+        sub    (str claude "/-proj/" id "/subagents/agent-x.jsonl")
+        roll   (fn [h] (str codex "/2026/12/01/rollout-2026-12-01T" h "-00-00-" cx ".jsonl"))
+        msg    (fn [mid out]
+                 (str "{\"type\": \"assistant\", \"timestamp\": \"2026-12-01T10:00:00.000Z\", \"message\": {\"id\": \""
+                      mid "\", \"model\": \"m\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": " out "}}}\n"))
+        meta-l (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" cx "\"}}\n")
+        rec    (fn [rid]
+                 (str "{\"timestamp\": \"2026-12-01T10:00:05.000Z\", \"type\": \"token_usage_record\", \"payload\": {\"response_id\": \""
+                      rid "\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5}}}\n"))
+        tokens #(sut/conversation-tokens claude codex % nil)]
+    (try
+      (fs/create-dirs (fs/parent sub))
+      (fs/create-dirs (fs/parent (roll "10")))
+      (doseq [[what text] {"malformed JSON" (str (msg "a" 10) "{\"type\": \n")
+                           "nothing but malformed JSON" "{\"type\": \n"
+                           "a count that is none" (str (msg "a" 10) (msg "b" "\"many\""))
+                           "a last line cut short" (str (msg "a" 10) "{\"type\": \"assis")}]
+        (spit main text)
+        (is (thrown? Exception (tokens id)) what))
+      (spit main (msg "a" 10))
+      (spit sub "not json\n")
+      (is (thrown? Exception (tokens id)) "a subagent's file")
+      (spit sub (msg "c" 5))
+      (is (= {"m" {:input 2 :output 15}} (tokens id)) "read whole, it is the count")
+      (spit (roll "10") (str meta-l (rec "r1") "not json\n"))
+      (is (thrown? Exception (tokens cx)) "a Codex rollout")
+      (spit (roll "10") (str meta-l (rec "r1")))
+      (is (= 5 (reduce + (map :output (vals (tokens cx))))) "read whole, it is the count")
+      (spit (roll "11") (str meta-l (rec "r2")))
+      (is (thrown? Exception (tokens cx)) "a later rollout that does not place its responses")
+      (finally (fs/delete-tree tmp)))))
+
 (deftest macos-host-figures-from-sysctl-and-vm-stat
   (let [pts (sut/darwin-host-points "{ 8.87 17.55 28.88 }\n"
                                     "total = 2048.00M  used = 852.50M  free = 1195.50M  (encrypted)\n"
