@@ -96,6 +96,10 @@
      no review has seen the change."
     {:signature [:=> [:catn [:project :project/id] [:worktree :string] [:change :map]] [:maybe :map]]
      :delegates [jj/jj!]})
+  (Operation unsearched
+    "Why a review outcome, as outcome-of answers it, shows no defect search of the change as it is —
+     there is none, a newer one cannot be read, or its lens answered nothing — or nil when it does."
+    {:signature [:=> [:catn [:outcome [:maybe :map]]] [:maybe :string]]})
   (Operation review!
     "Review the change until it is clear or nothing more can be done here, and keep the outcome
      under the commits it read."

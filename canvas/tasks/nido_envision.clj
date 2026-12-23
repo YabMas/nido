@@ -6,6 +6,7 @@
    review and design machinery, print, exit."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.review.implementation :as implementation]
             [fukan.common.typing.malli]))
 
 (Module nido-envision
@@ -32,4 +33,10 @@
   (Operation review-cmd
     "Review the change at the cwd on the fabric, record its :review on the workstream when there is
      one, print what is owed, and exit 0 clear, 2 the agent owes, 3 the person does, 1 otherwise."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]}))
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation review-first!
+    "See to it that a review has searched the change the worktree at a directory holds, as it is,
+     running the review when none has: nil when one has, else why the change may not go on to land
+     and the way out."
+    {:signature [:=> [:catn [:cwd :string]] [:maybe :map]]
+     :delegates [implementation/change implementation/outcome-of implementation/unsearched]}))

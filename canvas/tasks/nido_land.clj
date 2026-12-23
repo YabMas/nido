@@ -9,6 +9,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
+            [canvas.tasks.nido-envision :as nido-envision]
             [canvas.core.release :as release]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.jj :as jj]
@@ -91,5 +92,5 @@
     {:signature [:=> [:catn [:args [:* :any]]] :int]
      :delegates [gate! record restart-daemon! release/with-upgrade-lock]})
   (Operation land-cmd
-    "bb entry point for land: run in no Job, it runs the landing again as the :landing Job it is, through the job-client under its clutch's operator, so every Job the landing opens is opened under it; exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
-    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land]}))
+    "bb entry point for land: run in no landing Job and naming no revision, it first sees the worktree's change reviewed as it is (review-first!), and stops where that is refused; then it runs the landing again as the :landing Job it is, through the job-client under its clutch's operator, so every Job the landing opens is opened under it; exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
+    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land nido-envision/review-first!]}))

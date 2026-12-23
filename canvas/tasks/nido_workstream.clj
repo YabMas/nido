@@ -10,6 +10,7 @@
             [canvas.coordinator.lane.landing :as landing]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.work :as work]
+            [canvas.tasks.nido-envision :as nido-envision]
             [fukan.common.typing.malli]))
 
 (Module nido-workstream
@@ -123,7 +124,9 @@
     "Land the change of the workstream of the session this runs in by its project's procedure,
      through lane-landing — where that landing names a PR (landing/names-pr?), land! is handed the
      workstream's own :github refs as :prs and settles which one lands, or the ref :pr names, which
-     is refused, landing nothing, when the workstream has no such ref. land! is told the working
+     is refused, landing nothing, when the workstream has no such ref. Either way the
+     change is first seen reviewed as it is (review-first!) — but where a PR is needed and the
+     workstream records none — and what that refuses reaches no land!. land! is told the working
      copy's finished commit (change/arc-tip), which the PR must hold; a working copy whose finished
      commit cannot be read lands no PR. What land! answered is
      recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing's
@@ -131,7 +134,7 @@
      step — :words the refusal's sentence and way out, then GitHub's words — which leaves the
      core's :merge grant held."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr landing/names-pr? landing/land! workstream/append-entry! workstream/append-landing-refused!]})
+     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/land! workstream/append-entry! workstream/append-landing-refused!]})
   (Operation bindings-cmd
     "bb nido:workstream:bindings — how many workstreams of each registered project the core has
      bound to no recipe, after binding them when asked to backfill."

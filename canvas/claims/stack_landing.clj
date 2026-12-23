@@ -44,7 +44,7 @@
   {:evidence "test" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-says-next-step-recorded
-  "pr-land* records a refusal's :detail sentence, followed by its :github words when there are any, as the :landing :refused entry's :words."
+  "The :landing :refused entry pr-land* appends for a refusal has as its :words the refusal's :detail sentence, followed by its :github words when there are any. An append that is refused or throws leaves no entry: it is warned about on stderr, and the refusal is answered all the same."
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim verification-stays-off-brian
