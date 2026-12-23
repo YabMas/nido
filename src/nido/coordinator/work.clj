@@ -2566,15 +2566,12 @@
                                     :read (read-whole (:read p) at entries @reached)))))
 
 (defn- with-own-liveness
-  "`live`, the held live session names, with the names of the entries `es` own — their sessions
-   and the workers their wind-down names — set as `fresh` reads them; every other name kept as
-   held. `fresh` is a set, or a thunk answering one, called only when the entries own a name."
-  [live fresh es]
-  (let [names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) es)]
-    (if (empty? names)
-      live
-      (let [fresh (if (set? fresh) fresh (fresh))]
-        (into (reduce disj (or live #{}) names) (filter fresh) names)))))
+  "`live`, the held live session names of `project`, with `names` set as the core has them now;
+   every other name kept as held. Nothing is read when `names` is empty."
+  [live project names]
+  (if (empty? names)
+    live
+    (into (reduce disj (or live #{}) names) (filter (live-session-names project names)) names)))
 
 (declare swap-project! held-value)
 
@@ -2628,7 +2625,7 @@
             names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) own)]
         (index-project project
                        (cond-> (assoc p
-                                      :live    (with-own-liveness (:live p) #(live-session-names project) own)
+                                      :live    (with-own-liveness (:live p) project names)
                                       :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id))
                                       :read    (into (assoc (:read p) [:entry ws-id] at)
                                                      (map (fn [n] [[:session n] at])) names))
@@ -4926,9 +4923,10 @@
              (boolean (some #(= v %) vals))))))
    facet-filter))
 
-(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? [:set :string]]] :any]}
   live-session-names
-  "Set of session names for `project` that are up, as the core knows it: the members of the
+  "Set of session names for `project` that are up — of `names` alone when given, no other session's
+   liveness being asked — as the core knows it: the members of the
    project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
    it is one, and one whose Session has a service Job running. THE liveness oracle of the surfaces: the TUI, the
    board's held rows and winding-down band, the pane's machine facts and bring-down! read this one
@@ -4940,13 +4938,16 @@
    A runtime brought up before its services ran as Jobs (2026-12-08) opened none, so the core
    cannot say whether it runs: its serving members are probed on their ports as before, until it
    is brought up again. Look back: none should remain past 2026-12-25."
-  [project]
-  (into #{}
-        (mapcat (fn [[_ st]]
-                  (domain/session-members-up
-                   st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
-                                             [(:app-port m) (:nrepl-port m)]))))))
-        (:states (replica/project (str "session:" (name project)) []))))
+  ([project] (live-session-names project nil))
+  ([project names]
+   (into #{}
+         (comp (map (fn [[_ st]] (cond-> st names (update :members select-keys names))))
+               (filter #(seq (:members %)))
+               (mapcat (fn [st]
+                         (domain/session-members-up
+                          st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
+                                                    [(:app-port m) (:nrepl-port m)])))))))
+         (:states (replica/project (str "session:" (name project)) [])))))
 
 (defn- activation-unit
   "The unit workstream `ws-id`'s newest activation opened, as its entry names it; one that names

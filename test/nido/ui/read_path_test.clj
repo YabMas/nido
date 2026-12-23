@@ -267,11 +267,13 @@
   ;; [acting-post-refreshes]: a wind-down's refresh, made before its pending mark clears, takes the
   ;; workstream's stopped sessions out of the winding-down band — and only that workstream's.
   (let [held {:order ["w" "x"] :live #{"w-s" "x-s"}
-              :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" ["x-s"])}}]
-    (with-redefs [work/live-session-names         (constantly #{})
+              :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" ["x-s"])}}
+        asked (atom [])]
+    (with-redefs [work/live-session-names         (fn [_ & [names]] (swap! asked conj names) #{})
                   nido.coordinator.work/refresh-entry (fn [_ _ e] e)]
       (let [p (#'work/refresh-one :brian (#'work/index-project :brian held) "w")]
         (is (= #{"x-s"} (:live p)) "the acted workstream's session reads down; the other's is kept as held")
+        (is (= [#{"w-s"}] @asked) "its own sessions' liveness is asked, and no other's")
         (is (= ["x"] (map :ws-id (#'work/held-winding-down p))))))))
 
 (defn- sweeping
@@ -284,7 +286,7 @@
         before @model]
     (try
       (reset! model {:projects {"brian" p0}})
-      (with-redefs [work/live-session-names              (fn [_] @live)
+      (with-redefs [work/live-session-names              (fn [_ & _] @live)
                     nido.coordinator.work/refresh-entry  (fn [_ _ e] e)
                     workstream/ledger-stamp              (fn [_ id] (when (contains? (:entries p0) id) "s"))
                     workstream/over-project              (fn [_ f]

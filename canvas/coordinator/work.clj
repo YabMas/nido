@@ -275,8 +275,9 @@
     "The sessions of a project that are up as the core knows it: the members of its Sessions
      domain's session-members-up reads as up, read through the replica so a render is told when one
      moves — a runtime brought up before its services ran as Jobs probed on its ports until it is
-     brought up again."
-    {:signature [:=> [:catn [:project :project/id]] :any] :delegates [domain/session-members-up]})
+     brought up again. Of the sessions named alone, when some are."
+    {:signature [:=> [:catn [:project :project/id] [:names [:? [:set :string]]]] :any]
+     :delegates [domain/session-members-up]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
      workstream is open and no drain's slice and holds a session a person works in — an open unit

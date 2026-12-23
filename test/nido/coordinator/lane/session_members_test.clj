@@ -85,6 +85,23 @@
         (is (= #{"lite-1" "old-jvm"} ((requiring-resolve 'nido.coordinator.work/live-session-names) "p"))
             "a lite member, and one on a runtime from before service Jobs, probed")))))
 
+(deftest the-liveness-of-named-sessions-asks-of-no-other
+  (with-tmp
+    (fn []
+      (let [probed (atom [])]
+        (with-redefs [sstate/read-registry (constantly {"/wt/a" (entry "mine" "p--w" :nrepl-port 1)
+                                                        "/wt/b" (entry "beside" "p--w" :nrepl-port 2)
+                                                        "/wt/c" (entry "other" "p--o" :nrepl-port 3)
+                                                        "/wt/d" (entry "down" "p--d" :nrepl-port 4)
+                                                        "/wt/l" (entry "lite-1" "p--l")})
+                      nido.platform.process/tcp-open? (fn [port] (swap! probed conj port) (not= 4 port))]
+          (members/observe!)
+          (reset! probed [])
+          (is (= #{"mine" "lite-1"}
+                 ((requiring-resolve 'nido.coordinator.work/live-session-names) "p" #{"mine" "down" "lite-1" "unknown"}))
+              "each named session as the whole reading has it, whatever runtime holds it")
+          (is (= [1 4] (sort @probed)) "no other session is probed, not even one on the same runtime"))))))
+
 (deftest the-sessions-a-reboot-stopped-are-held-for-their-revive-once
   (with-tmp
     (fn []

@@ -26,7 +26,7 @@
     (try
       (with-redefs [core/nido-root                    (constantly (str tmp))
                     project/list-projects             (constantly {:p {}})
-                    work/live-session-names           (fn [_] @live)]
+                    work/live-session-names           (fn [_ & _] @live)]
         (cstate/ensure-dirs!)
         (try
           (f)
