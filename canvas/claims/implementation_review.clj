@@ -7,6 +7,7 @@
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.coordinator.record.trend]
+            [canvas.platform.jj]
             [canvas.tasks.nido-envision]))
 
 (Claim the-review-runs-the-chosen-reviewer
