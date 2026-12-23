@@ -59,8 +59,9 @@
   governing-design
   "The design that governs the workstream, stamped as `ws/entry-at-seq` gives it — the one
    `generation/current-design` names over the current span — or nil when the span holds none.
-   Every reader of the governing design takes it from here or from `governing`, never from the
-   newest :design entry, which a paused plan or a re-cut makes a different answer."
+   Every reader of the governing design takes it from here, from `governing` or, over a ledger it is
+   handed, from `reading/governing-design`, never from the newest :design entry, which a paused
+   plan or a re-cut makes a different answer."
   [project ws-id]
   (when-let [w (ws/read-ws project ws-id)]
     (reading/governing-design (read-ledger-of project ws-id w))))

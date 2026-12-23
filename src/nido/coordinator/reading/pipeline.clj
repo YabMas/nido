@@ -832,12 +832,12 @@
                                        (standing/proceeding-decision ledger design)))})
     []))
 
-(def ^:private amendment-positions
-  "The positions whose next stage can be an amendment's own: the moved goal's, and the arc's
-   ordinary rungs the rest of the chain passes through. A retracted position can name the same
-   stage — :premise-retracted a :rebaseline, :design-retracted a :design — and the action it
-   chose is the retraction's, so it is not here."
-  #{:goal-superseded :baselined :designed})
+(def ^:private retraction-positions
+  "The positions a retraction chose. One can name the stage an amendment owes first —
+   :premise-retracted and :design-retracted both a :design — but the action is the retraction's,
+   which outranks the amendment, so none carries what the amendment owes. A blocker's needs no
+   naming here: :blocked asks for an answer, a stage no amendment owes."
+  #{:premise-retracted :design-retracted :intent-retracted})
 
 (def ^:private landing-boundary-kinds
   "The kinds that end a landing: what is refused before the newest of them belongs to a landing
@@ -915,9 +915,8 @@
 
    Returns {:at <position> :next {:stage :mode (:from) (:owed)} :stage <spine stage>
             :intake <kind> :read {…}} — or {:at :unplaceable :why …} when the ledger cannot be
-   read at all. :owed rides on :next only when the amendment's own position chose it and its stage
-   is the first the amendment of the newest survey's goal still owes: `amendment-owed`'s stages,
-   in order. :settled-in-notion rides only on a ticket a person settled in Notion since its last
+   read at all. :owed rides on :next when its stage is the first the amendment of the newest
+   survey's goal still owes and no retraction chose it: `amendment-owed`'s stages, in order. :settled-in-notion rides only on a ticket a person settled in Notion since its last
    stage choice and holds no unanswered blocker — the Notion status that did it — which is placed
    where a close is.
 
@@ -1038,15 +1037,15 @@
                       (= :landing-refused p) (refusal-next (:refusal facts))
                       :else (next-action p kind)))
           ;; What an amendment of the newest survey's goal still owes, carried beside the
-          ;; stage fired only when the position is one of the arc's and that stage is the
-          ;; first owed — the rungs the arc would otherwise name one at a time. Where a
+          ;; stage fired whenever that stage is the first owed — the rungs the arc would
+          ;; otherwise name one at a time, a design a review invalidated included. Where a
           ;; blocker or a retraction outranks it, the action is theirs and nothing rides
           ;; beside it.
           owed   (some->> (get-in bl [:intent :seq]) (amendment-owed ledger))
           nx     (let [n (next-of pos)]
                    (cond-> n
                      (and n (seq owed)
-                          (contains? amendment-positions pos)
+                          (not (retraction-positions pos))
                           (= (:stage n) (:stage (first owed))))
                      (assoc :owed owed)))]
       (cond->

@@ -701,9 +701,8 @@
 
    Returns {:at <position> :next {:stage :mode (:from) (:owed)} :stage <spine stage>
             :intake <kind> :read {…}} — or {:at :unplaceable :why …} when the ledger cannot be
-   read at all. :owed rides on :next only when the amendment's own position chose it and its stage
-   is the first the amendment of the newest survey's goal still owes: `amendment-owed`'s stages,
-   in order. :settled-in-notion rides only on a ticket a person settled in Notion since its last
+   read at all. :owed rides on :next when its stage is the first the amendment of the newest
+   survey's goal still owes and no retraction chose it: `amendment-owed`'s stages, in order. :settled-in-notion rides only on a ticket a person settled in Notion since its last
    stage choice and holds no unanswered blocker — the Notion status that did it — which is placed
    where a close is.
 

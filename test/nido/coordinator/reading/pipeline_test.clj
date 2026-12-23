@@ -352,6 +352,36 @@
                              (catch clojure.lang.ExceptionInfo e (ex-data e)))
                         [:reason :design])))))
 
+;; [one-rendering-of-an-owed-amendment]
+(deftest what-an-amendment-owes-rides-beside-its-first-stage-unless-a-retraction-chose-it
+  (let [amended [:intent {:format :intent :goal "g2" :done-when ["d"] :supersedes {:seq 1 :why "moved"}}]
+        next-at (fn [entries]
+                  (under :push-main nil
+                         (fn []
+                           (let [id (:id (ws/create! :brian {:external-refs []}))]
+                             (doseq [[k r] entries] (history/append-past-the-refusal! :brian id k r))
+                             (agree! :brian id)
+                             (select-keys (pipeline/of :brian id) [:at :next])))))]
+    (testing "a design a review invalidated, its goal then amended, carries what the amendment owes"
+      (let [{:keys [at next]}
+            (next-at (conj to-a-cleared-design
+                           [:design-verdict {:format :design-verdict :verdict :invalidated :round 1 :design-seq 4
+                                             :reason "a second path sums lines"
+                                             :invariants-broken [{:invariant "one summing path" :finding "it does not"}]
+                                             :needs "redesign"}]
+                           amended))]
+        (is (= [:design-invalidated :design] [at (:stage next)]))
+        (is (= [{:stage :design :intent 8 :supersedes 4} {:stage :decide-design :intent 8 :design nil}]
+               (:owed next)))))
+    (testing "a retracted one names the same stage, and carries none"
+      (let [{:keys [at next]}
+            (next-at (conj to-a-cleared-design
+                           [:retraction {:format :retraction :retracts {:seq 4} :because "untrue"
+                                         :evidence ["src/a.clj:1"]}]
+                           amended))]
+        (is (= [:design-retracted :design] [at (:stage next)]))
+        (is (not (contains? next :owed)))))))
+
 (deftest whether-a-landing-opens-a-pr-is-read-both-ways
   (doseq [[l lands?] [[:push-main false] [:pr-auto true] [:pr-squash true] [{:error :x} {:error :x}]]]
     (is (= lands? (reading/lands-pr? l) (landing/lands-pr? l)))))
