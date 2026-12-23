@@ -213,7 +213,8 @@
           (is (:landed result)))))))
 
 (deftest an-objection-has-the-check-run-again-unless-nothing-checked-rests-on-its-claim
-  (doseq [[about again?] [["theirs" false] ["ours" true] ["ours/its-old-id" true]]]
+  (doseq [[about again?] [["a/theirs" false] ["a/ours" true] ["a/its-old-id" true] ["b/only-theirs" false]
+                          ["b/part⊗unit" true] ["design:x" true]]]
     (testing about
       (let [wt     (repo!)
             newest (atom {:outcome nil :objections {"f0" "ours"}})
@@ -222,7 +223,7 @@
             (run-gate wt nil
                       :review   (fn [_ _] @newest)
                       :on-check (fn [dir] (swap! events conj :check)
-                                  (spit (#'land/elsewhere-file dir) (pr-str #{"theirs"})))
+                                  (spit (#'land/elsewhere-file dir) (pr-str {:elsewhere #{"a/theirs"} :known #{"a/theirs" "a/ours" "a/its-old-id"}})))
                       :on-test  (fn [_] (swap! events conj :test)
                                   (swap! newest assoc-in [:objections "f1"] about) 0))]
         (is (:landed result) out)
@@ -230,7 +231,7 @@
 
 (deftest an-objection-that-arrives-while-the-check-runs-has-it-run-again
   ;; the check may have read the ledger before the objection was written, so it is new to it
-  (doseq [[about again?] [["ours" true] ["theirs" false]]]
+  (doseq [[about again?] [["a/ours" true] ["a/theirs" false] ["b/only-theirs" false]]]
     (testing about
       (let [wt     (repo!)
             newest (atom {:outcome nil :objections {}})
@@ -240,21 +241,27 @@
                       :review   (fn [_ _] @newest)
                       :on-check (fn [dir] (swap! events conj :check)
                                   (swap! newest assoc-in [:objections "f1"] about)
-                                  (spit (#'land/elsewhere-file dir) (pr-str #{"theirs"})))
+                                  (spit (#'land/elsewhere-file dir) (pr-str {:elsewhere #{"a/theirs"} :known #{"a/theirs" "a/ours" "a/its-old-id"}})))
                       :on-test  (fn [_] (swap! events conj :test) 0))]
         (is (:landed result) out)
         (is (= (cond-> [:check :test] again? (conj :check)) @events))))))
 
 (deftest what-a-check-leaves-unread-or-unwritten-excuses-no-objection
   (let [dir (str (fs/create-temp-dir))]
-    (is (= #{} (#'land/take-elsewhere! dir)) "nothing written")
-    (spit (#'land/elsewhere-file dir) "#{\"a\"")
-    (is (= #{} (#'land/take-elsewhere! dir)) "cut short")
+    (is (nil? (#'land/take-elsewhere! dir)) "nothing written")
+    (spit (#'land/elsewhere-file dir) "{:elsewhere #{\"a\"}")
+    (is (nil? (#'land/take-elsewhere! dir)) "cut short")
     (spit (#'land/elsewhere-file dir) "#{\"a\"}")
-    (is (= #{"a"} (#'land/take-elsewhere! dir)))
+    (is (nil? (#'land/take-elsewhere! dir)) "of another shape")
+    (doseq [about ["a/b" "a"]]
+      (is (#'land/spoken-since? {:objections {}} {:objections {"r" about}} nil) "so any objection counts"))
+    (is (#'land/spoken-since? {:objections {}} {:objections {"r" "a/b"}} {:elsewhere #{} :known nil})
+        "nor does an id nobody named excuse one where main was not read")
+    (spit (#'land/elsewhere-file dir) (pr-str {:elsewhere #{"a"} :known #{"a" "b"}}))
+    (is (= {:elsewhere #{"a"} :known #{"a" "b"}} (#'land/take-elsewhere! dir)))
     (is (not (fs/exists? (#'land/elsewhere-file dir))) "taken once")
-    (is (#'land/spoken-since? {:objections {}} (Object.) #{}) "a reading that could not be made")
-    (is (#'land/spoken-since? {:outcome 1 :objections {}} {:outcome 2 :objections {}} #{}) "a review ended")))
+    (is (#'land/spoken-since? {:objections {}} (Object.) nil) "a reading that could not be made")
+    (is (#'land/spoken-since? {:outcome 1 :objections {}} {:outcome 2 :objections {}} nil) "a review ended")))
 
 (deftest a-claim-rests-on-everything-its-arguments-reach
   (let [j       (fn [id target & ps] {:node id :kind :justification :target target :premises (vec ps)})
@@ -272,9 +279,9 @@
           reading (update reading :nodes conj {:node ob :kind :obligation :status :due})
           apart   (#'land/elsewhere reading ["a"])]
       (is (not (contains? apart ob)) "an obligation is neither a claim nor an argument")
-      (is (#'land/spoken-since? {:objections {}} {:objections {"r" ob}} apart)
+      (is (#'land/spoken-since? {:objections {}} {:objections {"r" ob}} {:elsewhere apart :known #{}})
           "so an objection to one has the check run again")
-      (is (not (#'land/spoken-since? {:objections {}} {:objections {"r" "other"}} apart))))))
+      (is (not (#'land/spoken-since? {:objections {}} {:objections {"r" "other"}} {:elsewhere apart :known #{}}))))))
 
 (deftest what-reviews-have-said-changes-with-an-objection-and-not-with-an-approval
   (let [records (atom [{:id "e1" :subject "c" :verdict :holds}])

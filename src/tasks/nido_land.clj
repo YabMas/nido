@@ -328,9 +328,8 @@
   2)
 
 (def ^:private ^:dynamic *elsewhere*
-  "Where a check collects, from each reading of the fabric it makes, the claims and arguments that
-   reading holds and nothing it checked rests on (`elsewhere`): an atom of a vector of sets, or nil
-   when nobody asked."
+  "Where a check collects what each reading of the fabric it makes says of objections to come
+   (`note-elsewhere!`): an atom of a vector, or nil when nobody asked."
   nil)
 
 (defn- elsewhere
@@ -362,10 +361,45 @@
           (recur (into (pop todo) more) (into rests more)))
         (into #{} (comp (filter #(#{:claim :justification} (:kind %))) (map :node) (remove rests)) rows)))))
 
+(defn- named-in
+  "Every id the fabric `reading` names: its nodes, what they argue for, rest on and instantiate, and
+   its generics, which are no nodes of it and may have no instance to name them."
+  [reading]
+  (into (into #{} (keep #(if (map? %) (:generic %) %)) (:generics reading))
+        (comp (mapcat (fn [r] (concat [(:node r) (:target r) (:instance-of r)] (:premises r)
+                                      (mapcat #(concat (:premises %) (:justifications %) [(:justification %)])
+                                              (:why r)))))
+              (keep identity))
+        (:nodes reading)))
+
 (defn- note-elsewhere!
-  "Keep, for whoever asked (`*elsewhere*`), what `reading` holds that none of `ids` rests on."
-  [reading ids]
-  (when *elsewhere* (swap! *elsewhere* conj (elsewhere reading ids))))
+  "Keep, for whoever asked (`*elsewhere*`), what `reading` holds that none of `ids` rests on
+   (`elsewhere`) and every id it names. `base` is the reading of main the change was compared with,
+   whose ids are named too: a claim the change renamed goes by its old id there."
+  ([reading ids] (note-elsewhere! reading ids nil))
+  ([reading ids base]
+   (when *elsewhere*
+     (swap! *elsewhere* conj {:elsewhere (elsewhere reading ids)
+                              :named     (into (set ids) (concat (named-in reading) (named-in base)))
+                              :main?     (boolean (seq (:nodes base)))}))))
+
+(defn- left-by
+  "What a passed check leaves of the `noted` readings (`note-elsewhere!`): `:elsewhere`, what every
+   one holds and nothing checked rests on, and `:known`, every id any of them names — nil when none
+   of them read main, since an id main alone names would then pass for one nobody has."
+  [noted]
+  {:elsewhere (if (seq noted) (apply set/intersection (map :elsewhere noted)) #{})
+   :known     (when (some :main? noted) (into #{} (mapcat :named) noted))})
+
+(defn- excused?
+  "Whether an objection to `about` can turn no check that left `left` (`left-by`) into a refusal:
+   nothing it checked rests on it, or it is a claim or argument by its id (`<namespace>/<name>`) that
+   neither the landing's tree nor main names, so another branch alone declares it."
+  [{:keys [elsewhere known]} about]
+  (boolean (or (contains? elsewhere about)
+               (and known
+                    (re-matches #"[^/⊗\s]+/[^/⊗\s]+" (str about))
+                    (not (contains? known about))))))
 
 (defn- envisioned-check
   "Refuse unless the fabric, read on the tree being landed, still clears the workstream's
@@ -429,7 +463,7 @@
         outcome (impl/outcome-of project worktree chg)
         ;; the claims the review's lens found broken are at stake as the change's own agenda is
         raised  (vec (:raised outcome))
-        {:keys [tip agenda change error laws]} (impl/read-change! {:project project :ws-id ws-id :raised raised
+        {:keys [base tip agenda change error laws]} (impl/read-change! {:project project :ws-id ws-id :raised raised
                                                                    :worktree worktree :design design :change chg})]
     (if error
       (unreadable-fabric error)
@@ -440,7 +474,7 @@
                                          (mapv :id (:fixer r0)) nil)
             r       (impl/route tip agenda {:raised raised :pre (keys (:pre bv))})
             owed    (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
-            _       (note-elsewhere! tip (concat (:at-stake r) (:arguments agenda) owed))
+            _       (note-elsewhere! tip (concat (:at-stake r) (:arguments agenda) owed) base)
             unseen  (cond
                       (nil? outcome)                 "no review has seen the change as it is"
                       (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
@@ -495,9 +529,8 @@
    The files checked are `:cwd`'s; the workstream they are held to is `:ws-cwd`'s, which is
    `:cwd` unless a landing names the worktree it lands for while checking the tree it pushes.
 
-   Given `:elsewhere <file>`, a check that passes writes there, as an EDN set, the claims and
-   arguments its fabric readings all hold and nothing it checked rests on (`elsewhere`) — none
-   when it read no fabric."
+   Given `:elsewhere <file>`, a check that passes writes there, as EDN, which objections to come
+   cannot turn it into a refusal (`left-by`, read by `excused?`) — none when it read no fabric."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
@@ -506,7 +539,7 @@
     (binding [*elsewhere* (atom [])]
       (let [code (apply max (mapv #(% files ws) [standing-check structure-check claims-check slice-check]))]
         (when-let [f (and (zero? code) (some-> (:elsewhere opts) str not-empty))]
-          (spit f (pr-str (if-let [sets (seq @*elsewhere*)] (apply set/intersection sets) #{}))))
+          (spit f (pr-str (left-by @*elsewhere*))))
         code))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -748,26 +781,27 @@
     {:surface-only? false :why "jj could not list the paths the arc changes"}))
 
 (defn- elsewhere-file
-  "Where the check of a landing's tree at `dir` leaves what it does not rest on: beside the tree,
+  "Where the check of a landing's tree at `dir` leaves what `excused?` reads: beside the tree,
    never in it, so it is no part of what is pushed."
   [dir]
   (str dir ".elsewhere.edn"))
 
 (defn- run-check
   "bb nido:land:check as a process in `dir`, over `dir`'s files, held to `ws-cwd`'s workstream; its
-   exit code. It acts for this process's clutch, as `run-tests` does, and leaves what it read and
-   does not rest on in `elsewhere-file`."
+   exit code. It acts for this process's clutch, as `run-tests` does, and leaves which objections
+   to come cannot turn it in `elsewhere-file`."
   [dir ws-cwd]
   (run-job! :fukan-check dir (clutch/child-env) ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd
                                                  ":elsewhere" (elsewhere-file dir)]))
 
 (defn- take-elsewhere!
-  "What the check of the tree at `dir` left in `elsewhere-file`, which is removed: a set of ids,
-   empty when it left none that can be read — so every objection then has the check run again."
+  "What the check of the tree at `dir` left in `elsewhere-file` (`left-by`), which is removed: nil
+   when it left nothing that can be read — so every objection then has the check run again."
   [dir]
   (let [f (elsewhere-file dir)]
-    (try (let [s (edn/read-string (slurp f))] (if (set? s) s #{}))
-         (catch Exception _ #{})
+    (try (let [{:keys [elsewhere known] :as left} (edn/read-string (slurp f))]
+           (when (and (set? elsewhere) (or (nil? known) (set? known))) left))
+         (catch Exception _ nil)
          (finally (fs/delete-if-exists f)))))
 
 (defn- landing-workspace!
@@ -839,15 +873,14 @@
 (defn- spoken-since?
   "Whether reviews have said anything between the readings `before` and `now` (`review-seen`) that
    could turn a check passed at `before` into a refusal: a review of the change ended, a reading
-   could not be made, or a new objection — unless it is about something in `elsewhere`, which that
-   check read and nothing it checked rests on."
-  [before now elsewhere]
+   could not be made, or a new objection — unless what that check `left` excuses it (`excused?`)."
+  [before now left]
   (cond
     (= before now)                                           false
     (not (and (map? before) (map? now)))                     true
     (not= (dissoc before :objections) (dissoc now :objections)) true
     :else (boolean (some (fn [[id about]] (and (not (contains? (:objections before) id))
-                                               (not (contains? elsewhere about))))
+                                               (not (excused? left about))))
                          (:objections now)))))
 
 (defn- land-copies!
@@ -855,8 +888,8 @@
    on any refusal. `onto` is the commit of origin's main they were copied onto. The check runs
    before the suite, and not at all when it passed these copies' tree already: `checked` is what an
    earlier pass of this landing was checked on, the main it was copied `:onto`, what reviews had
-   said then, `:review` (`review-seen`), and what it read and does not rest on, `:elsewhere`. An
-   outcome, or an objection to anything not elsewhere, recorded since has the check run again
+   said then, `:review` (`review-seen`), and what it left, `:elsewhere` (`take-elsewhere!`). An
+   outcome, or an objection it does not excuse (`excused?`), recorded since has the check run again
    before the push. `check-only?` stops once the check has passed, testing and pushing nothing.
    {:landed <commit>}, {:checked {:onto :review :elsewhere}} or {:refused :way-out}."
   [cwd {:keys [dir]} copies onto {:keys [check-only? checked]}]
@@ -908,7 +941,7 @@
                                        (when-not full? ", less the tests that start a real fukan, which the nightly suite runs")))
                                (run-tests dir (cond (:surface-only? @fp) (:tests @fp)
                                                     (not full?)          :skip-fukan))))
-                apart      (atom (or (:elsewhere checked) #{}))
+                apart      (atom (:elsewhere checked))
                 check!     (fn []
                              (step "running bb nido:land:check at " (short-id l))
                              (let [code (run-check dir cwd)]

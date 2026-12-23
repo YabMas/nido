@@ -358,15 +358,28 @@
         tip  (fabric-reading (live "at-stake") (live "premise") (live "moved/new-id") (live "theirs")
                              {:node "why" :kind :justification :status :holds :target "at-stake"
                               :premises ["premise"]})
-        ask  (fn [tip]
+        base (fabric-reading (live "at-stake") (live "moved/old-id"))
+        ask  (fn [tip & [base]]
                (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
-                     :fabric {:tip tip :agenda {:claims ["at-stake" "moved/new-id"] :unaccounted []}}
+                     :fabric {:base base :tip tip
+                              :agenda {:claims ["at-stake" "moved/new-id"] :unaccounted []}}
                      :args [":elsewhere" f]}))]
+    (is (zero? (first (ask tip base))))
+    (let [{:keys [elsewhere known]} (edn/read-string (slurp f))]
+      (is (= #{"theirs"} elsewhere)
+          "never the claims at stake, the arguments for them, or their premises")
+      (is (= #{"at-stake" "premise" "moved/new-id" "moved/old-id" "theirs" "why"} known)
+          "every id the tree or main names, a renamed claim's old one among them"))
+    (is (zero? (first (ask (assoc tip :generics [{:generic "rule/every-one" :holder "rule"}])
+                           (assoc base :generics [{:generic "rule/was" :holder "rule"}])))))
+    (let [{:keys [elsewhere known] :as left} (edn/read-string (slurp f))
+          objection (fn [id] (#'land/spoken-since? {:objections {}} {:objections {"r" id}} left))]
+      (is (every? known ["rule/every-one" "rule/was"]) "a generic no claim is an instance of is named too")
+      (is (not-any? elsewhere ["rule/every-one" "rule/was"]))
+      (is (objection "rule/every-one") "so an objection to it has the check run again")
+      (is (not (objection "rule/nobody-here-has"))))
     (is (zero? (first (ask tip))))
-    (is (= #{"theirs"} (edn/read-string (slurp f)))
-        "never the claims at stake, the arguments for them, or their premises")
-    (is (not (contains? (edn/read-string (slurp f)) "moved/old-id"))
-        "nor a claim under an id the tree no longer holds")
+    (is (nil? (:known (edn/read-string (slurp f)))) "nothing is said to be unknown where main was not read")
     (fs/delete f)
     (is (= 1 (first (ask (update-in tip [:nodes 0] assoc :status :due :root-cause true
                                     :why [{:because :no-valid-evidence}])))))
