@@ -28,7 +28,8 @@
      change put at stake — its code or its text moved since it left main — is live there, judged at
      what it reads now with no finding open against it, and no public function it added goes
      unaccounted for; and, when its workstream's design was envisioned on the fabric, that design
-     still clears. It judges nothing: what a review judged is read back from the fabric's ledgers.
+     still clears. What a review judged is read back from the fabric's ledgers; a judge is asked
+     only of claims that passed on this tree and that a finding alone now holds back.
      A reading that cannot be had refuses."
     {:signature [:=> [:catn [:files :string] [:cwd :string]] :int]})
   (Operation cmd

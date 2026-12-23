@@ -39,9 +39,21 @@
   "The landing check refuses when it cannot have a reading of the fabric on the tree being landed."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
-(Claim landing-judges-nothing
-  "The landing check asks no judge: every verdict it goes by is one already in the fabric's ledgers."
-  {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+(Claim landing-asks-only-what-a-finding-alone-blocks
+  "The landing check asks a judge only when all that holds the change back is claims it put at stake whose newest judgement valid on the tree being landed holds and against which a finding stands; it then asks of exactly those claims, on that tree, showing the judge each finding that stands against them. When anything else holds the change back it asks no judge and refuses."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+
+(Claim landing-asks-main-of-what-its-own-tree-fails
+  "A claim the landing check's judge finds failing on the tree being landed refuses the landing unless it failed already where the change left main and the change did not rewrite it. Where no judgement valid on main's tree there answers that, the check asks the judge of the claim on that tree."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+
+(Claim landing-refuses-what-its-judge-leaves-open
+  "A claim the landing check asked a judge of and got no verdict on, at the landing's tree or at main's, for whatever reason, refuses the landing."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+
+(Claim landing-records-what-its-judge-answers
+  "Every verdict the landing check's judge gives is recorded in the project's fabric ledger, traced at what it read: one that holds with failing evidence on each finding it was shown, one that fails as evidence alone, with no new finding. The landing whose check recorded a verdict never counts it as an objection made since that check."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim landing-waits-for-no-acceptance
   "An assumption the change put at stake that the person has not yet accepted does not by itself make the landing check refuse."

@@ -77,6 +77,15 @@
   (Operation base-verdicts!
     "Whether each claim failing at the tip held where the change left main."
     {:signature [:=> [:catn [:ctx :map] [:ids [:sequential :string]] [:judge [:maybe fn?]]] :map]})
+  (Operation held-by-findings
+    "The at-stake claims a finding alone holds back, when they are all that keeps the change from
+     being clear; else none."
+    {:signature [:=> [:catn [:reading :map] [:routed :map]] [:vector :string]]})
+  (Operation judge-again!
+    "Ask the judge of claims a finding alone holds back, showing it those findings, and record what
+     it answers as evidence: the ids of what was recorded, and the claims it gave no verdict on."
+    {:signature [:=> [:catn [:ctx :map] [:reading :map] [:ids [:sequential :string]]]
+                 [:map [:recorded [:vector :string]] [:unanswered [:vector :string]]]]})
   (Operation pre-existing-path
     "Where a review lists the claims it found failing on main too."
     {:signature [:=> [:catn [:project :project/id] [:run :string]] :string]})
