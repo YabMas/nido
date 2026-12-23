@@ -448,3 +448,18 @@
     (is (nil? (get-in s [:units "u" :moved])))
     (is (not (str/includes? (get-in (-> s (turn-started "t" 20) (turn-admitted "t" 21)) [:jobs "t" :spec :instructions])
                             "rebased")))))
+
+(deftest the-core-s-rebase-keeps-a-read-only-its-command-gave-outside-code-held
+  ;; [code-held-admits-the-rebase]
+  (let [spec-of (fn [state extra]
+                  (let [c (update-in (:command (first (rebases state 100))) [:spec] merge extra)
+                        s (step! state (assoc c :now 100))]
+                    (get-in s [:jobs (:job c) :spec])))
+        held    (reduce (fn [s kind] (step! s {:command :append-entry :after (d/latest-seq s)
+                                               :row {:kind kind :at "t" :ext "edn"} :content "{}"}))
+                        (moved) [:activated :design])]
+    (is (nil? (d/code-held (moved))))
+    (is (true? (:read-only? (spec-of (moved) {:read-only? true}))))
+    (is (not (contains? (spec-of (moved) {}) :read-only?)) "one that gave none starts without one")
+    (is (= :design-not-cleared (d/code-held held)))
+    (is (not (contains? (spec-of held {:read-only? true}) :read-only?)) "the held rebase has it dropped")))

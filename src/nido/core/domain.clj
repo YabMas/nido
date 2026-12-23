@@ -2581,7 +2581,10 @@
         (refuse :unit-is-rebasing :unit unit)
         (not= (:onto due) (:rebase-onto spec))   (refuse :not-the-noted-main :onto (:rebase-onto spec) :noted (:onto due))
         :else (apply accept (opened state {:event :job-started :job job :unit unit
-                                           :spec (assoc (select-keys spec [:executor :job-type :argv :rebase-onto])
+                                           ;; a :read-only? the command gave stands but under code-held,
+                                           ;; as on any other job [code-held-admits-the-rebase]
+                                           :spec (assoc (select-keys spec (cond-> [:executor :job-type :argv :rebase-onto]
+                                                                            (not (code-held state)) (conj :read-only?)))
                                                         :cwd (get-in state [:units unit :session :cwd]))}
                                     now))))
     ;; A UnitOfWork's command Job runs its argv where its spec says, needing no session: no
