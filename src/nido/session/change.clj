@@ -481,8 +481,16 @@
           prior  (when (fs/exists? rec) (slurp (str rec)))
           refused! (fn [e]
                      ;; a rebase that never happened leaves the record as it found it — the commit
-                     ;; it tried included, noted before it began
-                     (if prior (spit (str rec) prior) (fs/delete-if-exists rec))
+                     ;; it tried included, noted before it began — save that, where no earlier
+                     ;; rebase stands in it, it names the commit holding this one's uncommitted
+                     ;; edits: an abandon called next fails, and still names where they are
+                     ;; [failed-undo-loses-no-work]
+                     (let [kept (some-> prior edn/read-string)
+                           held (if jj? before edits)]
+                       (cond
+                         (and held (not (:before kept))) (spit (str rec) (pr-str (assoc kept :uncommitted held)))
+                         prior                           (spit (str rec) prior)
+                         :else                           (fs/delete-if-exists rec)))
                      (throw e))
           ;; each other workspace whose working copy the rewrite made a new commit of: its name,
           ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
@@ -499,15 +507,25 @@
                      ;; a rebase cut off part-way — refused, its command killed or past its deadline,
                      ;; a read after it failing — is undone before it is answered as failed
                      ;; [cut-off-rebase-is-undone] [failed-rebase-loses-no-work], as is one that
-                     ;; stopped on a conflict holding edits aside; one that cannot be undone keeps its record and names where the edits are. A jj
+                     ;; stopped on a conflict holding edits aside; one that cannot be undone keeps its
+                     ;; record and names where the edits are, and the paths it left conflicted. A jj
                      ;; rewrite that took effect before its command was cut off may have carried
                      ;; other workspaces along: they are recorded first, so the undo puts them back
-                     (let [unread
+                     (let [left  (atom (vec (:conflicts (ex-data e))))
+                           ;; read before the undo touches anything, where `e` does not name them;
+                           ;; unreadable, none is named and the undo goes on
+                           left! (fn [read!]
+                                   (when (empty? @left)
+                                     (try (reset! left (vec (read!))) (catch Exception _ nil))))
+                           unread
                            (try
                              (if-not jj?
-                               (do (abandon-rebase* project asked) nil)
+                               (do (left! #(git-conflicts dir))
+                                   (abandon-rebase* project asked)
+                                   nil)
                                (do (fresh! dir)
                                    (when (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))
+                                     (left! #(conflicts dir (own (arc-over commit))))
                                      ;; which were carried cannot be read: the arc is undone all
                                      ;; the same, and the answer says they were not put back
                                      (let [unread (when-not (:workspaces (rebase-record rec))
@@ -520,8 +538,8 @@
                                                     (when-let [held (if jj? before edits)]
                                                       (str "; the uncommitted edits are in commit " held)))
                                                (cond-> {:session session :commit commit}
-                                                 ;; the conflict it stopped on still stands
-                                                 (:put-back (ex-data e)) (assoc :left (:put-back (ex-data e))))
+                                                 ;; the conflict it left still stands
+                                                 (seq @left) (assoc :left @left))
                                                undo))))]
                        (refused! (if unread
                                    (ex-info (str (ex-message e) "; it is undone, but whether it moved another workspace ("
@@ -554,6 +572,12 @@
             timed-out
             (undone! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
             (zero? exit)        left
+            ;; git exits 1 when it stops on a conflict; any other exit beside conflicted paths is a
+            ;; command that was killed, or died, before it could stop there by itself
+            ;; [cut-off-rebase-is-undone]
+            (and (seq left) (not= 1 exit))
+            (undone! (ex-info (str "git rebase onto " commit " was cut off, exiting " exit)
+                              {:commit commit :exit exit :err err}))
             ;; not cut off: git ended by itself, stopped on a conflict. It holds the tracked edits
             ;; aside until the rebase ends — in neither the working copy nor a path it names — so
             ;; the rebase is undone, which gives them back [uncommitted-work-survives-the-rebase]
@@ -652,7 +676,8 @@
    undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names —
    or, when that undo itself fails, the commit its failure names;
    one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
-   back on the commits it had, and one whose undo failed names them as :left. With {:token t}, the record of the rebase it makes keeps `t`, which
+   back on the commits it had, and any rebase whose undo failed names the paths it left conflicted,
+   where they could be read, as :left. With {:token t}, the record of the rebase it makes keeps `t`, which
    `rebase-standing` answers while that rebase stands — so a caller can tell the rebase it made from
    a later one onto the same commit."
   ([project session commit] (rebase-onto! project session commit nil))

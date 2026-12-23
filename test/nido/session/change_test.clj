@@ -981,6 +981,71 @@
         (is (not (:under-way (change/rebase-standing :nido "s"))))
         (is (nil? (:onto (change/rebase-standing :nido "s"))) "and no rebase is recorded as standing")))))
 
+(defn- ending-rebase
+  "`launch/sh!` with `tool`'s rebase run for real and then answered as `end`, and, where `broken`
+   is given, every command beginning with it failing."
+  [tool end & [broken]]
+  (let [sh! launch/sh!]
+    (fn [opts & argv]
+      (let [argv' (vec (flatten argv))]
+        (cond
+          (= [tool "rebase"] (take 2 argv'))
+          (let [r (apply sh! opts argv)] (if (some #{"--abort"} argv') r (merge r end)))
+          (and broken (= broken (take (count broken) argv'))) {:exit 1 :out "" :err "no space left"}
+          :else (apply sh! opts argv))))))
+
+(deftest a-git-rebase-killed-on-a-conflict-is-undone
+  ;; [cut-off-rebase-is-undone]: with nothing held aside, the exit alone tells it from one that stopped
+  (with-git-wt [wt]
+    (with-home [_]
+      (let [before (git wt "rev-parse" "HEAD")
+            m      (git-move-main! wt "a.txt" "a, by main\n")
+            r      (with-redefs [launch/sh! (ending-rebase "git" {:exit 137 :err "killed"})]
+                     (change/rebase-onto! :nido "s" m))]
+        (is (re-find #"cut off" (str (:failed r))))
+        (is (not (or (:put-back r) (:left r))) "undone, it leaves no conflict to name")
+        (is (= before (git wt "rev-parse" "HEAD")))
+        (is (= {:onto nil :tried m} (change/rebase-standing :nido "s")))))))
+
+(deftest a-cut-off-rebase-whose-undo-fails-names-its-conflicts
+  ;; [a-conflict-not-put-back-is-named]
+  (let [late {:exit 124 :err "did not end" :timed-out true}]
+    (with-git-wt [wt]
+      (with-home [_]
+        (let [m (git-move-main! wt "a.txt" "a, by main\n")]
+          (with-redefs [launch/sh! (ending-rebase "git" late ["git" "reset"])]
+            (is (= ["a.txt"] (:left (change/rebase-onto! :nido "s" m))))))))
+    (with-wt [wt]
+      (with-home [_]
+        (let [m (move-main! wt "a.txt" "a, by main\n")]
+          (with-redefs [launch/sh! (ending-rebase "jj" late ["jj" "edit"])]
+            (is (= ["a.txt"] (:left (change/rebase-onto! :nido "s" m))))))))))
+
+(deftest an-abandon-after-a-rebase-undone-by-itself-still-names-the-commit-holding-the-edits
+  ;; [failed-undo-loses-no-work]
+  (with-git-wt [wt]
+    (with-home [_]
+      (spit (str (fs/path wt "base.txt")) "edited\n")
+      (spit (str (fs/path wt "new.txt")) "untracked\n")
+      (let [m    (git-move-main! wt "a.txt" "a, by main\n")
+            held #(:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))]
+        (is (= ["a.txt"] (:put-back (change/rebase-onto! :nido "s" m))))
+        (is (:failed (change/abandon-rebase! :nido "s")) "undone already")
+        (is (some? (held)))
+        (is (= ["edited" "untracked"] [(git wt "show" (str (held) ":base.txt")) (git wt "show" (str (held) ":new.txt"))])))))
+  (testing "a rebase still standing keeps the commit its own undo needs named"
+    (with-git-wt [wt]
+      (with-home [_]
+        (spit (str (fs/path wt "base.txt")) "edited\n")
+        (let [held #(:uncommitted (#'change/rebase-record (#'change/rebase-record-path :nido wt)))
+              m1   (git-move-main! wt "m.txt" "by main\n")
+              _    (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1)))
+              was  (held)
+              m2   (git-move-main! wt "a.txt" "a, by main\n")]
+          (spit (str (fs/path wt "base.txt")) "edited again\n")
+          (is (:put-back (change/rebase-onto! :nido "s" m2)))
+          (is (= was (held))))))))
+
 (deftest an-undo-that-fails-names-the-commit-holding-the-edits
   (with-git-wt [wt]
     (with-home [_]
