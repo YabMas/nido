@@ -395,6 +395,14 @@
         (is (= 1 (count @lock-calls))
             "ensure-ready! itself takes exactly one lock around advance+role")))))
 
+(deftest a-main-that-cannot-be-read-is-not-one-without-the-file
+  (let [answer (fn [res rel] (with-redefs [nido.platform.launch/sh! (constantly res)]
+                               (shared/main-holds-file? "/repos/brian" rel)))]
+    (is (true? (answer {:exit 0 :out "db/a.sql\n" :err ""} "db/a.sql")))
+    (is (false? (answer {:exit 0 :out "" :err "Warning: No matching entries"} "db/a.sql")))
+    (is (false? (answer {:exit 1 :out "" :err "asked"} "/elsewhere/a.sql")) "outside the repository: jj is not asked")
+    (is (thrown? clojure.lang.ExceptionInfo (answer {:exit 1 :out "" :err "no main@origin"} "db/a.sql")))))
+
 (deftest every-jj-read-of-the-migrations-names-its-repo
   ;; [jj-reads-name-the-repo]: which repository and revision a migration reading reads never
   ;; depends on the calling process's working directory — every jj command names it by -R.
@@ -411,6 +419,7 @@
                               :else                 "select 1;")}))]
     (with-redefs [nido.platform.launch/sh! jj]
       (shared/list-main-migration-files repo)
+      (shared/main-holds-file? repo "V1__a.sql")
       (shared/materialize-one! repo (str (fs/create-temp-dir)) "V1__a.sql")
       (shared/main-commit repo)
       (shared/offending-migrations repo "@"))
@@ -437,6 +446,7 @@
                               :else                 "select 1;")}))]
     (with-redefs [nido.platform.launch/sh! jj]
       (shared/list-main-migration-files repo)
+      (shared/main-holds-file? repo "V1__a.sql")
       (shared/materialize-one! repo (str (fs/create-temp-dir)) "V1__a.sql")
       (shared/main-commit repo)
       (shared/offending-migrations repo "@"))

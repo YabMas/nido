@@ -108,6 +108,8 @@
     "The migration files on `main@origin`, read through jj — one checkout-free read, so a
      session's own branch cannot influence what the shared cluster migrates to."
     {:signature [:=> [:catn [:source-repo Path]] [:vector :string]]})
+  (Operation main-holds-file? "Whether `main@origin` holds a file."
+    {:signature [:=> [:catn [:source-repo Path] [:rel :string]] :boolean]})
   (Operation materialize-main-file! "Write one file as `main@origin` holds it to a path."
     {:signature [:=> [:catn [:source-repo Path] [:rel :string] [:target Path]] :any]})
   (Operation materialize-one! "Write one `main@origin` migration file into a directory."

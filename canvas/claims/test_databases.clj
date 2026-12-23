@@ -22,7 +22,7 @@
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim lost-test-db-rebuilt-by-next-run
-  "A session whose test database is gone is handed it again at its next bring-up, or the next time its context is made for a runtime it shares: under the same name, in the project's test cluster, cloned from the template. The credentials its context gives may also create it, so a project's own test fixture can rebuild it within a run; what that fixture then does about its cached connections and its branch's migrations is the project's."
+  "A session whose test database is gone is handed it again at its next bring-up, or the next time its context is made for a runtime it shares: under the same name, in the project's test cluster, made as a new session's is [template-is-nidos-alone]. The credentials its context gives may also create it, so a project's own test fixture can rebuild it within a run; what that fixture then does about its cached connections and its branch's migrations is the project's."
   {:evidence "round" :owner session-test-pg :reads [session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-cluster-rebuilt-only-when-down
@@ -38,7 +38,7 @@
   {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
 (Claim template-is-nidos-alone
-  "The template database every session's test database is cloned from is migrated by nido to main@origin only, and no session's service context names it."
+  "The template database every session's test database is cloned from is built by nido from the baseline main@origin holds and migrated to main@origin only, and no session's service context names it. A template built from any other baseline is built again at the next session start, never while a session's database is being cloned from it, and no session's database is dropped for it. Where main@origin holds no baseline there is no template: a session is given a database built from its own checkout's baseline, which no other session's is cloned from. Where main@origin cannot be read the start is refused, saying so. Only a project with no source repository to read main from has its template built from a session's checkout."
   {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-connections-bounded-apart

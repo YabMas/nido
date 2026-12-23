@@ -717,6 +717,20 @@
          (filter #(str/ends-with? % ".sql"))
          (mapv (comp str fs/file-name)))))
 
+(defn ^{:malli/schema [:=> [:cat :Path :string] :boolean]}
+  main-holds-file?
+  "Whether main@origin holds the file `rel` (relative to the repository root), via jj. A path
+   outside the repository is none main holds. Throws on a jj error, so a main that cannot be read
+   never reads as one without the file."
+  [source-repo rel]
+  (and (fs/relative? rel)
+       (let [res (launch/sh! {:timeout-ms jj-ms}
+                             "jj" "--ignore-working-copy" "-R" (repo-path source-repo)
+                             "file" "list" "-r" main-rev (str "root:" rel))]
+         (when-not (zero? (:exit res))
+           (throw (ex-info "jj file list failed" {:file rel :error (:err res)})))
+         (not (str/blank? (:out res))))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :string :Path] :any]}
   materialize-main-file!
   "Write the file `rel` (relative to the repository root) as main@origin holds it to `target`, via

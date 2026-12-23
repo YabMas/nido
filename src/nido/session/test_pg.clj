@@ -31,6 +31,10 @@
    a hash, see `session-db-name`."
   "nido_test_template")
 
+(def ^:private own-build-db
+  "Where a session's database is built when main holds no baseline (`clone-own-baseline!`)."
+  "nido_test_own_build")
+
 (def ^:private default-max-connections 200)
 
 (defn- cluster-dir [project-name]
@@ -146,34 +150,97 @@
 ;; The template
 ;; ---------------------------------------------------------------------------
 
-(defn- build-template!
-  "Create the template from the project's baseline: main@origin's, read from `source-repo`, since
-   whichever session comes first builds it for every other and its own checkout may hold a
-   branch's. Without a source repo, `project-dir`'s."
-  [port {:keys [db-user schema baseline project-dir source-repo]}]
-  (core/log-step "Building the test template database from the baseline")
-  (let [setup! #(pg/setup-fresh-database! {:bin-dir (pg/find-pg-bin-dir) :pg-port port :db-user db-user
-                                           :db-name template-db :schema schema :baseline baseline
-                                           :project-dir %})]
+(defn- built-from
+  "The Flyway checksum of the baseline the template was built from, as its history records it, or
+   nil when it records none: a build that was cut off before it was done."
+  [port db-user {:keys [schema baseline]}]
+  (let [table (str (when schema (str schema ".")) "flyway_schema_history")]
+    (when (= "t" (str/trim (psql! port db-user template-db (str "select to_regclass('" table "') is not null"))))
+      (some-> (psql! port db-user template-db
+                     (str "select checksum from " table " where version = '" (:version baseline "1") "'"))
+              str/trim not-empty parse-long))))
+
+(defn- build-database!
+  "Create the database `db-name` from the baseline under `dir`, replacing the one there is."
+  [port {:keys [db-user schema baseline]} db-name dir]
+  (psql! port db-user "postgres" (str "DROP DATABASE IF EXISTS " db-name " WITH (FORCE)"))
+  (pg/setup-fresh-database! {:bin-dir (pg/find-pg-bin-dir) :pg-port port :db-user db-user
+                             :db-name db-name :schema schema :baseline baseline
+                             :project-dir dir}))
+
+(defn- advance-to-main!
+  "Apply main@origin's pending migrations to the database `db-name`."
+  [port {:keys [db-user schema source-repo]} db-name]
+  (shared/advance-shared-to-main! {:port port :db-name db-name :owner-user db-user
+                                   :schema schema :source-repo source-repo}))
+
+(defn- mains-baseline!
+  "Write the baseline main@origin holds under `dir` and return its path, or nil when main holds
+   none. Throws when main cannot be read: whether it holds one is then unknown."
+  [{:keys [baseline source-repo]} dir]
+  (let [file (:file baseline)
+        path (str (fs/path dir file))]
+    (try
+      (when (shared/main-holds-file? source-repo file)
+        (shared/materialize-main-file! source-repo file path)
+        path)
+      (catch clojure.lang.ExceptionInfo e
+        (throw (ex-info (str "The test template is built from main's baseline, and " file
+                             " could not be read at main@origin: " (str/trim (str (:error (ex-data e)))))
+                        (assoc (ex-data e) :source-repo source-repo
+                               :hint "The project must be a jj repository with a main@origin.")
+                        e))))))
+
+(defn- ensure-template!
+  "Bring the template to main@origin and return whether there is one to clone. It is built from the
+   baseline main holds, whichever session comes first: its own checkout may hold a branch's. One
+   built from any other baseline, or never finished, is built again. Where main holds no baseline
+   there is no template, and whatever stands under its name is left alone. A project with no source
+   repo to read main from has its template built from the baseline in `project-dir`, by the same
+   rule, and never advanced.
+
+   Run under the lock: a clone and a rebuild or an advance must never overlap, since a clone
+   refuses a template anyone is connected to."
+  [port {:keys [db-user baseline project-dir source-repo] :as opts}]
+  (let [exists? #(database-exists? port db-user template-db)
+        build!  (fn [dir]
+                  (core/log-step "Building the test template database from the baseline")
+                  (build-database! port opts template-db dir))
+        from?   (fn [path] (and (exists?) (= (pg/flyway-checksum path) (built-from port db-user opts))))]
     (if (and source-repo baseline)
       (let [tmp (str (fs/create-temp-dir {:prefix "nido-test-baseline"}))]
         (try
-          (shared/materialize-main-file! source-repo (:file baseline) (fs/path tmp (:file baseline)))
-          (setup! tmp)
+          (if-let [path (mains-baseline! opts tmp)]
+            (do (when-not (from? path) (build! tmp))
+                (advance-to-main! port opts template-db)
+                true)
+            false)
           (finally (fs/delete-tree tmp))))
-      (setup! project-dir))))
+      (do (when-not (if baseline (from? (str (fs/path project-dir (:file baseline)))) (exists?))
+            (build! project-dir))
+          (when source-repo (advance-to-main! port opts template-db))
+          true))))
 
-(defn- ensure-template!
-  "Create the template when it is missing (`build-template!`), then
-   advance it to main@origin's migrations. Run under the lock: a clone and an
-   advance must never overlap, since a clone refuses a template anyone is
-   connected to."
-  [port {:keys [db-user schema source-repo] :or {db-user "user"} :as opts}]
-  (when-not (database-exists? port db-user template-db)
-    (build-template! port (assoc opts :db-user db-user)))
-  (when source-repo
-    (shared/advance-shared-to-main! {:port port :db-name template-db :owner-user db-user
-                                     :schema schema :source-repo source-repo})))
+(defn- clone!
+  "Create the database `db-name` as a copy of `from`."
+  [port {:keys [db-user]} db-name from]
+  (core/log-step (str "Cloning test database " db-name " from " from))
+  (psql! port db-user "postgres" (str "CREATE DATABASE " db-name " TEMPLATE " from)))
+
+(defn- clone-own-baseline!
+  "Create the session database `db-name` where main holds no baseline to build a template from: from
+   the one in the session's own checkout, brought to main's migrations. It is built under another
+   name first, so a build cut off never stands under the session's, and is dropped after: no other
+   session is given it."
+  [port {:keys [db-user project-dir baseline] :as opts} db-name]
+  (core/log-step (str "main@origin holds no " (:file baseline)
+                      ": building this session's test database from its own checkout's"))
+  (try
+    (build-database! port opts own-build-db project-dir)
+    (advance-to-main! port opts own-build-db)
+    (clone! port opts db-name own-build-db)
+    (finally
+      (psql! port db-user "postgres" (str "DROP DATABASE IF EXISTS " own-build-db " WITH (FORCE)")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Public
@@ -189,11 +256,13 @@
    is built from —
    :schema, :baseline and :project-dir as `setup-fresh-database!` takes them,
    and :source-repo, whose main@origin the template follows, the baseline
-   included (nil: the baseline is :project-dir's, and there is no advance)."
+   included (nil: the baseline is :project-dir's, and there is no advance).
+   Where main@origin holds no baseline there is no template to bring up."
   [project-name opts]
   (with-start-lock project-name
     (fn []
-      (let [port (up! project-name opts)]
+      (let [opts (merge {:db-user "user"} opts)
+            port (up! project-name opts)]
         (ensure-template! port opts)
         {:port port}))))
 
@@ -260,7 +329,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ensure-session-db!
-  "Create a session's test database from the template when it does not exist.
+  "Create a session's test database from the template when it does not exist;
+   where main@origin holds no baseline, from its own checkout's instead.
    Idempotent: an existing database is left as the session last left it. The
    database records whose it is, as `owners-file` does while there is none, and
    a name that is another session's, whose id gave the same one, is refused
@@ -268,11 +338,12 @@
    opts: those of `ensure-ready!`, plus :db-stem and :instance-id.
    Returns {:port p :db-name n}."
   [project-name {:keys [db-user schema db-stem instance-id] :or {db-user "user"} :as opts}]
-  (let [db-name (session-db-name db-stem instance-id)]
+  (let [db-name (session-db-name db-stem instance-id)
+        opts    (assoc opts :db-user db-user)]
     (with-start-lock project-name
       (fn []
-        (let [port (up! project-name opts)]
-          (ensure-template! port opts)
+        (let [port      (up! project-name opts)
+              template? (ensure-template! port opts)]
           (when-let [owner (owner-of project-name port db-user db-name)]
             (when (not= owner instance-id)
               (throw (ex-info (str "The test database " db-name " is " owner "'s: " instance-id
@@ -281,9 +352,9 @@
                                :hint "Start the session under another name."}))))
           (take-name! project-name db-name instance-id)
           (when-not (database-exists? port db-user db-name)
-            (core/log-step (str "Cloning test database " db-name " from the template"))
-            (psql! port db-user "postgres"
-                   (str "CREATE DATABASE " db-name " TEMPLATE " template-db))
+            (if template?
+              (clone! port opts db-name template-db)
+              (clone-own-baseline! port opts db-name))
             ;; A clone does not inherit database-level settings.
             (when schema
               (psql! port db-user "postgres"

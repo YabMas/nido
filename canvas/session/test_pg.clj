@@ -34,8 +34,9 @@
      Postgres's identifier limit. Distinct sessions never share one."
     {:signature [:=> [:catn [:stem :string] [:instance-id :string]] :string]})
   (Operation ensure-session-db!
-    "Create a session's test database from the template if it does not exist. Idempotent; an
-     existing database is left as the session last left it."
+    "Create a session's test database from the template if it does not exist, or from its own
+     checkout's baseline where `main@origin` holds none. Idempotent; an existing database is left
+     as the session last left it."
     {:signature [:=> [:catn [:project-name :project/id] [:opts :map]] :map]
      :delegates [ensure-ready! session-db-name]})
   (Operation member-context
