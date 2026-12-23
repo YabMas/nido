@@ -232,7 +232,13 @@
      revision that root's working copy sits on. Reads and never moves it — the pin is advanced
      only by a person, on purpose."
     {:signature [:=> [:catn [:design DesignConfig] [:worktree :string]] FukanRevision]
-     :delegates [project/get-project]})
+     :delegates [project/get-project]}
+    (Claim fukan-is-the-root-of-its-cli
+      "The root fukan-revision names is the one whose fukan.cli the command's classpath loads,
+       whatever namespace the command enters through — a wrapper the worktree holds included; it is
+       the root of the command's own main namespace only where no classpath entry provides
+       fukan.cli."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation check
     "Run the checker and return what it found — its status, its violations, the files the
      declaration is written in, and which fukan answered. Never an exit code."
@@ -248,7 +254,17 @@
      facts — or why there is none."
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:inputs LivenessInputs]]
                  LivenessReading]
-     :delegates [design-of fukan-argv fukan-revision]})
+     :delegates [design-of fukan-argv fukan-revision]}
+    (Claim remembered-by-what-its-files-hold
+      "liveness is answered from memory only by a reading of the same command at the same fukan
+       commit where each of these held the same bytes: the design's code root, the declaration,
+       deps.edn, fukan.edn, the roots fukan.edn adds, each ledger file in order, each facts file on
+       its plane, every other path a flag names, and, where the command enters through a namespace
+       other than fukan's CLI, the file at that namespace's path from the tree's root — a command
+       whose tree holds none there is never answered from memory. The path of a ledger or facts
+       file named absolutely is no input, so one written under a new name with the same contents is
+       answered from memory too."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation source-dirs
     "The directories of a tree its Clojure namespaces live in: the string entries of the :paths
      its deps.edn declares, else the default design's :src, each without a leading ./ or a

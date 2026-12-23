@@ -293,6 +293,8 @@
       {:argv (into [exe "-Spath"] before)
        :main (second after)})))
 
+(def ^:private fukan-cli "The namespace fukan's command line is." "fukan.cli")
+
 (defn- providing-root
   "The root of the dependency on `classpath` that provides namespace `main`: the classpath entry
    holding its source file, walked up to the nearest directory with a deps.edn — the root
@@ -385,7 +387,7 @@
            ;; fukan answers whatever the command enters through: a project may enter through a
            ;; wrapper of its own (nido's scripts.fukan-roots, in the worktree), and which fukan that
            ;; runs is the root providing fukan's CLI on the same classpath, never the wrapper's
-           root (or (providing-root (:out cp) worktree "fukan.cli")
+           root (or (providing-root (:out cp) worktree fukan-cli)
                     (providing-root (:out cp) worktree main)
                     (throw (ex-info (str "no classpath entry of " (str/join " " argv) " provides " main) {})))]
        (if-not (fs/directory? (fs/path root ".jj"))
@@ -594,10 +596,54 @@
 
 (defn- hex [^bytes bs] (apply str (map #(format "%02x" (bit-and 0xff %)) bs)))
 
+(defn- absolute-file? [x] (and (str/starts-with? x "/") (fs/regular-file? x)))
+
+(defn- flag-parts
+  "Every path `flags` may name, in their order: each comma-separated part, and the path of a
+   `plane=path` part, as a facts flag names its file."
+  [flags]
+  (->> flags
+       (mapcat #(str/split (str %) #","))
+       (mapcat (fn [x] [x (second (str/split x #"=" 2))]))
+       (remove str/blank?)))
+
+(defn- command-inputs
+  "The paths, relative to `worktree`, that the configured `cmd` reads beyond its flags: the tree's
+   `fukan.edn`, the source roots it lists as `:extra-src`, and the file of the namespace the command
+   enters through, at its path from the tree's root — none for fukan's own CLI, which is the
+   fukan commit's. Throws when `fukan.edn` does not read, and when the tree holds no such file: a
+   wrapper loaded from elsewhere decides what is read, and nothing here would tell it changed."
+  [cmd worktree]
+  (let [f    (fs/path worktree worktree-file)
+        main (:main (classpath-argv cmd))]
+    (concat [worktree-file]
+            (when (fs/regular-file? f) (:extra-src (edn/read-string (slurp (fs/file f)))))
+            (when (and main (not= fukan-cli main))
+              (let [rel (str/replace (munge main) "." "/")]
+                (or (seq (filter #(fs/regular-file? (fs/path worktree %)) (map #(str rel %) source-exts)))
+                    (throw (ex-info (str "the tree holds no " rel ", which the command enters through") {}))))))))
+
+(defn- files-at
+  "The regular files at `d`, a path relative to `root` or absolute — `d` itself, or every file under
+   it — each as [name file], the name starting with `d`. Empty when nothing is there."
+  [root d]
+  (let [p (fs/path root d)]
+    (cond
+      (fs/directory? p)
+      (let [real (fs/canonicalize p)]
+        (for [f (fs/glob real "**" {:hidden true :follow-links true})
+              :when (fs/regular-file? f)]
+          [(str d "/" (fs/relativize real f)) f]))
+      (fs/regular-file? p) [[(str d) p]])))
+
 (defn- reading-key
   "A name for everything a heavy reading of `worktree` reads, or nil when that cannot be told: the
    verb, its flags and command, the fukan commit that answers, the path and bytes of every file
-   under the design's `src` and spec dirs and of deps.edn, and of every file a flag names. Only a fukan read as a jj workspace at a
+   under the design's `src` and spec dirs, of deps.edn, of what the command itself reads
+   (`command-inputs`) and at every path a flag names, a directory's files included — a relative one
+   read in `worktree`, where fukan runs. A file a flag names absolutely is told by its place among
+   the flags, not its path: a ledger or a facts file is written anew for each reading, and its name
+   is no input. Only a fukan read as a jj workspace at a
    commit, with no edits of its own, is named — an edited or unread fukan could answer otherwise
    from one run to the next."
   [{:keys [cmd src spec-dirs]} worktree verb flags revision]
@@ -606,32 +652,28 @@
       (let [md   (MessageDigest/getInstance "SHA-256")
             add! (fn [^String s] (.update md (.getBytes s "UTF-8")) (.update md (byte-array 1)))
             root (fs/path (str worktree))
-            files (->> (distinct (concat [src] spec-dirs ["deps.edn"]))
-                       (mapcat (fn [d]
-                                 (let [p (fs/path root d)]
-                                   (cond
-                                     (fs/directory? p)
-                                     (let [real (fs/canonicalize p)]
-                                       (for [f (fs/glob real "**" {:hidden true :follow-links true})
-                                             :when (fs/regular-file? f)]
-                                         [(str d "/" (fs/relativize real f)) f]))
-                                     (fs/regular-file? p) [[(str d) p]]))))
-                       (sort-by first))]
-        (add! (pr-str [verb (vec flags) (vec cmd) (:root revision) (:commit revision)]))
+            parts (flag-parts flags)
+            files (into (sorted-map)
+                        (mapcat #(files-at root %))
+                        (distinct (concat [src] spec-dirs ["deps.edn"] (command-inputs cmd root)
+                                          (remove absolute-file? parts))))]
+        (add! (pr-str [verb (mapv (fn [flag]
+                                    (str/join "," (for [x (str/split (str flag) #"," -1)
+                                                        :let [[plane file] (str/split x #"=" 2)]]
+                                                    (cond (absolute-file? x)             "<file>"
+                                                          (some-> file absolute-file?)   (str plane "=<file>")
+                                                          :else                          x))))
+                                  flags)
+                       (vec cmd) (:root revision) (:commit revision)]))
         (doseq [[rel f] files]
           (add! rel)
           (.update md ^bytes (fs/read-all-bytes f))
           (.update md (byte-array 1)))
-        ;; A flag may name files the reading reads from outside the worktree — a liveness read's
-        ;; ledger and facts — and those change between readings at the same path: their bytes are
-        ;; inputs as much as the source's are.
-        (doseq [part (->> flags
-                          (mapcat #(str/split (str %) #","))
-                          ;; `plane=path`, as a facts flag names its file
-                          (mapcat (fn [x] [x (second (str/split x #"=" 2))]))
-                          (remove str/blank?) distinct sort)
-                :when (fs/regular-file? part)]
-          (add! part)
+        ;; A liveness read's ledger and facts lie outside the worktree and change between readings
+        ;; at the same path: their bytes are inputs as much as the source's are. In the flags' own
+        ;; order, which is what tells one unnamed file from another.
+        (doseq [part (filter absolute-file? parts)]
+          (add! "<file>")
           (.update md ^bytes (fs/read-all-bytes part))
           (.update md (byte-array 1)))
         (hex (.digest md)))

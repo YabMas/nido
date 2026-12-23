@@ -367,6 +367,35 @@
             "the delta laid over the held design is the composed one, the fork's inheritance first"))
       (finally (babashka.fs/delete-tree wt)))))
 
+(deftest a-tip-routed-was-always-read-over-the-ledger
+  ;; the readings the agenda is taken from read digests alone and no ledger; what is routed is a
+  ;; reading of its own, over the ledger, whether or not the change put anything at stake
+  (doseq [[what base-digest at-stake] [["a claim at stake" "before" ["c"]] ["nothing at stake" "now" []]]]
+    (testing what
+      (let [wt    (str (fs/create-temp-dir {:prefix "nido-impl-ledger"}))
+            asked (atom [])]
+        (try
+          (fs/create-dirs (fs/path wt "src" "a"))
+          (spit (str (fs/path wt "src" "a" "b.clj")) "(ns a.b)\n")
+          (with-redefs [impl/change (constantly {:base "base" :files ["src/a/b.clj"]})
+                        nido.review.envision/home (constantly :canvas)
+                        nido.review.envision/read-base! (fn [& _] (assoc (reading {"c" base-digest} (claim "c" :due)) :status :read))
+                        nido.design.check/reading-src (fn [_ _] ["src/a/b.clj"])
+                        nido.coordinator.record.fabric/project-ledger-files (constantly ["/ledger/p.edn"])
+                        nido.coordinator.record.fabric/read-project-records (constantly [])
+                        nido.coordinator.record.fabric/write-project-facts! (fn [& _] "/dev/null")
+                        nido.design.check/liveness
+                        (fn [_ _ {:keys [ledger]}]
+                          (swap! asked conj (vec ledger))
+                          (let [judged? (some #{"/ledger/p.edn"} ledger)]
+                            (assoc (reading {"c" "now"} (claim "c" (if judged? :live :due))) :status :read)))]
+            (let [{:keys [tip agenda]} (impl/read-change! {:project "p" :worktree wt})]
+              (is (= at-stake (:claims agenda)))
+              (is (= [:live] (map :status (:nodes tip))) "what it says of the claim is what the ledger says")
+              (is (= [false true] (map #(boolean (some #{"/ledger/p.edn"} %)) @asked))
+                  "one reading of the digests without it, then the tip's with it")))
+          (finally (fs/delete-tree wt)))))))
+
 (deftest the-fixer-is-told-to-run-tests-the-way-its-project-declares
   (let [tip (reading {} (claim "c" :due))
         ask #(impl/fix-prompt tip [{:id "c" :found ["broken"]}] ["src/a.clj"] %)]

@@ -268,8 +268,8 @@
 
    Both ends are read over the project's own design — its canvas, or the design nido holds (with,
    at the tip, the workstream's delta over it) — and over the same code: the change's files
-   (`nido.design.check/reading-src`), at the base as they were where the change left main (with no
-   ledger, since only its digests are read). A node's digest counts its outgoing relations, so two
+   (`nido.design.check/reading-src`), at the base as they were where the change left main — both
+   with no ledger, since the agenda reads digests alone, and no ledger moves one. A node's digest counts its outgoing relations, so two
    readings over different code would disagree about code neither changed; over the same files
    they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
    two. The tip is then read again over the WHOLE code (`ev/tip-src`), with the change's goal wanting
@@ -309,7 +309,7 @@
         changed (vec (distinct (keep #(file-ns roots %) (:files chg))))
         ;; the plain tip and the base carry the digest of every function of the namespaces the
         ;; change touched (`ev/probe-facts`): what tells one it wrote from one it left as it was
-        read-tip (fn [src keeps probe]
+        read-tip (fn [ledger src keeps probe]
                    (ev/without-probes
                     (design/liveness project worktree
                                      {:ledger ledger :src src
@@ -325,7 +325,8 @@
                    (let [r (ev/read-base! project worktree (:base chg) bsrc changed (str label ".base"))]
                      (when (and bases (= :read (:status r))) (swap! bases assoc k r))
                      r))
-        plain  (try (read-tip (filterv #(fs/exists? (fs/path worktree %)) bsrc) nil changed)
+        psrc   (filterv #(fs/exists? (fs/path worktree %)) bsrc)
+        plain  (try (read-tip [none] psrc nil changed)
                     (catch Exception e (fs/delete-if-exists none) (throw e)))
         out    {:base base :change chg :src src :home home}]
     (if-let [bad (some #(when (not= :read (:status %)) %) [plain base])]
@@ -334,7 +335,8 @@
             keeps (concat (:claims ag) raised must-hold)]
         (try
           (let [tip (ev/with-arguments
-                     (ev/with-unruled (if (seq keeps) (read-tip src keeps nil) plain)
+                     ;; never `plain`: it read no ledger, so nothing it says is judged or open
+                     (ev/with-unruled (if (seq keeps) (read-tip ledger src keeps nil) (read-tip ledger psrc nil changed))
                                       (concat (when ws-id (rf/read-records project ws-id))
                                               (rf/read-project-records project))))]
             ;; a tip the fabric could not read routes nothing — every claim at stake would drop out

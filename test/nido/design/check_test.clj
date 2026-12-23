@@ -574,6 +574,61 @@
         (is (= 4 (runs counter)) "a fukan with edits of its own is never answered from memory")
         (finally (fs/delete-tree wt) (fs/delete-tree gate))))))
 
+(deftest a-readings-files-are-its-inputs-by-what-they-hold-never-by-name
+  (testing "a ledger or a facts file is written under a new name for each reading of the same thing"
+    (let [wt  (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          dir (fs/create-temp-dir)
+          put (fn [n text] (let [f (str (fs/path dir n))] (spit f text) f))
+          k   (fn [& flags] (#'design/reading-key {:cmd ["fukan"] :src "src" :spec-dirs ["canvas"]} wt "liveness" flags pinned-fukan))
+          one (put "one.edn" "") two (put "two.edn" "") held (put "held.edn" "{:id 1}")]
+      (try
+        (is (string? (k "--ledger" one)))
+        (is (= (k "--ledger" one) (k "--ledger" two)) "the same contents under another name are the same input")
+        (is (= (k "--facts" (str "tip=" one)) (k "--facts" (str "tip=" two))))
+        (is (not= (k "--ledger" one) (k "--ledger" held)) "other contents are another")
+        (is (not= (k "--facts" (str "tip=" one)) (k "--facts" (str "goal=" one))) "and so is another plane")
+        (is (not= (k "--facts" (str "a=" one) "--facts" (str "b=" held))
+                  (k "--facts" (str "a=" held) "--facts" (str "b=" one))) "or the same two on each other's")
+        (is (not= (k "--src" "src/a.clj") (k "--src" "src/b.clj")) "a path in the tree is still read by name")
+        (finally (fs/delete-tree wt) (fs/delete-tree dir))))))
+
+(deftest a-readings-code-outside-the-designs-source-root-is-its-input-too
+  (let [wt  (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"
+                            "lib/src/b.clj" "(ns b)" "other/c.clj" "(ns c)"
+                            "scripts/my_roots.clj" "(ns scripts.my-roots)"
+                            "fukan.edn" "{:extra-src [\"lib/src\"]}"})
+        k   (fn [& flags]
+              (#'design/reading-key {:cmd ["clojure" "-M:fukan" "-m" "scripts.my-roots"]
+                                     :src "src" :spec-dirs ["canvas"]}
+                                    wt "liveness" flags pinned-fukan))
+        put (fn [f text] (spit (str (fs/path wt f)) text))
+        moves? (fn [flags f text] (let [before (apply k flags)]
+                                    (put f text)
+                                    (and (string? before) (not= before (apply k flags)))))]
+    (try
+      (is (= (k "--src" "src") (k "--src" "src")))
+      (is (moves? ["--src" "src"] "lib/src/b.clj" "(ns b) (def x 1)")
+          "a root the tree's fukan.edn adds is read with the whole tree")
+      (is (moves? ["--src" "src"] "scripts/my_roots.clj" "(ns scripts.my-roots) (def x 1)")
+          "the wrapper the command enters through decides what is read")
+      (is (moves? ["--src" "src,other"] "other/c.clj" "(ns c) (def x 1)")
+          "a directory a flag names is read by what its files hold")
+      (is (moves? ["--src" "other/c.clj"] "other/c.clj" "(ns c) (def x 2)")
+          "and so is a file it names, in the worktree")
+      (is (not (moves? ["--src" "src"] "other/c.clj" "(ns c) (def x 3)"))
+          "code nothing names is no input")
+      (is (moves? ["--src" "src"] "fukan.edn" "{:extra-src []}")
+          "the roots themselves are an input")
+      (testing "a wrapper the tree does not hold where it is looked for leaves nothing to remember by"
+        (let [enters (fn [main] (#'design/reading-key {:cmd ["clojure" "-M:fukan" "-m" main]
+                                                       :src "src" :spec-dirs ["canvas"]}
+                                                      wt "liveness" ["--src" "src"] pinned-fukan))]
+          (fs/create-dirs (fs/path wt "tools" "check"))
+          (put "tools/check/wrapper.clj" "(ns check.wrapper)")
+          (is (nil? (enters "check.wrapper")))
+          (is (string? (enters "fukan.cli")) "fukan's own is the fukan commit's")))
+      (finally (fs/delete-tree wt)))))
+
 (deftest a-failed-heavy-reading-is-not-remembered
   (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
         gate    (fs/create-temp-dir)

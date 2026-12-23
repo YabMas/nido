@@ -1,7 +1,8 @@
 (ns canvas.review.implementation
   "Self-spec: the implementation review — what a change put at stake in the design, judged into the
    fabric — and which review's outcome is an outcome of the change a landing holds."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.jj :as jj]
             [fukan.common.typing.malli]))
@@ -46,7 +47,13 @@
   (Operation read-change!
     "The change in a worktree read on the fabric at both ends, with its agenda, or why it could not
      be read."
-    {:signature [:=> [:catn [:ctx :map]] :map]})
+    {:signature [:=> [:catn [:ctx :map]] :map]}
+    (Claim a-routed-tip-was-read-over-the-ledger
+      "The tip read-change! answers was read over the project's fabric ledger, and the workstream's
+       when it is given one, whether or not the change put anything at stake. The readings its
+       agenda is taken from, at the base and at the tip, are read over none, and nothing they say of
+       a claim's status is answered."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation route
     "Who must act on each item at stake: the judge, the fixer, the workstream's agent or the person."
     {:signature [:=> [:catn [:reading :map] [:agenda :map] [:run :map]] :map]})
