@@ -23,7 +23,7 @@
   {:evidence "round" :owner nido-workstream :reads [show* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim screenshots-owned-by-record
-  "record-workstream alone names the QA screenshot root, and keeps and fetches screenshots through core-images; every keeping, pre-append digest check and fetch of a QA screenshot goes through keep-screenshot! and screenshot, except a clutch's export and split (tasks.nido-clutch), which carry a home's image stores, qa/screenshots among them, through core-images by root."
+  "record-workstream alone names the QA screenshot root, and keeps and fetches screenshots through core-images; every keeping, pre-append digest check and fetch of a QA screenshot goes through keep-screenshot! and screenshot. The verbs that carry a clutch (tasks.nido-clutch) carry its image stores, qa/screenshots among them, by root instead: split through core-images, export and import as the files they are, unchanged."
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/keep-screenshot! canvas.coordinator.record.workstream/screenshot] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-draws-walks
