@@ -58,6 +58,34 @@
   [project-name session-name]
   (str (fs/path (core/nido-home) "profiles" (str (session-key project-name session-name) ".edn"))))
 
+(defn- chat-runtimes-path
+  "Where the runtimes sessions moved to with their chat running are noted, by worktree."
+  []
+  (str (fs/path (core/nido-home) "chat-runtimes.edn")))
+
+(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :map]]}
+  chat-runtime
+  "The runtime the session in `project-dir` last moved to with its chat running, as {:runtime
+   :session}, or nil. It outlives the registry's entry, which a move whose start failed leaves
+   none of, so a down finds the chat to end."
+  [project-dir]
+  (get (io/read-edn (chat-runtimes-path)) (str project-dir)))
+
+(defn ^{:malli/schema [:=> [:cat :Path :session/instance-id [:maybe :string]] :any]}
+  note-chat-runtime!
+  "Note that the session `session-name` in `project-dir` moves to runtime `instance-id` with its
+   chat running."
+  [project-dir instance-id session-name]
+  (io/update-edn! (chat-runtimes-path)
+                  #(assoc % (str project-dir) {:runtime (str instance-id) :session session-name})))
+
+(defn ^{:malli/schema [:=> [:cat :Path] :any]}
+  forget-chat-runtime!
+  "Forget what `note-chat-runtime!` noted of the session in `project-dir`: its chat has ended."
+  [project-dir]
+  (when (chat-runtime project-dir)
+    (io/update-edn! (chat-runtimes-path) #(dissoc % (str project-dir)))))
+
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   state-dir
   "Root state directory: ~/.nido/state/"

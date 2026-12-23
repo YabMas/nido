@@ -137,9 +137,12 @@
      for the sessions still on it — the one start a stop makes, admitted before the stop's locks."
     {:signature [:=> [:catn [:project-dir Path]] :boolean]
      :delegates [resolve-instance-id sstate/read-session]})
-  (Operation stop-session! "Bring a worktree's services down."
-    {:signature [:=> [:catn [:project-dir Path]] :any]
-     :delegates [resolve-instance-id sstate/read-session sstate/remove-from-registry!]})
+  (Operation stop-session!
+    "Bring a worktree's services down, and its running chat with them, unless a move the chat
+     outlives asks for the stop."
+    {:signature [:=> [:catn [:project-dir Path] [:chat [:? :any]]] :any]
+     :delegates [resolve-instance-id sstate/read-session sstate/remove-from-registry!
+                 sstate/chat-runtime sstate/forget-chat-runtime!]})
   (Operation owes-checkout?
     "Whether a live runtime record runs out of a member's worktree though every member is a jj
      workspace — started before such runtimes ran out of a checkout of their own."

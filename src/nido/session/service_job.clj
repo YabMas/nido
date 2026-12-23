@@ -15,7 +15,9 @@
 
    HIDES the Session's key, how its service Job and its chat's Enclosure are opened and recorded,
    and the Enclosure a service Job runs in."
-  (:require [nido.platform.enclosure :as enclosure]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
+            [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]))
 
 (def ^:dynamic *port*
@@ -24,8 +26,13 @@
      :open        (fn [{:session :project :instance-id :type :spec}]) -> the job-client's Handed
      :recorder    (fn [session job]) -> the recorder port its Attempt is started under
      :fail        (fn [session job why]) -> records a handed Job whose Attempt never started failed
-     :down        (fn [{:session :dirs}]) -> the job-client's DownCommitted, its chat metered
-                  over the directories `:dirs`
+     :down        (fn [{:session :dirs :chat}]) -> the job-client's DownCommitted, its chat metered
+                  over the directories `:dirs`; committed, it names under :chats the Enclosures of
+                  the chat it held, which `:chat` ends, keeps or leaves to another Session
+                  (`commit-down!`)
+     :carry-chat  (fn [{:from :to :dirs}]) -> the job-client's answer recording on Session `:to`
+                  the chat it takes over from Session `:from`, naming under :chats the Enclosures
+                  that chat runs in (`carry-chat!`)
      :runner      (fn [type]) -> a runner of a command as a Job of JobType `type`
                   (`command-runner`)
      :chat-enclosure    (fn [{:session :project :instance-id}]) -> the job-client's answer naming
@@ -82,22 +89,65 @@
   [{:keys [launch-id]}]
   (launch/exit-of (str "attempt:1:" launch-id)))
 
+(defn- session-of
+  "Runtime `instance-id` of `project`'s Session, as port `p` records one."
+  [p project instance-id]
+  {:session ((:session-key p) project instance-id) :project project :instance-id instance-id})
+
 (defn ^{:malli/schema [:function [:=> [:cat :any :string] :map]
-                       [:=> [:cat :any :string [:sequential :string]] :map]]}
+                       [:=> [:cat :any :string [:sequential :string]] :map]
+                       [:=> [:cat :any :string [:sequential :string] :any] :map]]}
   commit-down!
   "Commit a down of runtime `instance-id`'s Session before anything of it is stopped
    [service-launch-unawaited], its chat metered over `chat-dirs`, the directories it ran in
    [session-row]: {:answer :committed …}, the core's refusal, or that it was not
-   reached — :no-port where no port is bound, :no-session where no project names it."
+   reached — :no-port where no port is bound, :no-session where no project names it. `chat` says
+   what becomes of the Session's chat [session-enclosure]: nil ends it, :kept leaves it running
+   through a restart, and {:to instance-id} leaves it running on that runtime's Session."
   ([project instance-id] (commit-down! project instance-id []))
-  ([project instance-id chat-dirs]
+  ([project instance-id chat-dirs] (commit-down! project instance-id chat-dirs nil))
+  ([project instance-id chat-dirs chat]
    (let [p *port*
          p (if (delay? p) @p p)]
      (cond
        (not p)       {:answer :no-port}
        (nil? project) {:answer :no-session}
        :else
-       ((:down p) {:session ((:session-key p) project instance-id) :dirs (vec chat-dirs)})))))
+       ((:down p) {:session ((:session-key p) project instance-id) :dirs (vec chat-dirs)
+                   :chat (if-let [to (:to chat)] (session-of p project to) chat)})))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string :string [:sequential :string]] :any]}
+  carry-chat!
+  "Record the chat that ran on runtime `from`'s Session, in `dirs`, on runtime `to`'s, which its
+   session has moved to: what `to`'s row meters it from [session-row]. Answers as the port does,
+   or nil where no port is bound."
+  [project from to dirs]
+  (let [p *port*
+        p (if (delay? p) @p p)]
+    (when (and p project)
+      ((:carry-chat p) {:from ((:session-key p) project from) :to (session-of p project to)
+                        :dirs (vec dirs)}))))
+
+(def ^:private probe-ms 10000)
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:sequential :string]] :boolean]}
+  chat-may-run-in?
+  "Whether a process in one of `enclosures`, which the sessions on one runtime share, sits in one of
+   `dirs`, the directories of one of them: that its own chat runs. True too where that could not be
+   read, so a caller that says nothing of a chat knows there is none."
+  [enclosures dirs]
+  (let [read  (mapv #(:members (enclosure/members launch/call! %)) enclosures)
+        pids  (into [] (mapcat identity) read)
+        dirs  (map #(str (fs/canonicalize %)) dirs)]
+    (cond
+      (some nil? read) true
+      (empty? pids)    false
+      :else
+      (let [out  (:out (launch/sh! {:timeout-ms probe-ms} "lsof" "-a" "-d" "cwd" "-F" "n"
+                                   "-p" (str/join "," pids)))
+            cwds (keep #(when (str/starts-with? % "n") (subs % 1)) (str/split-lines (or out "")))]
+        (or (empty? cwds)
+            (boolean (some (fn [c] (some #(or (= c %) (str/starts-with? c (str % "/"))) dirs)) cwds)))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:maybe fn?]]}
   command-runner

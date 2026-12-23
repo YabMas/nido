@@ -61,6 +61,16 @@
      first read so it outlives the runtime it left."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] [:maybe :any]]
      :delegates [session-profile-path instance-state-dir]})
+  (Operation chat-runtime
+    "The runtime a session last moved to with its chat running, and the session's name, or nil:
+     what a down ends the chat on when that move's start failed and left no registry entry."
+    {:signature [:=> [:catn [:project-dir Path]] [:maybe :map]]})
+  (Operation note-chat-runtime! "Note the runtime a session moves to with its chat running."
+    {:signature [:=> [:catn [:project-dir Path] [:instance-id :session/instance-id]
+                  [:session-name [:maybe :string]]] :any]
+     :delegates [io/update-edn!]})
+  (Operation forget-chat-runtime! "Forget it: the session's chat has ended."
+    {:signature [:=> [:catn [:project-dir Path]] :any] :delegates [chat-runtime io/update-edn!]})
   (Operation instance-state-dir "One instance's state directory."
     {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [state-dir]})
   (Operation session-state-file "One instance's own record."
