@@ -30,7 +30,7 @@
   {:evidence "round" :owner vm/owner-of :reads [vm/owner-of] :kind "guarantee" :source "judged"})
 
 (Claim owner-from-the-name-unattributed-counted
-  "A unit owner-of answers :unattributed is counted with its figures in the model's unattributed total, never dropped."
+  "A unit owner-of answers :unattributed is counted with its figures in the model's unattributed total, never dropped. The slices that hold every Enclosure of a class are no units of work and are counted nowhere: their figures are their Enclosures' again."
   {:evidence "round" :owner vm/view-machine :reads [vm/owner-of vm/view-machine] :kind "guarantee" :source "judged"})
 
 (Claim figures-say-what-they-lack
