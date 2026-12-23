@@ -247,8 +247,8 @@
   "When a rebase onto the commit, made by bring-onto! or left by an earlier try of the core's, conflicts and cannot be put back, the :failed outcome bring-onto! answers names the conflicted paths, save where they could not be read."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
-(Claim conflicts-can-be-read-by-some-try
-  "When the core's rebase of a unit onto a main conflicts, at least one of the core's tries onto that main can read which paths conflict."
+(Claim conflicts-are-reported-by-some-try
+  "When the core's rebase of a unit onto a main conflicts, at least one of the core's tries onto that main reports the conflicted paths to the core before the rebase is handed over."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "assumption" :source "judged"})
 
 (Claim stranded-is-the-core-try-s-own
