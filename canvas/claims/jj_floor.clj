@@ -11,7 +11,7 @@
             [canvas.ui.structure :refer [ui-structure]]))
 
 (Claim jj-on-the-floor
-  "nido.platform.jj, in the Platform band, is nido's one jj wrapper: the review loop, the landing, recovery and design tasks, the composition root and the structure explorer run jj through its jj!, current-change-id and materialize-spec-dirs!, and no other namespace publishes a jj wrapper; one that shapes jj calls for itself alone keeps that private."
+  "nido.platform.jj, in the Platform band, is nido's one jj wrapper: the review loop, the landing and design tasks and the structure explorer run jj through its operations, and no other namespace publishes a jj wrapper; one that shapes jj calls for itself alone keeps that private, as the composition root does the shell script its nightly suite runs."
   {:evidence "round" :owner platform-jj :reads [platform-jj] :kind "guarantee" :source "judged"})
 
 (Claim design-seam-takes-a-directory
