@@ -129,6 +129,10 @@
   "A failure whose cause is a defect in nido's source is phoned home once per release by each clutch it fails in, under an id derived from its cause, the source of the release the clutch runs and the clutch's name — so the same defect phoned home from two clutches reaches the mothership as two messages, each naming its origin clutch — by phone-home!, which nido:phonehome runs for the recovery run calling it and which first records on that run a :session-phoned-home naming the cause's owed failures, the release the clutch runs and the defect with the id it is sent under, and sends nothing unless that record is written."
   {:evidence "round" :owner restore/phone-home! :reads [restore/phone-home!] :kind "guarantee" :source "judged"})
 
+(Claim recovery-in-every-clutch-phoned-home-body-says-what-is-held
+  "The body of the :defect phone-home! sends for a recovery is the diagnosis it was given, followed by the cause, the ids of the failures of that cause owed in the origin clutch when the message was first recorded, and the release that clutch ran, so what the mothership receives names them without reading the origin clutch's records."
+  {:evidence "round" :owner restore/phone-home! :reads [restore/phone-home!] :kind "guarantee" :source "judged"})
+
 (Claim recovery-in-every-clutch-phoned-home-once-per-release-no-landing-verb
   "A recovery repairs state and runtime in place and has no verb that lands nido's source."
   {:evidence "round" :owner restore/lane-restore :reads [restore/phone-home! restore/lane-restore] :kind "guarantee" :source "judged"})
@@ -214,7 +218,7 @@
   {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/ui-side-chat side-chat/write-operator!] :kind "guarantee" :source "judged"})
 
 (Claim defect-message-reaches-fix-nido-defect
-  "In the mothership the nido project's built-in :phonehome-defect trigger opens one fix-nido-defect workstream per :defect message id with the body and origin in its payload, whatever produced the body, so the fix-nido-defect skill reads which it is from the body alone: a recovery's diagnosis names the cause, the failures held in the origin clutch and the release; a person's report names the person's words and the release, and holds nothing in the origin clutch."
+  "In the mothership the nido project's built-in :phonehome-defect trigger opens one fix-nido-defect workstream per :defect message id with the body and origin in its payload, whatever produced the body. Which kind of defect it is — a recovery's [recovery-in-every-clutch-phoned-home-body-says-what-is-held] or a person's report [person-requested-defect] — is said by the body itself, so the trigger forwards it whole and adds nothing to it."
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake intake/dispatch!] :kind "guarantee" :source "judged"})
 
 (Claim defect-message-reaches-fix-nido-defect-message-shape

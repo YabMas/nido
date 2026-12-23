@@ -233,15 +233,24 @@
     (is (= {:allow ["Read"]} (:permissions s)))
     (is (= "Bash" (get-in s [:hooks :PreToolUse 0 :matcher])))))
 
+(defn- plain-src!
+  "Put the test's own copy of a plain git repository of one empty commit at `src`."
+  [src]
+  (let [copy (repos/copy! ::plain-src
+                          (fn [dir]
+                            (let [repo (fs/create-dirs (fs/path dir "src"))]
+                              (sh! repo "git" "init" "-q")
+                              (sh! repo "git" "-c" "user.email=t@t" "-c" "user.name=t" "commit" "-q" "--allow-empty" "--no-verify" "-m" "init"))))]
+    (fs/move (fs/path copy "src") src)
+    (fs/delete-tree copy)))
+
 (deftest commit-msg-hook-is-found-in-a-plain-git-worktree
   (let [tmp (fs/create-temp-dir)]
     (try
       (let [src (fs/path tmp "src")
             wt  (fs/path tmp "wt")
             h   (fs/path src ".git" "hooks" "commit-msg")]
-        (fs/create-dirs src)
-        (sh! src "git" "init" "-q")
-        (sh! src "git" "-c" "user.email=t@t" "-c" "user.name=t" "commit" "-q" "--allow-empty" "--no-verify" "-m" "init")
+        (plain-src! src)
         (sh! src "git" "worktree" "add" "-q" (str wt))
         (spit (str h) conventional-hook)
         (fs/set-posix-file-permissions h "rwxr-xr-x")
@@ -271,9 +280,7 @@
           (is (some? (gate/verdict (bash dir "jj git push -b b"))))))
       (testing "in a plain git worktree"
         (let [src (fs/path tmp "src") wt (fs/path tmp "wt")]
-          (fs/create-dirs src)
-          (sh! src "git" "init" "-q")
-          (sh! src "git" "-c" "user.email=t@t" "-c" "user.name=t" "commit" "-q" "--allow-empty" "--no-verify" "-m" "init")
+          (plain-src! src)
           (sh! src "git" "worktree" "add" "-q" (str wt))
           (sh! src "git" "config" "core.hooksPath" ".githooks")
           (is (= (hook! wt) (some-> (gate/commit-msg-hook (str wt)) fs/canonicalize str)))))

@@ -67,7 +67,7 @@
   {:evidence "test" :owner platform-admission :reads [wrap-command platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim repo-template-copied
-  "A test namespace that needs a jj/git repository builds each distinct starting repository once and gives each test a copy of it at a path of the test's own; in the copy every workspace resolves inside the copy and an origin remote names the copy's own origin, so no test reads or writes the template or another test's copy."
+  "A starting jj/git repository a test takes through nido.test.repos/copy! is built once per test process however many tests take it, and each test gets a copy at a path of its own; in the copy every workspace resolves inside the copy and an origin remote names the copy's own origin, so no test that takes one reads or writes the template or another test's copy."
   {:evidence "round" :owner nido-test :reads [nido-test] :kind "guarantee" :source "judged"})
 
 (Claim await-answer-on-time

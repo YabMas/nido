@@ -13,6 +13,7 @@
    [nido.platform.enclosure]
    [nido.platform.launch]
    [nido.platform.process]
+   [nido.test.repos :as repos]
    [tasks.nido-core :as nido-core]))
 
 (deftest stopping-the-core-leaves-its-turns-running
@@ -348,12 +349,11 @@
     (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
     (str/trim out)))
 
-(defn- update-repo!
-  "A checkout of an origin whose main moved on after it was cloned, with `own` (path → text)
-   committed above its main."
-  [own]
-  (let [root   (babashka.fs/create-temp-dir {:prefix "update"})
-        origin (str (babashka.fs/path root "origin.git"))
+(defn- build-update-repo!
+  "Under `root`: a checkout `co` of an origin whose main moved on after it was cloned, by `seed`,
+   with `own` (path → text) committed above its main."
+  [root own]
+  (let [origin (str (babashka.fs/path root "origin.git"))
         seed   (str (babashka.fs/path root "seed"))
         co     (str (babashka.fs/path root "co"))]
     (sh! root "git" "init" "--bare" "-b" "main" origin)
@@ -370,8 +370,14 @@
     (spit (str (babashka.fs/path seed "new.txt")) "x")
     (sh! seed "jj" "commit" "-m" "move")
     (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
-    (sh! seed "jj" "git" "push" "-b" "main")
-    {:co co :seed seed}))
+    (sh! seed "jj" "git" "push" "-b" "main")))
+
+(defn- update-repo!
+  "The test's own copy of what `build-update-repo!` makes of `own`: its checkout and the clone that
+   moves origin's main."
+  [own]
+  (let [root (repos/copy! [::update-repo own] #(build-update-repo! % own))]
+    {:co (str (babashka.fs/path root "co")) :seed (str (babashka.fs/path root "seed"))}))
 
 (defn- run-update [co upgrade-exit]
   (let [ran (atom nil) code (atom nil)

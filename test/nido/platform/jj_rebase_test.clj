@@ -3,7 +3,8 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [nido.platform.jj :as jj]))
+            [nido.platform.jj :as jj]
+            [nido.test.repos :as repos]))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
@@ -13,12 +14,12 @@
 
 (defn- commit-id [dir r] (sh! dir "jj" "log" "--no-graph" "-r" r "-T" "commit_id"))
 
-(defn- repo!
-  "An origin with one commit on main, a checkout of it whose working copy sits on a commit of its
-   own writing `own.txt` (`text`), and origin's main moved on by another clone writing `path`."
-  [text path]
-  (let [root   (fs/create-temp-dir {:prefix "jj-rebase"})
-        origin (str (fs/path root "origin.git"))
+(defn- build!
+  "Under `root`: an origin with one commit on main, a checkout `co` of it whose working copy sits on
+   a commit of its own writing `own.txt` (`text`), and origin's main moved on by another clone
+   writing `path`."
+  [root text path]
+  (let [origin (str (fs/path root "origin.git"))
         seed   (str (fs/path root "seed"))
         co     (str (fs/path root "co"))]
     (sh! root "git" "init" "--bare" "-b" "main" origin)
@@ -34,7 +35,12 @@
     (sh! seed "jj" "commit" "-m" "move")
     (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
     (sh! seed "jj" "git" "push" "-b" "main")
-    (sh! co "jj" "git" "fetch")
+    (sh! co "jj" "git" "fetch")))
+
+(defn- repo!
+  "The test's own copy of what `build!` makes of `text` and `path`."
+  [text path]
+  (let [co (str (fs/path (repos/copy! [::repo text path] #(build! % text path)) "co"))]
     {:co co :main (commit-id co "main@origin")}))
 
 (deftest a-clean-rebase-answers-its-own-operation

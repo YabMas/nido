@@ -20,12 +20,10 @@
 
 (defn- commit-id [dir r] (sh! dir "jj" "log" "--no-graph" "--ignore-working-copy" "-r" r "-T" "commit_id"))
 
-(defn- source!
-  "A checkout cloned from an origin whose main then gained `n` commits, fetched; answers the
-   checkout and the main commit it was cloned at."
-  [n]
-  (let [root   (fs/create-temp-dir {:prefix "standing"})
-        origin (str (fs/path root "origin.git"))
+(defn- build!
+  "Under `root`: a checkout `co` cloned from an origin whose main then gained `n` commits, fetched."
+  [root n]
+  (let [origin (str (fs/path root "origin.git"))
         seed   (str (fs/path root "seed"))
         co     (str (fs/path root "co"))]
     (sh! root "git" "init" "--bare" "-b" "main" origin)
@@ -35,15 +33,22 @@
     (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
     (sh! seed "jj" "git" "push" "-b" "main")
     (sh! root "jj" "git" "clone" origin co)
-    (let [base (commit-id co "main@origin")]
-      (dotimes [i n]
-        (spit (str (fs/path seed (str "f" i))) "x")
-        (sh! seed "jj" "commit" "-m" (str "c" i)))
-      (when (pos? n)
-        (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
-        (sh! seed "jj" "git" "push" "-b" "main")
-        (sh! co "jj" "git" "fetch"))
-      {:co co :base base :home (str (fs/path root "home"))})))
+    (dotimes [i n]
+      (spit (str (fs/path seed (str "f" i))) "x")
+      (sh! seed "jj" "commit" "-m" (str "c" i)))
+    (when (pos? n)
+      (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+      (sh! seed "jj" "git" "push" "-b" "main")
+      (sh! co "jj" "git" "fetch"))))
+
+(defn- source!
+  "The test's own copy of what `build!` makes of `n`; answers the checkout and the main commit it
+   was cloned at."
+  [n]
+  (let [root (repos/copy! [::source n] #(build! % n))
+        co   (str (fs/path root "co"))]
+    {:co co :base (commit-id co (str "main@origin" (apply str (repeat n "-"))))
+     :home (str (fs/path root "home"))}))
 
 (defn- with-release
   "Run `f` with a home whose current release records `base` (none when nil), its source `co`."
