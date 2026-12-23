@@ -28,9 +28,11 @@
    [nido.platform.config :as config]
    [nido.platform.launch :as launch]
    [nido.platform.core :as core]
+   [nido.platform.project :as project]
    [nido.platform.test-slot :as test-slot]
    [nido.review.envision :as envision]
    [nido.review.implementation :as impl]
+   [nido.review.launch :as review-launch]
    [nido.coordinator.record.fabric :as rf]
    [nido.review.cwd :as rcwd]
    [nido.session.change :as change]
@@ -375,21 +377,26 @@
 (defn- note-elsewhere!
   "Keep, for whoever asked (`*elsewhere*`), what `reading` holds that none of `ids` rests on
    (`elsewhere`) and every id it names. `base` is the reading of main the change was compared with,
-   whose ids are named too: a claim the change renamed goes by its old id there."
+   whose ids are named too: a claim the change renamed goes by its old id there. `recorded` is the
+   ids of the verdicts this check's own judge gave."
   ([reading ids] (note-elsewhere! reading ids nil))
-  ([reading ids base]
+  ([reading ids base] (note-elsewhere! reading ids base nil))
+  ([reading ids base recorded]
    (when *elsewhere*
      (swap! *elsewhere* conj {:elsewhere (elsewhere reading ids)
+                              :recorded  (set recorded)
                               :named     (into (set ids) (concat (named-in reading) (named-in base)))
                               :main?     (boolean (seq (:nodes base)))}))))
 
 (defn- left-by
   "What a passed check leaves of the `noted` readings (`note-elsewhere!`): `:elsewhere`, what every
-   one holds and nothing checked rests on, and `:known`, every id any of them names — nil when none
-   of them read main, since an id main alone names would then pass for one nobody has."
+   one holds and nothing checked rests on, `:known`, every id any of them names — nil when none
+   of them read main, since an id main alone names would then pass for one nobody has — and
+   `:recorded`, the ids of the verdicts the check's own judge gave."
   [noted]
   {:elsewhere (if (seq noted) (apply set/intersection (map :elsewhere noted)) #{})
-   :known     (when (some :main? noted) (into #{} (mapcat :named) noted))})
+   :known     (when (some :main? noted) (into #{} (mapcat :named) noted))
+   :recorded  (into #{} (mapcat :recorded) noted)})
 
 (defn- excused?
   "Whether an objection to `about` can turn no check that left `left` (`left-by`) into a refusal:
@@ -401,21 +408,43 @@
                     (re-matches #"[^/⊗\s]+/[^/⊗\s]+" (str about))
                     (not (contains? known about))))))
 
-(defn- envisioned-check
-  "Refuse unless the fabric, read on the tree being landed, still clears the workstream's
-   envisioned design: nothing routed to the judge or to the workstream's agent, every part's
-   obligation live, and no assumption it rests on refuted. The clearance was read on the tree the
-   design converged on; code moved since can leave a claim it judged unjudged at what it reads now,
-   and this is where that is seen — the same reading the stage made, in either home."
+(defn- envisioned-reading
+  "What the fabric, read on the tree being landed, says of the workstream's envisioned design:
+   `{:reading :intent :routed :owed}`, or `{:error}`. The clearance was read on the tree the design
+   converged on; code moved since can leave a claim it judged unjudged at what it reads now, and
+   this is where that is seen — the same reading the stage made, in either home."
   [project ws-id worktree design]
   (let [intent  (some->> (get-in design [:intent :seq]) (cws/entry-at-seq project ws-id))
         reading (envision/read! project ws-id worktree intent design)]
     (if (not= :read (:status reading))
-      (unreadable-fabric (:error reading))
-      (let [r    (envision/route reading ws-id intent design)
-            owed (concat (:judge-truth r) (:judge-form r) (:judge-just r) (map :id (:designer r)))]
-        (note-elsewhere! reading (concat (:serving r) (keys (:obligations r)) owed (:person r) (:waiting r)))
-        (if (:cleared? r)
+      {:error (:error reading)}
+      (let [r (envision/route reading ws-id intent design)]
+        {:reading reading :intent intent :routed r
+         :owed    (concat (:judge-truth r) (:judge-form r) (:judge-just r) (map :id (:designer r)))}))))
+
+(defn- clears-but-for?
+  "Whether the envisioned design would clear were the findings that alone hold back the claims `held`
+   dismissed: `envision/route` over its reading with those claims live. Routed whole, so whatever
+   else refuses the clearance — a refuted assumption, an obligation held back by anything but
+   `held` — still does, though `:owed` names neither. A claim this reading holds back for more
+   than a finding is left as it reads."
+  [{:keys [reading intent error]} ws-id design held]
+  (let [alone?  #(and (contains? (set held) (:node %)) (not (:unruled %))
+                      (= #{:rebutted} (set (map :because (:why %)))))
+        as-live #(if (alone? %) (-> % (assoc :status :live) (dissoc :why)) %)]
+    (and (not error)
+         (:cleared? (envision/route (update reading :nodes (partial mapv as-live)) ws-id intent design)))))
+
+(defn- envisioned-verdict
+  "Refuse unless the envisioned design still clears (`envisioned-reading`): nothing routed to the
+   judge or to the workstream's agent, every part's obligation live, and no assumption it rests on
+   refuted."
+  [design {:keys [error reading routed owed]}]
+  (if error
+    (unreadable-fabric error)
+    (do (note-elsewhere! reading (concat (:serving routed) (keys (:obligations routed)) owed
+                                         (:person routed) (:waiting routed)))
+        (if (:cleared? routed)
           (do (println (str "land:check ok · the fabric still clears the design at entry " (:seq design)
                             " on this tree"))
               0)
@@ -426,7 +455,7 @@
               (println (str "  The code moved what a judgement read, or the design moved under it.\n"
                             "  Run bb nido:review:design — it asks again only what moved — and land\n"
                             "  once it clears."))
-              1))))))
+              1)))))
 
 (defn- law-notes
   "Print, as notes, the fabric laws the change breaks that main did not (`envision/laws-of-change`'s
@@ -440,25 +469,17 @@
                          (when (< 3 (count offenders)) ", …")))
                   ")"))))
 
-(defn- implementation-check
-  "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
-   review saw the change as it is:
+(defn- implementation-reading
+  "What the fabric, read on the tree being landed, says of what the change put at stake in the
+   design, routed as the implementation review routes it (`impl/read-change!`, `impl/route`):
+   `{:base :tip :agenda :laws :routed :owed :unseen :recorded}`, or `{:error}`.
 
-   - every claim it moved, and every claim the review's lens found it broke, is live there — judged at the digests it reads now, with no finding open
-     against it — or failed at the change's base already (`impl/base-verdicts!`, read off the
-     fabric's ledgers, judging nothing): what main already got wrong is not this change's to fix
-     and does not hold it;
-   - nothing is owed for it — no public function it added that the design does not account for;
-   - the review that stands for the change (`impl/outcome-of`: main may have moved under it since,
-     the change may not have) ran its lens and left no claim the design is missing.
-
-   A fabric law the change breaks that main did not is printed as a note (`law-notes`), never a
-   refusal.
-
-   The same reading the implementation review routes from (`impl/read-change!`); it judges nothing,
-   so a change whose review judged it lands on that judgement, and one whose code moved since is
-   sent back to be reviewed again."
-  [project ws-id worktree design]
+   A claim failing at the change's base already (`impl/base-verdicts!`) is main's and is not owed.
+   What the base's ledgers do not answer is asked of a judge only when `asked` names it: `asked` is
+   the claims a judge was just asked again about, and `ctx` the judge's (`judge-ctx`). Every other
+   verdict is read off the ledgers. `:unseen` says why no review stands for the change
+   (`impl/outcome-of`), nil when one does."
+  [project ws-id worktree design ctx asked]
   (let [chg     (impl/change worktree)
         outcome (impl/outcome-of project worktree chg)
         ;; the claims the review's lens found broken are at stake as the change's own agenda is
@@ -466,58 +487,138 @@
         {:keys [base tip agenda change error laws]} (impl/read-change! {:project project :ws-id ws-id :raised raised
                                                                    :worktree worktree :design design :change chg})]
     (if error
-      (unreadable-fabric error)
-      (let [_       (law-notes laws)
-            r0      (impl/route tip agenda {:raised raised})
-            bv      (impl/base-verdicts! {:project project :ws-id ws-id :worktree worktree :design design
-                                          :change change :redefined (:redefined agenda) :moved (:moved agenda)}
-                                         (mapv :id (:fixer r0)) nil)
-            r       (impl/route tip agenda {:raised raised :pre (keys (:pre bv))})
-            owed    (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
-            _       (note-elsewhere! tip (concat (:at-stake r) (:arguments agenda) owed) base)
-            unseen  (cond
-                      (nil? outcome)                 "no review has seen the change as it is"
-                      (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
-                                                             (str/join ", " (:unreadable outcome))
-                                                             ") — review the change again")
-                      (not= :answered (:lens outcome)) "its review's lens answered nothing: no defect search was made"
-                      (seq (:gaps outcome))          (str "its review found claims the design is missing: "
-                                                          (str/join "; " (map :statement (:gaps outcome)))))]
-        (if (and (:clear? r) (nil? unseen))
+      {:error error}
+      (let [failing (mapv :id (:fixer (impl/route tip agenda {:raised raised})))
+            at-base (fn [ids judge]
+                      (impl/base-verdicts! (merge ctx {:project project :ws-id ws-id :worktree worktree :design design
+                                                       :change change :redefined (:redefined agenda) :moved (:moved agenda)})
+                                           ids judge))
+            bv      (at-base failing nil)
+            open    (filterv (set asked) (:unknown bv))
+            bv2     (when (seq open) (at-base open (:judge ctx)))
+            r       (impl/route tip agenda {:raised raised :pre (concat (keys (:pre bv)) (keys (:pre bv2)))})]
+        {:base base :tip tip :agenda agenda :laws laws :routed r :recorded (:recorded bv2)
+         :owed   (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
+         :unseen (cond
+                   (nil? outcome)                 "no review has seen the change as it is"
+                   (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
+                                                          (str/join ", " (:unreadable outcome))
+                                                          ") — review the change again")
+                   (not= :answered (:lens outcome)) "its review's lens answered nothing: no defect search was made"
+                   (seq (:gaps outcome))          (str "its review found claims the design is missing: "
+                                                       (str/join "; " (map :statement (:gaps outcome)))))}))))
+
+(defn- implementation-verdict
+  "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
+   review saw the change as it is (`implementation-reading`):
+
+   - every claim it moved, and every claim the review's lens found it broke, is live there — judged at the digests it reads now, with no finding open
+     against it — or failed at the change's base already: what main already got wrong is not this
+     change's to fix and does not hold it;
+   - nothing is owed for it — no public function it added that the design does not account for;
+   - the review that stands for the change (main may have moved under it since, the change may not
+     have) ran its lens and left no claim the design is missing.
+
+   `asked` is the claims a judge was asked again about before this reading, and its answer is
+   `:recorded`, the ids of what it recorded, and `:unanswered`, the claims it gave no verdict on:
+   each of those refuses, even one another review has cleared since. A fabric law the change breaks that main did not is printed as a note
+   (`law-notes`), never a refusal."
+  [{:keys [error base tip agenda laws routed owed unseen] :as reading} asked {:keys [recorded unanswered]}]
+  (if error
+    (unreadable-fabric error)
+    (do (law-notes laws)
+        (note-elsewhere! tip (concat (:at-stake routed) (:arguments agenda) owed) base
+                         (concat recorded (:recorded reading)))
+        (if (and (:clear? routed) (nil? unseen) (empty? unanswered))
           (do (println (str "land:check ok · the fabric holds every claim this change put at stake ("
-                            (count (:at-stake r)) " — " (count (:pre-existing r)) " failing on main already)"
+                            (count (:at-stake routed)) " — " (count (:pre-existing routed)) " failing on main already)"
                             " on this tree"))
               0)
           (do (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
                             (when unseen (str " — " unseen))))
-              (doseq [id owed] (println (str "  " id)))
+              (doseq [id (distinct (concat owed unanswered))]
+                (println (str "  " id (when (contains? (set asked) id)
+                                        (if (contains? (set (map :id (:fixer routed))) id)
+                                          " — the judge, asked again of this tree, found it failing"
+                                          " — the judge, asked again of this tree, did not settle it")))))
               (println "\nHow to clear it:")
               (println (str "  A claim the change moved is unjudged at what it reads now, broken by the\n"
                             "  change, or owed to the design. Run bb nido:review:loop — it judges what moved,\n"
                             "  repairs what the change broke and names what the design still owes — and land\n"
                             "  once it is clear."))
-              (when (seq (:judge-just r))
+              (when (seq (:judge-just routed))
                 (println (str "  An argument at stake is unjudged at what it reads now ("
-                              (str/join ", " (:judge-just r)) "): the claim it argues for waits on\n"
+                              (str/join ", " (:judge-just routed)) "): the claim it argues for waits on\n"
                               "  the judge's verdict, not on an acceptance — bb nido:review:loop judges it.")))
-              1))))))
+              1)))))
 
-(defn ^{:malli/schema [:=> [:cat :string :string] :int]}
+(def ^:private ask-wall-clock-ms
+  "How long a landing check waits for all it asks of a judge, at its own tree and at main's: one
+   judge's own budget (30m), since a landing may hold the test slot meanwhile."
+  (* 30 60 1000))
+
+(defn- judge-ctx
+  "What the landing check's judge runs with: the review judge itself, as the project's reviewer, its
+   verdicts written to a file of the project's fabric ledger that is this check's own."
+  [project ws-id worktree]
+  (let [token (subs (str (random-uuid)) 0 8)
+        run   (str "land-check-" (System/currentTimeMillis) "-" token)]
+    {:project project :ws-id ws-id :worktree worktree :run run :token token :judge envision/judge!
+     :dir      (str (fs/path (rf/project-fabric-dir project) "review" run))
+     :reviewer (review-launch/reviewer-for nil (:reviewer (project/get-project (name project))))}))
+
+(defn- ask-again!
+  "Ask the judge again of the claims `ids`, which a finding alone holds back, at the tip's `reading`;
+   what it answered (`impl/judge-again!`). A judge that could not be asked says why and answered
+   none of them, so the check refuses."
+  [ctx reading ids]
+  (println (str "land:check · " (count ids) " claim(s) at stake passed on this tree and only a finding"
+                " stands against each — asking the judge again:"))
+  (doseq [id ids] (println (str "  " id)))
+  (flush)
+  (try (impl/judge-again! ctx reading ids)
+       (catch Exception e
+         (println (str "land:check · the judge could not be asked: " (ex-message e)))
+         {:recorded [] :unanswered (vec ids)})))
+
+(defn ^{:malli/schema [:=> [:cat :string :string [:? :boolean]] :int]}
   claims-check
   "Refuse unless the fabric, read on the tree being landed, is clear for this change: the claims
-   it put at stake are live (`implementation-check`), and — when its workstream's design was
-   envisioned on the fabric — that design still clears (`envisioned-check`). Nothing is judged
-   here: what a review judged is read back from the fabric's ledgers, traced at what it read."
-  [files cwd]
-  (if-let [[project worktree] (coords files cwd)]
-    (let [[p ws-id] (rcwd/project+ws-from-cwd cwd)
-          ;; `coords` names the project as the registry spells it, a string; the session's
-          ;; workstream names it as a keyword
-          ws-id     (when (and p (= (name p) (name project))) ws-id)
-          design    (when ws-id (landing-design project ws-id))]
-      (max (implementation-check project ws-id (str worktree) design)
-           (if (:envisioned design) (envisioned-check project ws-id (str worktree) design) 0)))
-    0))
+   it put at stake are live (`implementation-verdict`), and — when its workstream's design was
+   envisioned on the fabric — that design still clears (`envisioned-verdict`). What a review judged
+   is read back from the fabric's ledgers, traced at what it read.
+
+   A finding names a claim and no code, so one another branch's review made stands against the claim
+   on every tree. Where that alone holds the change back (`impl/held-by-findings`) — nothing else
+   these readings say, and, by `may-ask?`, no other check — the judge is asked again of exactly
+   those claims on this tree, then, for what fails here, on main's, and both are read again. What it
+   leaves open refuses."
+  ([files cwd] (claims-check files cwd true))
+  ([files cwd may-ask?]
+   (if-let [[project worktree] (coords files cwd)]
+     (let [worktree  (str worktree)
+           [p ws-id] (rcwd/project+ws-from-cwd cwd)
+           ;; `coords` names the project as the registry spells it, a string; the session's
+           ;; workstream names it as a keyword
+           ws-id     (when (and p (= (name p) (name project))) ws-id)
+           design    (when ws-id (landing-design project ws-id))
+           envision  #(when (:envisioned design) (envisioned-reading project ws-id worktree design))
+           change    (implementation-reading project ws-id worktree design nil nil)
+           stage     (envision)
+           held      (when-not (or (:error change) (:unseen change))
+                       (impl/held-by-findings (:tip change) (:routed change)))
+           ask?      (and may-ask? (seq held)
+                          (or (nil? stage) (clears-but-for? stage ws-id design held)))
+           verdicts  (fn [change stage asked answer]
+                       (max (implementation-verdict change asked answer)
+                            (if stage (envisioned-verdict design stage) 0)))]
+       (if-not ask?
+         (verdicts change stage nil nil)
+         (binding [review-launch/*deadline-ms* (+ (System/currentTimeMillis) ask-wall-clock-ms)]
+           (let [ctx    (judge-ctx project ws-id worktree)
+                 answer (ask-again! ctx (:tip change) held)]
+             (verdicts (implementation-reading project ws-id worktree design ctx held) (envision) held answer)))))
+     0)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   check
@@ -525,6 +626,7 @@
 
    Every check runs even when an earlier one refuses. An agent that has to
    discover its blockers one push at a time will make one trip per blocker.
+   Only what a check would ask of a judge is left unasked then (`claims-check`).
 
    The files checked are `:cwd`'s; the workstream they are held to is `:ws-cwd`'s, which is
    `:cwd` unless a landing names the worktree it lands for while checking the tree it pushes.
@@ -537,7 +639,9 @@
         files (or (lifecycle/worktree-from-cwd given) given)
         ws    (if-let [w (some-> (:ws-cwd opts) str)] (or (lifecycle/worktree-from-cwd w) w) files)]
     (binding [*elsewhere* (atom [])]
-      (let [code (apply max (mapv #(% files ws) [standing-check structure-check claims-check slice-check]))]
+      (let [code (apply max (mapv #(% files ws) [standing-check structure-check slice-check]))
+            ;; last, since it may ask a judge, which is worth nothing where another check refuses
+            code (max code (claims-check files ws (zero? code)))]
         (when-let [f (and (zero? code) (some-> (:elsewhere opts) str not-empty))]
           (spit f (pr-str (left-by @*elsewhere*))))
         code))))
@@ -800,8 +904,8 @@
    when it left nothing that can be read — so every objection then has the check run again."
   [dir]
   (let [f (elsewhere-file dir)]
-    (try (let [{:keys [elsewhere known] :as left} (edn/read-string (slurp f))]
-           (when (and (set? elsewhere) (or (nil? known) (set? known))) left))
+    (try (let [{:keys [elsewhere known recorded] :as left} (edn/read-string (slurp f))]
+           (when (and (set? elsewhere) (every? #(or (nil? %) (set? %)) [known recorded])) left))
          (catch Exception _ nil)
          (finally (fs/delete-if-exists f)))))
 
@@ -878,13 +982,15 @@
 (defn- spoken-since?
   "Whether reviews have said anything between the readings `before` and `now` (`review-seen`) that
    could turn a check passed at `before` into a refusal: a review of the change ended, a reading
-   could not be made, or a new objection — unless what that check `left` excuses it (`excused?`)."
+   could not be made, or a new objection — unless what that check `left` excuses it (`excused?`),
+   or its own judge made it, which it had read when it passed."
   [before now left]
   (cond
     (= before now)                                           false
     (not (and (map? before) (map? now)))                     true
     (not= (dissoc before :objections) (dissoc now :objections)) true
     :else (boolean (some (fn [[id about]] (and (not (contains? (:objections before) id))
+                                               (not (contains? (:recorded left) id))
                                                (not (excused? left about))))
                          (:objections now)))))
 

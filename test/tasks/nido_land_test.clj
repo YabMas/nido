@@ -16,6 +16,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
+   [nido.review.envision :as envision]
    [nido.review.implementation :as impl]
    [nido.ui.chat-change :as chat-change]
    [tasks.nido-design :as nido-design]
@@ -27,7 +28,7 @@
 (defn- run
   "Drive the gate with both halves stubbed. `structure` defaults to nil = the cwd belongs to no
    registered project, which is what every standing-only case wants."
-  [{:keys [session? design standing structure activation owed fabric outcome base args]}]
+  [{:keys [session? design standing structure activation owed fabric outcome base args read based]}]
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
@@ -45,10 +46,10 @@
                                                (and structure (not= :unmodelled (:status structure)))
                                                (assoc :files ["/wt/canvas/bands.clj"])))
                     ;; `fabric` is what the change's reading answers: nothing at stake by default
-                    impl/read-change! (constantly (or fabric {:tip {:status :read :nodes [] :flags {}}
-                                                              :agenda {:claims [] :unaccounted []}}))
+                    impl/read-change! (or read (constantly (or fabric {:tip {:status :read :nodes [] :flags {}}
+                                                              :agenda {:claims [] :unaccounted []}})))
                     ;; what failed at the base already, and the newest review of the change as it is
-                    impl/base-verdicts! (constantly (or base {:pre {} :regress #{} :unknown #{}}))
+                    impl/base-verdicts! (or based (constantly (or base {:pre {} :regress #{} :unknown #{}})))
                     impl/change (constantly {:base "b" :tip "t" :files []})
                     impl/outcome-of (constantly (if (contains? (or fabric {}) ::no-review) nil
                                                     (or outcome {:lens :answered :gaps []})))]
@@ -404,6 +405,139 @@
     (is (str/includes? out "REFUSED · what this change put at stake is not clear"))
     (is (str/includes? out "bb nido:review:loop"))))
 
+;; ── asked again: a claim that passed, held back by a finding alone ───────────
+
+(def ^:private passed-but-objected
+  {:node "c" :kind :claim :status :due :root-cause true :why [{:because :rebutted :by ["rb"]}]})
+(def ^:private failed {:node "c" :kind :claim :status :due :root-cause true
+                       :why [{:because :failed} {:because :rebutted :by ["rb"]}]})
+(def ^:private held-now {:node "c" :kind :claim :status :live})
+
+(defn- ask-run
+  "Run the check over a tip that reads as `rows`, and as `after` once the judge was asked. `answered`
+   is what the judge records; `at-base` what main's tree says of what fails, by whether a judge was
+   handed to it. `stage`, when given, is the rows the workstream's envisioned design reads as beside
+   those. Returns {:code :out :asked :base-judged :left}, `:left` what a passed check leaves."
+  [{:keys [rows after answered at-base agenda standing structure outcome stage]}]
+  (let [asked (atom []) judged (atom [])
+        f     (str (fs/path (fs/create-temp-dir) "elsewhere.edn"))
+        agenda (or agenda {:claims ["c"] :unaccounted []})]
+    (with-redefs [impl/judge-again! (fn [_ _ ids] (swap! asked conj (vec ids))
+                                      (let [recorded (if (fn? answered) (answered) (or answered []))]
+                                        {:recorded recorded :unanswered (if (seq recorded) [] (vec ids))}))
+                  land/judge-ctx (fn [& _] {:judge ::judge})
+                  envision/read! (fn [& _] (apply fabric-reading (concat (if (seq @asked) after rows) stage)))]
+      (let [read-change (fn [_] {:base (fabric-reading held-now) :agenda agenda
+                                 :tip (apply fabric-reading (if (seq @asked) after rows))})
+            based       (fn [_ ids judge]
+                          (when judge (swap! judged conj (vec ids)))
+                          (if (seq ids) ((or at-base (constantly {:pre {} :regress #{} :unknown (set ids)})) judge)
+                              {:pre {} :regress #{} :unknown #{}}))
+            [code said] (run {:session? true :design (cond-> a-design stage (assoc :envisioned true))
+                              :standing (or standing stands)
+                              :structure (or structure {:status :satisfied})
+                              :outcome outcome :read read-change :based based :args [":elsewhere" f]})]
+        {:code code :out said :asked @asked :base-judged @judged
+         :left (when (fs/exists? f) (edn/read-string (slurp f)))}))))
+
+(deftest a-claim-only-a-finding-holds-back-is-asked-again-and-lands-when-it-holds
+  (let [{:keys [code out asked left base-judged]}
+        (ask-run {:rows [passed-but-objected] :after [held-now] :answered ["ev-1" "ev-2"]})]
+    (is (zero? code) out)
+    (is (= [["c"]] asked) "once, of exactly that claim")
+    (is (empty? base-judged) "main is asked of nothing that holds here")
+    (is (= #{"ev-1" "ev-2"} (:recorded left)) "what it recorded is left for the landing")
+    (is (not (#'land/spoken-since? {:objections {}} {:objections {"ev-1" "c"}} left))
+        "and is no objection made since the check")
+    (is (#'land/spoken-since? {:objections {}} {:objections {"other" "c"}} left) "another's still is")))
+
+(deftest a-claim-its-judge-finds-failing-lands-only-where-main-fails-it-too
+  (let [base (fn [answer] (fn [judge] (if judge answer {:pre {} :regress #{} :unknown #{"c"}})))
+        ask  #(ask-run {:rows [passed-but-objected] :after [failed] :answered ["ev-1"] :at-base (base %)})]
+    (let [{:keys [code out base-judged left]} (ask {:pre {"c" "never did"} :regress #{} :unknown #{} :recorded ["b-1"]})]
+      (is (zero? code) out)
+      (is (= [["c"]] base-judged))
+      (is (str/includes? out "1 failing on main already"))
+      (is (= #{"ev-1" "b-1"} (:recorded left)) "both verdicts, at each tree"))
+    (let [{:keys [code out]} (ask {:pre {} :regress #{"c"} :unknown #{}})]
+      (is (= 1 code) "it held on main: this change broke it")
+      (is (str/includes? out "c — the judge, asked again of this tree, found it failing")))
+    (is (= 1 (:code (ask {:pre {} :regress #{} :unknown #{"c"}}))) "main's judge answered nothing")))
+
+(deftest what-main-s-ledgers-answer-is-asked-of-nobody
+  (let [{:keys [code base-judged]} (ask-run {:rows [passed-but-objected] :after [failed] :answered ["ev-1"]
+                                             :at-base (constantly {:pre {"c" "never did"} :regress #{} :unknown #{}})})]
+    (is (zero? code))
+    (is (empty? base-judged))))
+
+(deftest a-claim-its-judge-left-unanswered-refuses-though-another-review-cleared-it-since
+  (let [{:keys [code out asked]} (ask-run {:rows [passed-but-objected] :after [held-now] :answered []})]
+    (is (= [["c"]] asked))
+    (is (= 1 code) out)
+    (is (str/includes? out "c — the judge, asked again of this tree, did not settle it"))))
+
+(deftest a-judge-that-answers-nothing-or-cannot-be-asked-refuses
+  (doseq [answered [[] (fn [] (throw (ex-info "no reviewer installed" {})))]]
+    (let [{:keys [code out asked]} (ask-run {:rows [passed-but-objected] :after [passed-but-objected] :answered answered})]
+      (is (= 1 code) out)
+      (is (= 1 (count asked)) "and it is not asked twice")
+      (is (str/includes? out "c — the judge, asked again of this tree, did not settle it")))))
+
+(deftest nothing-is-asked-where-anything-else-holds-the-change-back
+  (doseq [[why m] {"a claim nothing answers for"  {:rows [passed-but-objected {:node "d" :kind :claim :status :due :root-cause true
+                                                                              :why [{:because :no-valid-evidence}]}]
+                                                   :agenda {:claims ["c" "d"] :unaccounted []}}
+                   "the claim's own evidence moved" {:rows [(update passed-but-objected :why conj {:because :no-valid-evidence})]}
+                   "a claim that fails"            {:rows [passed-but-objected (assoc failed :node "d")]
+                                                   :agenda {:claims ["c" "d"] :unaccounted []}}
+                   "a function unaccounted for"    {:rows [passed-but-objected] :agenda {:claims ["c"] :unaccounted ["a/stray"]}}
+                   "a review that saw nothing"     {:rows [passed-but-objected] :outcome {:lens nil :gaps []}}
+                   "a design that does not stand"  {:rows [passed-but-objected] :standing {:cleared? false}}
+                   "code that breaks the design"   {:rows [passed-but-objected] :structure {:status :violated :violations [{}]}}}]
+    (testing why
+      (let [{:keys [code out asked]} (ask-run (merge {:after [held-now] :answered ["ev-1"]} m))]
+        (is (pos? code) out)
+        (is (empty? asked))))))
+
+(deftest an-assumption-nobody-accepted-yet-keeps-no-judge-from-being-asked
+  (let [assumed (fn [& whys] {:node "assumed" :kind :claim :status :due :assumption true
+                              :why (mapv #(hash-map :because %) whys)})
+        ask     (fn [row] (ask-run {:rows [passed-but-objected row] :after [held-now row] :answered ["ev-1"]
+                                    :agenda {:claims ["c" "assumed"] :unaccounted []}}))]
+    (let [{:keys [code out asked]} (ask (assumed :unaccepted))]
+      (is (zero? code) out)
+      (is (= [["c"]] asked)))
+    (testing "one a finding stands against holds the change back itself"
+      (let [{:keys [code asked]} (ask (assumed :unaccepted :rebutted))]
+        (is (= 1 code))
+        (is (empty? asked))))))
+
+(deftest a-judge-is-asked-only-where-the-envisioned-design-would-clear-without-the-findings
+  (let [ob       "ws-1:realizes:board:1⊗ws-1:done-when-1"
+        objected (assoc passed-but-objected :serves [ob])
+        held     (assoc held-now :serves [ob])
+        argued   (fn [& premises] [{:node ob :kind :obligation :status :due}
+                                   {:node "j" :kind :justification :target ob :status :holds :premises (vec premises)}])
+        ask      (fn [stage] (ask-run {:rows [objected] :after [held] :answered ["ev-1"] :stage stage}))]
+    (testing "the finding is all that holds the design's obligation back"
+      (let [{:keys [code out asked]} (ask (argued "c"))]
+        (is (zero? code) out)
+        (is (= [["c"]] asked))))
+    (doseq [[why stage]
+            {"an assumption it rests on is refuted"
+             (conj (argued "c") {:node "assumed" :kind :claim :status :due :assumption true :serves [ob]
+                                 :why [{:because :unaccepted} {:because :rebutted :by ["rb-2"]}]})
+             "its obligation waits on another premise too"
+             (conj (argued "c" "p") {:node "p" :kind :claim :status :due :assumption true
+                                     :why [{:because :unaccepted}]})
+             "another claim of it is unjudged"
+             (conj (argued "c") {:node "d" :kind :claim :status :due :root-cause true :serves [ob]
+                                 :why [{:because :no-valid-evidence}]})}]
+      (testing why
+        (let [{:keys [code out asked]} (ask stage)]
+          (is (= 1 code) out)
+          (is (empty? asked)))))))
+
 (deftest a-public-function-the-design-does-not-account-for-is-refused
   (let [[code out] (land-fabric {:tip (fabric-reading) :agenda {:claims [] :unaccounted ["a/stray"]}})]
     (is (= 1 code))
@@ -458,8 +592,8 @@
 (deftest the-claims-are-checked-against-the-workstream-of-the-landings-session
   ;; `coords` names the project as a string, the session's workstream as a keyword
   (let [seen (atom nil)]
-    (with-redefs-fn {#'land/implementation-check (fn [project ws-id _ design]
-                                                   (reset! seen [project ws-id design]) 0)}
+    (with-redefs-fn {#'land/implementation-reading (fn [project ws-id _ design & _]
+                                                     (reset! seen [project ws-id design]) {:error "unread"})}
       #(land-fabric nil))
     (is (= ["nido" "ws-1" a-design] @seen))))
 

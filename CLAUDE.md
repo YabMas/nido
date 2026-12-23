@@ -38,8 +38,9 @@ Both review verbs read the fabric. `bb nido:review:design` converges the Design 
 stake (its code or its text moved since it left main), lets a lens look for defects — each must
 name the claim it breaks or the claim the design is missing — has a fixer repair what the judge
 finds broken, and names what the workstream's agent or the person owes. Judgements are recorded in
-the project's fabric ledger, traced at what they read, so `bb nido:land:check` reads them back and
-judges nothing. Every judge launch runs under a wall clock (`:budget`, 30m by default), and a
+the project's fabric ledger, traced at what they read, so `bb nido:land:check` reads them back. It
+asks a judge only of claims that passed on the tree being landed and that a finding alone now holds
+back — a finding names a claim and no code, so another branch's review can raise one against it. Every judge launch runs under a wall clock (`:budget`, 30m by default), and a
 review verb run from a workstream runs as a Job under `:wall-clock` (2h by default).
 
 The fabric's **laws** — every law of a structure fukan's fabric tier declares, over the model a

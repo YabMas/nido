@@ -396,6 +396,81 @@
                   "one reading of the digests without it, then the tip's with it")))
           (finally (fs/delete-tree wt)))))))
 
+(deftest only-findings-hold-a-claim-back-when-its-own-judgement-stands
+  (let [objected (fn [id & why] (claim id :due :why (into [{:because :rebutted :by ["f1"]}] why)))
+        held     (fn [agenda & rows] (let [r (apply reading {} rows)]
+                                       (impl/held-by-findings r (impl/route r (merge {:claims (mapv :node rows)} agenda) {}))))]
+    (is (= ["a" "b"] (held {} (objected "a") (objected "b") (claim "c" :live))))
+    (is (empty? (held {} (claim "c" :live))) "nothing is held back")
+    (is (empty? (held {} (objected "a" {:because :no-valid-evidence}))) "nothing valid says it holds")
+    (is (empty? (held {} (objected "a" {:because :failed}))) "a judgement says it fails")
+    (is (empty? (held {} (assoc (objected "a") :unruled true))) "it was judged without the judge's rule")
+    (is (empty? (held {} (objected "a") (claim "d" :due))) "another claim is unjudged")
+    (is (= ["a"] (held {} (objected "a") (claim "p" :due :assumption true :why [{:because :unaccepted}])))
+        "an assumption the person has not accepted holds nothing back")
+    (is (empty? (held {} (objected "a") (claim "p" :due :assumption true
+                                               :why [{:because :unaccepted} {:because :rebutted :by ["f2"]}])))
+        "one a finding stands against does")
+    (is (empty? (held {:unaccounted ["x/f"]} (objected "a"))) "something is owed to the design")))
+
+(deftest a-claim-asked-again-is-recorded-as-evidence-and-never-as-a-new-finding
+  (let [written (atom [])
+        tip     (reading {"a" "1" "b" "2" "c" "3" "f1" "9" "f2" "8" ev/rule-id "r"}
+                         (claim "a" :due :footprint [] :why [{:because :rebutted :by ["f1"]}])
+                         (claim "b" :due :footprint [] :why [{:because :rebutted :by ["f2"]}])
+                         (claim "c" :due :footprint [] :why [{:because :rebutted :by ["f2"]}]))
+        asked   (atom [])
+        {ids :recorded :keys [unanswered]}
+                (with-redefs [nido.coordinator.record.fabric/write-project-records!
+                              (fn [project run rs] (swap! written conj [project run (vec rs)]) rs)]
+                  (impl/judge-again! {:project "p" :run "land-check-1" :token "tk"
+                                      :judge (fn [_ _ routed] (swap! asked into (:judge-truth routed))
+                                               [{:id "a" :aspect "truth" :verdict "holds" :reason "x"}
+                                                {:id "b" :aspect "truth" :verdict "fails" :reason "y"}])}
+                                     tip ["a" "b" "c"]))
+        [[project run records]] @written]
+    (is (= #{"a" "b" "c"} (set @asked)))
+    (is (= ["p" "land-check-1"] [project run]))
+    (is (= #{["a" :holds] ["f1" :fails] ["b" :fails]} (set (map (juxt :subject :verdict) records)))
+        "one that holds dismisses the finding it was shown; one that fails is evidence alone")
+    (is (not-any? :aim records))
+    (is (every? (comp seq :trace) records) "each traced at what it read")
+    (let [read-by (into {} (map (juxt :subject (comp set :trace))) records)]
+      (is (every? (read-by "f1") (read-by "a"))
+          "the dismissal rests on all its claim's verdict read, so it dismisses nothing where that reads otherwise"))
+    (is (= (map :id records) ids))
+    (is (= ["c"] unanswered) "the claim it said nothing about is named")
+    (is (every? #(str/starts-with? % "impl-tk-") ids))))
+
+(deftest a-claim-judged-at-the-base-dismisses-there-the-findings-it-was-shown
+  (let [written (atom [])
+        home    (str (fs/create-temp-dir {:prefix "nido-impl-base-home"}))
+        at-base (reading {"a" "1" "b" "2" "x/f" "old" "f1" "9" "f2" "8" ev/rule-id "r"}
+                         (claim "a" :due :footprint ["x/f"] :why [{:because :rebutted :by ["f1"]}])
+                         (claim "b" :due :footprint ["x/f"] :why [{:because :rebutted :by ["f2"]}]))]
+    (try
+      (let [r (with-redefs [nido.coordinator.record.state/nido-root (constantly home)
+                            nido.platform.project/get-project (constantly {})
+                            impl/with-base-tree! (fn [_ wt _ f] (f wt))
+                            impl/write-facts! (constantly {})
+                            impl/change-facts (constantly {})
+                            nido.design.check/liveness (constantly at-base)
+                            nido.coordinator.record.fabric/write-project-records!
+                            (fn [_ _ rs] (swap! written into rs) rs)]
+                (impl/base-verdicts! {:project "p" :worktree home :change {:base "main"} :run "r" :token "tk"}
+                                     ["a" "b"]
+                                     (fn [_ _ _] [{:id "a" :aspect "truth" :verdict "holds" :reason "x"}
+                                                  {:id "b" :aspect "truth" :verdict "fails" :reason "y"}])))
+            by-subject (into {} (map (juxt :subject identity)) @written)]
+        (is (= #{["a" :holds] ["f1" :fails] ["b" :fails]} (set (map (juxt :subject :verdict) @written)))
+            "one that holds dismisses the finding it was shown; one that fails is evidence alone")
+        (is (not-any? :aim @written))
+        (is (= #{["f1" "9"] ["a" "1"] ["x/f" "old"] [ev/rule-id "r"]} (set (:trace (by-subject "f1"))))
+            "the dismissal stands only where the code reads as it did at the base")
+        (is (= (map :id @written) (:recorded r)) "every record is named as this check's own")
+        (is (= [#{"a"} #{"b"} #{}] [(:regress r) (set (keys (:pre r))) (:unknown r)])))
+      (finally (fs/delete-tree home)))))
+
 (deftest the-fixer-is-told-to-run-tests-the-way-its-project-declares
   (let [tip (reading {} (claim "c" :due))
         ask #(impl/fix-prompt tip [{:id "c" :found ["broken"]}] ["src/a.clj"] %)]

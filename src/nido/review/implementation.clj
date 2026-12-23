@@ -782,6 +782,22 @@
 
 ;; ── at the base: what main already got wrong ──────────────────────────────────
 
+(defn- tied-evidence
+  "Of `records` — what `ev/records` made of a judge's verdicts on the claims `asked` in one tree —
+   the evidence: each claim's verdict, and the failing evidence on each finding a claim that holds
+   was shown. That dismissal is traced at all its claim's verdict read, not at the finding alone:
+   the finding may be of another tree's code, where the claim fails, and stays open there."
+  [records asked]
+  (let [asked? (set asked)]
+    (first
+     (reduce (fn [[out read] r]
+               (if (asked? (:subject r))
+                 [(conj out r) (:trace r)]
+                 ;; `ev/records` writes a claim's verdict first, then what it dismisses
+                 [(conj out (update r :trace #(vec (distinct (concat % read))))) read]))
+             [[] []]
+             (remove :aim records)))))
+
 (defn- with-base-tree!
   "Call `(f dir)` with the whole tree at revision `rev` of `worktree`'s repo checked out at `dir`, a
    jj workspace of its own made for the call and forgotten after it."
@@ -819,10 +835,12 @@
    the change rewrote, whose failure at the base was another guarantee's — is a REGRESSION — this
    change's to repair. One nothing valid answers for at the base, or whose
    truth there stands on a judgement not traced at the judge's rule (`ev/with-unruled`), is asked of
-   `judge` (when given) in the base tree, its verdict recorded as evidence alone — traced at the
-   base's digests, so the next review whose base has them reads it and asks nothing — else left
+   `judge` (when given) in the base tree, its verdict recorded as evidence alone, one that holds
+   with failing evidence on each finding it was shown (`tied-evidence`) — traced at the base's
+   digests, so the next review whose base has them reads it and asks nothing — else left
    `:unknown`. A claim the change only moved (`:moved`) is read, judged and recorded at the base
-   under the id it had there, and answered under its id in `tip-ids`.
+   under the id it had there, and answered under its id in `tip-ids`. `:recorded` lists the ids of
+   the verdicts written, when any was.
 
    `ctx`: `:project :worktree :change` (its `:base`), optional `:ws-id` `:design` `:found`
    (`{id [text]}`) `:redefined` and `:moved` (the agenda's) `:run` `:token`, and the judge's own keys."
@@ -869,15 +887,53 @@
                 (let [{:keys [pre regress unknown]} (sort-out reading)
                       asked    (when (and judge (seq unknown))
                                  (judge-all judge (assoc ctx :worktree dir) reading unknown))
-                      evidence (filter #(contains? (set unknown) (:subject %))
-                                       (ev/records reading {:judge-truth unknown} (or asked []) (now) "judge"))
+                      evidence (impl-ids (str (:token ctx) "-base")
+                                         (tied-evidence (ev/records reading {:judge-truth unknown} (or asked []) (now) "judge")
+                                                        unknown))
                       _        (when (seq evidence)
-                                 (rf/write-project-records! project (:run ctx) (impl-ids (str (:token ctx) "-base") evidence)))
+                                 (rf/write-project-records! project (:run ctx) evidence))
                       by       (into {} (map (juxt :subject :verdict)) evidence)]
-                  {:pre     (into {} (for [id (concat pre (filter #(= :fails (by %)) unknown))] [(tip-id id) (reason id)]))
-                   :regress (into #{} (map tip-id) (concat regress (filter #(= :holds (by %)) unknown)))
-                   :unknown (into #{} (comp (remove by) (map tip-id)) unknown)})))
+                  (cond-> {:pre     (into {} (for [id (concat pre (filter #(= :fails (by %)) unknown))] [(tip-id id) (reason id)]))
+                           :regress (into #{} (map tip-id) (concat regress (filter #(= :holds (by %)) unknown)))
+                           :unknown (into #{} (comp (remove by) (map tip-id)) unknown)}
+                    (seq evidence) (assoc :recorded (mapv :id evidence))))))
             (finally (fs/delete-if-exists none))))))))
+
+;; ── asked again: what a finding alone holds back ───────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
+  held-by-findings
+  "The claims of `routed` (`route`'s answer at `reading`) that a finding alone holds back, when they
+   are all that keeps the change from being clear — else empty. Each passed: the newest judgement
+   valid at what it reads holds, so a finding standing against it is the one reason it is due.
+   An assumption the person has not accepted keeps nothing from clear, as in `route`; one a finding
+   stands against does."
+  [reading routed]
+  (let [rows  (claims-by-node reading)
+        why   (fn [id] (set (map :because (:why (rows id)))))
+        alone (fn [id] (and (not (:unruled (rows id))) (= #{:rebutted} (why id))))
+        ids   (vec (:judge routed))]
+    (if (and (seq ids) (every? alone ids)
+             (every? empty? (map routed [:judge-just :fixer :agent]))
+             (not-any? (comp :rebutted why) (:person routed)))
+      ids
+      [])))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string]]
+                        [:map [:recorded [:vector :string]] [:unanswered [:vector :string]]]]}
+  judge-again!
+  "Ask the judge whether each claim of `ids` holds at `reading`, showing it the findings that stand
+   against each, and write its verdicts to the project's fabric ledger: a claim that holds, with
+   failing evidence on each of those findings, good only where the claim reads as it does here
+   (`tied-evidence`); one that fails, as evidence alone, since the finding
+   that says so stands already. `:recorded` is the ids of the records written, `:unanswered` the
+   claims of `ids` none of them judges. `ctx` as `base-verdicts!` takes it; `:judge` stands in for `ev/judge!`."
+  [{:keys [project run token judge] :as ctx} reading ids]
+  (let [verdicts (judge-all (or judge ev/judge!) ctx reading ids)
+        records  (impl-ids token (tied-evidence (ev/records reading {:judge-truth (vec ids)} verdicts (now) "judge") ids))]
+    (when (seq records) (rf/write-project-records! project run records))
+    {:recorded   (mapv :id records)
+     :unanswered (vec (remove (set (map :subject records)) ids))}))
 
 ;; ── the review ───────────────────────────────────────────────────────────────
 
