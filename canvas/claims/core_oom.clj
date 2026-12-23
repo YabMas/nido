@@ -78,7 +78,7 @@
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/make enclosure/wrap enclosure/adopt! enclosure/Capabilities] :kind "guarantee" :source "judged"})
 
 (Claim ranks-order-the-host-oom
-  "Where the systemd driver encloses, a :session Enclosure gives its process oom_score_adj 200 and a :job Enclosure gives its process oom_score_adj 900, the rank following the Enclosure's class, never whether its process is a Job's Attempt, so a process in a :job Enclosure, and every descendant that does not set its own, ranks above every process in a :session Enclosure and above the core's unit at 100; the darwin driver sets no rank."
+  "Where the systemd driver encloses, a :session Enclosure gives its process oom_score_adj 200 and a :job Enclosure gives its process oom_score_adj 900, the rank following the Enclosure's class, never whether its process is a Job's Attempt, so a process in a :job Enclosure, and every descendant that does not set its own, ranks above every process in a :session Enclosure and above the core's unit at 100. A process started in an Enclosure whose rank the kernel refuses runs all the same, at the rank it was started with, and nothing records the refusal; an adopted one is answered failed, the refusal its reason. The darwin driver sets no rank."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim ranks-order-the-host-oom-core-rank
