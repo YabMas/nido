@@ -31,7 +31,7 @@
   {:evidence "test" :owner session-service :reads [stop-service! stop-recorded!] :kind "guarantee" :source "judged"})
 
 (Claim down-reaches-the-record
-  "stop-session! stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
+  "stop-session! stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names, once the core has committed the runtime's down or it is shown that its Session holds no service Job; while neither is so and the runtime may run a service Job, it stops nothing and throws, saying why [service-launch-unawaited]. A named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
   {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
 
 (Claim down-reaches-the-record-after-down-committed
