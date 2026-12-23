@@ -31,11 +31,14 @@
     (coll? v) [(class v) (meta v) (mapv shape v)]
     :else     [(class v) (pr-str v) (if v :truthy :falsey)]))
 
-(defn agrees? [x]
+(defn agrees?
+  "Whether `client/read-back` answers for `x` what the round trip does. Equal to it, too, wherever two
+   round trips of `x` are equal to each other: read twice, a set or map keyed by a NaN is not."
+  [x]
   (let [want (round-trip x)
         got  (try [:ok (client/read-back x)] (catch Throwable t [:threw t]))]
     (and (= :ok (first got))
-         (= want (second got))
+         (or (= want (second got)) (not= want (round-trip x)))
          (= (shape want) (shape (second got)))
          (= (client/canonical want) (client/canonical (second got))))))
 
@@ -136,6 +139,15 @@
 
 (deftest reading-back-answers-what-the-round-trip-does
   (holds 300))
+
+(deftest a-value-no-two-readings-of-which-are-equal-still-agrees
+  (let [x (sorted-set-by backwards {##NaN :a})]
+    (is (some? (round-trip x)) "the round trip keeps it")
+    (is (not= (round-trip x) (round-trip x)))
+    (is (agrees? x)))
+  (testing "and what read-back answers wrongly still does not"
+    (doseq [[x wrong] [[(sorted-set-by backwards {##NaN :a}) #{{##NaN :b}}] [{:a 1} {:a 2}] [[1] '(1)]]]
+      (with-redefs [client/read-back (constantly wrong)] (is (not (agrees? x)) (pr-str x))))))
 
 (deftest the-values-the-text-does-not-keep
   (doseq [x [(->Point 1 2) {:a [(->Point 1 2)]} ##NaN [##NaN] {##NaN 1} #{##NaN} (keyword "a b") {(keyword "a b") 1}
