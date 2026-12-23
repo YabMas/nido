@@ -346,6 +346,29 @@
               nil)))
         (throw (ex-info (str "the operation " root "'s files were checked out at could not be read") {})))))
 
+(defn- registered-checkout?
+  "Whether `root` is the fukan project's registered checkout."
+  [root]
+  (boolean (when-let [d (:directory (project/get-project "fukan"))]
+             (and (fs/exists? d) (= (str (fs/canonicalize d)) (str root))))))
+
+(defn- checkout-revision
+  "The revision of `root`, the top of a git checkout — a git dependency's fetched tree, a linked
+   worktree or a plain clone: the commit its HEAD names, and whether its files differ from that
+   commit's tree (`files-differ?`). Throws when git cannot say."
+  [root]
+  (let [ask    (fn [what & argv]
+                 (let [r (run-quietly (into ["git"] argv) root)]
+                   (when-not (and r (zero? (long (:exit r))) (not (str/blank? (:out r))))
+                     (unread! (str "git could not read " what " of " root) r))
+                   (str/trim (:out r))))
+        commit (ask "the commit" "rev-parse" "--verify" "HEAD^{commit}")]
+    {:kind         :checkout
+     :root         (str root)
+     :commit       commit
+     :edited       (files-differ? root (ask "the store" "rev-parse" "--absolute-git-dir") (str commit "^{tree}"))
+     :working-copy (registered-checkout? root)}))
+
 (defn ^{:malli/schema [:=> [:cat :DesignConfig :string] :FukanRevision]}
   fukan-revision
   "Which fukan the configured command resolves, read as a check starts: the root that provides
@@ -356,7 +379,9 @@
    sits on, whether the copy holds edits of its own, and whether the root is the fukan project's
    registered checkout (`:working-copy`) rather than a workspace kept for a pin. The commit is read
    at the operation the files were checked out at (`checkout-operation`), not at jj's newest, so a
-   workspace another one has made stale names the commit its files hold.
+   workspace another one has made stale names the commit its files hold. A root that is no jj
+   workspace but the top of a git checkout — as a git dependency's fetched tree is — is read the
+   same way through git (`checkout-revision`).
 
    Reads and never moves it: jj is asked with --ignore-working-copy, so not even a snapshot is
    taken — the pin advances only when a person moves it, on purpose. Whether the copy holds edits
@@ -391,7 +416,9 @@
                     (providing-root (:out cp) worktree main)
                     (throw (ex-info (str "no classpath entry of " (str/join " " argv) " provides " main) {})))]
        (if-not (fs/directory? (fs/path root ".jj"))
-         {:kind :root :root (str root)}
+         (if (fs/exists? (fs/path root ".git"))
+           (checkout-revision root)
+           {:kind :root :root (str root)})
          (let [jj   (fn [& argv] (run-quietly (into ["jj" "--ignore-working-copy" "--no-pager" "-R" (str root)] argv) root))
                out  (jj "--at-op" (checkout-operation root) "log" "-r" "@" "--no-graph" "-T"
                         "parents.map(|c| c.commit_id()).join(\",\")")
@@ -411,9 +438,7 @@
             ;; the files fukan runs, against the commit reported — never jj's recorded `empty`,
             ;; which neither sees an edit since its last snapshot nor one reverted after it
             :edited       (files-differ? root (str/trim (:out gd)) (str parents "^{tree}"))
-            :working-copy (boolean
-                           (when-let [d (:directory (project/get-project "fukan"))]
-                             (and (fs/exists? d) (= (str (fs/canonicalize d)) (str root)))))})))
+            :working-copy (registered-checkout? root)})))
      (catch Exception e
        {:kind :unread :unread (or (ex-message e) (str (class e)))}))))
 
@@ -643,11 +668,11 @@
    (`command-inputs`) and at every path a flag names, a directory's files included — a relative one
    read in `worktree`, where fukan runs. A file a flag names absolutely is told by its place among
    the flags, not its path: a ledger or a facts file is written anew for each reading, and its name
-   is no input. Only a fukan read as a jj workspace at a
-   commit, with no edits of its own, is named — an edited or unread fukan could answer otherwise
+   is no input. Only a fukan read at a commit — a jj workspace's or a git checkout's — with no
+   edits of its own, is named — an edited or unread fukan could answer otherwise
    from one run to the next."
   [{:keys [cmd src spec-dirs]} worktree verb flags revision]
-  (when (and (= :workspace (:kind revision)) (false? (:edited revision)) (:commit revision))
+  (when (and (:commit revision) (false? (:edited revision)))
     (try
       (let [md   (MessageDigest/getInstance "SHA-256")
             add! (fn [^String s] (.update md (.getBytes s "UTF-8")) (.update md (byte-array 1)))

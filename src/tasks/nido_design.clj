@@ -46,8 +46,9 @@
   [fukan]
   (case (:kind fukan)
     :unread    (str "fukan: unread — " (:unread fukan))
-    :root      (str "fukan: " (:root fukan) " (not a jj workspace)")
-    :workspace (str "fukan: " (:root fukan) " @ " (subs (:commit fukan) 0 (min 12 (count (:commit fukan))))
+    :root      (str "fukan: " (:root fukan) " (neither a jj workspace nor a git checkout)")
+    (:workspace :checkout)
+               (str "fukan: " (:root fukan) " @ " (subs (:commit fukan) 0 (min 12 (count (:commit fukan))))
                     (when (:edited fukan) " · its working copy holds edits")
                     (when (:working-copy fukan) " · fukan's registered checkout, not a pin"))
     nil))

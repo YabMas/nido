@@ -485,6 +485,23 @@
                    (design/fukan-revision (assoc (cfg) :cmd [(str (fs/path b2 "clojure")) "-M:fukan" "-m" "scripts.fukan-roots"])
                                           (str wt))))
             (finally (fs/delete-tree wrap) (fs/delete-tree b2)))))
+      (testing "a git checkout, as a git dependency's fetched tree is: the commit it is at, and its edits"
+        (let [git (fn [& argv] (apply sh! fukan "git" "-c" "user.name=t" "-c" "user.email=t@t" argv))
+              dep (fs/path (fs/create-temp-dir) "dep")
+              b3  (worktree-with {"clojure" (str "#!/bin/sh\necho '" dep "/src'\n")})
+              rev #(design/fukan-revision (assoc (cfg) :cmd [(str (fs/path b3 "clojure")) "-M:fukan" "-m" "fukan.cli"])
+                                          (str wt))]
+          (try
+            (fs/set-posix-file-permissions (fs/path b3 "clojure") "rwxr-xr-x")
+            (git "init" "-q") (git "add" ".") (git "commit" "-qm" "fukan")
+            (git "worktree" "add" "-q" "--detach" (str dep))
+            (let [at {:kind :checkout :root (str (fs/canonicalize dep)) :commit (git "rev-parse" "HEAD")
+                      :edited false :working-copy false}]
+              (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+                (is (= at (rev)))
+                (spit (str (fs/path dep "README")) "edited")
+                (is (= (assoc at :edited true) (rev)) "an edited checkout says so, so no answer of it is reused")))
+            (finally (fs/delete-tree (fs/parent dep)) (fs/delete-tree b3) (fs/delete-tree (fs/path fukan ".git"))))))
       (sh! fukan "jj" "git" "init")
       (sh! fukan "jj" "commit" "-m" "fukan")
       (let [base (sh! fukan "jj" "log" "-r" "@-" "--no-graph" "-T" "commit_id")
@@ -627,6 +644,20 @@
           (put "tools/check/wrapper.clj" "(ns check.wrapper)")
           (is (nil? (enters "check.wrapper")))
           (is (string? (enters "fukan.cli")) "fukan's own is the fukan commit's")))
+      (finally (fs/delete-tree wt)))))
+
+(deftest a-reading-is-named-by-any-fukan-at-a-known-unedited-commit
+  (let [wt  (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+        k   (fn [revision]
+              (#'design/reading-key {:cmd ["clojure" "-M:fukan" "-m" "fukan.cli"] :src "src" :spec-dirs ["canvas"]}
+                                    wt "liveness" ["--src" "src"] revision))
+        at  {:kind :checkout :root "/deps/fukan" :commit "abc" :edited false :working-copy false}]
+    (try
+      (is (string? (k at)) "a git checkout, as a git dependency's is")
+      (is (= (k at) (k at)))
+      (is (not= (k at) (k (assoc at :commit "def"))) "another commit could answer otherwise")
+      (is (nil? (k (assoc at :edited true))))
+      (is (nil? (k {:kind :root :root "/deps/fukan"})) "a root with no commit names nothing")
       (finally (fs/delete-tree wt)))))
 
 (deftest a-failed-heavy-reading-is-not-remembered

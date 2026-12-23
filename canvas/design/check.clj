@@ -24,13 +24,14 @@
 
 (Kind FukanRevision
   "Which fukan answered a check: the root the configured command resolves fukan from, and — where
-   that root is a jj workspace — the commit its working copy sits on and whether the copy holds
-   edits of its own. `:working-copy` is true when the root is the fukan project's registered
+   that root is a jj workspace or the top of a git checkout — the commit its working copy sits on
+   and whether the copy holds edits of its own. `:working-copy` is true when the root is the fukan project's registered
    checkout rather than a pinned workspace. A revision that could not be read says why under
    `:unread` and never changes what the check answered.
 
-   Three alternatives, tagged by `:kind` so each admits only its own fields: `:unread`, a `:root`
-   that is not a jj workspace, and a jj `:workspace`.
+   Four alternatives, tagged by `:kind` so each admits only its own fields: `:unread`, a `:root`
+   neither jj nor git keeps, a jj `:workspace`, and a git `:checkout`, as a git dependency's
+   fetched tree is.
 
    Recorded because the command names fukan only through the consumer's alias: without it a check
    cannot say which fukan it ran against, and a fukan being worked on changes every check
@@ -39,6 +40,8 @@
    [:unread    [:map {:closed true} [:kind [:= :unread]] [:unread :string]]]
    [:root      [:map {:closed true} [:kind [:= :root]] [:root :string]]]
    [:workspace [:map {:closed true} [:kind [:= :workspace]] [:root :string] [:commit :string]
+                [:edited :boolean] [:working-copy :boolean]]]
+   [:checkout  [:map {:closed true} [:kind [:= :checkout]] [:root :string] [:commit :string]
                 [:edited :boolean] [:working-copy :boolean]]]])
 
 (Kind CheckResult

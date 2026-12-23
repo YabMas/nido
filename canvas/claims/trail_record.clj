@@ -38,7 +38,7 @@
   {:evidence "round" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim check-reports-fukan
-  "Every modelled check result carries :fukan, read as the check starts: the root its configured command resolves fukan from and, where that root is a jj workspace, the commit its working copy sits on, whether the copy holds edits, and whether the root is the fukan project's registered checkout; a revision that cannot be read is said under :unread and never changes the check's status."
+  "Every modelled check result carries :fukan, read as the check starts: the root its configured command resolves fukan from and, where that root is a jj workspace or the top of a git checkout, the commit its working copy sits on, whether the copy holds edits, and whether the root is the fukan project's registered checkout; a revision that cannot be read is said under :unread and never changes the check's status."
   {:evidence "round" :owner design-check/design-check :reads [design-check/check design-check/fukan-revision design-check/FukanRevision] :kind "guarantee" :source "judged"})
 
 (Claim check-reports-fukan-printed
