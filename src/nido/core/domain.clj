@@ -2560,8 +2560,8 @@
     ;; the report a cancelled command Job's Attempt carries is kept, where a held unit's turn
     ;; reports nothing that is kept [attach-is-a-hold-cancels-after-commit]. The core's own rebase
     ;; is the exception: a hold leaves it running [hold-leaves-a-running-core-rebase], so no hold
-    ;; cancels it.
-    (and (command-spec? spec) (not (core-rebase-spec? spec)) (not (:unit-of-work state)))
+    ;; cancels it. A spec marked as one but naming no unit rebases nothing, and is no exception.
+    (and (command-spec? spec) (not (core-rebase? {:unit unit :spec spec})) (not (:unit-of-work state)))
     (refuse :command-job-needs-a-unit-of-work)
     (nil? unit)
     (cond

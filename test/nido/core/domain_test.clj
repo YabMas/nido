@@ -1085,6 +1085,10 @@
     (is (= :command-job-needs-a-unit-of-work
            (refusal s {:command :start-job :job "j" :unit nil :spec command-spec})))
     (is (= :command-job-needs-a-unit-of-work
+           (refusal s {:command :start-job :job "j" :unit nil :now 1
+                       :spec (assoc command-spec :job-type d/core-rebase :rebase-onto "c1")}))
+        "marked as the core's rebase but of no unit, it is no rebase")
+    (is (= :command-job-needs-a-unit-of-work
            (refusal d/empty-state {:command :open-unit :unit "u" :project "nido" :goal "g"
                                    :first-job {:job "u first" :spec command-spec}}))))
   (testing "and a UnitOfWork admits no hold"
