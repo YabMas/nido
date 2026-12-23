@@ -748,9 +748,9 @@
     :rebase-handed-over
     (str "nido could not bring unit " (:unit item) " onto " (:onto item) ", the commit " (:project item)
          "'s main moved to: "
-         (if (seq (:paths item))
-           (str "the rebase conflicts in " (str/join ", " (:paths item)) ", and was put back")
-           (str "it kept failing — " (:words item)))
+         (when (seq (:paths item)) (str "the rebase conflicts in " (str/join ", " (:paths item)) ", and "))
+         (cond (:words item)         (str (if (seq (:paths item)) "nido's tries" "it") " kept failing — " (:words item))
+               (seq (:paths item))   "was put back")
          ". An agent makes the rebase now (nido's word, not the person's; it owes "
          "no reply) — said under Rebase below")
     (pr-str kind)))
@@ -994,9 +994,8 @@
      ["" "Rebase:"]
      (for [{:keys [unit project onto]} owed
            :let [{:keys [paths words]} (get-in state [:units unit :rebase :handed-over])
-                 why    (if (seq paths)
-                          (str " It conflicts in " (str/join ", " paths) ".")
-                          (str " nido's own tries kept failing: " words "."))
+                 why    (str (when (seq paths) (str " It conflicts in " (str/join ", " paths) "."))
+                             (when words (str " nido's own tries kept failing: " words ".")))
                  active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %))
                                              (not (d/core-rebase? %))
                                              ;; its first Job, waiting for this very rebase, is no turn under way

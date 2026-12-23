@@ -11,12 +11,13 @@
    before. :conflicted names the conflicted paths; the arc is back on the commits it had.
    :occupied says somebody is in the session, or that it could not be told; nothing was moved.
    :failed says why the rebase could not be made; the arc is on the commits it had, or the reason
-   says it is not."
+   says it is not, and :paths names what the rebase conflicts in where that is why."
   [:multi {:dispatch :outcome}
    [:rebased [:map {:closed true} [:outcome [:= :rebased]] [:onto :string] [:from {:optional true} :string]]]
    [:conflicted [:map {:closed true} [:outcome [:= :conflicted]] [:onto :string] [:paths [:vector :string]]]]
    [:occupied [:map {:closed true} [:outcome [:= :occupied]] [:onto :string] [:words :string]]]
-   [:failed [:map {:closed true} [:outcome [:= :failed]] [:onto :string] [:words :string]]]])
+   [:failed [:map {:closed true} [:outcome [:= :failed]] [:onto :string] [:words :string]
+             [:paths {:optional true} [:vector :string]]]]])
 
 (Module core-rebase
   "Who owes a unit's rebase onto its project's noted main — the core, or an agent it was handed to —

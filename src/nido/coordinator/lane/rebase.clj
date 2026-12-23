@@ -66,19 +66,19 @@
            (str (java.util.UUID/nameUUIDFromBytes (.getBytes ^String (real path) "UTF-8")) ".edn")))
 
 (defn- stranded
-  "The commit an earlier try of the core's left a rebase onto unfinished — with conflicts in the arc,
-   or under way in git — or nil. Only while that rebase is the session's last and not abandoned,
+  "What an earlier try of the core's left unfinished — {:onto commit :paths conflicted}, a rebase
+   onto `:onto` with conflicts in the arc, or under way in git — or nil. Only while that rebase is the session's last and not abandoned,
    told by the token the try handed it, kept in its marker: the rebase an agent made is never one,
    even onto the same commit after that try's was abandoned [stranded-is-the-core-try-s-own]."
   [project session marker]
   (when-let [{:keys [onto token]} (when (fs/exists? marker) (edn/read-string (slurp (str marker))))]
     (let [standing (change/rebase-standing project session)]
-      (when (and onto token (= onto (:onto standing)) (= token (:token standing))
-                 (or (:under-way standing)
-                     ;; a rebase onto a commit the copy holds only reads the conflicts left
-                     (and (:holds? (change/holds? project session onto {:fetch? false}))
-                          (seq (:conflicts (change/rebase-onto! project session onto))))))
-        onto))))
+      (when (and onto token (= onto (:onto standing)) (= token (:token standing)))
+        ;; a rebase onto a commit the copy holds only reads the conflicts left
+        (let [paths (when (:holds? (change/holds? project session onto {:fetch? false}))
+                      (:conflicts (change/rebase-onto! project session onto)))]
+          (when (or (:under-way standing) (seq paths))
+            {:onto onto :paths (vec paths)}))))))
 
 (defn- workspaces-bar
   "Why the other workspaces `read` names ({:carried} or {:failed}) may not be moved, as an outcome
@@ -127,14 +127,22 @@
                   (let [from (or base before)]
                     (cond-> {:outcome :rebased :onto commit} from (assoc :from from))))
         marker  (marker-path project (:path session))
-        back    (fn [paths]
+        ;; a failure that leaves a rebase onto `commit` standing names what it conflicts in
+        ;; [a-conflict-not-put-back-is-named]
+        naming  (fn [outcome paths]
+                  (cond-> outcome
+                    (and (= :failed (:outcome outcome)) (seq paths)) (assoc :paths (vec paths))))
+        back    (fn [onto paths]
                   ;; the marker goes only with the rebase it marks: one that could not be put back
                   ;; is put back by the next try
                   (let [{:keys [restored] why :failed} (change/abandon-rebase! project session)]
                     (if restored
                       (do (drop-marker! marker) nil)
-                      (failed "the rebase left conflicts in " (str/join ", " paths)
-                              " and could not be put back: " why))))
+                      (naming (failed "the rebase onto " onto
+                                      (if (seq paths) (str " left conflicts in " (str/join ", " paths)) " was left unfinished")
+                                      " and could not be put back: " why)
+                              ;; those of a rebase onto an older main say nothing of this one's
+                              (when (= onto commit) paths)))))
         rebase! (fn []
                   (let [before (when-not base (change/fork-point project session commit))
                         token  (str (java.util.UUID/randomUUID))]
@@ -146,7 +154,7 @@
                     (do
                     (fs/create-dirs (fs/parent marker))
                     (spit (str marker) (pr-str {:onto commit :token token}))
-                    (let [{:keys [conflicts put-back] why :failed} (change/rebase-onto! project session commit {:token token})]
+                    (let [{:keys [conflicts put-back left] why :failed} (change/rebase-onto! project session commit {:token token})]
                       (cond
                         ;; a git rebase that stopped on a conflict while it held the working copy's
                         ;; edits aside is undone by rebase-onto! itself: a conflict, put back
@@ -155,17 +163,18 @@
                         ;; cut off part-way, and undone by rebase-onto! [cut-off-rebase-answers-failed]
                         why             (do (when-not (= commit (:onto (change/rebase-standing project session)))
                                               (drop-marker! marker))
-                                            (failed why))
-                        (seq conflicts) (or (back conflicts)
+                                            (naming (failed why) left))
+                        (seq conflicts) (or (back commit conflicts)
                                             {:outcome :conflicted :onto commit :paths (vec conflicts)})
                         ;; a rebase that answered no conflict holds the commit: it rebased onto it
                         :else           (do (drop-marker! marker)
                                             (done before))))))))
         carried #(carried-bar project session commit own-pids)]
     (or (carried)
-        (when-let [onto (stranded project session marker)]
-          (or (carried-back-bar project session commit own-pids)
-              (back [(str "an earlier try onto " onto)])
+        (when-let [{:keys [onto paths]} (stranded project session marker)]
+          (or (some-> (carried-back-bar project session commit own-pids)
+                      (naming (when (= onto commit) paths)))
+              (back onto paths)
               (carried)))
         (let [{:keys [holds?] why :failed} (change/holds? project session commit)]
           (cond

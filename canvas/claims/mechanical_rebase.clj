@@ -243,6 +243,10 @@
   "bring-onto! answers :conflicted only once the arc is restored to the commits it had."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
+(Claim a-conflict-not-put-back-is-named
+  "When a rebase onto the commit, made by bring-onto! or left by an earlier try of the core's, conflicts and cannot be put back, the :failed outcome bring-onto! answers names the conflicted paths, save where they could not be read."
+  {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
+
 (Claim stranded-is-the-core-try-s-own
   "bring-onto! puts back as an earlier try's only the very rebase that try made, told by a token the try handed rebase-onto! and kept beside it; a later rebase onto the same commit — an agent's, made after the try's was abandoned — is never put back."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
@@ -253,6 +257,10 @@
 
 (Claim conflict-hands-the-rebase-over
   "settled hands the rebase over on a :conflicted outcome."
+  {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
+
+(Claim handed-over-names-the-conflict
+  "settled hands a rebase over with the conflicted paths the newest outcome onto that main to name any named, whichever outcome hands it over."
   {:evidence "round" :owner rebase/settled :reads [rebase/settled] :kind "guarantee" :source "judged"})
 
 (Claim handed-over-is-heard-once

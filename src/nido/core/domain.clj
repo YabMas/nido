@@ -1338,7 +1338,8 @@
       (and (= onto (:onto output)) (= :conflicted outcome) (sequential? paths))
       {:outcome :conflicted :onto onto :paths (mapv str paths)}
       (and (= onto (:onto output)) (#{:occupied :failed} outcome) (string? words))
-      {:outcome outcome :onto onto :words words}
+      (cond-> {:outcome outcome :onto onto :words words}
+        (and (= :failed outcome) (sequential? paths) (seq paths)) (assoc :paths (mapv str paths)))
       :else {:outcome :failed :onto onto
              :words (str "the rebase step ended without saying how it went"
                          (when detail (str ": " (pr-str detail))))})))

@@ -280,7 +280,8 @@
   [^Throwable e]
   (cond-> {:failed (or (ex-message e) (str (class e)))}
     (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))
-    (:put-back (ex-data e))  (assoc :put-back (:put-back (ex-data e)))))
+    (:put-back (ex-data e))  (assoc :put-back (:put-back (ex-data e)))
+    (:left (ex-data e))      (assoc :left (:left (ex-data e)))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string
                               [:? [:map [:fetch? {:optional true} :boolean]]]]
@@ -518,7 +519,10 @@
                                (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
                                                     (when-let [held (if jj? before edits)]
                                                       (str "; the uncommitted edits are in commit " held)))
-                                               {:session session :commit commit} undo))))]
+                                               (cond-> {:session session :commit commit}
+                                                 ;; the conflict it stopped on still stands
+                                                 (:put-back (ex-data e)) (assoc :left (:put-back (ex-data e))))
+                                               undo))))]
                        (refused! (if unread
                                    (ex-info (str (ex-message e) "; it is undone, but whether it moved another workspace ("
                                                  (str/join ", " (sort (keys wcs))) ") could not be read, so none was put back: " unread)
@@ -627,7 +631,8 @@
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string
                               [:? [:maybe [:map [:token {:optional true} :string]]]]]
                         [:or [:map [:conflicts [:vector :string]]]
-                             [:map [:failed :string] [:put-back {:optional true} [:vector :string]]]]]}
+                             [:map [:failed :string] [:put-back {:optional true} [:vector :string]]
+                              [:left {:optional true} [:vector :string]]]]]}
   rebase-onto!
   "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
    repository does not know it — answering {:conflicts paths}, the paths left conflicted in the
@@ -647,7 +652,7 @@
    undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names —
    or, when that undo itself fails, the commit its failure names;
    one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
-   back on the commits it had. With {:token t}, the record of the rebase it makes keeps `t`, which
+   back on the commits it had, and one whose undo failed names them as :left. With {:token t}, the record of the rebase it makes keeps `t`, which
    `rebase-standing` answers while that rebase stands — so a caller can tell the rebase it made from
    a later one onto the same commit."
   ([project session commit] (rebase-onto! project session commit nil))

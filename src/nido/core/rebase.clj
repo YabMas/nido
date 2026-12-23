@@ -10,7 +10,8 @@
      {:onto     the main they were onto
       :failures how many in a row failed
       :retry-at epoch ms before which the core does not try again, absent when nothing is waited for
-      :handed-over {:paths [..]} or {:words str}, once the rebase is an agent's}
+      :paths [..], what a try onto it that could not be put back conflicts in
+      :handed-over {:paths [..]}, {:words str} or both, once the rebase is an agent's}
    What it holds of another main than the one owed now says nothing: a newer main starts over.
    `nido.core.domain` folds what these rules answer and `nido.core.buffer` opens the Job they say is
    due."
@@ -23,12 +24,13 @@
    before. :conflicted names the conflicted paths; the arc is back on the commits it had. :occupied
    says somebody is in the session, or that it could not be told; nothing was moved. :failed says
    why the rebase could not be made; the arc is on the commits it had, or the reason says it is
-   not."
+   not, and :paths names what the rebase conflicts in where that is why."
   [:multi {:dispatch :outcome}
    [:rebased [:map {:closed true} [:outcome [:= :rebased]] [:onto :string] [:from {:optional true} :string]]]
    [:conflicted [:map {:closed true} [:outcome [:= :conflicted]] [:onto :string] [:paths [:vector :string]]]]
    [:occupied [:map {:closed true} [:outcome [:= :occupied]] [:onto :string] [:words :string]]]
-   [:failed [:map {:closed true} [:outcome [:= :failed]] [:onto :string] [:words :string]]]])
+   [:failed [:map {:closed true} [:outcome [:= :failed]] [:onto :string] [:words :string]
+             [:paths {:optional true} [:vector :string]]]]])
 
 (defn- tries
   "What `unit` holds of its tries onto commit `onto`, or nil when its last were onto another."
@@ -56,11 +58,14 @@
 (defn ^{:malli/schema [:=> [:cat :map :RebaseOutcome :int] :map]} settled
   "`unit` after a try of its rebase ended with `outcome` at `at`: :rebased makes the commit its base;
    :conflicted hands the rebase over with its paths; :failed waits longer with each in a row, and
-   at the policy's cap hands it over with its words; :occupied waits the recheck time and counts
+   at the policy's cap hands it over with its words and the paths its tries named; :occupied waits the recheck time and counts
    as no failure."
   [unit {:keys [outcome onto paths words]} at]
-  (let [failures (:failures (tries unit onto) 0)
-        tried    {:onto onto :failures failures}]
+  (let [{:keys [failures] known :paths :or {failures 0}} (tries unit onto)
+        ;; a conflict a try could not put back is still named when a later one hands the rebase
+        ;; over for another reason, or for none [handed-over-names-the-conflict]
+        paths (or (not-empty (vec paths)) known)
+        tried (cond-> {:onto onto :failures failures} paths (assoc :paths paths))]
     (case outcome
       :rebased    (-> unit (assoc :base onto) (dissoc :rebase))
       :conflicted (assoc unit :rebase (assoc tried :handed-over {:paths (vec paths)}))
@@ -69,7 +74,8 @@
                     (assoc unit :rebase
                            (cond-> (assoc tried :failures n)
                              (>= n (policy/of [:rebase :max-failures]))
-                             (assoc :handed-over {:words (if (str/blank? words) "no reason was given" words)})
+                             (assoc :handed-over (cond-> {:words (if (str/blank? words) "no reason was given" words)}
+                                                   paths (assoc :paths paths)))
                              (< n (policy/of [:rebase :max-failures]))
                              (assoc :retry-at (+ at (policy/backoff-ms (policy/of [:rebase :backoff]) n)))))))))
 

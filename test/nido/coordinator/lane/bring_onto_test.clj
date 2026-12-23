@@ -118,6 +118,31 @@
                    (is (= ["a\n" "untracked\n"] (map #(file wt %) ["a.txt" "new.txt"])))
                    (is (nil? (:onto (change/rebase-standing :nido (:session unit)))))))))))
 
+(deftest a-conflict-that-cannot-be-put-back-is-named
+  ;; [a-conflict-not-put-back-is-named]
+  (doseq [kind [:jj :git]]
+    (testing kind
+      (in-repo kind
+               (fn [{:keys [root unit]}]
+                 (let [m1  (move-main! root "a.txt" "a, by main\n")
+                       cut (fn [main] (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "disk full"})]
+                                        (bring! unit main)))]
+                   (is (= [:failed ["a.txt"]] ((juxt :outcome :paths) (cut m1))) "by the try that made it")
+                   (is (= [:failed ["a.txt"]] ((juxt :outcome :paths) (cut m1))) "and by the next, which finds it")
+                   (let [m2 (move-main! root "b.txt" "b\n")
+                         o  (cut m2)]
+                     (is (= [:failed nil] ((juxt :outcome :paths) o)) "it says nothing of a newer main")
+                     (is (str/includes? (:words o) "a.txt")))
+                   (is (= {:outcome :conflicted :onto m1 :paths ["a.txt"]} (bring! unit m1)))))))))
+
+(deftest a-held-aside-conflict-whose-undo-fails-is-named
+  (in-repo :git
+           (fn [{:keys [root wt unit]}]
+             (spit (str (fs/path wt "base.txt")) "edited\n")
+             (let [main (move-main! root "a.txt" "a, by main\n")]
+               (with-redefs [change/abandon-rebase* (fn [& _] (throw (ex-info "disk full" {})))]
+                 (is (= [:failed ["a.txt"]] ((juxt :outcome :paths) (bring! unit main)))))))))
+
 (deftest a-git-conflict-holding-tracked-edits-aside-is-a-conflict-put-back
   ;; [conflict-answers-conflicted]: rebase-onto! undoes it itself, so it is no failure
   (in-repo :git

@@ -271,6 +271,21 @@
                   (is (empty? (items s)))
                   (is (= 1 (get-in s [:units "u" :rebase :failures])))))))))))
 
+(deftest a-conflict-never-put-back-is-handed-over-with-its-paths
+  ;; [handed-over-names-the-conflict]: whatever the try that reaches the cap says
+  (let [cap (policy/of [:rebase :max-failures])
+        s   (reduce (fn [s n]
+                      (tried s (* n 1000 minute)
+                             (if (= 1 n) (assoc (failing "c1") :paths ["a.txt"]) (when (< n cap) (failing "c1"))) n))
+                    (moved) (range 1 (inc cap)))
+        [i :as heard] (handed s)]
+    (is (= 1 (count heard)))
+    (is (= ["a.txt"] (:paths i)))
+    (is (some? (:words i)))
+    (is (re-find #"conflicts in a.txt, and nido's tries kept failing" (b/brief "nido/ws" s (vals (:inbox s)))))
+    (is (nil? (get-in (tried (steps s (note "c2" 1000)) (* 9000 minute) (failing "c2") 100) [:units "u" :rebase :paths]))
+        "a newer main's tries name none of it")))
+
 (deftest a-try-that-says-nothing-failed
   (let [settled (fn [f] (let [[s job] (started (moved) 100)] (get-in (f s job) [:units "u" :rebase])))]
     (testing "no report, a report of another main, a step that was killed"
