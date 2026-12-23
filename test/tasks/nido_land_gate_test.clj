@@ -301,6 +301,9 @@
       (let [was (seen)]
         (swap! records conj r)
         (is (not= was (seen)) (pr-str r))))
+    (let [was (seen)]
+      (swap! records conj {:id "e4" :subject "f1" :verdict :fails})
+      (is (= was (seen)) "a judgement that a finding does not hold dismisses it, and refuses no landing"))
     (testing "what cannot be read has the check run again"
       (with-redefs [land/coords (fn [& _] (throw (ex-info "x" {})))]
         (is (not= (#'land/review-seen "/w" "/w") (#'land/review-seen "/w" "/w")))))))

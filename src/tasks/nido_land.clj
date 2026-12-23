@@ -851,9 +851,13 @@
 
 (defn- objections
   "The fabric `records` that object to a claim — a finding against it, or a judgement that it does
-   not hold — as {record id → what it is about}."
+   not hold — as {record id → what it is about}. A judgement that a finding does not hold dismisses
+   it: it can clear a claim and never stand against one, so it is none of these."
   [records]
-  (into {} (comp (remove #(= :holds (:verdict %))) (map (juxt :id #(or (:aim %) (:subject %))))) records))
+  (let [finding? (into #{} (comp (filter :aim) (map :id)) records)]
+    (into {} (comp (remove #(or (= :holds (:verdict %)) (finding? (:subject %))))
+                   (map (juxt :id #(or (:aim %) (:subject %)))))
+          records)))
 
 (defn- review-seen
   "What reviews have said by now that could turn the landing check of the tree at `dir`, landed for
