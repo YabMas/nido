@@ -1132,14 +1132,15 @@
    `codex-root` (~/.codex/sessions), `codex exec`'s among them — each message once, by its id, at
    its earliest time, as the :agents pass counts it. A conversation resumed by a later call is one
    transcript, so `since-ms` is what tells that call's messages from those before it. {} where the
-   host holds no transcript of it, where none reads, and for an id that is not a conversation's —
-   a UUID, as both providers name theirs."
+   host holds no transcript of it, and for an id that is not a conversation's — a UUID, as both
+   providers name theirs. Throws where a transcript the host holds does not read: what it spent is
+   then unknown, never nothing."
   [claude-root codex-root id since-ms]
   (if-not (re-matches #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" (str id))
     {}
     (let [after? (fn [at] (or (nil? since-ms) (>= (or at Long/MAX_VALUE) since-ms)))
           ;; one file per project directory at most, so each is looked for, not the tree walked
-          claude (keep #(try (file-data :claude (str %)) (catch Exception _ nil))
+          claude (keep #(file-data :claude (str %))
                        (when (fs/directory? claude-root)
                          (for [d (fs/list-dir claude-root)
                                :when (fs/directory? d)
@@ -1152,9 +1153,9 @@
         (let [times (apply merge-with min {} (map :times claude))
               msgs  (apply merge-with merge-usage {} (map :msgs claude))]
           (tally (for [[mid u] msgs :when (after? (get times mid))] u) nil))
-        (codex-tally (keep #(try (file-data :codex (str %)) (catch Exception _ nil))
+        (codex-tally (keep #(file-data :codex (str %))
                            (when (fs/directory? codex-root)
-                             (try (glob codex-root (str "**/rollout-*" id ".jsonl")) (catch Exception _ nil))))
+                             (glob codex-root (str "**/rollout-*" id ".jsonl"))))
                      #(after? (:at %)))))))
 
 (defn- codex-points

@@ -1089,6 +1089,27 @@
       (is (= {} (sut/conversation-tokens claude codex "job/1" nil)) "nor for a name that is no conversation's")
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-transcript-that-does-not-read-is-never-counted-as-nothing-spent
+  ;; [tokens-only-from-the-store]: the Attempt's end keeps what its executor reported where this
+  ;; throws; an empty answer would replace it with no spend at all.
+  (let [tmp    (str (fs/create-temp-dir))
+        claude (str tmp "/claude")
+        codex  (str tmp "/codex")
+        id     "0199aaaa-bbbb-cccc-dddd-eeeeffff0203"
+        cx     "0199aaaa-bbbb-cccc-dddd-eeeeffff0204"
+        held   [(str claude "/-proj/" id ".jsonl")
+                (str codex "/2026/12/01/rollout-2026-12-01T10-00-00-" cx ".jsonl")]]
+    (try
+      (doseq [f held]
+        (fs/create-dirs (fs/parent f))
+        (spit f "{}\n")
+        (.setReadable (java.io.File. ^String f) false false))
+      (is (thrown? Exception (sut/conversation-tokens claude codex id nil)) "a Claude Code transcript")
+      (is (thrown? Exception (sut/conversation-tokens claude codex cx nil)) "a Codex rollout")
+      (finally
+        (doseq [f held] (.setReadable (java.io.File. ^String f) true false))
+        (fs/delete-tree tmp)))))
+
 (deftest macos-host-figures-from-sysctl-and-vm-stat
   (let [pts (sut/darwin-host-points "{ 8.87 17.55 28.88 }\n"
                                     "total = 2048.00M  used = 852.50M  free = 1195.50M  (encrypted)\n"
