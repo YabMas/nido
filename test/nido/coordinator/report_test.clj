@@ -1934,7 +1934,16 @@
   (testing "a part of the wrong type beside one left out is the schema's to refuse"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid"
                           (report/validate-event :blocker (-> two-question-blocker (assoc :after 7)
-                                                              (update-in [:questions 0] dissoc :question))))))
+                                                              (update-in [:questions 0] dissoc :question)))))
+    (doseq [[part b] {:options        {:format :blocker :needs "Proceed?" :after "Continue" :options 7}
+                      :recommendation {:format :blocker :summary "s" :after "a" :recommendation 7}
+                      :tried          {:format :blocker :needs "Proceed?" :after "a" :tried "x"}
+                      :context        (-> two-question-blocker (dissoc :summary)
+                                          (assoc-in [:questions 0 :context] 7))}]
+      (let [e (try (report/validate-event :blocker b) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (re-find #"Invalid" (str (some-> e ex-message))) (str part))
+        (is (some? (:explain (ex-data e))) (str part)))))
   (testing "no option of a question approves a design"
     (is (thrown? clojure.lang.ExceptionInfo
                           (report/validate-event :blocker (assoc-in two-question-blocker

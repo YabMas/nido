@@ -5681,20 +5681,37 @@
             {:kind :blocker :report report :problems (vec problems)}))
     report))
 
+(defn- with-parts-filled
+  "`blocker` with a stand-in for each part it leaves out — its question when it asks in neither
+   form, its :summary, an :after given as nil, the :question of each of its :questions — and each
+   of those numbered by its place. A part that is there with the wrong type is left as it is."
+  [{:keys [needs questions summary after] :as blocker}]
+  (cond-> blocker
+    (nil? summary) (assoc :summary "")
+    (nil? after)   (assoc :after "")
+    (and (nil? needs) (not (contains? blocker :questions))) (assoc :needs "")
+    (vector? questions)
+    (assoc :questions
+           (vec (map-indexed
+                 (fn [i {:keys [id question] :as q}]
+                   (if (map? q)
+                     (cond-> q
+                       (or (nil? id) (string? id)) (assoc :id (str "q" (inc i)))
+                       (nil? question)             (assoc :question ""))
+                     q))
+                 questions)))))
+
 (defn- refuse-partless-blocker
-  "Refuse a blocker that leaves out its question, its :summary, or the :question or :id of one of
-   its :questions with the instruction its parts carry (`enforce-blocker-parts`). Asked before the
-   schema, which would refuse it with a dump that says nothing of what belongs there; a record
-   with a part of the wrong type is the schema's."
-  [{:keys [needs questions summary after] :as report}]
-  (when (and (map? report)
-             (or (nil? questions) (and (sequential? questions) (every? map? questions)))
-             (every? #(or (nil? %) (string? %))
-                     (concat [needs summary after] (mapcat (juxt :id :question) questions)))
-             (or (nil? summary)
-                 (not (or (contains? report :needs) (contains? report :questions)))
-                 (some #(or (nil? (:id %)) (nil? (:question %))) questions)))
-    (enforce-blocker-parts report)))
+  "Refuse a blocker whose only fault under the schema is a part left out or a question misnumbered
+   with the instruction its parts carry (`enforce-blocker-parts`). Asked before the schema, which
+   would refuse it with a dump that says nothing of what belongs there. One that still fails the
+   schema with those parts filled in is malformed in another way, and is the schema's."
+  [report]
+  (let [valid? (partial m/validate (schema-for :write :blocker))]
+    (when (and (map? report)
+               (not (valid? report))
+               (valid? (with-parts-filled report)))
+      (enforce-blocker-parts report))))
 
 (defn ^{:malli/schema [:=> [:cat :EntryKind :LedgerEvent] :LedgerEvent]}
   validate-event
