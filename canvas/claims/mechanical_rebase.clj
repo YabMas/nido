@@ -134,13 +134,15 @@
   {:evidence "round" :owner fleet/occupancy :reads [fleet/occupancy] :kind "assumption" :source "judged"})
 
 (Claim nidos-own-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running."
+  "The rebase step gives bring-onto! as the session's own every process nido started, save those of a chat of one of the clutch's sessions, of the clutch's operator and of another of the clutch's Jobs still running that is no service of a Session."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 ;; Another clutch's chats and Jobs are nido's own here because every project belongs to one
-;; clutch: they work in other projects' repositories, never on this unit's arc.
+;; clutch: they work in other projects' repositories, never on this unit's arc. An operator's
+;; process is what a person started from nido, and its Enclosure does not say which clutch's: it
+;; counts as somebody whichever clutch started it, which only makes the rebase wait.
 (Claim other-clutchs-processes-are-nobody
-  "The rebase step gives bring-onto! as the session's own every process another clutch's nido started, its chats and Jobs included."
+  "The rebase step gives bring-onto! as the session's own every process another clutch's nido started, its chats and Jobs included, save its operator's."
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim no-other-clutch-works-in-a-unit-s-session
@@ -234,7 +236,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim conflicting-rebase-is-always-put-back
-  "Whenever the rebase bring-onto! makes leaves a conflict, bring-onto! has the arc put back before it answers — by abandon-rebase!, or by rebase-onto! undoing it, a git rebase stopped while it held the working copy's edits aside included."
+  "Whenever the rebase bring-onto! makes leaves a conflict, bring-onto! has the arc put back before it answers — by abandon-rebase!, or by rebase-onto! undoing it, a git rebase stopped while it held the working copy's edits aside included — save where putting it back failed, which it answers :failed."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim conflict-is-put-back
