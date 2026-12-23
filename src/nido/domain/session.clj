@@ -23,22 +23,25 @@
 
 (def behaviour
   '{:lexicon/behaviour :session
-    :lexicon/doc "Where a unit's jobs run. Owed up while its unit is open, stopped after, destroyed once the workstream closes or is discarded."
+    :lexicon/doc "Where a unit's jobs run. Owed up while its unit is open or a job of it is active, stopped after, destroyed once the workstream closes or is discarded."
     :lexicon/queries
     [{:name session/workstream-ended :doc "its workstream is closed or discarded" :params [?s]
       :where [[?s :session/unit-of-work ?u] [?u :unit-of-work/workstream ?w]
               (or [?w :workstream/closed? true] [?w :workstream/discarded? true])]}
      {:name session/want
-      :doc "destroyed once the workstream is closed or discarded; up while its unit is open; stopped after"
+      :doc "destroyed once the workstream is closed or discarded; up while its unit is open, or a job of it is active, which an answer may yet resume; stopped after"
       :params [?s ?want]
       :cases [{:case "the workstream is closed or discarded: destroyed"
                :where [(session/workstream-ended ?s) [(identity :destroyed) ?want]]}
               {:case "its unit is open: up"
                :where [[?s :session/unit-of-work ?u] (not (session/workstream-ended ?s))
                        [?u :unit-of-work/status :open] [(identity :up) ?want]]}
-              {:case "its unit is over: stopped"
+              {:case "its unit is over and a job of it is still active: up"
                :where [[?s :session/unit-of-work ?u] (not (session/workstream-ended ?s))
-                       (not [?u :unit-of-work/status :open]) [(identity :stopped) ?want]]}]}
+                       (not [?u :unit-of-work/status :open]) (unit-of-work/busy ?u) [(identity :up) ?want]]}
+              {:case "its unit is over and no job of it is active: stopped"
+               :where [[?s :session/unit-of-work ?u] (not (session/workstream-ended ?s))
+                       (not [?u :unit-of-work/status :open]) (not (unit-of-work/busy ?u)) [(identity :stopped) ?want]]}]}
      {:name session/owed
       :doc "it is not what it should be, and control may act on it now"
       :params [?s ?want]
@@ -139,7 +142,7 @@
 
     :lexicon/obligations
     [{:name :session/owes-bringing-up
-      :doc "Control owes bringing up the session of an open unit, or reporting that it failed to."
+      :doc "Control owes bringing up the session of a unit that is open or has an active job, or reporting that it failed to."
       :actor :control
       :whenever [(session/owed ?s :up)]
       :owes [[:session/came-up {:s ?s}] [:session/failed {:s ?s :want :up}]]}
@@ -188,3 +191,18 @@
             [:session/lost {:s "u1"}]
             [:session/came-up {:s "u1" :cwd "/w/a"}]]
     :then [[["u1" :session/status :ready]] [["u1" :session/want :up]]]})
+
+(def kept-for-an-answer
+  '{:lexicon/scenario "a merged unit's session, lost while a job of it waits on an answer, is brought up again for the job to resume in"
+    :steps [[:unit-of-work/open {:w "ws" :u "u1" :project "p1" :goal "go"}]
+            [:session/came-up {:s "u1" :cwd "/w/a"}]
+            [:job/start-in-unit {:j "j1" :u "u1" :instructions "go"}]
+            [:unit-of-work/record-merge {:u "u1"}]
+            [:job/asked {:j "j1" :call {:call/key "c1" :call/question "Healthy?" :call/explored "looked" :call/options ["yes"]}}]
+            [:session/lost {:s "u1"}]
+            [:job/answer-call {:j "j1" :answer "yes"}]
+            [:job/resume {:j "j1"} :refused :session-not-ready]
+            [:session/came-up {:s "u1" :cwd "/w/a"}]
+            [:job/resume {:j "j1"}]
+            [:job/ended {:j "j1" :outcome :completed :actions-unknown? false}]]
+    :then [[["u1" :session/want :stopped]] [["u1" :session/status :ready]] [["j1" :job/status :completed]]]})

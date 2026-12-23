@@ -137,7 +137,7 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/fold] :kind "guarantee" :source "judged"})
 
 (Claim events-are-inputs-legacy-import
-  "A :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it stay in the log with their content as written; core-domain's fold reads them as the legacy records they are, keeping the imported identity and, of each entry, its place in the ledger and the row its kind is indexed by, never its content."
+  "A :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it stay in the log with their content as written; core-domain's fold reads them as the legacy records they are, keeping the imported identity and, of each entry, its place in the ledger, the row its kind is indexed by, and of its content nothing but what recorded-events-fold-as-before has the fold read from any entry: the outcome a :closed entry names and the step a :landing entry records."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle

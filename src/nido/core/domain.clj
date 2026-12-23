@@ -210,15 +210,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :keyword]]} session-want
   "What unit `unit`'s session should be in `state`: :up, :stopped or :destroyed — or nil for a
-   UnitOfWork whose first Job runs on the command executor, which owes no session. Between phases a
-   job may still wait on the person's answer, which resumes it in its session: one lost meanwhile
-   is wanted up until that job ends."
+   UnitOfWork whose first Job runs on the command executor, which owes no session. A unit that is
+   over may still have a job waiting on an answer, which resumes it in its session: between phases,
+   or once the next phase has reopened the workstream. So a session is wanted up until that job
+   ends, except where the workstream is discarded or closed for good."
   [state unit]
   (cond
     (command-unit? state unit)  nil
-    (and (:closed? state) (not (:discarded? state)) (= :between-phases (:closed-as state))
-         (seq (active-jobs state (:id unit)))) :up
-    (or (:closed? state) (:discarded? state)) :destroyed
+    (or (:discarded? state)
+        (and (:closed? state) (not= :between-phases (:closed-as state)))) :destroyed
+    (seq (active-jobs state (:id unit))) :up
+    (:closed? state)            :destroyed
     (= :open (:status unit))    :up
     ;; A UnitOfWork is over once its unit is: nothing will run in its session again.
     (:unit-of-work state)                :destroyed
@@ -2647,7 +2649,13 @@
         ;; A conductor's own call was judged whole when its job reported it, and a rule raises it as
         ;; it was recorded: nobody could write it again, so one recorded before options had to say
         ;; their consequence is still put to the person.
-        form (if (some conductor-job? jobs) question-problems ask-problems)]
+        form (if (some conductor-job? jobs) question-problems ask-problems)
+        ;; Between phases no conductor writes a unit's call into a decision, so it is put to the
+        ;; person as the unit asked it: its question alone is held to its form, and one that offers
+        ;; no options is answered in words.
+        problems (if (and (:closed? state) (= :between-phases (:closed-as state)))
+                   (question-problems content)
+                   (decision-problems content form))]
     (cond
       (contains? (:operator-asks state) ask)        (refuse :ask-exists :ask ask)
       (empty? binds)                                (refuse :ask-binds-no-call)
@@ -2657,8 +2665,8 @@
       (refuse :conductor-ask-binds-only-its-own-call)
       (and concerns (not= :open (get-in state [:units concerns :status])))
       (refuse :concerns-no-open-unit :unit concerns)
-      (seq (decision-problems content form))
-      (refuse :ask-not-decision-ready :problems (decision-problems content form))
+      (seq problems)
+      (refuse :ask-not-decision-ready :problems problems)
       :else (accept (cond-> {:event :operator-ask-raised :ask ask :binds (vec binds)
                              :concerns concerns :content content}
                       now (assoc :at now))))))

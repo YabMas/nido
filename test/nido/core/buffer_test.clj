@@ -214,6 +214,15 @@
           (let [s3 (state-after-from s2 [{:command :answer-operator-ask :ask (:ask r) :answer "Yes" :by :person}])]
             (is (some #(= {:command :resume-job :job job} (:command %)) (b/decisions opts "ws" s3 10))
                 "and the answer resumes it"))))
+      (testing (str what ", asked with no options: raised as it was asked, and answered in words")
+        (let [s   (state-after-from (closed :between-phases)
+                                    [{:command :record-outcome :job job :outcome :asked
+                                      :call {:id "c" :question "Which date did you announce?"}}])
+              [r] (raised s)
+              s2  (state-after-from s [r])
+              s3  (state-after-from s2 [{:command :answer-operator-ask :ask (:ask r) :answer "the 9th" :by :person}])]
+          (is (= ["Which date did you announce?"] (map #(get-in % [:content :question]) (d/awaiting-person s2))))
+          (is (= {:answered "the 9th"} (get-in s3 [:jobs job :resolution])))))
       (testing (str what ", on a workstream closed for good")
         (let [s (asks (closed :done) job)]
           (is (= :cancelled (get-in s [:jobs job :status])))

@@ -48,7 +48,7 @@
                 operator-ask/behaviour grant/behaviour watch/behaviour inbox-item/behaviour review-claim/behaviour]
     :actors actors/actors
     :scenarios [workstream/scenario workstream/discarded workstream/reopened unit-of-work/scenario
-                unit-of-work/unknowns unit-of-work/held session/scenario session/retried session/lost job/scenario operator-ask/scenario grant/scenario
+                unit-of-work/unknowns unit-of-work/held session/scenario session/retried session/lost session/kept-for-an-answer job/scenario operator-ask/scenario grant/scenario
                 watch/scenario inbox-item/scenario review-claim/scenario]
     :views (actors/views vocabulary)
     :values values

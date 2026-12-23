@@ -53,7 +53,8 @@
    detail; and it refuses :raise-operator-ask and :raise-conductor-stop whose content has any such
    problem, or is missing explored, or has neither options nor questions, naming each under
    :problems — but a conductor's own call, judged when its turn reported it, is raised as recorded
-   whatever its options say."
+   whatever its options say, and on a workstream closed :between-phases, where no conductor writes a
+   unit's call into a decision, an ask is refused only over the form of its questions."
   {:evidence "round" :owner core-domain :reads [ask-problems decide] :kind "guarantee" :source "judged"})
 
 (Claim hook-denies-malformed

@@ -254,6 +254,35 @@
       (let [[over] (d/step on (merge at {:command :record-outcome :job "k" :outcome :completed}))]
         (is (= [["u" :destroyed]] (wants over)) "its job over, the session goes")))))
 
+(deftest a-session-lost-after-a-reopen-comes-back-for-the-answer
+  ;; [a-question-between-phases-reaches-the-person] the next phase opened before the answer came
+  (let [at      {:now 9000}
+        asked   [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                 {:command :start-job :job "k" :unit "u" :spec spec}
+                 {:command :record-merge :unit "u"}
+                 {:command :close-workstream :outcome :between-phases}
+                 {:command :record-outcome :job "k" :outcome :asked :call {:id "c" :question "Healthy?"}}
+                 {:command :raise-operator-ask :ask "a" :binds ["k"] :content ready}]
+        [s]     (run (conj asked {:command :reopen-workstream}))
+        wants   (fn [st] (mapv (juxt :unit :want) (d/sessions-owed st)))
+        [lost]  (d/step s {:command :record-session-lost :unit "u"})]
+    (is (empty? (wants s)) "up, it stays up while the question waits")
+    (is (= [["u" :up]] (wants lost)))
+    (let [[up]       (d/step lost (merge at {:command :record-provision-outcome :unit "u" :attempt "u up 1" :want :up :outcome :done :cwd "/w"}))
+          [ans _ r1] (d/step up (merge at {:command :answer-operator-ask :ask "a" :answer "yes"}))
+          [on _ r2]  (d/step ans (merge at {:command :resume-job :job "k"}))
+          [over]     (d/step on (merge at {:command :record-outcome :job "k" :outcome :completed}))]
+      (is (= [nil nil] [r1 r2]))
+      (is (= :running (get-in on [:jobs "k" :status])))
+      (is (= [["u" :stopped]] (wants over)) "its job over, the session is stopped again"))
+    (testing "closed for good, or dismissed, nothing brings it back"
+      (doseq [outcome [:done :dismissed]]
+        (let [[ended _ r] (d/step lost {:command :close-workstream :outcome outcome})]
+          (is (nil? r))
+          (is (= :cancelled (get-in ended [:jobs "k" :status])))
+          (is (= :destroyed (d/session-want ended (get-in ended [:units "u"]))))
+          (is (empty? (wants ended)) "it was lost, so there is nothing to destroy"))))))
+
 (deftest a-spend-naming-its-giver-takes-no-one-elses-grant
   (let [[s] (run [{:command :give-grant :grant :merge :by "person"}])]
     (is (= :granted-by-another (refusal s {:command :spend-grant :grant :merge :by "nido"})))
