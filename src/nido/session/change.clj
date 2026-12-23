@@ -371,16 +371,28 @@
   (fs/create-dirs (fs/parent rec))
   (spit (str rec) (pr-str (assoc (rebase-record rec) :tried commit))))
 
-(defn- git-conflicts
-  "The paths git holds unmerged in the worktree at `dir`, each whole and as it is on disk: read
-   NUL-separated, so git neither quotes nor escapes one, and none is trimmed."
-  [dir]
-  (let [args ["diff" "--name-only" "-z" "--diff-filter=U"]
+(defn- git-diff-paths
+  "The paths `git diff` names in the worktree at `dir` under `flags`, each whole and as it is on
+   disk: read NUL-separated, so git neither quotes nor escapes one, and none is trimmed."
+  [dir & flags]
+  (let [args (into ["diff" "--name-only" "-z"] flags)
         {:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "git" args)]
     (when-not (zero? exit)
       (throw (ex-info (str "git " (str/join " " args) " failed: " (str/trim (str err)))
                       {:exit exit :err err})))
     (vec (distinct (remove empty? (str/split (str out) #"\u0000"))))))
+
+(defn- git-conflicts
+  "The paths git holds unmerged in the worktree at `dir`."
+  [dir]
+  (git-diff-paths dir "--diff-filter=U"))
+
+(defn- staged-apart
+  "The paths whose staged edit the files at `dir` do not hold: the index differs there from HEAD and
+   from the file on disk both, so the index alone has it — even where the file reads as HEAD does."
+  [dir]
+  (filterv (set (git-diff-paths dir "--no-renames"))
+           (git-diff-paths dir "--no-renames" "--cached")))
 
 (defn- git-rebasing? [dir]
   (some #(fs/exists? (git! dir "rev-parse" "--path-format=absolute" "--git-path" %))
@@ -388,8 +400,9 @@
 
 (defn- uncommitted
   "A git worktree's uncommitted edits at `dir` as one commit on HEAD that no ref names — tracked and
-   untracked files both, ignored ones not — or nil when it has none. The worktree's own index is
-   left as it was."
+   untracked files both, ignored ones not — or nil when it has none. Where the index holds an edit
+   the files do not (`staged-apart`), the commit's second parent holds the index. The worktree's own
+   index is left as it was."
   [dir]
   (when-not (str/blank? (git! dir "status" "--porcelain"))
     (let [index (fs/path (fs/temp-dir) (str "nido-index-" (random-uuid)))
@@ -400,10 +413,15 @@
                       (throw (ex-info (str "the uncommitted edits could not be kept: git " (first args) " failed: "
                                            (str/trim (str err)))
                                       {:exit exit :err err})))
-                    (str/trim (str out))))]
+                    (str/trim (str out))))
+          staged (when (seq (staged-apart dir))
+                   (git! dir "commit-tree" "-p" "HEAD" "-m" "nido: staged edits before a rebase"
+                         (git! dir "write-tree")))]
       (try (git "read-tree" "HEAD")
            (git "add" "--all")
-           (git "commit-tree" "-p" "HEAD" "-m" "nido: uncommitted edits before a rebase" (git "write-tree"))
+           (apply git (concat ["commit-tree" "-p" "HEAD"]
+                              (when staged ["-p" staged])
+                              ["-m" "nido: uncommitted edits before a rebase" (git "write-tree")]))
            (finally (fs/delete-if-exists index))))))
 
 (defn- fresh!
@@ -458,9 +476,13 @@
                    (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id")
                    (git! dir "rev-parse" "HEAD"))
           ;; a git worktree's uncommitted index and tracked edits, as a commit no ref names: the
-          ;; autostash puts them back when the rebase ends, and the undo from here
-          stash  (when-not (or jj? (git-ok? dir "diff" "--quiet" "HEAD"))
+          ;; autostash puts them back when the rebase ends, and the undo from here. The index is
+          ;; asked too: an edit staged and then taken back out of the file is in it alone
+          stash  (when-not (or jj? (and (git-ok? dir "diff" "--quiet" "HEAD")
+                                        (git-ok? dir "diff" "--cached" "--quiet" "HEAD")))
                    (not-empty (git! dir "stash" "create")))
+          ;; whether some staged edit is in the index alone, which git's autostash does not put back
+          apart? (boolean (and stash (seq (staged-apart dir))))
           ;; the same edits and the untracked files with them, in a commit the record names, so an
           ;; undo that fails loses none [failed-undo-loses-no-work]; in jj `before` holds them
           edits  (when-not jj? (uncommitted dir))
@@ -536,7 +558,8 @@
                              (catch Exception undo
                                (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
                                                     (when-let [held (if jj? before edits)]
-                                                      (str "; the uncommitted edits are in commit " held)))
+                                                      (str "; the uncommitted edits are in commit " held
+                                                           (when apart? " (its second parent holds the staged ones)"))))
                                                (cond-> {:session session :commit commit}
                                                  ;; the conflict it left still stands
                                                  (seq @left) (assoc :left @left))
@@ -571,6 +594,18 @@
           (cond
             timed-out
             (undone! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
+            ;; the rebase went through, but git put the edits back without their index, and one
+            ;; staged edit was there alone: they are put back again with it, or, where that cannot
+            ;; be done, the rebase is undone [uncommitted-work-survives-the-rebase]
+            (and (zero? exit) apart? (seq left))
+            (undone! (ex-info (str "the working copy's uncommitted edits conflict with " commit " in "
+                                   (str/join ", " left) ", and its staged edits would be lost: commit them, then rebase again")
+                              {:commit commit :conflicts left :put-back (vec left)}))
+            (and (zero? exit) apart?)
+            (try (git! dir "reset" "--hard" "HEAD")
+                 (git! dir "stash" "apply" "--index" stash)
+                 left
+                 (catch Exception e (undone! e)))
             (zero? exit)        left
             ;; git exits 1 when it stops on a conflict; any other exit beside conflicted paths is a
             ;; command that was killed, or died, before it could stop there by itself
@@ -672,8 +707,8 @@
    found, when a git rebase is still under way, when an earlier rebase not abandoned still holds
    conflicts in the arc's own commits, when a git rebase stopped part-way is resolved and not
    continued, and when the rebase is refused rather than stopped on a conflict. A git rebase that
-   stops with no conflict, or on one while git holds the working copy's tracked edits aside, is
-   undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names —
+   stops with no conflict, or on one while git holds the working copy's tracked edits aside, or
+   that goes through but cannot put back an edit only the index held, is undone and fails, so no uncommitted edit is anywhere but the working copy or a path it names —
    or, when that undo itself fails, the commit its failure names;
    one undone that had stopped on a conflict names the conflicted paths as :put-back, the arc being
    back on the commits it had, and any rebase whose undo failed names the paths it left conflicted,

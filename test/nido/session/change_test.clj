@@ -962,6 +962,60 @@
                 (is (= {:restored m} (change/abandon-rebase! :nido "s")))))
           (is (= ["edited\n" "untracked\n"] [(file wt "base.txt") (file wt "new.txt")]) (str label ": undone")))))))
 
+(defn- ending-rebase
+  "`launch/sh!` with `tool`'s rebase run for real and then answered as `end`, and, where `broken`
+   is given, every command beginning with it failing."
+  [tool end & [broken]]
+  (let [sh! launch/sh!]
+    (fn [opts & argv]
+      (let [argv' (vec (flatten argv))]
+        (cond
+          (= [tool "rebase"] (take 2 argv'))
+          (let [r (apply sh! opts argv)] (if (some #{"--abort"} argv') r (merge r end)))
+          (and broken (= broken (take (count broken) argv'))) {:exit 1 :out "" :err "no space left"}
+          :else (apply sh! opts argv))))))
+
+(defn- stage-apart!
+  "Stage `text` in base.txt and give the file back what HEAD has, so the index alone holds the edit."
+  [wt text]
+  (spit (str (fs/path wt "base.txt")) text)
+  (git wt "add" "base.txt")
+  (spit (str (fs/path wt "base.txt")) "base\n"))
+
+(deftest an-edit-only-the-index-holds-survives-a-git-rebase
+  ;; [uncommitted-work-survives-the-rebase]: the files read as HEAD does, and the edit is staged
+  (doseq [[label path] [["a clean rebase" "m.txt"]
+                        ["one conflicting elsewhere" "a.txt"]
+                        ["one whose main moved the staged file" "base.txt"]]]
+    (testing label
+      (with-git-wt [wt]
+        (with-home [_]
+          (stage-apart! wt "staged\n")
+          (let [before (git wt "rev-parse" "HEAD")
+                m      (git-move-main! wt path "by main\n")
+                r      (change/rebase-onto! :nido "s" m)]
+            (if (= "m.txt" path)
+              (do (is (= {:conflicts []} r))
+                  (is (:holds? (change/holds? :nido "s" m)))
+                  (is (= "staged" (git wt "show" ":base.txt")) "still staged on the new base")
+                  (is (= {:restored m} (change/abandon-rebase! :nido "s"))))
+              (is (:failed r) "undone"))
+            (when (= "a.txt" path) (is (= ["a.txt"] (:put-back r))))
+            (is (= before (git wt "rev-parse" "HEAD")))
+            (is (= "staged" (git wt "show" ":base.txt")))
+            (is (= "base\n" (file wt "base.txt")))
+            (is (= "" (git wt "stash" "list")))))))))
+
+(deftest an-undo-that-fails-names-the-commit-holding-an-edit-only-the-index-held
+  (with-git-wt [wt]
+    (with-home [_]
+      (stage-apart! wt "staged\n")
+      (let [m (git-move-main! wt "a.txt" "a, by main\n")
+            r (with-redefs [launch/sh! (ending-rebase "git" {} ["git" "stash" "apply"])]
+                (change/rebase-onto! :nido "s" m))
+            named (second (re-find #"uncommitted edits are in commit (\S+)" (:failed r)))]
+        (is (= "staged" (git wt "show" (str named "^2:base.txt"))))))))
+
 (deftest a-git-rebase-cut-off-part-way-is-undone-before-it-is-answered
   (with-git-wt [wt]
     (with-home [_]
@@ -980,19 +1034,6 @@
         (is (= "edited\n" (file wt "base.txt")) "the working copy holds what it held before the call")
         (is (not (:under-way (change/rebase-standing :nido "s"))))
         (is (nil? (:onto (change/rebase-standing :nido "s"))) "and no rebase is recorded as standing")))))
-
-(defn- ending-rebase
-  "`launch/sh!` with `tool`'s rebase run for real and then answered as `end`, and, where `broken`
-   is given, every command beginning with it failing."
-  [tool end & [broken]]
-  (let [sh! launch/sh!]
-    (fn [opts & argv]
-      (let [argv' (vec (flatten argv))]
-        (cond
-          (= [tool "rebase"] (take 2 argv'))
-          (let [r (apply sh! opts argv)] (if (some #{"--abort"} argv') r (merge r end)))
-          (and broken (= broken (take (count broken) argv'))) {:exit 1 :out "" :err "no space left"}
-          :else (apply sh! opts argv))))))
 
 (deftest a-git-rebase-killed-on-a-conflict-is-undone
   ;; [cut-off-rebase-is-undone]: with nothing held aside, the exit alone tells it from one that stopped
