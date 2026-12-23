@@ -842,7 +842,8 @@ dashboard's carry `OOMPolicy=continue`. Placement is the Enclosure's, by its cla
 with no cap. Every Job — a core Attempt, a fukan check, a test suite — runs in a `:job` Enclosure
 of its own under `nido-jobs.slice` at rank 900 with a hard cap (12G by default, 8G for a fukan
 verb, no swap, `OOMPolicy=kill`), and the slice caps all jobs together at 48G, so a runaway job
-dies alone. A JVM started in a capped `:job` Enclosure sizes its default heap to ¾ of its cap.
+dies alone. A JVM started in a `:job` Enclosure sizes its default heap to 30% of the default 12G
+cap, so two fit in one job, and to ¾ of any other cap.
 The systemd driver encloses only where, at the launcher's first Enclosure, a probe scope with
 every `:job` property runs `true` within 10s; the launcher logs one line naming the driver it
 chose. On macOS the darwin driver encloses by watchdog, and none of this is kernel-enforced.
