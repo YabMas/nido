@@ -441,7 +441,7 @@
 
 (def ^:private bar-css
   ".reply { margin-top:var(--space-16); border:1px solid var(--border); border-radius:var(--radius-6); background:var(--surface-raised); padding:var(--space-12) var(--space-14); }
-   .reply-criterion { margin:0; }
+   .reply-criterion { margin:0; max-width:var(--measure); }
    .reply-acts { display:flex; gap:var(--space-10); align-items:baseline; margin-top:var(--space-3); }
    .ask-actions { margin-top:var(--space-16); }")
 
