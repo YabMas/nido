@@ -50,7 +50,7 @@
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-job-dies-alone
-  "Where the systemd driver encloses, a Job whose processes allocate past its Enclosure's MemoryMax is ended whole by the kernel's memory-cgroup OOM inside that scope (OOMPolicy=kill) — every process in the Enclosure, the launcher's wrapper included — while the core and every process outside that Enclosure, session services included, keep running, so its launcher sees an ordinary death."
+  "Where the systemd driver encloses, a Job whose processes allocate past its Enclosure's MemoryMax is ended whole by the kernel's memory-cgroup OOM (OOMPolicy=kill): each Attempt has an Enclosure of its own and is placed in it once, as the one scope everything it starts stays in, so every process in the Enclosure, the launcher's wrapper included, ends together — while the core and every process outside that Enclosure, session services included, keep running, so its launcher sees an ordinary death. A verb that makes itself an allocation is no Job: its Enclosure holds a scope for it and one for each bounded call it makes, its slice holds them all to the one cap, and the kernel ends the scope it picks among them."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim a-capped-job-dies-alone-attempt-outcome
