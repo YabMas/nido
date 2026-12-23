@@ -62,7 +62,7 @@
   {:evidence "test" :owner check/check :reads [check/check] :kind "guarantee" :source "judged"})
 
 (Claim session-services-placed-on-their-own
-  "Where the systemd driver encloses, each session service Job's Attempt runs in a :session Enclosure of its own — a transient scope in nido-sessions.slice at oom_score_adj 200 with no memory cap — and each Postgres cluster pg-ctl-start! starts, whatever process started it, sits in such a scope too, a project-wide cluster Sessions share in a :session Enclosure of its own owned by its clutch's :operator Owner, so no session JVM or Postgres is started into nido-core.service, a dashboard or intake unit, or a :job Enclosure, and a Job's cap or kill never reaches one; under the darwin driver none of this is kernel-enforced [darwin-is-honest]."
+  "Where the systemd driver encloses, each session service Job's Attempt runs in a :session Enclosure of its own — a transient slice under nido-sessions.slice, its processes in a scope inside it, with no memory cap and the rank its class asks for [ranks-order-the-host-oom] — and each Postgres cluster pg-ctl-start! starts, whatever process started it, sits in such an Enclosure too, a project-wide cluster Sessions share in a :session Enclosure of its own owned by its clutch's :operator Owner, so no session JVM or Postgres is started into nido-core.service, a dashboard or intake unit, or a :job Enclosure, and a Job's cap or kill never reaches one; under the darwin driver none of this is kernel-enforced [darwin-is-honest]."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim fukan-runs-as-a-capped-job
