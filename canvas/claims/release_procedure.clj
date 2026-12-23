@@ -18,7 +18,7 @@
 ;; ── the full suite and its report ────────────────────────────────────────────
 
 (Claim own-suite-runs-everything
-  "`bb nido:test :suite :own`, given no :skip-fukan, runs every test namespace under test/ and the whole JVM suite under test-jvm/, narrowed by nothing."
+  "`bb nido:test :suite :own`, given no option that asks for part of the suite — :skip-fukan, :only and :namespaces are those — runs every test namespace under test/ and the whole JVM suite under test-jvm/, narrowed by nothing."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim report-always-written

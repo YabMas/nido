@@ -48,5 +48,5 @@
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim verification-stays-off-brian
-  "Every GitHub call land-pr!, squash-pr!, pr-stack, pr-branches, unstack!, retarget-pr! and head-contains? make goes through sh!, and every test of this change stubs sh!, so no test reaches a real gh."
+  "Every GitHub call land-pr!, squash-pr!, pr-stack, pr-branches, unstack!, retarget-pr! and head-contains? make goes through sh!, the one function that runs gh, so a test reaches no real gh once it stubs sh! or the calls above it that it would make; every test of landing a PR or a stack stubs one or the other."
   {:evidence "round" :owner github-client :reads [land-pr! squash-pr! pr-stack pr-branches unstack! retarget-pr! head-contains?] :kind "guarantee" :source "judged"})
