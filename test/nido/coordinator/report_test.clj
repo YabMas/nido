@@ -2059,3 +2059,19 @@
     (doseq [path ["src/app/core.clj" "bin/deploy.sh" "lib/Order.java" "web/index.mjs" "conf/app.toml"]]
       (is (not (text? (str "The total comes from " path " today."))) path))
     (is (text? "The export opens at 10:30, e.g. on a phone."))))
+
+(deftest product-text-naming-code-is-refused-on-write-and-still-reads
+  (let [text        "The nightly run of bin/deploy.sh stops halfway."
+        bug         (assoc-in valid-proposed-ticket [:product :what-happens] text)
+        improvement {:format :proposed-ticket :ticket-type "improvement" :title "Finish the export"
+                     :source-url "https://s/1" :request "r" :proposed-change "c" :rationale "w"
+                     :app-domain "Misc"
+                     :product {:where "Export" :today text :asked-for "It finishes" :why "Reports"}}
+        thread      (fn [ticket] {:format :proposed-tickets :title "T" :source-url "https://s/1"
+                                  :tickets [{:key "one" :ticket ticket}]})]
+    (is (report/validate-event :proposed-ticket (assoc-in improvement [:product :today] "It stops."))
+        "only the path is what the write refuses")
+    (doseq [ticket [bug improvement]
+            [kind report] [[:proposed-ticket ticket] [:proposed-tickets (thread ticket)]]]
+      (is (thrown? clojure.lang.ExceptionInfo (report/validate-event kind report)))
+      (is (= report (report/parse-event kind report))))))

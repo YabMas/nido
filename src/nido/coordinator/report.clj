@@ -259,25 +259,35 @@
    [:fn {:error/message "product text names code — no backticks, source-file paths or name:line"}
     #(not (re-find code-reference %))]])
 
+(defn- bug-product
+  "A bug's product sections, each section's text held to `text`."
+  [text]
+  [:map {:closed true}
+   [:where           text]
+   [:what-happens    text]
+   [:expected        text]
+   [:steps           {:optional true} [:vector {:min 1} text]]
+   [:who-is-affected text]])
+
+(defn- improvement-product
+  "An improvement's product sections, each section's text held to `text`."
+  [text]
+  [:map {:closed true}
+   [:where     text]
+   [:today     text]
+   [:asked-for text]
+   [:why       text]])
+
 (def ProductSections
   "The reader-facing description of a bug, in product terms: what someone using brian meets and
    expects. Filed as the Notion page body; never carries a cause or a code name."
-  [:map {:closed true}
-   [:where           ProductText]
-   [:what-happens    ProductText]
-   [:expected        ProductText]
-   [:steps           {:optional true} [:vector {:min 1} ProductText]]
-   [:who-is-affected ProductText]])
+  (bug-product ProductText))
 
 (def ImprovementProduct
   "The reader-facing description of an improvement, in product terms: where it lands, how it
    works today, what is asked for, and why it matters and to whom. Filed as the Notion page body.
    No steps: there is nothing to reproduce."
-  [:map {:closed true}
-   [:where     ProductText]
-   [:today     ProductText]
-   [:asked-for ProductText]
-   [:why       ProductText]])
+  (improvement-product ProductText))
 
 (defn- proposal-conclusion
   "Fields saying how triage concluded: a :product of `product-schema` to file (with the
@@ -291,10 +301,12 @@
 
 (def ^:private ProposedTicketAny
   "Every proposal ever written: those from before :product/:doubt existed, and improvements filed
-   under the bug's product sections before they had their own."
+   under the bug's product sections before they had their own. Product text reads as any string:
+   what counts as naming code is a rule on writing, and it has grown since records were written."
   [:multi {:dispatch :ticket-type}
-   ["bug"         (into BugProposal (proposal-conclusion ProductSections))]
-   ["improvement" (into ChangeProposal (proposal-conclusion [:or ImprovementProduct ProductSections]))]])
+   ["bug"         (into BugProposal (proposal-conclusion (bug-product :string)))]
+   ["improvement" (into ChangeProposal (proposal-conclusion [:or (improvement-product :string)
+                                                             (bug-product :string)]))]])
 
 (def ^:private ProposedTicketCurrent
   "What a proposal may be written as: each type's own product sections."
@@ -5442,7 +5454,8 @@
    ;; :product/:doubt became one-required. Every proposal written before that
    ;; carries neither, and is still the gate's card for its workstream. An
    ;; improvement written before improvements had their own product sections
-   ;; carries the bug's.
+   ;; carries the bug's. The source files a product text may not name grew in number,
+   ;; so product text written before reads whatever it names.
    :proposed-ticket ProposedTicketAny
    :proposed-tickets ProposedTicketsRead
    ;; Nothing writes a grant any more; the ledgers written while a person granted designs still
