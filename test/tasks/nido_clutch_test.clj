@@ -496,14 +496,11 @@
                             "/wt/n" {:instance-id "nido--s" :project-name "nido" :created-at "2000-01-01T00:00:00Z"}})
             stored   (atom {})
             ported   (atom [])
-            stores   (atom [])
             served   (atom [])
             homes    (atom [])
             pruned   (atom [])
             exited   (atom nil)
             home     (atom h)
-            img-data (.encodeToString (java.util.Base64/getEncoder) (.getBytes "png-bytes"))
-            img-digest (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes "png-bytes"))))
             chat-data  (.encodeToString (java.util.Base64/getEncoder) (.getBytes "chat-png"))
             old-data   (.encodeToString (java.util.Base64/getEncoder) (.getBytes "old-png"))
             old-digest (apply str (map #(format "%02x" %) (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes "old-png"))))
@@ -543,9 +540,11 @@
         ;; what its run left beside the run directory, where a round's reading trees are produced
         (put-file! h "review-trees" "review-root" "resurvey-trees" "x" "{}")
         (put-file! h "state" "bench" "a" "x" "{}")
-        ;; native runs work/start-run! made: artifacts, no run.edn, a trigger's prefix for a name
+        ;; runs whose names say nothing of the project, or the wrong one: run.edn says whose they are
         (put-file! h "runs" "recover-1a" "artifacts" "x" "{}")
+        (put-file! h "runs" "recover-1a" "run.edn" (pr-str {:project :a}))
         (put-file! h "runs" "a-run-of-nido" "artifacts" "x" "{}")
+        (put-file! h "runs" "a-run-of-nido" "run.edn" (pr-str {:project :nido}))
         ;; a side chat from before chats recorded their attachments
         (put-file! h "side-chats" "c-5" "anchor.log" (pr-str {:event :started :anchor {:project "a" :ws-id "ws-1"} :at 1}))
         (put-file! h "side-chats" "c-5" "state.edn" (pr-str {:label "old"}))
@@ -565,7 +564,6 @@
         (put-file! h "coordinator" "queue" "e-b.edn" (pr-str {:broadcast {:source-config {:type :drain :project :a}}}))
         (put-file! h "coordinator" "queue" "e-n.edn" (pr-str {:target {:project :nido :trigger :t}}))
         (put-file! h "coordinator" "fired-keys" "k-a.edn" (pr-str {:target {:project :a :trigger :t}}))
-        (nido.core.images/put! (str h "/core/images") {:mime "image/png" :data img-data :digest img-digest})
         (put-file! h "failures" "f1.edn" (pr-str {:id "f1" :project "a"}))
         (put-file! h "failures" "f2.edn" (pr-str {:id "f2" :project "a"}))
         (put-file! h "failures" "f3.edn" (pr-str {:id "f3" :project "nido"}))
@@ -606,9 +604,6 @@
                       secrets/store-secret!      (fn [s v] (swap! stored assoc s v) {:exit 0})
                       nc/with-store-served       (fn [hm f] (swap! served conj hm) (f))
                       nido.core.client/project-states (fn [_ _] {:states {}})
-                      nc/move-store!             (fn [from to ps] (swap! stores conj [from to ps])
-                                                   {:moved [] :events 0 :digests [img-digest (apply str (repeat 64 "0"))]
-                                                    :runs ["work:a/recover-1a" "work:nido/a-run-of-nido"]})
                       ;; the child's half, run here acting for the new home
                       nc/run-child!              (fn [c _ in]
                                                    (with-out-str
@@ -689,16 +684,14 @@
               (is (not (fs/exists? (fs/path h "run-checkouts" "a" "r1"))) "a run's checkout is removed, not moved")
               (is (not (fs/exists? (fs/path x "run-checkouts" "a" "r1"))))
               (is (= [dir-a] @pruned) "its repository's worktree record is pruned"))
-            (testing "an image the moved rows name is kept in the new clutch's store"
-              (is (= img-data (:data (nido.core.images/fetch (str x "/core/images") img-digest)))))
             (testing "an image a person attached to a moved side chat, never relayed, moves with it"
               (is (= chat-data (:data (nido.core.images/fetch (str x "/chats/images") chat-digest))))
               (is (= old-data (:data (nido.core.images/fetch (str x "/chats/images") old-digest)))
                   "…one attached before chats recorded theirs too"))
-            (testing "a native run's directory goes where the core's run of its name goes"
+            (testing "a run's directory goes where its run.edn says"
               (is (fs/exists? (fs/path x "runs" "recover-1a" "artifacts" "x")))
               (is (not (fs/exists? (fs/path h "runs" "recover-1a"))))
-              (is (fs/exists? (fs/path h "runs" "a-run-of-nido")) "named like the group's, the core's run is nido's")
+              (is (fs/exists? (fs/path h "runs" "a-run-of-nido")) "named like the group's, its run.edn says nido")
               (is (not (fs/exists? (fs/path x "runs" "a-run-of-nido")))))
             (testing "a review run at the checkout itself and the project's bench output move"
               (is (fs/exists? (fs/path x "runs" "review-root")))
@@ -708,7 +701,7 @@
               (is (not (fs/exists? (fs/path h "review-trees" "review-root"))))
               (is (fs/exists? (fs/path x "state" "bench" "a" "x")))
               (is (not (fs/exists? (fs/path h "state" "bench" "a")))))
-            (is (= [[h x ["a"]]] @stores) "the core store's rows move through move-workstreams!")))))))
+))))))
 
 (deftest split-refuses
   (let [exited (atom nil) out (atom nil)
@@ -727,12 +720,14 @@
                        "registers no zz"))
     (with-parent
       (fn [h]
-        (put-file! h "core" "murmur.db" "")
-        (with-redefs [nc/services-running (constantly [])
-                      sstate/read-registry (constantly {})]
-          (let [[code out] (run [:clutch {:name "m" :home h :machine "/m"}] ":name" "x" ":projects" "[a]")]
-            (is (= 1 code))
-            (is (str/includes? out "runs on its Murmur log") "a clutch whose core runs on its log is not split")))))
+        (doseq [store ["murmur.db" "core.db"]]
+          (put-file! h "core" store "")
+          (with-redefs [nc/services-running (constantly [])
+                        sstate/read-registry (constantly {})]
+            (let [[code out] (run [:clutch {:name "m" :home h :machine "/m"}] ":name" "x" ":projects" "[a]")]
+              (is (= 1 code))
+              (is (str/includes? out "core holds a store") (str "a clutch whose core keeps " store " is not split"))))
+          (fs/delete (fs/path h "core" store)))))
     (with-parent
       (fn [h]
         (put-file! h "core" "turns" "run%3Aa%2Fr-1" "t" "run-1" "pid" (str (.pid (java.lang.ProcessHandle/current))))
@@ -971,7 +966,7 @@
         (put-file! h "state" "ab--s1" "session.edn" "{}")
         (put-file! h "links" "a--s1.edn" "{}")
         (put-file! h "links" "ab--s1.edn" "{}")
-        (#'nc/move-whole! h x known ["sessions" "ports" "a"] {} #{} {})
+        (#'nc/move-whole! h x known ["sessions" "ports" "a"] {} #{})
         (is (fs/exists? (fs/path h "state" "sessions.edn")) "the session registry stays")
         (is (fs/exists? (fs/path h "state" "ports.edn")) "the port ledger stays")
         (is (fs/exists? (fs/path x "state" "sessions--s1")) "a moved project's runtime moves")

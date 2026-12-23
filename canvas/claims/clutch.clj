@@ -182,7 +182,7 @@
   {:evidence "round" :owner clutch/platform-clutch :reads [clutch/platform-clutch clutch/register! clutch/claim-source!] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner-adopt-and-split
-  "adopt and split change what a module keeps for another clutch only through that module's own operation, run in a child acting for that clutch, and between homes they only move whole files and directories, editing none of them. A core log's streams are the one thing no operation hands over: a split of a clutch whose home holds a core log is refused before anything is removed, moved or registered."
+  "adopt and split change what a module keeps for another clutch only through that module's own operation, run in a child acting for that clutch, and between homes they only move whole files and directories, editing none of them. A core's streams are the one thing no operation hands over: a split of a clutch whose home holds a core store is refused before anything is removed, moved or registered."
   {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/adopt t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim operator-per-clutch

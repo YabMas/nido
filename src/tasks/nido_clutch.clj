@@ -14,8 +14,8 @@
    that module: the list of clutches through platform-clutch's register!, units through the
    supervisor, credentials through platform-secrets, registry entries through platform-project,
    session registry entries, breakers and casualties through their own operations, runtime
-   checkouts through session-checkout's remove!, the core store's rows through core-store's
-   move-workstreams!, run in a JVM, and the images those rows name through core-images' put!. What belongs to the clutch they create is added by a child
+   checkouts through session-checkout's remove!, and the images the moved chats name through
+   core-images' put!. What belongs to the clutch they create is added by a child
    whose NIDO_HOME is that clutch's home; between homes these verbs themselves only move whole
    files and directories."
   (:require
@@ -127,37 +127,6 @@
                         "bb" "--config" (str (fs/path dir "bb.edn")) "nido:core:install")]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "nido:core:install for " (:home c) " failed") {:refused :install-failed})))))
-
-(defn- move-store!
-  "core-store's move-workstreams! of `projects` from the store under home `from` to the one under
-   `to`, in a JVM — the only process a store opens in. Answers {:moved :events :digests :runs},
-   :digests every digest-shaped string the moved rows hold — what an image they name is named by —
-   and :runs every run key `from` held before the move, moved or not: the record a run directory
-   is its run's by."
-  [from to projects]
-  (let [form (pr-str `(do (require 'nido.core.store 'next.jdbc)
-                          (let [f# ((resolve 'nido.core.store/open) ~(str from "/core/core.db"))
-                                t# ((resolve 'nido.core.store/open) ~(str to "/core/core.db"))]
-                            (try (let [runs# (mapv (comp val first)
-                                                   ((resolve 'next.jdbc/execute!) (:conn f#)
-                                                    ["SELECT ws FROM workstreams WHERE ws LIKE 'work:%'"]))
-                                       r# ((resolve 'nido.core.store/move-workstreams!) f# t# ~(vec projects))
-                                       q# (fn [sql# ws#] ((resolve 'next.jdbc/execute!) (:conn t#) [sql# ws#]))]
-                                   (prn (assoc r# :runs runs# :digests
-                                               (into (sorted-set)
-                                                     (comp (mapcat #(concat (q# "SELECT data FROM events WHERE ws = ?" %)
-                                                                            (q# "SELECT content FROM entries WHERE ws = ?" %)))
-                                                           (mapcat vals)
-                                                           (mapcat #(re-seq #"[0-9a-f]{64}" (str %))))
-                                                     (:moved r#)))))
-                                 (finally ((resolve 'nido.core.store/close) f#)
-                                          ((resolve 'nido.core.store/close) t#))))))
-        r    (launch/sh! {:timeout-ms verb-ms :dir (core/nido-source-dir)}
-                         "clojure" "-M" "-e" form)]
-    (when-not (zero? (:exit r))
-      (throw (ex-info (str "moving the core store's rows failed: " (str/trim (str (:err r))))
-                      {:refused :store-move-failed})))
-    (edn/read-string (last (str/split-lines (str/trim (:out r)))))))
 
 (def ^:private image-roots
   "The image stores a home keeps by digest, relative to it: the core's, the side chat's and the QA
@@ -834,16 +803,13 @@
     (boolean (some #(or (= c %) (str/starts-with? c (str % "/"))) roots))))
 
 (defn- run-dir-project?
-  "Whether run directory `d` is a moved project's: the project of the core's run of its name
-   (`core-runs`, {run-id project}), the record its identity is the core's, where the core has one;
-   else the project its run.edn names, as the run's own reader takes it, where it has one; else
-   named for it, or its report's target cwd is in one of the projects' `roots`."
-  [known projects roots core-runs d]
+  "Whether run directory `d` is a moved project's: the project its run.edn names, as the run's own
+   reader takes it, where it has one; else named for it, or its report's target cwd is in one of
+   the projects' `roots`."
+  [known projects roots d]
   (let [n   (str (fs/file-name d))
         run (fs/path d "run.edn")]
     (cond
-      (contains? core-runs n)
-      (contains? (set projects) (get core-runs n))
       (fs/exists? run)
       (contains? (set projects)
                  (some-> (try (:project (edn/read-string (slurp (str run)))) (catch Exception _ nil)) name))
@@ -856,13 +822,12 @@
 (defn- whole-moves
   "Every file and directory the source `home` keeps for `projects` alone, which split moves whole: their
    definitions, templates, clusters, chats, caches, per-instance state, links,
-   profiles, session MCP files, preview records, run directories (each by its core run where the
-   core has one, `core-runs`) and their runs' reading trees, turn and workstream
+   profiles, session MCP files, preview records, run directories and their runs' reading trees, turn and workstream
    directories, source state, waiting and fired envelopes, side chats, session event logs and
    unsettled kept failures. The settled ones stay, kept settled. Their session homes are not
    among them: split removes those first (`remove-session-homes!`), as session:up writes them again.
    Read whole before any of them moves; `known` is every project the source registers."
-  [home known projects dirs settled core-runs]
+  [home known projects dirs settled]
   (let [roots (project-roots projects dirs)
         ps    (set projects)]
     (vec
@@ -883,7 +848,7 @@
       f)
     ;; a run directory, with the reading trees produced for its run beside it
     (when (fs/directory? (fs/path home "runs"))
-      (for [d (fs/list-dir (fs/path home "runs")) :when (run-dir-project? known projects roots core-runs d)
+      (for [d (fs/list-dir (fs/path home "runs")) :when (run-dir-project? known projects roots d)
             f [d (fs/path home "review-trees" (fs/file-name d))]
             :when (fs/exists? f)]
         f))
@@ -933,8 +898,8 @@
    moved side chat's conversation id, where a chat not read since the operator became the clutch's
    still keeps it under chats/nido/operator/, goes into the chat's directory first, so it moves
    with the chat."
-  [home to known projects dirs settled core-runs]
-  (let [moves (whole-moves home known projects dirs settled core-runs)]
+  [home to known projects dirs settled]
+  (let [moves (whole-moves home known projects dirs settled)]
     ;; a checkout under a run directory only the core's runs name, which the store's move answered
     (remove-found-checkouts! home moves)
     (doseq [d (moved-side-chats home projects)
@@ -970,8 +935,8 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   split
   "`bb nido:clutch:split :name <clutch> :projects [<p> …]`: move a project group out of the current
-   clutch into a new one with a band of its own. Refused for a clutch whose core runs on its
-   Murmur log, and before adoption (naming nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
+   clutch into a new one with a band of its own. Refused for a clutch whose home holds a
+   core store, and before adoption (naming nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
    register, while the source clutch's services run, while any of the group's sessions, turns
    or clusters run, and while an open recovery and a failure it owes would end on different sides, and
    while a moved project's first turn queued before specs kept their paths waits
@@ -979,7 +944,7 @@
    store, which a JVM of split's serves read-only meanwhile: kept start failures they settle are
    kept settled there first, and those that stay held by a moved recovery's phone-home kept held
    there — as those that move, held by a recovery that stays, are kept held in the new clutch —
-   then its files and rows are moved, the images the moved rows and chats
+   then its files and rows are moved, the images the moved chats
    name kept again in the new clutch's image stores, the new clutch registered with the group's
    Slack sources and given their credentials, and both clutches started. Exits 1 on a refusal."
   [& args]
@@ -1009,18 +974,18 @@
           (refuse! (str (str/join "; " whys)
                         " — remove the project and add it again under a name add! takes, then split again")))
         (when (fs/exists? to-home) (refuse! (str to-home " already exists")))
-        ;; before anything is removed or moved: a log's streams are not carried between logs yet
-        (when (fs/exists? (fs/path home "core" "murmur.db"))
-          (refuse! (str (:name src) "'s core runs on its Murmur log, whose streams are not moved between clutches yet")))
+        ;; before anything is removed or moved: no operation carries a core's streams to another
+        ;; home yet, whichever file its store keeps them in
+        (when (some #(fs/exists? (fs/path home "core" %)) ["murmur.db" "core.db"])
+          (refuse! (str (:name src) "'s core holds a store, whose streams are not moved between clutches yet")))
         (when-let [running (seq (services-running))]
           (refuse! (str (:name src) "'s services run: " (str/join ", " (map name running))
                         " — stop them first (bb nido:core:stop, and the intake and dashboard)")))
         ;; what runs out of the files split would move — those it removes first included — read
-        ;; from the processes; the run directories are read without the core's runs, which only
-        ;; the move of the store answers
+        ;; from the processes
         (let [sessions (running-sessions ps)
               dirs0    (into {} (map (fn [[k v]] [(str k) (:directory v)])) registry)
-              running  (running-in home (whole-moves home known projects dirs0 #{} {}))]
+              running  (running-in home (whole-moves home known projects dirs0 #{}))]
           (cond
             (seq sessions) (refuse! (str "sessions run: " (str/join ", " sessions) " — bring them down first"))
             (seq running)  (refuse! (str "processes run out of " (str/join ", " running)
@@ -1084,7 +1049,7 @@
             ;; every other checkout the group's repositories record under the home, and every one
             ;; found under what moves, whatever repository records it
             (remove-recorded-checkouts! home (update-vals entries :directory))
-            (remove-found-checkouts! home (whole-moves home known projects dirs* (set settled) {}))
+            (remove-found-checkouts! home (whole-moves home known projects dirs* (set settled)))
             (let [c (clutch/register! {:name nm :band band :sources sources})]
               (println "split · registered" nm "at" (:home c) "band" (pr-str band))
               ;; the rows of shared files, taken here and added in the child
@@ -1099,16 +1064,11 @@
                 (doseq [owner (concat (mapcat (fn [p] [(str "shared-pg:" p) (str "test-pg:" p) (str "template-pg:" p)]) projects)
                                       (keep :instance-id (vals regs)))]
                   (process/release-ports! owner))
-                ;; the store first: which run directory moves is read from the core's runs
                 (let [chat-named (chat-digests home projects)
-                      dirs       (into {} (map (fn [[k v]] [k (:directory v)])) entries)
-                      {:keys [digests runs] :as moved} (move-store! home (:home c) projects)
-                      core-runs  (into {} (keep #(when-let [p (client/key-project %)]
-                                                   [(subs % (+ (count "work:") (count p) 1)) p]))
-                                       runs)]
-                  (move-whole! home (:home c) known projects dirs (set settled) core-runs)
-                  (let [imgs (images-named home (into (set digests) chat-named))]
-                  (println "split ·" (pr-str (dissoc moved :digests :runs)) "·" (reduce + (map count (vals imgs))) "image(s)")
+                      dirs       (into {} (map (fn [[k v]] [k (:directory v)])) entries)]
+                  (move-whole! home (:home c) known projects dirs (set settled))
+                  (let [imgs (images-named home chat-named)]
+                  (println "split ·" (reduce + (map count (vals imgs))) "image(s)")
                   (print (run-child! c "(require 'tasks.nido-clutch) (#'tasks.nido-clutch/apply-child!)"
                                      (pr-str (assoc taken :images imgs)))))))
               (when-not (false? (:install opts))

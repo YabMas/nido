@@ -10,7 +10,6 @@
             [canvas.platform.secrets :as secrets]
             [canvas.platform.project :as project]
             [canvas.platform.process :as process]
-            [canvas.core.store :as store]
             [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [canvas.session.provisioning :as provisioning]
             [canvas.review.tree :as review-tree]
@@ -79,8 +78,7 @@
      with add!, the store-secret! and the add! in a child given the new clutch's child-env;
      a runtime's checkout goes through session-checkout's remove!, and every other checkout the
      moved projects' repositories record under the home, a reading tree through review-tree's
-     remove-reading!; the core store's rows move with
-     move-workstreams!, in a JVM; the source's port ledger drops what the moved clusters held
+     remove-reading!; the source's port ledger drops what the moved clusters held
      with release-ports!; and the rows of the files other projects share go through their
      modules, taken in split's process and added in that child — the moved projects' session
      registry entries read with read-registry, removed with remove-many-from-registry! and added
@@ -94,7 +92,7 @@
                  secrets/read-secret secrets/store-secret!
                  project/get-project project/remove! project/add! provisioning/remove!
                  review-tree/remove-reading!
-                 store/move-workstreams! process/release-ports!
+                 process/release-ports!
                  sstate/read-registry sstate/remove-many-from-registry! sstate/upsert-registry!
                  brakes/take-projects! brakes/put-records!
                  casualties/take-projects! casualties/put!
