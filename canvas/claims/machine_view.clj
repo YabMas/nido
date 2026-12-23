@@ -14,11 +14,11 @@
             [canvas.session.fleet :as fleet]))
 
 (Claim one-model-two-readers
-  "The dashboard's Machine page renders the MachineModel that view-machine's model returns for what gather read, and computes no figure of its own."
+  "The dashboard's Machine page renders the MachineModel that view-machine's model returns for what gather read, and computes no Figure of its own: beside the model's figures it says only counts of what the model holds — how many spikes a trend carries, how many units its owners list and how many of those it shows."
   {:evidence "round" :owner surface/ui-views :reads [surface/machine-page surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim one-model-two-readers-task
-  "bb nido:machine:show renders the MachineModel that view-machine's model returns for what gather read, computes no figure of its own, and prints every section the Machine page shows."
+  "bb nido:machine:show renders the MachineModel that view-machine's model returns for what gather read, computes no Figure of its own — beside the model's figures it says only counts of what the model holds: a trend's spikes and how many of them it leaves out, the units its owners list and how many of those it shows — and prints every section the Machine page shows."
   {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd cmd/nido-machine-cmd] :kind "guarantee" :source "judged"})
 
 (Claim machine-reads-and-derives

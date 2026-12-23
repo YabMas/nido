@@ -8,11 +8,15 @@
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.tasks.nido-land :refer [nido-land]]
             [canvas.coordinator.reading.standing :refer [reading-standing]]
-            [canvas.coordinator.record.workstream :refer [record-workstream]]))
+            [canvas.coordinator.record.workstream :refer [append-entry! record-workstream]]))
 
 (Claim landing-names-what-it-landed-as
-  "A :merged landing names what it landed as — the pull request a merge carried, or the commit main was fast-forwarded to, exactly one of the two — with the design whose work it carries, and a landing written naming a pull request reads as it did."
+  "A :merged landing names what it landed as — the pull request a merge carried, or the commit main was fast-forwarded to, exactly one of the two — and can cite the design whose work it carries; when it must is the append's to say [landing-cites-the-design-it-was-made-under]. A landing written naming a pull request reads as it did."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
+
+(Claim landing-cites-the-design-it-was-made-under
+  "The append refuses a :merged citing no design where the workstream's current generation holds one, unless a person deactivated nido's recipe on the workstream, and refuses one whose cited design is no :design entry of its ledger. A workstream whose generation holds none has nothing for its :merged to cite."
+  {:evidence "round" :owner record-workstream :reads [append-entry! record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-recorded-by-the-gate
   "bb nido:land:record records a landing only for the commit it is given — the one nido:land's gate pushed — else the worktree's own tip, once origin's main holds that commit, and, where record-standing's governing-design gives the workstream a design, only while that design stands. A workstream it gives none — one with no design, or one a person deactivated nido's recipe on, the recipe having written its design — is held to none, and its :merged names none. On a workstream still open it attempts once to append a :merged naming that commit, and the design where there is one, through `append-entry-once!` with that commit as the entry's identity — so a :merged an earlier run's append committed without that run learning it is not written again, and none is appended when one already names that commit — and then closes the workstream, in the order landing-closes-by-plan gives both landing paths. Its outcome is one contract, which its entry point exits with: non-zero, naming its way out, when it cannot show the landing eligible or the close fails; zero once the close is made, whether or not the best-effort :merged was appended, and over a workstream already closed, where it writes nothing."
