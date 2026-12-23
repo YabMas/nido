@@ -58,7 +58,6 @@
   (with-tmp
     (fn [_]
       (doseq [br [nil ""]]
-        (is (nil? (tickets/write-meta! :brian br {:title "T"})))
         (is (nil? (tickets/open! :brian br {:notion-page-id "p" :url "u" :title "T"
                                             :opened-by :triage-new :notion-last-edited-at "t0"})))
         (is (nil? (tickets/complete! :brian br)))
@@ -74,6 +73,20 @@
         (is (= "BR-5236" (:br-id m)))
         (is (= "pg1" (:notion-page-id m)))
         (is (= :triage-new (:opened-by m)))))))
+
+(deftest a-ticket-record-holds-no-status
+  ;; A record written before a ticket's status was derived may still carry one on disk.
+  (with-tmp
+    (fn [_]
+      (let [path   (fs/path (tickets/ticket-dir :brian "BR-7") "meta.edn")
+            status [:status :disposition :triaged-at]]
+        (fs/create-dirs (fs/parent path))
+        (spit (str path) (pr-str {:br-id "BR-7" :title "T" :status :triaged
+                                  :disposition :fix :triaged-at "t0"}))
+        (is (= {:br-id "BR-7" :title "T"} (tickets/read-meta :brian "BR-7")) "none is read")
+        (is (nil? (tickets/status :brian "BR-7")) "and none is answered as where it stands")
+        (tickets/mark! :brian "BR-7" :status :triaged)
+        (is (not-any? (set status) (keys (read-string (slurp (str path))))) "nor written")))))
 
 (deftest status-is-read-off-the-ledger-and-units
   (with-tmp

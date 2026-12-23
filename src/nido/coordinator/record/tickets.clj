@@ -30,14 +30,22 @@
   [br-id]
   (or (nil? br-id) (str/blank? br-id)))
 
+(def ^:private stored-status-keys
+  "Fields a ticket's meta held before its status was derived — written by nothing now, and left
+   out of every read and write, so a record written before neither answers with them nor carries
+   them further."
+  #{:status :disposition :triaged-at})
+
 (defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :Ticket]]}
   read-meta
-  "Read a ticket's meta.edn, or nil if absent. Nil-safe for a nil/blank br-id
+  "Read a ticket's meta.edn, without the status fields an old record may hold
+   (`stored-status-keys`), or nil if absent. Nil-safe for a nil/blank br-id
    (e.g. a triage run whose event-payload predates the :id field): such a run
    has no ticket record, so this returns nil rather than NPEing in fs/path."
   [project br-id]
   (when-not (blank-br? br-id)
-    (io/read-edn (meta-path project br-id))))
+    (some-> (io/read-edn (meta-path project br-id))
+            (as-> m (apply dissoc m stored-status-keys)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] [:vector :TicketId]]}
   list-ids
@@ -48,24 +56,6 @@
     (if (fs/exists? d)
       (->> (fs/list-dir d) (filter fs/directory?) (mapv #(str (fs/file-name %))))
       [])))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :TicketId :Ticket] [:maybe :Ticket]]}
-  write-meta!
-  "Persist a ticket's meta.edn wholesale. No-op (returns nil) for a nil/blank
-   br-id — a run with no ticket has nothing to write.
-
-   Every mutation of an EXISTING record goes through update-meta! instead; this
-   is for writing a record whose content does not depend on what is already
-   there, and so has nothing to lose to a concurrent writer."
-  [project br-id m]
-  (when-not (blank-br? br-id)
-    (io/write-edn! (meta-path project br-id) m)
-    m))
-
-(def ^:private stored-status-keys
-  "Fields a ticket's meta held before its status was derived — written by nothing now, and left
-   out of every write so a record written before carries them no further."
-  #{:status :disposition :triaged-at})
 
 (defn- ^{:malli/schema [:=> [:cat :project/id :TicketId [:=> [:cat :any] :any]]
                        [:maybe :Ticket]]}

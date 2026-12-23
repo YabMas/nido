@@ -46,10 +46,6 @@
   (Operation list-ids
     "Every ticket id a project has a record for."
     {:signature [:=> [:catn [:project :project/id]] [:vector TicketId]]})
-  (Operation write-meta!
-    "Persist what is known about a ticket. A blank id writes nothing."
-    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId] [:m Ticket]] [:maybe Ticket]]
-     :delegates [ticket-dir]})
   (Operation update-meta!
     "Read a ticket's meta, apply a function to it, write the result back — as one locked
      operation, without the status fields a record written before its status was derived still
