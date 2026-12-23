@@ -11,6 +11,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.core.client :as client]
+   [nido.core.replica :as replica]
    [nido.platform.core :as core]
    [nido.platform.config]
    [nido.coordinator.lane.start :as start]
@@ -3385,6 +3386,44 @@
           #(with-redefs [workstream/create! (fn [& args] (@slow!) (apply create args))]
              (both-at-once (fn [slow] (reset! slow! slow) (work/conclude! :brian (:id ws))))))
         (is (= 1 (- (count (workstream/list-ids :brian)) before)))))))
+
+(defn- again-on-a-lagging-copy
+  "The answers of `f` called twice: once as another process would, then by one that follows a feed
+   which has not delivered that call yet — its copy of the core, and what it knows itself to have
+   written, still as they were before it — so what it holds answers it unless it asks the core."
+  [f]
+  ;; the whole project held, as a process following the feed holds it
+  (workstream/find-by-ref :brian :none "none")
+  (let [own    [@#'replica/copies @#'client/wrote-on]
+        before (mapv deref own)
+        one    (f)]
+    (run! (fn [[a v]] (reset! a v)) (map vector own before))
+    [one (with-redefs-fn {#'replica/live? (constantly true)} f)]))
+
+(deftest an-accept-another-process-made-is-seen-by-a-lagging-copy
+  (with-tmp
+    (fn [_]
+      (with-routed-ws :deep :jaap "Teacher" {:directions sample-directions}
+        (fn [w]
+          (let [writes (atom 0)
+                accept #(:decision (work/resolve-gate! :brian (:id w) :apply {:seq 1 :answers ["A"]}))]
+            (with-redefs-fn (assoc (notion-write-redefs (atom nil) (atom nil))
+                                   #'notion-client/update-page-properties!
+                                   (fn [& _] (swap! writes inc) {:ok true}))
+              (fn []
+                (is (= [:applied :triage-stale] (again-on-a-lagging-copy accept)))
+                (is (= 1 @writes) "the verdict is not carried out a second time")))))))))
+
+(deftest a-fan-out-on-a-lagging-copy-finds-the-ticket-workstream-already-minted
+  (with-tmp
+    (fn [_]
+      (let [ws     (slack-thread-ws! (thread-verdict "a"))
+            before (set (workstream/list-ids :brian))]
+        (with-slack-stubs {:create (counting-create)}
+          (fn [] (again-on-a-lagging-copy #(work/conclude! :brian (:id ws)))))
+        (let [minted (remove before (workstream/list-ids :brian))]
+          (is (= 1 (count minted)))
+          (is (= 1 (count (workstream/entries-of :brian (first minted) :proposed-ticket)))))))))
 
 (deftest a-choice-that-defers-its-size-writes-no-effort
   (let [sized {:format :triage-report :routing {:owner :jaap}

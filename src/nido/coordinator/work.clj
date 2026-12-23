@@ -3147,13 +3147,23 @@
     (do (tickets/mark! project slack-id :link-posted-at (clock/now-iso)) :posted)
     :else :failed))
 
+(defn- catch-up!
+  "Ask the core for workstream `ws-id`, so every later read of it in this process sees at least what
+   is committed now: a copy that follows the feed may not hold yet what another process has just
+   written. Answers the seq of its newest entry, or 0."
+  [project ws-id]
+  (cws/latest-seq project ws-id))
+
 (defn- one-at-a-time
   "Run `f` with no other `act` — :accept, :conclude or :filing — of workstream `ws-id` running, in
    this process or another, so what `f` reads still holds when it writes. Each act has a lock of its
    own beside the append lock, because `f` appends and a held lock is not taken again; an act that
    runs inside another nests in that order, so no two can wait on each other."
   [project ws-id act f]
-  (io/with-file-lock (fs/path (cstate/workstream-dir project ws-id) (str "." (name act) ".lock")) f))
+  (io/with-file-lock (fs/path (cstate/workstream-dir project ws-id) (str "." (name act) ".lock"))
+    (fn []
+      (catch-up! project ws-id)
+      (f))))
 
 (defn- outcome-unknown?
   "Whether a failed create may still have made the page: the request never got a definite
@@ -3303,16 +3313,12 @@
   [project w {:keys [key ticket]}]
   (let [tid  (slack/ticket-id (:slack-id (slack-thread w)) key)
         ref  {:adapter :slack-message :id tid :title (:title ticket) :url (:source-url ticket)}
-        found (cws/find-by-ref project :slack-message tid)
-        ;; The ticket-scoped id is minted here alone, so an empty ledger is this fan-out's own
-        ;; birth, cut off before its :activated: completed, as every other missing step is.
-        tw   (cond
-               (nil? found) (cws/create! project {:external-refs [ref] :activated? true})
-               (empty? (:entries found))
-               (do (cws/append-entry! project (:id found) {:kind :activated}
-                                      (pr-str {:format :activated :by :nido}))
-                   found)
-               :else found)]
+        tw   (cws/find-or-mint-by-ref! project tid ref)]
+    ;; The ticket-scoped id is minted here alone, so an empty ledger is this fan-out's own birth,
+    ;; cut off before its :activated: completed, as every other missing step is.
+    (when (zero? (catch-up! project (:id tw)))
+      (cws/append-entry! project (:id tw) {:kind :activated}
+                         (pr-str {:format :activated :by :nido})))
     (when-not (tickets/read-meta project tid)
       (tickets/open! project tid {:url (:source-url ticket) :title (:title ticket)
                                   :opened-by :slack-thread}))
