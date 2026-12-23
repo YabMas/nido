@@ -380,9 +380,11 @@
 
    An unrecognised kind prints its own name rather than vanishing — a claim
    written by a newer nido should degrade to something a person can act on."
-  [{:keys [source kind phase progress activity]}]
+  [{:keys [source kind phase progress activity rebase?]}]
   (case source
-    :core    (get core-activity-labels activity (some-> activity name))
+    :core    (if (and rebase? (= :working activity))
+               "rebasing onto main"
+               (get core-activity-labels activity (some-> activity name)))
     :claim   (if progress
                (progress-label kind progress)
                (or (claim-labels kind) (some-> kind name)))

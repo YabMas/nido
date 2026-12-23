@@ -89,7 +89,8 @@
           (is (= :running (get-in s [:jobs job :machine :state])))
           (is (= "/w" (get-in s [:jobs job :spec :cwd])))
           (is (= [] (get-in s [:jobs job :machine :requests])))
-          (is (nil? (d/activity s)) "and is nobody working"))
+          (is (= {:kind :working :job job :unit "u" :rebase? true} (d/activity s))
+              "the core works on the unit, and no agent does [stall-needs-you-as-error]"))
         (let [[s2 events] (d/step s {:command :record-outcome :job job :attempt 1 :now 1000 :outcome :completed
                                      :output {:outcome :rebased :onto "c1" :from "c0"}})]
           (is (= ["c1" nil] ((juxt :base :rebase) (get-in s2 [:units "u"]))))
@@ -410,6 +411,26 @@
     (is (= [{:unit "u" :project "p" :onto "c2" :by :core}] (d/core-rebases-due s 200)) "the rebase onto the newer one is due")
     (let [[s _] (started s 200 2)]
       (is (= 2 (count (filter d/core-rebase? (vals (:jobs s)))))))))
+
+;; A rebase given back whose rebase is settled some other way while it waits: no newer main ends it.
+(deftest a-rebase-given-back-that-nobody-owes-any-more-bars-nothing
+  (let [[s job] (started (moved) 100)
+        s       (steps s {:command :unadmit-job :job job :now 101})
+        status  #(get-in % [:jobs job :status])
+        turn-in #(refusal (turn-started % "t" 103) {:command :admit-job :job "t" :now 104})]
+    (testing "its unit is on that main already, by a note naming it, or by its agent's record"
+      (doseq [c [(note "c1" 102 "u")
+                 {:command :record-rebase :unit "u" :onto "c1" :at "2026-12-20T01:00:00Z"}
+                 {:command :record-rebase-failed :unit "u" :onto "c1" :reason "x" :at "2026-12-20T01:00:00Z"}]
+              :let [s (steps s c)]]
+        (is (= :cancelled (status s)) (:command c))
+        (is (nil? (turn-in s)) (:command c))
+        (is (empty? (items s)) "and nobody is told")))
+    (testing "its unit ended: its session is no longer kept up by it"
+      (is (= [:stopped] (map :want (d/sessions-owed (steps s {:command :record-merge :unit "u"}))))))
+    (testing "one still owed is kept: held, or noted again onto the same main"
+      (is (= :running (status (steps s {:command :hold-unit :unit "u"}))))
+      (is (= :running (status (steps s (note "c1" 102))))))))
 
 (deftest the-core-s-rebase-is-never-opened-on-a-unit-of-work-s-command-path
   ;; [core-rebase-is-onto-the-newest-main] [core-rebase-runs-as-it-is-opened]

@@ -28,6 +28,10 @@
     (is (= "some-future-round"
            (wsv/doing-label {:source :claim :kind :some-future-round})))))
 
+(deftest the-core-s-rebase-is-no-agent-working
+  (is (= "agent working" (wsv/doing-label {:source :core :activity :working})))
+  (is (= "rebasing onto main" (wsv/doing-label {:source :core :activity :working :rebase? true}))))
+
 (deftest an-unknown-source-renders-nothing-rather-than-guessing
   (is (nil? (wsv/doing-label {:source :something-else :phase :x}))))
 

@@ -491,7 +491,8 @@
      :stuck     a job's Attempt was ended — it gave its final answer, passed its deadline or was
                 cancelled — and its process lives on regardless (`stuck?`): nothing it does is
                 read until it exits, so it is neither working nor deciding
-     :working   a unit's job runs, or resumes with its call answered
+     :working   a unit's job runs, or resumes with its call answered; :rebase? true when it is
+                the core's own rebase of the unit, which no agent works on
      :waiting-memory a job waits Starved at the machine's gate — never yet admitted, or its admission
                 given back (`:unadmit-job`) — so nothing of it runs, and it is neither working
                 nor deciding [waiting-spends-no-wall-clock-turn]
@@ -508,10 +509,13 @@
    unit opened is stuck still, and reads so beside the ask. :stuck and :failed? are set
    independently — a reader of :asking must accept either, both or neither."
   [state]
-  (let [;; the core's rebase is neither the agent working nor the conductor deciding
-        ts    (sort-by :id (remove core-rebase? (vals (:jobs state))))
+  (let [;; the core's rebase is a Job of its unit like any other [stall-needs-you-as-error], named
+        ;; only where no Job of an agent's is
+        ts    (sort-by (juxt core-rebase? :id) (vals (:jobs state)))
         job  (fn [pred] (first (filter pred ts)))
-        of    (fn [k t] (cond-> {:kind k :job (:id t)} (:unit t) (assoc :unit (:unit t))))
+        of    (fn [k t] (cond-> {:kind k :job (:id t)}
+                          (:unit t)        (assoc :unit (:unit t))
+                          (core-rebase? t) (assoc :rebase? true)))
         units (filter #(= :open (:status %)) (sort-by :id (vals (:units state))))
         stuck (some-> (stuck-attempt state) (select-keys [:job :unit]) (assoc :kind :stuck))]
     (if (and (or (:closed? state) (:discarded? state)) (not (asks-the-person? state)))
@@ -1019,8 +1023,31 @@
     (update-in state [:units unit :session] #(-> % (assoc :status :none) (dissoc :detail :gave-up)))
     (update-in state [:units unit :session] dissoc :gave-up)))
 
+(declare move)
+
+(defn- without-obsolete-rebases
+  "`state` with every rebase Job of the core's that waits to be admitted, its admission returned
+   before an Attempt of it was recorded, and that the core no longer owes, cancelled: a newer main
+   was noted, its unit is on that main already, a failure onto it was recorded, or the unit ended. Such
+   a Job may never be admitted again, so left waiting it would bar every Job of its unit
+   [obsolete-waiting-rebase-bars-nothing], and the end of its session."
+  [state]
+  (reduce (fn [s id]
+            (update-in s [:jobs id] #(-> % (assoc :status :cancelled :ended-by :rebase-not-owed :exited (:attempt %))
+                                         (move {:event :cancelled}))))
+          state
+          (for [t (vals (:jobs state))
+                :let [u    (get-in state [:units (:unit t)])
+                      main (get-in state [:mains (:project u)])]
+                :when (and (core-rebase? t) (= :running (:status t))
+                           (#{:pending :starved} (get-in t [:machine :state]))
+                           (not (and (= :open (:status u))
+                                     (= (:commit main) (get-in t [:spec :rebase-onto]))
+                                     (= :core (rebase/owed-by u main)))))]
+            (:id t))))
+
 (defmethod evolve :unit-goal-retracted [state {:keys [unit]}]
-  (assoc-in state [:units unit :status] :retracted))
+  (without-obsolete-rebases (assoc-in state [:units unit :status] :retracted)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} exhausted?
   "Whether a job's ending `detail` says the host refused its Attempt resources — a process or thread
@@ -1584,45 +1611,30 @@
 (defmethod evolve :unit-merged [state {:keys [unit]}]
   (-> state
       (update-in [:units unit] assoc :status :merged :landing? false)
+      (without-obsolete-rebases)
       (update :grants dissoc :merge)
       (hear-later {:kind :unit-merged :unit unit})))
 
-(defn- obsolete-waiting-rebases
-  "The core's rebase Jobs of `project`'s units that wait to be admitted, their admission returned
-   before an Attempt of theirs was recorded, onto a commit other than `commit`: a newer main makes
-   each one no rebase anybody owes, and it may never be admitted again."
-  [state project commit]
-  (for [t (vals (:jobs state))
-        :when (and (core-rebase? t) (= :running (:status t))
-                   (= project (get-in state [:units (:unit t) :project]))
-                   (#{:pending :starved} (get-in t [:machine :state]))
-                   (not= commit (get-in t [:spec :rebase-onto])))]
-    (:id t)))
-
-(defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding at]}]
+(defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]
   ;; Nobody is told [main-move-wakes-no-conductor]: the core makes the rebase, and what it handed
   ;; over onto the main before this one is no longer anybody's.
   (without-moot-hand-overs
-   ;; every unit it names as holding the commit has it as its base, whatever project the unit is
-   ;; of: the Lane names only units it found holding it [main-move-note-takes-named-bases]
-   (reduce (fn [s u] (if (get-in s [:units u])
-                       (update-in s [:units u] brought-onto commit nil)
-                       s))
-           ;; a core rebase waiting onto the older main is cancelled, its Attempt never begun, so
-           ;; it bars neither the rebase onto this one nor the unit's turn
-           ;; [obsolete-waiting-rebase-bars-nothing]
-           (reduce (fn [s id]
-                     (update-in s [:jobs id] #(-> % (assoc :status :cancelled :ended-by :newer-main :exited (:attempt %))
-                                                  (move (cond-> {:event :cancelled} at (assoc :at at))))))
-                   (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
-                   (obsolete-waiting-rebases state project commit))
-           holding)))
+   (without-obsolete-rebases
+    ;; every unit it names as holding the commit has it as its base, whatever project the unit is
+    ;; of: the Lane names only units it found holding it [main-move-note-takes-named-bases]
+    (reduce (fn [s u] (if (get-in s [:units u])
+                        (update-in s [:units u] brought-onto commit nil)
+                        s))
+            (assoc-in state [:mains project] {:commit commit :observed-at observed-at})
+            holding))))
 
 (defmethod evolve :rebase-recorded [state {:keys [unit onto]}]
-  (without-moot-hand-overs (update-in state [:units unit] brought-onto onto nil)))
+  (without-moot-hand-overs
+   (without-obsolete-rebases (update-in state [:units unit] brought-onto onto nil))))
 
 (defmethod evolve :rebase-failure-recorded [state {:keys [unit onto]}]
-  (without-moot-hand-overs (assoc-in state [:units unit :rebase-failed] onto)))
+  (without-moot-hand-overs
+   (without-obsolete-rebases (assoc-in state [:units unit :rebase-failed] onto))))
 
 (defmethod evolve :workstream-created [state {:keys [identity]}]
   (assoc state :identity identity))

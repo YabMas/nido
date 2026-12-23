@@ -5,6 +5,7 @@
    or Send back, never Land again."
   (:require
    [nido.test.old-records :as old-records]
+   [nido.test.sessions :as sessions]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
@@ -250,6 +251,32 @@
           (is (not (:needs-you r)) "nido clears it: the person is not needed")
           (is (nil? (card id)))
           (is (not (contains? (offers id) :land)) "Land is not offered while their Land is held"))))))
+
+(deftest while-only-the-core-s-rebase-runs-a-refused-landing-is-no-stall
+  ;; [person-sees-the-refusal]: the row does not need the person while the core works on it
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)
+            act! (fn [& cs] (doseq [c cs] (let [r (wcore/act! :brian id c)] (is (not (:refused r)) (pr-str c r)))))
+            now  (System/currentTimeMillis)
+            note (fn [commit at] {:command :note-main-moved :project "brian" :commit commit :observed-at at :holding []})]
+        (grant! id)
+        (refuse! id eight-files)
+        (apply act! (note "c0" 1)
+               (sessions/expand [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}]))
+        (act! {:command :start-job :job "k" :unit nil :hears (vec (keys (:inbox (wcore/state :brian id))))
+               :spec {:executor :fake :instructions "i"}})
+        (act! {:command :record-outcome :job "k" :attempt 1 :outcome :completed})
+        (is (= :system-error (:needs (row id))) "with the core idle it is stalled")
+        (act! (note "c1" 2)
+              {:command :start-job :job "u rebase 1" :unit "u" :now now
+               :spec {:executor d/command-executor :job-type d/core-rebase :argv ["step"] :cwd "/w" :rebase-onto "c1"}})
+        (let [r (row id)]
+          (is (= :landing-refused (get-in r [:position :at])))
+          (is (= {:source :core :activity :working :job "u rebase 1" :unit "u" :rebase? true} (:doing r)))
+          (is (not (:needs-you r)))
+          (is (not (get-in r [:status :stalled])))
+          (is (nil? (card id))))))))
 
 (deftest at-the-third-refusal-the-person-tries-again-or-sends-it-back
   (with-board
