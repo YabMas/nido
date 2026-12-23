@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.launch :as launch]
             [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.process :as process]
             [canvas.core.turn :as turn]
             [fukan.common.typing.malli]))
 
@@ -18,8 +19,8 @@
    And the reaper: each pass terminates every Job whose live Attempt is bound to a Launcher that
    no longer runs on its host, ends each session service Job as service-launch-unawaited states —
    reading its process from the members of its own Enclosure and how it ended from the exit its
-   wrapper kept — ends Enclosures whose Owner is terminal or gone and the chat Enclosure of a
-   Session whose down is committed, and, through a removal port the composition root supplies,
+   wrapper kept — ends Enclosures whose Owner is terminal or gone and each chat Enclosure no
+   Session holds any more, and, through a removal port the composition root supplies,
    removes the sessions an ended workstream or UnitOfWork held — their worktrees, session homes
    and database clones — once every Job of it has ended and every Enclosure its Attempts ran in
    is confirmed not live, recording each removal as a provisioning attempt and its outcome so one
@@ -44,14 +45,15 @@
      metered from the usage kept there where no pass sampled them — end the session service Jobs a down of whose Session is committed since they were opened (:succeeded,
      once end! confirms their Enclosure ended) or, while none is, whose Enclosure a members reading
      answers empty (:failed), cancel one whose Attempt was never recorded once such a down is
-     committed, end the Enclosures whose Owner is terminal or gone and a downed
-     Session's chat Enclosure, and, through the removal port it is handed, remove the sessions of
+     committed, end the Enclosures whose Owner is terminal or gone and each chat
+     Enclosure no Session holds any more, let go of the ports kept for a chat that has ended, and, through the removal port it is handed, remove the sessions of
      an ended workstream or UnitOfWork once every Job of it has ended and its Enclosures are
      confirmed not live; each end and each removal submitted as a command. It returns only once the pass has completed as
      reap-converges states."
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of
-                 launch/kept-record launch/call! turn/classify-exhaustion]})
+                 launch/kept-record launch/call! turn/classify-exhaustion
+                 process/chat-ports process/release-ports!]})
   (Operation lapse-claims!
     "Post the lapse of every review claim whose lease has passed, from control's leases."
     {:signature [:=> [:catn [:opts :map]] :nil]})

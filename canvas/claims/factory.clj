@@ -170,7 +170,7 @@
   {:evidence "round" :owner enclosure/enclosure-container :reads [enclosure/enclosure-container] :kind "guarantee" :source "judged"})
 
 (Claim session-enclosure
-  "A person's chat in a Session — one the dashboard speaks to over ACP, or the agent `nido work` hands a terminal to, started inside it since the verb cannot be moved — runs in an Enclosure owned by the Session and recorded on it, opened as the chat first starts after the Session is brought up and ended by the reconciler once a down of the Session is committed; the chat is metered from the conversations it records on the Session and is never a Job."
+  "A person's chat in a Session — one the dashboard speaks to over ACP, or the agent `nido work` hands a terminal to, started inside it since the verb cannot be moved — runs in an Enclosure owned by the Session and recorded on it, opened as the chat first starts after the Session is brought up and ended by the reconciler once a down that ends the chat is committed on the Session. Every down ends it but one committed for a restart of the runtime or for a move of the chat's session to another runtime, where its database stays the same: that one says, in the same commit, that the chat runs on, on this Session or on the other runtime's, whose down then ends it; an Enclosure several Sessions recorded is ended once each has had such a down. The chat is never a Job: it is metered from the conversations it records on the Session and, for a terminal Codex, which names its conversation only once it runs, from its interactive rollouts in the Session's directories."
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/Enclosure] :kind "guarantee" :source "judged"})
 
 (Claim service-jobs
@@ -218,7 +218,7 @@
   {:evidence "round" :owner job/core-job :reads [job/JobType job/Job job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim session-row
-  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it — its chat's tokens — while each of its services that starts a program is accounted on its own Job's row."
+  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it since the down before — its chat's tokens, those of a chat that came from another Session from when that one accounted for it, so none is on two rows — while each of its services that starts a program is accounted on its own Job's row."
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity
@@ -278,5 +278,5 @@
   {:evidence "round" :owner launch/platform-launch :reads [launch/start-tethered! launch/Tethered] :kind "guarantee" :source "judged"})
 
 (Claim reap-converges
-  "A reconciler pass completes only once every live or members reading it makes has answered and every end! it makes has answered :ended true: a reading answered Unavailable, or an end not confirmed, is made again within that pass, never read as an empty Enclosure or an ended one, and until it is answered the pass commits no terminal state and removes no on-disk state that rests on it; the next pass starts only once this one completes. The Enclosures a pass ends are those [owner-ends-enclosure-ends] names, every one a Session's service Job holds that was opened before a down of that Session the pass finds committed, and every chat one so opened that the pass's live reading lists; a chat one it does not list is left for the first pass that does."
+  "A reconciler pass completes only once every live or members reading it makes has answered and every end! it makes has answered :ended true: a reading answered Unavailable, or an end not confirmed, is made again within that pass, never read as an empty Enclosure or an ended one, and until it is answered the pass commits no terminal state and removes no on-disk state that rests on it; the next pass starts only once this one completes. The Enclosures a pass ends are those [owner-ends-enclosure-ends] names, every one a Session's service Job holds that was opened before a down of that Session the pass finds committed, and every chat one the pass's live reading lists that no Session holds any more [session-enclosure]; a chat one it does not list is left for the first pass that does."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/start] :kind "guarantee" :source "judged"})

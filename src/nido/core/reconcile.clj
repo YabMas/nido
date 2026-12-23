@@ -21,7 +21,8 @@
             [nido.core.provision :as provision]
             [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
-            [nido.platform.launch :as launch])
+            [nido.platform.launch :as launch]
+            [nido.platform.process :as proc])
   (:import [java.lang ProcessHandle]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
@@ -189,16 +190,26 @@
      :command (cond-> {:command :record-outcome :job (:id t) :attempt n :outcome outcome :detail detail}
                 exit (assoc :exit exit))}))
 
+(defn- chat-held?
+  "Whether a chat Session `sk` of `states` held at `at` is held still: no down has ended it since,
+   on that Session or on the one each down that left it to another names."
+  [states sk at]
+  (loop [sk sk past? #(>= % at)]
+    (let [{:keys [to] :as end} (some #(when (past? (:at %)) %) (:chat-ends (get states sk)))]
+      (cond (nil? end) true
+            to         (recur to #(> % (:at end)))
+            :else      false))))
+
 (defn- downed-chat-enclosures
-  "The id of every chat Enclosure a Session of `states` opened before a down of it was committed."
+  "The id of every chat Enclosure recorded on a Session of `states` that no Session holds any more
+   (`chat-held?`): one several Sessions recorded, as a chat that moved, is ended once each has."
   [states]
-  (for [[_ st] states
-        :when (:session-stream st)
-        :let [down (:down-at st)]
-        :when down
-        {:keys [enclosure at]} (:chat-enclosures st)
-        :when (<= at down)]
-    (:id enclosure)))
+  (let [recorded (for [[k st] states
+                       :when (:session-stream st)
+                       {:keys [enclosure at]} (:chat-enclosures st)]
+                   [(:id enclosure) (chat-held? states k at)])
+        held     (into #{} (keep (fn [[id held?]] (when held? id))) recorded)]
+    (distinct (remove held (map first recorded)))))
 
 (defn- job-enclosures
   "The id of every Enclosure an Attempt of a Job of stream state `st` was recorded in."
@@ -212,8 +223,9 @@
   "What Session `sk` of `states` — the one a unit's session runs on — still holds of that session:
    :unresolved when no Session is named for it — an :up from before Sessions were recorded on it,
    or one that never came up — since an unknown Session is never read as holding nothing; :clear
-   when it is no Session this store holds, or a down of it is committed since its last Job or chat
-   Enclosure was opened, each of its Jobs has ended and no Enclosure of them or of its chat is in
+   when it is no Session this store holds, or a down of it is committed since its last Job was
+   opened, and one that ended its chat or left it to another Session since its last chat Enclosure
+   was, each of its Jobs has ended and no Enclosure of them, or of a chat it ended, is in
    `still-live`; :owes-down when no such down is committed; else :running, its Enclosures not yet
    confirmed ended [owner-ends-state-ends] [reap-converges]."
   [states sk still-live]
@@ -226,12 +238,14 @@
       (and (empty? (:jobs st)) (empty? (:chat-enclosures st))) :clear
       :else
       (let [down   (:down-at st)
-            latest (reduce max 0 (concat (keep #(get-in % [:machine :opened-at]) (vals (:jobs st)))
-                                         (keep :at (:chat-enclosures st))))]
-        (cond (not (and down (>= down latest))) :owes-down
+            latest (reduce max 0 (keep #(get-in % [:machine :opened-at]) (vals (:jobs st))))
+            ;; what became of each of its chats: nil while it holds it, else the down that ended it
+            chats  (for [{:keys [enclosure at]} (:chat-enclosures st)]
+                     [(:id enclosure) (some #(when (>= (:at %) at) %) (:chat-ends st))])]
+        (cond (not (and down (>= down latest) (every? second chats))) :owes-down
               (and (every? owner-ended? (vals (:jobs st)))
                    (not-any? still-live (concat (job-enclosures st)
-                                                (keep #(get-in % [:enclosure :id]) (:chat-enclosures st)))))
+                                                (keep (fn [[id end]] (when-not (:to end) id)) chats))))
               :clear
               :else :running)))))
 
@@ -298,6 +312,8 @@
      :live      (fn []) -> the Enclosure port's `live` reading (default, through platform-launch's
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
+     :chat-ports  (fn []) -> [{:owner :chats}], the ports kept for a chat (`process/chat-ports`)
+     :free-ports! (fn [owner]) letting go of an owner's (default `process/release-ports!`)
      :sample    (fn [enclosure-id]) -> the port's usage reading (default likewise)
      :retry-ms  how long to wait before making again a reading or an end not answered (default the policy's [:reaper :retry-ms])
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
@@ -340,8 +356,10 @@
    whether or not the driver lists the Enclosure live — commits it :failed, its
    Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
-   A Session's chat Enclosure opened before a down of its Session is ended the same way, and
-   nothing is committed of it.
+   A chat's Enclosure is ended the same way once each Session that recorded it has a down
+   committed since that neither keeps the chat nor leaves it to another, and nothing is committed
+   of it. The ports kept for a chat that outlived the runtime they were (`:chat-ports`) are let go
+   of, through `:free-ports!`, on every pass that reads each of its Enclosures as holding no process.
 
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
@@ -354,8 +372,10 @@
    is posted when it adds something (`nido.core.provision/settle`): a removal done is owed nothing
    again, one a kill cut short is owed still and made again, and one that failed is made again
    after the policy's backoff."
-  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control]
-    :or {alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
+  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control
+           chat-ports free-ports!]
+    :or {chat-ports proc/chat-ports free-ports! proc/release-ports!
+         alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
          stop? (constantly false) now #(System/currentTimeMillis)
          start-grace-ms (policy/of [:reaper :start-grace-ms])}}]
   (let [live    (or live #(enclosure/live launch/call!))
@@ -436,12 +456,19 @@
                                sample enc)))))))
       (doseq [envelope (unstarted-service-jobs (states))]
         (await! (submit envelope)))
-      ;; A Session's chat Enclosures, from the same reading: each one opened before a down of its
-      ;; Session is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its
+      ;; A Session's chat Enclosures, from the same reading: each one no Session holds any more
+      ;; is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its
       ;; meter is its Session's row, folded at the down.
       (doseq [id (downed-chat-enclosures (states))
               :when (contains? (:live reading) id)]
         (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?))
+      ;; Read from the ports themselves, so a chat that ended while no core ran frees them too.
+      (doseq [{:keys [owner chats]} (chat-ports)
+              :when (every? #(when-let [m (until-answered (fn [] (members %)) (fn [m] (not (:unavailable m)))
+                                                          retry-ms stop?)]
+                               (empty? (:members m)))
+                            chats)]
+        (free-ports! owner))
       ;; An ended Owner's sessions, once nothing of it runs: what this pass did not confirm ended
       ;; still holds them [owner-ends-state-ends] [reap-converges].
       (when remove!

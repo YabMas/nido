@@ -16,7 +16,7 @@
   ;; recorded since its latest down, and no other [session-row] [tokens-only-from-the-store].
   (let [since (atom nil)]
     (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}
-                                                    :down-at 1000
+                                                    :down-at 1000 :chat-ends [{:at 1000}]
                                                     :chat-conversations {"chat-1" 5000 "chat-before" 500}}})
                   sample/dir-conversations (fn [_ _ s & _] (reset! since s)
                                              {"chat-1"      {"m" {:input 5}}
@@ -57,6 +57,26 @@
       (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})]
         (#'jobs/chat-conversations "session:nido/i" ["/w"]))
       (is (= [400] @asked)))))
+
+(deftest a-chat-that-came-from-another-session-is-read-from-when-that-one-accounted-for-it
+  ;; Its directories are read from the later of that time and this Session's own latest down, and
+  ;; no part of them again in the window of the Session's own chat [session-row].
+  (let [reads (atom [])]
+    (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"} :down-at 1000
+                                                    :chat-ends [{:at 1000}]
+                                                    :chat-conversations {"own" 1500}
+                                                    :chat-enclosures [{:enclosure {:id "e"} :at 2000
+                                                                       :moved {:since 1990 :dirs ["/a"]
+                                                                               :conversations #{"came"}}}]}})
+                  sample/dir-conversations (fn [_ dirs since & _]
+                                             (swap! reads conj [:claude dirs since])
+                                             {"own" {"m" {:input 1}} "came" {"m" {:input 2}} "job" {"m" {:input 9}}})
+                  sample/dir-codex-conversations (fn [_ dirs since & _]
+                                                   (swap! reads conj [:codex dirs since]) {})]
+      (is (= {"own" {"m" {:input 1}} "came" {"m" {:input 2}}}
+             (#'jobs/chat-conversations "session:nido/i" ["/a" "/b"])))
+      (is (= #{[:claude ["/a" "/b"] 1000] [:codex ["/b"] 1000] [:claude ["/a"] 1990] [:codex ["/a"] 1990]}
+             (set @reads))))))
 
 (deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at
   ;; [request-is-the-kinds-peak] end to end: the cap the check names is the one its opener opens its

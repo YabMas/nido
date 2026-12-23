@@ -447,3 +447,27 @@
              (is (= #{first-pick} (held))))
            (sut/release-ports! owner)
            (is (empty? (held)))))))))
+
+(deftest a-chats-ports-are-nobody-elses-until-they-are-let-go-of
+  ;; [chat-keeps-its-ports]
+  (with-clutch-home
+   (fn [home]
+     (with-redefs [nido.platform.process/rest-of-band real-rest-of-band
+                   nido.platform.clutch/current (constantly [:clutch {:name "t" :home home :band [31300 31340]
+                                                                      :mothership? true}])
+                   sut/port-free? (constantly true)
+                   sut/tcp-open?  (constantly false)]
+       (let [pick (fn [owner port] (binding [sut/*port-owner* owner sut/*picked-ports* (atom #{})]
+                                     (sut/find-available-port port 30)))]
+         (is (= [31305 31310] [(pick "rt" 31305) (pick "rt" 31310)]))
+         (testing "a runtime's start takes the port it prefers, never another of its servers'"
+           (is (= 31310 (pick "rt" 31310)))
+           (is (= 31307 (pick "rt" 31307))))
+         (sut/keep-ports-for-chat! "rt" ["e1" "e2"] #{31310})
+         (is (= [{:owner "chat:e1+e2" :chats ["e1" "e2"]}] (sut/chat-ports)))
+         (is (= "rt" (sut/port-holder 31310)) "the port its runtime came up on again stays its own")
+         (is (= 31306 (pick "other" 31305)) "a kept port is handed to nobody")
+         (is (= 31306 (pick "other" 31306)))
+         (sut/release-ports! "chat:e1+e2")
+         (is (= [] (sut/chat-ports)))
+         (is (= 31305 (pick "other" 31305))))))))

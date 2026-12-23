@@ -13,28 +13,30 @@
 (defn- chat-conversations
   "What Session `session`'s chat spent in `dirs` since its latest down, by conversation, model and
    kind — what its AccountingRow carries [session-row]: the Claude conversations its chat recorded
-   on it since then (`domain/session-chat-conversations`) and no other, and the interactive Codex
-   conversations run in `dirs` since then (`sample/dir-codex-conversations`) — a terminal Codex
-   names its conversation only once it runs, so none is recorded — never a `codex exec` one; so a
+   on it and no other, and the interactive Codex conversations run in `dirs`
+   (`sample/dir-codex-conversations`) — a terminal Codex names its conversation only once it runs,
+   so none is recorded — never a `codex exec` one; each in the window
+   `domain/session-chat-windows` gives it, so a chat that came from another Session is read from
+   when that one accounted for it; so a
    headless Job run in the same directories is counted on its own row alone
    [tokens-only-from-the-store]. None where nothing could be read."
   [session dirs]
   (or (when (seq dirs)
-        (try (let [st  (:state (client/state session))
-                   ids (some-> st domain/session-chat-conversations)]
-               (merge
-                (when (seq ids)
-                  (select-keys (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs
-                                                         (:down-at st))
-                               ids))
-                ;; A terminal Codex chat names its conversation only once it runs, so none is
-                ;; recorded: its interactive rollouts in the Session's directories are its chat's,
-                ;; from when its chat Enclosure first opened. With no such time there was no chat,
-                ;; and a window from nothing would read every rollout the machine ever wrote.
-                (when-let [since (or (:down-at st)
-                                     (some->> (:chat-enclosures st) (keep :at) seq (apply min)))]
-                  (sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs
-                                                  since))))
+        (try (let [claude (str (fs/path (fs/home) ".claude" "projects"))
+                   codex  (str (fs/path (fs/home) ".codex" "sessions"))]
+               (into {}
+                     (mapcat
+                      (fn [{:keys [since conversations codex-since but-dirs] own :dirs}]
+                        (let [in (or own dirs)]
+                          (concat
+                           (when (seq conversations)
+                             (select-keys (sample/dir-conversations claude in since) conversations))
+                           ;; A terminal Codex chat's interactive rollouts in the Session's
+                           ;; directories are its chat's. With no time there was no chat, and a
+                           ;; window from nothing would read every rollout the machine ever wrote.
+                           (when-let [ds (and codex-since (seq (remove (set but-dirs) in)))]
+                             (sample/dir-codex-conversations codex (vec ds) codex-since))))))
+                     (domain/session-chat-windows (:state (client/state session)))))
              (catch Exception _ nil)))
       {}))
 
@@ -51,10 +53,20 @@
                   (client/command! session (str "outcome/" session "/" job "/1")
                                    {:command :record-outcome :job job :attempt 1 :outcome :failed
                                     :detail {:reason :not-started :because (str why)}}))
-   :down        (fn [{:keys [session dirs]}]
-                  (agent/commit-session-down!
-                   {:session session
-                    :measured {:conversations (chat-conversations session dirs)}}))
+   :down        (fn [{:keys [session dirs chat]}]
+                  (let [chats (some-> (:state (client/state session)) domain/session-chat-enclosures)
+                        a (agent/commit-session-down!
+                           {:session session :chat chat
+                            :measured {:conversations (chat-conversations session dirs)}})]
+                    ;; which Enclosures the chat it kept, or ended, ran in
+                    (cond-> a
+                      (and (= :committed (:answer a)) (seq chats)) (assoc :chats (mapv :id chats)))))
+   ;; read after the down that left the chat to `to`, or while `from` stays up for others
+   :carry-chat  (fn [{:keys [from to dirs]}]
+                  (let [chat (some-> (:state (client/state from))
+                                     (domain/session-chat-to-carry (:session to)))]
+                    (cond-> (agent/carry-chat! (merge {:to to :dirs dirs} chat))
+                      chat (assoc :chats (mapv :id (:enclosures chat))))))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!
    :runner      (fn [type] (command-runner type))})

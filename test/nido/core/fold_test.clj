@@ -1,5 +1,6 @@
 (ns nido.core.fold-test
   (:require [clojure.test :refer [deftest is]]
+            [nido.core.facts :as facts]
             [nido.core.fold :as fold]))
 
 (deftest a-family-a-newer-release-recorded-folds-to-nothing
@@ -19,6 +20,18 @@
          (fold/row-events {:f :running-release :ws "core:release" :tx 1 :i 0 :release "r1"})))
   (is (= [{:event :session-named :unit "u" :name "feat"}]
          (fold/row-events {:f :session-name :ws "p/w" :tx 1 :i 0 :unit "u" :name "feat"}))))
+
+(deftest what-a-down-leaves-of-a-chat-is-kept-by-its-fact
+  (let [facts (fn [e] (for [[f row] (#'facts/event-rows {} {} e (fn [v] v))]
+                        (merge (facts/prune row) {:f f :ws "session:p/i" :tx 1 :i 0})))
+        back  (fn [e] (mapcat fold/row-events (facts e)))]
+    (doseq [e [{:event :session-down :at 5}
+               {:event :session-down :at 5 :chat :kept}
+               {:event :session-down :at 5 :chat "session:p/j"}
+               {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}}
+               {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}
+                :moved {:since 3 :dirs ["/a"] :conversations #{"c"}}}]]
+      (is (= [e] (back e))))))
 
 (deftest a-closes-outcome-is-kept-by-its-fact
   (is (= [{:event :workstream-closed :outcome :between-phases}]

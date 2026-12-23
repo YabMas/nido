@@ -104,6 +104,16 @@
      the end of the process it was for never hands out a port in use."
     {:signature [:=> [:catn [:owner :string]] :any]
      :delegates [tcp-open?]})
+  (Operation keep-ports-for-chat!
+    "Hold the ports the ledger holds for `owner`, a runtime that stopped, for the chat still
+     running in the Enclosures `chats` instead, but those of `except`, which its runtime came up on
+     again: nobody else is handed one while that chat, which may still name it, runs. The reaper
+     lets go of them (`chat-ports`)."
+    {:signature [:=> [:catn [:owner :string] [:chats [:sequential :string]] [:except [:set :int]]] :any]})
+  (Operation chat-ports
+    "Who the ledger holds ports for on a chat's behalf: each owner, as release-ports! takes it,
+     with the ids of the Enclosures its chat runs in."
+    {:signature [:=> [:catn] [:sequential [:map [:owner :string] [:chats [:vector :string]]]]]})
   (Operation reserve-band!
     "Hold `n` consecutive ports for `owner`, the machine directory of a child the caller runs,
      and answer them as a Band, [lo hi] with both ends held: the band of that child's clutch, so

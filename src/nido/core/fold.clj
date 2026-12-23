@@ -154,8 +154,8 @@
                        :set       (ev :watch-set {:watch (:spec r) :replaces (:replaces r)})
                        :withdrawn (ev :watch-withdrawn {:watch (:watch r)})
                        :fired     (ev :watch-fired {:watch (:watch r) :how (:how r) :observed (:observed r)}))]
-      :session-down      [(ev :session-down {:at (:at r)})]
-      :chat-enclosure    [(ev :chat-enclosure-opened {:enclosure (:enclosure r) :at (:at r)})]
+      :session-down      [(ev :session-down {:at (:at r) :chat (:chat r)})]
+      :chat-enclosure    [(ev :chat-enclosure-opened {:enclosure (:enclosure r) :at (:at r) :moved (:moved r)})]
       :chat-conversation [(ev :chat-conversation-recorded {:conversation (:conversation r) :at (:at r)})]
       :session-member    [(case (:op r)
                             :joined (ev :session-member-joined {:name (:name r) :member (:member r) :at (:at r)})

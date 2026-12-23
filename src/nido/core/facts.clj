@@ -223,9 +223,9 @@
       :watch-fired     [[:watch {:watch (:watch e) :op :fired :how (:how e) :observed (:observed e)}]]
 
       ;; Session and operator streams
-      :session-down [[:session-down {:at (:at e)}]]
+      :session-down [[:session-down {:at (:at e) :chat (:chat e)}]]
       :session-accounted nil
-      :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e)}]]
+      :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e) :moved (:moved e)}]]
       :chat-conversation-recorded [[:chat-conversation {:conversation (:conversation e) :at (:at e)}]]
       :session-member-joined [[:session-member {:op :joined :name (:name e) :member (:member e) :at (:at e)}]]
       :session-member-left   [[:session-member {:op :left :name (:name e) :member nil :at (:at e)}]]

@@ -360,7 +360,8 @@
    under one lock every pick takes, so two picks at once, in any processes, never take one port; a
    published pick is held until release-ports! of its owner. A pick for an owner the ledger already
    holds a port for takes that port again when it is usable, before any search, so a server
-   restarted keeps its port; and one pick outside a runtime's start (no `*picked-ports*`) lets go
+   restarted keeps its port — within a runtime's start, whose servers share an owner, only its
+   preferred one; and one pick outside a runtime's start (no `*picked-ports*`) lets go
    of the owner's other held ports that nothing holds open, the reservations of the server it
    replaces, so a restart never strands one. A held port something still holds open stays held.
 
@@ -386,7 +387,11 @@
                              (remove #(some-> *picked-ports* deref (contains? %)))
                              (filter #(or (nil? rng) (and (<= (first rng) %) (< % (second rng)))))
                              sort))
-               reused (some #(when (and (not (contains? browser-blocked-ports %)) (usable? %)) %) mine)
+               ;; Within a runtime's start several servers pick for one owner, so what it holds may
+               ;; be another of theirs: a server takes its preferred port again, or walks on from it
+               ;; past the others' as it did when it first picked.
+               reused (some #(when (and (not (contains? browser-blocked-ports %)) (usable? %)) %)
+                            (if *picked-ports* (filter #{preferred-port} mine) mine))
                port   (or (when reused (some-> *picked-ports* (swap! conj reused)) reused)
                           (search-port preferred-port max-attempts (held ledger owner) usable? rng))
                ;; one server's pick, outside a runtime's start: its other held ports that nothing
@@ -459,6 +464,33 @@
       (io/update-edn! path (fn [ledger]
                              (into {} (remove (fn [[p o]] (and (= o owner) (not (tcp-open? p)))))
                                    ledger))))))
+
+(def ^:private chat-owner-prefix "chat:")
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:set :int]] :any]}
+  keep-ports-for-chat!
+  "Hold every port the ledger holds for `owner`, a runtime that stopped, for the chat still running
+   in the Enclosures `chats` instead, but those of `except`: the ports its runtime came up on
+   again. The chat may still name them, so nobody else is handed one while it runs: it finds a
+   closed port there, never another session's app. They are let go of by the reaper, once those
+   Enclosures hold no process (`chat-ports`)."
+  [owner chats except]
+  (let [path (port-ledger-path)
+        to   (str chat-owner-prefix (str/join "+" chats))]
+    (when (and (seq chats) (fs/exists? path))
+      (io/update-edn! path (fn [ledger]
+                             (into {} (map (fn [[p o]] [p (if (and (= o owner) (not (contains? except p))) to o)]))
+                                   ledger))))))
+
+(defn ^{:malli/schema [:=> [:cat] [:sequential [:map [:owner :string] [:chats [:vector :string]]]]]}
+  chat-ports
+  "Who the ledger holds ports for on a chat's behalf (`keep-ports-for-chat!`): each owner, as
+   `release-ports!` takes it, with the ids of the Enclosures its chat runs in."
+  []
+  (->> (vals (or (io/read-edn (port-ledger-path)) {}))
+       (filter #(and (string? %) (str/starts-with? % chat-owner-prefix)))
+       distinct
+       (mapv (fn [o] {:owner o :chats (str/split (subs o (count chat-owner-prefix)) #"\+")}))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :string]}
   quoted [s]

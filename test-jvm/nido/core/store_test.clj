@@ -11,6 +11,7 @@
             [nido.core.domain :as d]
             [nido.core.domain-test :as dt]
             [nido.core.store :as store]
+            [nido.core.vocab :as vocab]
             [nido.libraries.murmur.log :as mlog]
             [nido.libraries.murmur.store :as mstore]
             [next.jdbc :as jdbc]
@@ -554,3 +555,33 @@
       (try (is (= {:loop "r1" :until 5050} (store/lease s "p/live")) "control keeps the resumed lease")
            (is (= 0 (resume! s 6000 7000)) "a stop after every lease ended resumes none")
            (finally (store/close s))))))
+
+(deftest what-a-down-leaves-of-a-sessions-chat-is-read-back-from-a-log-an-older-release-began
+  ;; The older release's downs and chat Enclosures have neither field, and its log goes on.
+  (let [home (temp-home) k "session:p/i"
+        enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
+        old  (-> vocab/declaration
+                 (update-in [:base :session-down :attrs] dissoc :chat)
+                 (update-in [:base :chat-enclosure :attrs] dissoc :moved))]
+    (with-redefs [vocab/declaration old]
+      (let [s (store/open (db-of home))]
+        (try
+          (commit! s k "k0" {:command :open-session :session {:id k :project "p" :instance-id "i"}} :now 10)
+          (commit! s k "k1" {:command :open-chat-enclosure :enclosure (enc "e1" k)} :now 20)
+          (commit! s k "k2" {:command :commit-session-down} :now 30)
+          (finally (store/close s)))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (nil? (d/session-chat-enclosure (store/state s k))) "a down that says nothing of the chat ended it")
+        (commit! s k "k3" {:command :open-chat-enclosure :enclosure (enc "e2" "session:p/j")
+                           :moved {:since 25 :dirs ["/a"] :conversations #{"c"}}} :now 40)
+        (commit! s k "k4" {:command :commit-session-down :chat :kept} :now 50)
+        (is (= "e2" (:id (d/session-chat-enclosure (store/state s k)))))
+        (finally (store/close s))))
+    (let [r (store/open-reader (db-of home))]
+      (try
+        (let [st (store/state r k)]
+          (is (= [{:at 30}] (:chat-ends st)))
+          (is (= 50 (:down-at st)))
+          (is (= [nil {:since 25 :dirs ["/a"] :conversations #{"c"}}] (map :moved (:chat-enclosures st)))))
+        (finally (store/close r))))))

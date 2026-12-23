@@ -77,8 +77,8 @@
    :review-claim    {:op :keyword :claim [:maybe :map]}
    :watch           {:watch :string :op :keyword :spec [:maybe :map] :replaces :any :how :any
                      :observed :any}
-   :session-down    {:at :any :measured [:maybe :map]}
-   :chat-enclosure  {:enclosure :any :at :any}
+   :session-down    {:at :any :measured [:maybe :map] :chat :any}
+   :chat-enclosure  {:enclosure :any :at :any :moved [:maybe :map]}
    :chat-conversation {:conversation :string :at :any}
    :session-member    {:op :keyword :name :string :member [:maybe :map] :at :any}
    :operator-day    {:day :string :at :any :row :any}

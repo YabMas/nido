@@ -66,8 +66,12 @@
   {:evidence "round" :owner process/platform-process :reads [process/find-available-port process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-held-until-released
-  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
-  {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports!] :kind "guarantee" :source "judged"})
+  "A port picked for a named owner is held for that owner in the clutch's port ledger from the pick, so no pick or reservation for another owner answers it, until release-ports! of the owner, or until keep-ports-for-chat! holds it for a chat that outlived the owner's runtime [chat-keeps-its-ports] — or, for an owner whose one server was stopped and is started again, until that start picks another port and nothing holds the old one open. A pick made for no owner is held for nobody."
+  {:evidence "round" :owner process/platform-process :reads [process/held-port! process/release-ports! process/keep-ports-for-chat!] :kind "guarantee" :source "judged"})
+
+(Claim chat-keeps-its-ports
+  "The ports of a runtime its chat outlived, by a move or by a restart that came up without them, are held in the clutch's port ledger for that chat, so no pick or reservation answers one while the chat runs: an agent that still names one finds it closed, never another session's app. A runtime the chat's session left while other sessions stay on it did not stop: its ports remain its own, held for it and not for the chat, and an agent that still names one reaches that runtime. The ledger itself names the Enclosures the chat runs in, so they are let go of once those hold no process, whether or not a core ran when the chat ended."
+  {:evidence "test" :owner process/platform-process :reads [process/keep-ports-for-chat! process/chat-ports process/find-available-port process/release-ports!] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-child-bands
   "A verb that makes a machine directory for a child it runs gives the child's clutch as its band a range that reserve-band! takes from the rest of the band of the clutch the verb runs for and holds in that clutch's port ledger until the child has exited, so no two clutches running at once, a child and its parent or two children included, can pick one port."

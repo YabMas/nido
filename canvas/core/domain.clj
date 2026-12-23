@@ -188,17 +188,30 @@
      its previous down — or nil: the one reading its row's up time is taken from."
     {:signature [:=> [:catn [:state :map]] [:maybe :int]]})
   (Operation session-chat-enclosure
-    "The Enclosure the Session whose stream state it is runs its chat in now — the one opened after
-     its latest down — or nil [session-enclosure]."
+    "The Enclosure the Session whose stream state it is runs its chat in now — the latest recorded
+     since a down last ended its chat or left it to another Session — or nil [session-enclosure]."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation session-chat-enclosures
+    "Every Enclosure the Session whose stream state it is holds a chat in now: its own, and any
+     that came with a chat from another Session."
+    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation session-chat-windows
+    "What the next down of the Session whose stream state it is meters its chat from: which
+     conversations, in which directories, from when — its own chat's from its latest down, and each
+     chat's that came from another Session from when that one accounted for it [session-row]."
+    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation session-chat-to-carry
+    "What the Session `to` names records of the chat it takes over from the one whose stream state
+     it is — its Enclosures, its conversations, and up to when it is accounted for — or nil."
+    {:signature [:=> [:catn [:state :map] [:to :string]] [:maybe :map]]})
   (Operation session-members-up
     "The names of a Session's members that are up as the core knows it: one that runs no service
      while it is a member, one that does while a service Job opened since the latest down has not
      ended; a Session that never opened a Job answers its serving members by the probe it is given."
     {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]})
   (Operation session-chat-conversations
-    "The conversations the Session whose stream state it is recorded its chat running since its
-     latest down: those its next down's AccountingRow carries [session-row]."
+    "The conversations the Session whose stream state it is recorded its chat running since a
+     down last ended its chat or left it to another Session: those its next down's AccountingRow carries [session-row]."
     {:signature [:=> [:catn [:state :map]] [:set :string]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."

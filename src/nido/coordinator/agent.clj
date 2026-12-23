@@ -902,11 +902,38 @@
    it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
    :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
    under), or that it was not reached. `:measured` — what its chat was metered at, {:conversations} —
-   goes on the Session's AccountingRow [session-row]."
-  [{:keys [session measured]}]
-  (let [o (client/command! session (str "down/" session "/" (random-uuid))
-                           (cond-> {:command :commit-session-down} measured (assoc :measured measured)))]
-    (or (not-reached o) {:answer :committed :session session})))
+   goes on the Session's AccountingRow [session-row].
+
+   `:chat` says what becomes of the chat, in the same commit [session-enclosure]: nothing ends it;
+   :kept leaves it running, for a restart of the same Session; and the Session it moves to, as
+   {:session :project :instance-id}, leaves it running there, that Session recorded first, so a
+   move whose destination cannot be recorded commits no down."
+  [{:keys [session measured chat]}]
+  (or (when (map? chat) (not-reached (open-session! chat)))
+      (let [o (client/command! session (str "down/" session "/" (random-uuid))
+                               (cond-> {:command :commit-session-down}
+                                 measured (assoc :measured measured)
+                                 chat     (assoc :chat (if (map? chat) (:session chat) chat))))]
+        (or (not-reached o) {:answer :committed :session session}))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  carry-chat!
+  "Record on Session `(:session (:to opts))` a chat it takes over from another, whose agent runs in
+   `(:dirs opts)`: its `:enclosures`, its `:conversations` and `:since`, the time that one accounted
+   for it up to, which are what the chat is metered from here [session-row]. Answers, a value and
+   never thrown, :recorded — a chat already recorded there, or none to take over, read as
+   recorded — the core's refusal, or that it was not reached."
+  [{:keys [to dirs enclosures conversations since]}]
+  (let [k (:session to)]
+    (or (when (seq enclosures) (not-reached (open-session! to)))
+        (some (fn [enc]
+                (let [o (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" since)
+                                         {:command :open-chat-enclosure :enclosure enc
+                                          :moved {:since since :conversations conversations :dirs (vec dirs)}})]
+                  (when-not (= :chat-enclosure-open (get-in o [:refused :reason]))
+                    (not-reached o))))
+              enclosures)
+        {:answer :recorded})))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────
 
