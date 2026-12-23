@@ -1597,26 +1597,41 @@
 (deftest a-chat-wrapper-stays-in-its-session-s-enclosure
   ;; [session-enclosure] [nested-work-runs-on-its-allocation]: a wrapper started inside a :session
   ;; Enclosure — a Session's chat — is held where it runs, neither moved nor re-tagged, uncapped as
-  ;; its Session's Enclosure is, so the Session's down ends it.
-  (let [chat "nido-enc-session-0123456789abcdef"]
-    (with-redefs-fn {#'launch/inherited-enclosure (constantly chat)
-                     #'admission/*own-tag*        (constantly chat)
-                     #'admission/read-records     (constantly [])
-                     #'admission/*own-allocation!* (fn [_] (throw (ex-info "moved into a Job allocation" {})))}
-      #(let [c (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})]
-         (is (= chat (:tag c)) "its container names the Session's Enclosure it runs in")
-         (is (or (= (.pid (java.lang.ProcessHandle/current)) (:pid c)) (string? (:cgroup c)))
-             "itself, or the scope its driver placed it in there")
-         (is (not (contains? c :marker)) "no marker of a new Enclosure")
-         (is (= {:env {"NIDO_ENCLOSURE" chat}} (#'launch/placement))
-             "its bounded calls stay in the Session's Enclosure"))))
+  ;; its Session's Enclosure is, so the Session's down ends it. The cgroup is each case's own: the
+  ;; one this suite runs in is a Job's allocation on Linux, which a wrapper reads as :self.
+  (doseq [[host chat cgroup held]
+          [["a host that places nothing" "nido-enc-session-0123456789abcdef" nil
+            {:pid (.pid (java.lang.ProcessHandle/current))}]
+           ["a host that places" "nido-sessions-session:x_0123456789abcdef.slice"
+            "/nido.slice/nido-sessions.slice/nido-sessions-session:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"
+            {:cgroup "/nido.slice/nido-sessions.slice/nido-sessions-session:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"}]]]
+    (testing host
+      (with-redefs-fn {#'launch/inherited-enclosure (constantly chat)
+                       #'admission/*own-tag*        (constantly chat)
+                       #'admission/*own-cgroup*     (constantly cgroup)
+                       #'admission/read-records     (constantly [])
+                       #'admission/*own-allocation!* (fn [_] (throw (ex-info "moved into a Job allocation" {})))}
+        #(let [c (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})]
+           (is (= chat (:tag c)) "its container names the Session's Enclosure it runs in")
+           (is (= held (select-keys c [:pid :cgroup]))
+               "itself, or the scope its driver placed it in there")
+           (is (not (contains? c :marker)) "no marker of a new Enclosure")
+           (is (= {:env {"NIDO_ENCLOSURE" chat}} (#'launch/placement))
+               "its bounded calls stay in the Session's Enclosure")))))
   (testing "a wrapper started in another Enclosure is made a Job allocation"
     (let [made (atom false)]
       (with-redefs-fn {#'admission/*own-tag*         (constantly "nido-enc-operator-0123456789abcdef")
+                       #'admission/*own-cgroup*      (constantly nil)
                        #'admission/read-records      (constantly [])
                        #'admission/*own-allocation!* (fn [_] (reset! made true) {:pid 1})}
         #(do (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})
-             (is @made))))))
+             (is @made)))))
+  (testing "a wrapper placed in a Job's allocation no start names is that allocation's own"
+    (with-redefs-fn {#'admission/*own-tag*         (constantly "nido-jobs-job:x_0123456789abcdef.slice")
+                     #'admission/*own-cgroup*      (constantly "/nido.slice/nido-jobs.slice/nido-jobs-job:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope")
+                     #'admission/read-records      (constantly [])
+                     #'admission/*own-allocation!* (fn [_] (throw (ex-info "allocated twice" {})))}
+      #(is (= :self (admission/wrapper-container! {:kind :verb :id "nido:admission:run"}))))))
 
 (deftest a-helper-found-inside-with-no-tag-places-its-calls-in-the-allocation
   ;; [nested-work-runs-on-its-allocation]: a helper inside an allocation's cgroup that was handed

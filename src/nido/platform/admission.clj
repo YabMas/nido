@@ -622,6 +622,14 @@
   []
   (not-empty (System/getenv "NIDO_ENCLOSURE")))
 
+(defn- ^:dynamic *own-cgroup*
+  "The cgroup this process runs in, as /proc/self/cgroup names it (`/user.slice/…`), or nil where
+   the host has no cgroups (macOS)."
+  []
+  (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
+                (re-find #"(?m)^0::(.*)$") second str/trim not-empty)
+       (catch Exception _ nil)))
+
 (def ^:private job-cgroup
   "A Job's allocation cgroup: a `nido-jobs-` slice, or the `nido-in-` scope the systemd driver
    places a launched command in beneath one."
@@ -638,9 +646,7 @@
    live start names it yet — its wrapper the cgroup's first process — else this process itself,
    as `{:pid :start}`, which is what a start's container is on a host that places nothing."
   [records & [placed]]
-  (let [cg (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
-                         (re-find #"(?m)^0::(.*)$") second str/trim)
-                (catch Exception _ nil))
+  (let [cg    (*own-cgroup*)
         named (set (keep #(get-in % [:container :cgroup]) records))]
     (if (and cg (re-find (or placed job-cgroup) cg) (not (named cg)))
       (cond-> {:cgroup cg} (*own-tag*) (assoc :tag (*own-tag*)))
@@ -1015,14 +1021,6 @@
   "The lease this process was started inside of, as its environment names it, or nil."
   []
   (System/getenv lease-env))
-
-(defn- ^:dynamic *own-cgroup*
-  "The cgroup this process runs in, as /proc/self/cgroup names it (`/user.slice/…`), or nil where
-   the host has no cgroups (macOS)."
-  []
-  (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
-                (re-find #"(?m)^0::(.*)$") second str/trim not-empty)
-       (catch Exception _ nil)))
 
 (defn- ^:dynamic *cgroup-of*
   "The cgroup process `pid` runs in, as /proc/<pid>/cgroup names it, or nil where the host has no
