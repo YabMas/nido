@@ -607,6 +607,14 @@
     (is (= :unknown-command (refusal s {:command :import-ledger :identity id* :entries []}))
         "no command imports a ledger any more")))
 
+(deftest a-lapse-delivered-once-the-condition-holds-is-a-fire
+  (let [[s] (run [{:command :open-unit :unit "u" :project "nido" :goal "g"}
+                  {:command :set-watch :on {:kind :time :at 100} :why "w" :by :conductor :now 0 :lapse-ms 50}])
+        lapse (fn [now] (:events (d/decide s {:command :fire-watch :watch "w1" :how :lapsed :now now})))]
+    (is (= [{:event :watch-fired :watch "w1" :how :lapsed}] (lapse 60)) "its moment has not come")
+    (is (= [{:event :watch-fired :watch "w1" :how :fired :observed {:time 100}}] (lapse 100)))
+    (is (= :watch-not-lapsed (refusal s {:command :fire-watch :watch "w1" :how :lapsed :now 49})))))
+
 (def ^:private digest-a (apply str (repeat 64 "a")))
 
 (deftest a-chat-message-names-its-images-by-digest

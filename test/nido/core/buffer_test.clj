@@ -760,6 +760,40 @@
       (is (= 1 (count (filter #(= :watch-fired (:kind %)) (vals (:inbox fired))))) "heard once")
       (is (b/wake-owed? fired 3)))))
 
+(deftest what-held-only-within-a-batch-fires-nothing-and-loses-no-wait
+  ;; [buffer-fires-core-watches] the writer hands over a workstream's state after its last commit of
+  ;; a batch, so what came and went inside one is never looked at
+  (let [take    {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 60000}
+        let-go  {:command :release-review-claim :loop "r"}
+        up      {:command :record-provision-outcome :unit "u" :attempt "a2" :want :up :outcome :done :cwd "/w"}
+        lost    {:command :record-session-lost :unit "u"}
+        failed  {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :failed :detail "x"}
+        watched (fn [s on] (step s {:command :set-watch :on on :why "w" :by :conductor :now t0}))
+        due     (fn [s pos now] (#'b/fires-due {"p/ws" {:state s :pos pos}} now))]
+    (doseq [[what s on came went]
+            [["a review claim let go and taken by the next run" (step unit-ws take) {:kind :review-claim-free}
+              let-go (assoc take :loop "r2")]
+             ["a session up and lost again" (-> unit-ws (step lost) (step failed))
+              {:kind :session :unit "u" :status :ready} up lost]]]
+      (testing what
+        (let [s       (watched s on)
+              between (step s came)
+              after   (step between went)]
+          (is (= 1 (count (due between 5 (+ t0 10)))) "it held in between")
+          (is (= :watch-does-not-hold
+                 (:reason (nth (d/step after (assoc (:command (first (due between 5 (+ t0 10)))) :now (+ t0 10))) 2)))
+              "a fire over what is gone would be refused: nobody is woken to act on it")
+          (is (empty? (due after 6 (+ t0 10))))
+          (is (= 1 (count (:watches after))) "the wait stands")
+          (is (= [:lapsed] (map #(get-in % [:command :how]) (due after 6 (+ t0 d/default-lapse-ms)))) "and never past its lapse"))))
+    (testing "the next time it holds, it fires"
+      (let [s (-> (step unit-ws take) (watched {:kind :review-claim-free})
+                  (step let-go) (step (assoc take :loop "r2")) (step (assoc let-go :loop "r2")))]
+        (is (= [:fired] (map #(get-in % [:command :how]) (due s 7 (+ t0 10)))))))
+    (testing "a moment, once passed, holds at every later look"
+      (let [s (watched unit-ws {:kind :time :at (+ t0 5)})]
+        (is (= [:fired :fired] (map #(get-in (first (due s 7 %)) [:command :how]) [(+ t0 5) (+ t0 5000)])))))))
+
 (deftest a-watch-on-another-workstream-is-decided-over-its-state-and-attested
   (let [s (step unit-ws {:command :set-watch :on {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/other"}
                          :why "the other design clears" :by :conductor :now t0})

@@ -2108,9 +2108,11 @@
       (nil? w)                     (refuse :no-such-watch :watch watch)
       (not (int? now))             (refuse :watch-needs-the-time)
       (not (#{:fired :lapsed} how)) (refuse :fire-needs-a-how :how how)
+      ;; A lapse was decided over the state its sender read. Where the condition has come to hold over
+      ;; this workstream's own state by now, the watch ends as :fired, saying what was seen.
       (= :lapsed how)
       (if (>= now (:lapses-at w))
-        (accept {:event :watch-fired :watch watch :how :lapsed})
+        (accept (merge {:event :watch-fired :watch watch} (watch-fires state w now)))
         (refuse :watch-not-lapsed :watch watch :lapses-at (:lapses-at w)))
       ;; Decided over this workstream's own state and the time: the domain decides it again here,
       ;; so a fire attempted over one observation is admitted only when it still holds.
