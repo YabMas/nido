@@ -6236,37 +6236,38 @@
           ""])))
    options))
 
-(defn- blocker->markdown [{:keys [summary recommendation after tried options questions] :as blocker}]
-  (str/join "\n"
-    (concat
-     (if (seq questions)
-       (cons (str "# Blocker" "\n\n" summary)
-             (for [{:keys [id question context recommendation options]} (blocker-questions blocker)
-                   :let [own (if (= id "q1") (rest context) context)]]
-               (str/join "\n"
-                 (concat
-                  ["" (str "## " (str/upper-case id) " — " question)]
-                  (when (seq own) (cons "" own))
-                  (when-not (str/blank? recommendation) ["" (str "_Recommended:_ " recommendation)])
-                  (when (seq options) (cons "" (options->markdown options)))))))
-       (concat
-        ["# Blocker" "" summary "" "## Needs" (blocker-question-text blocker)]
-        (when-not (str/blank? recommendation) ["" "## Recommended" recommendation])))
-     (when-not (str/blank? after) ["" "## Once answered" after])
-     ;; Before the options, because it is context for the choice rather than a
-     ;; footnote to it — the same reason a design decision prints its trajectory
-     ;; above its ask. A reader who has already been asked the question is
-     ;; answering it.
-     (when (seq tried)
-       (cons "\n## Already tried"
-             (map (fn [{:keys [stage outcome rounds detail]}]
-                    (str "- **" (name stage) "** → `" (name outcome) "`"
-                         (when rounds (str " after " rounds " round"
-                                           (when (not= 1 rounds) "s")))
-                         (when detail (str " — " detail))))
-                  tried)))
-     (when (seq options)
-       (cons "\n## Options" (options->markdown options))))))
+(defn- blocker->markdown [{:keys [summary recommendation after tried options] :as blocker}]
+  (let [asked (blocker-questions blocker)]
+    (str/join "\n"
+      (concat
+       (if (next asked)
+         (cons (str "# Blocker" "\n\n" summary)
+               (for [{:keys [id question context recommendation options]} asked
+                     :let [own (if (= id "q1") (rest context) context)]]
+                 (str/join "\n"
+                   (concat
+                    ["" (str "## " (str/upper-case id) " — " question)]
+                    (when (seq own) (cons "" own))
+                    (when-not (str/blank? recommendation) ["" (str "_Recommended:_ " recommendation)])
+                    (when (seq options) (cons "" (options->markdown options)))))))
+         (concat
+          ["# Blocker" "" summary "" "## Needs" (blocker-question-text blocker)]
+          (when-not (str/blank? recommendation) ["" "## Recommended" recommendation])))
+       (when-not (str/blank? after) ["" "## Once answered" after])
+       ;; Before the options, because it is context for the choice rather than a
+       ;; footnote to it — the same reason a design decision prints its trajectory
+       ;; above its ask. A reader who has already been asked the question is
+       ;; answering it.
+       (when (seq tried)
+         (cons "\n## Already tried"
+               (map (fn [{:keys [stage outcome rounds detail]}]
+                      (str "- **" (name stage) "** → `" (name outcome) "`"
+                           (when rounds (str " after " rounds " round"
+                                             (when (not= 1 rounds) "s")))
+                           (when detail (str " — " detail))))
+                    tried)))
+       (when (seq options)
+         (cons "\n## Options" (options->markdown options)))))))
 
 (defn- blocker-answered->markdown [{:keys [blocker-seq letter label summary resumed answers]}]
   (str/join "\n"
