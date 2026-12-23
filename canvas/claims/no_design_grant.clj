@@ -8,6 +8,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drive :refer [next-action]]
+            [canvas.coordinator.reading.card]
             [canvas.coordinator.reading.standing :refer [of-design]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report.ask :refer [ask]]
@@ -19,7 +20,7 @@
 
 (Claim no-grant-is-written-no-gate-offers
   "No gate action offers to write a :design-approved or tells a person to approve, accept or grant a design."
-  {:evidence "round" :owner canvas.coordinator.work/gate-actions :reads [canvas.coordinator.work/gate-actions] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.reading.card/gate-actions :reads [canvas.coordinator.reading.card/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim old-grants-still-read
   "of-design still reads a :design-approved already on a ledger: it validates, it makes the design it names buildable while nothing blocks it, and it answers an invalidating verdict appended before it. It confirms no premise, so a granted design that rests on premises is :cleared? only once a clearance has confirmed, or ruled out of the code's reach, every one of them; one that rests on none has nothing to confirm, and is :cleared? while it is buildable."

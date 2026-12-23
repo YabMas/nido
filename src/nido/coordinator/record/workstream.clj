@@ -93,9 +93,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] [:maybe :map]]}
   newest-record
-  "The index row of the newest entry that records the work rather than its status, or nil."
+  "The index row of the newest entry that records the work rather than its status, or nil
+   (`ledger/newest-record`)."
   [w]
-  (last (remove #(status-kinds (:kind %)) (:entries w))))
+  (ledger/newest-record w))
 
 (def ^:dynamic ^:private *under-lock*
   "True while this thread holds a workstream's append lock: every read under it is asked of the

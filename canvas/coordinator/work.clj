@@ -7,6 +7,7 @@
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
+            [canvas.coordinator.reading.card :as card]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.source.start-failures :as start-failures]
@@ -62,11 +63,13 @@
   (Operation board-bands "The ordered stage bands the board shows: the work nido drives."
     {:signature [:=> [:catn [:grouped :map]] :any]})
   (Operation option-action? "Whether an action id names one of a blocker's options."
-    {:signature [:=> [:catn [:action-id :any]] :boolean]})
+    {:signature [:=> [:catn [:action-id :any]] :boolean]
+     :delegates [card/option-action?]})
   (Operation position-carrying-action?
     "Whether an action must be rendered with the ledger position it was derived from — the
      optimistic lock that stops two people deciding the same thing twice."
-    {:signature [:=> [:catn [:action-id :any]] :boolean]})
+    {:signature [:=> [:catn [:action-id :any]] :boolean]
+     :delegates [card/position-carrying-action?]})
   (Operation release-candidate?
     "Whether a position is a release candidate: Land offered, the person's move — on Needs you as a landing."
     {:signature [:=> [:catn [:position [:maybe :map]]] :boolean]})
@@ -74,14 +77,17 @@
     "The stage a PERSON owes a position, or nil when the next move is nido's own. What makes a
      grant reachable: the round that decides a design runs as a task and parks nobody, so a
      workstream waiting to be approved has no parked session to be read from."
-    {:signature [:=> [:catn [:position [:maybe :map]]] [:maybe :keyword]]})
+    {:signature [:=> [:catn [:position [:maybe :map]]] [:maybe :keyword]]
+     :delegates [card/awaiting-human]})
   (Operation gate-actions "The follow-actions for a gate, from its stage and halt."
     {:signature [:=> [:catn [:stage :keyword] [:parked? :boolean] [:origin [:? :any]]
-                            [:opts [:? :map]]] :any]})
+                            [:opts [:? :map]]] :any]
+     :delegates [card/gate-actions]})
   (Operation asks-several?
     "Whether a report is a blocker asking more than one question — answered on its card, one answer
      per question, by :answer-questions."
-    {:signature [:=> [:catn [:report [:maybe :map]]] :boolean]})
+    {:signature [:=> [:catn [:report [:maybe :map]]] :boolean]
+     :delegates [card/asks-several?]})
   (Operation classify-origin "Where a workstream came from, from its raw record."
     {:signature [:=> [:catn [:ws Workstream]] :keyword]})
   (Operation with-shared-rows
@@ -209,7 +215,8 @@
   (Operation conductor-failures
     "The conductor turns that failed since one last did not, oldest first, each with its reason
      in words and the last its run wrote to stderr when the core kept it."
-    {:signature [:=> [:catn [:state [:maybe :map]]] [:vector :map]]})
+    {:signature [:=> [:catn [:state [:maybe :map]]] [:vector :map]]
+     :delegates [card/conductor-failures]})
   (Operation read-gates
     "Every registered project's gates: the core's asks — a stopped conductor among them, as a
      :system-error — one request per project, then every stall the core holds, as a :system-error
@@ -398,7 +405,8 @@
     "The question card for an operator ask, in the Ask shape every card renders: its options
      lettered and chosen, then sent with a comment per question by Send answers, beside a free
      answer and a withdrawal. One question without options is answered in its own field alone."
-    {:signature [:=> [:catn [:ask :map]] :map]})
+    {:signature [:=> [:catn [:ask :map]] :map]
+     :delegates [card/core-ask-card]})
   (Operation core-resolve!
     "Do what a gate action asks of the core, as the person's keyed command; nil when the action is
      not one the core answers. An option, a reply or Send answers — a choice and a comment per

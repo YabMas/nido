@@ -258,9 +258,12 @@
    Its own prefix, and its own band, because being separately addressable is the whole point: a
    surface that may depend on WorkPlane and not on the strata beneath it is a facade with teeth.
    That is NOT yet declared — 110 of the 117 edges into the work plane currently go around this
-   namespace — so the seal is a decision still to be made, not a claim this file makes."
+   namespace — so the seal is a decision still to be made, not a claim this file makes.
+
+   It reaches Reading because what a row's card offers and says is derived there: the work plane
+   fetches what a reading weighs and answers with what the reading makes of it."
   {:prefix ["nido.coordinator.work"]
-   :may-depend [Platform Integration Session Record Source View Lane Report Core]})
+   :may-depend [Platform Integration Session Record Source View Lane Report Reading Core]})
 
 ;; ── the bands above the work plane ───────────────────────────────────────────
 

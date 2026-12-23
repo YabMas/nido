@@ -17,6 +17,7 @@
    for an append — the coordinator, a slice, the person — is the lane's to check, not this one's."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.reading.standing :as reading]
    [nido.coordinator.report :as report]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.fabric :as rf]
@@ -38,15 +39,15 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   drain?
-  "Whether `w` is a drain: its ledger holds a :drain birth entry."
+  "Whether `w` is a drain: its ledger holds a :drain birth entry (`reading/drain?`)."
   [w]
-  (boolean (seq (rows-of w :drain))))
+  (reading/drain? w))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slice?
-  "Whether `w` is a slice: its ledger holds a :slice birth entry."
+  "Whether `w` is a slice: its ledger holds a :slice birth entry (`reading/slice?`)."
   [w]
-  (boolean (seq (rows-of w :slice))))
+  (reading/slice? w))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   charter

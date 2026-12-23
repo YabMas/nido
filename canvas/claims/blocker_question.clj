@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.card :as card]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.report.ask :as ask]
             [canvas.coordinator.report.ask-guidance :as ask-guidance]
@@ -24,7 +25,7 @@
 
 (Claim blocker-asks-one-question-actions
   "gate-actions offers :answer-questions exactly when the owed blocker asks several questions, and on that gate offers no :reply action, Reply or Answer, so an answer given on the card is recorded per question."
-  {:evidence "test" :owner work/gate-actions :reads [work/gate-actions] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner card/gate-actions :reads [card/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim card-answers-each-question
   "In submit mode the card offers each question its options as toggles, and a field for words where the submit action's descriptor says its resolver records them — on every question when it records a note per question, on each question without options when it records words alone, and nowhere otherwise, so nothing typed is dropped unseen. Each answer is held under the card's signal by question index, and the submit posts every index in order, a blank for a question left unanswered."

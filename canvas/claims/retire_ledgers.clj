@@ -6,7 +6,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.record.workstream :refer [record-workstream delete!]]
-            [canvas.coordinator.view.workstreams :refer [ws-source]]
+            [canvas.coordinator.reading.naming :refer [ws-source]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.store :refer [core-store]]))
 

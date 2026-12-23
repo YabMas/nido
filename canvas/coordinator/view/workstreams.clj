@@ -6,6 +6,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.naming :as naming]
             [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [fukan.common.typing.malli]))
@@ -31,16 +32,20 @@
   {:child [WorkstreamRow]}
   (Operation notion-ref
     "The workstream's Notion ref, or nil."
-    {:signature [:=> [:catn [:ws Workstream]] [:maybe :map]]})
+    {:signature [:=> [:catn [:ws Workstream]] [:maybe :map]]
+     :delegates [naming/notion-ref]})
   (Operation ref-links
     "The workstream's followable external refs, for display."
-    {:signature [:=> [:catn [:ws Workstream]] [:vector :map]]})
+    {:signature [:=> [:catn [:ws Workstream]] [:vector :map]]
+     :delegates [naming/ref-links]})
   (Operation ledger-ref
     "The external ref whose id keys this workstream's ledger."
-    {:signature [:=> [:catn [:ws Workstream]] [:maybe :map]]})
+    {:signature [:=> [:catn [:ws Workstream]] [:maybe :map]]
+     :delegates [naming/ledger-ref]})
   (Operation ws-source
     "Which source bucket a workstream came from, from its refs."
-    {:signature [:=> [:catn [:ws Workstream]] :keyword]})
+    {:signature [:=> [:catn [:ws Workstream]] :keyword]
+     :delegates [naming/ws-source]})
   (Operation title-basis
     "The text a generated title summarises — the newest goal, else the source's title, else a
      session name — or nil when there is nothing better than an id."
@@ -49,15 +54,18 @@
   (Operation label
     "A workstream's display label, resolved by fallback — its generated title, then the source's
      title, then an id. Never prefixed with a ticket id; the row carries that separately."
-    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] :string]})
+    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] :string]
+     :delegates [naming/label]})
   (Operation tag
     "The identifier a person searches for to find a workstream — its ticket id, else its oldest
      non-conductor session's (= worktree's) name, else its ws-id. Unlike the label it never moves
      for the life of the workstream."
-    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] :string]})
+    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] :string]
+     :delegates [naming/tag]})
   (Operation last-activity
     "The latest timestamp across the workstream and its sessions."
-    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] [:maybe :string]]})
+    {:signature [:=> [:catn [:ws Workstream] [:sessions :any]] [:maybe :string]]
+     :delegates [naming/last-activity]})
   (Operation workstream-row
     "One display row: what the workstream is and where it came from. Where it sits on the board is
      status's answer, added above this."

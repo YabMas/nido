@@ -141,6 +141,12 @@
      plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
     {:signature [:=> [:catn [:ledger Ledger] [:yardstick [:maybe :map]] [:declared? :any]] :map]
      :delegates [ledger/of-kind ledger/current-span newest-build]})
+  (Operation born-scratch?
+    "Whether the workstream was born a one-off: its ledger holds the birth entry."
+    {:signature [:=> [:catn [:w :any]] :boolean]})
+  (Operation drain?
+    "Whether the workstream is a drain: its ledger holds a :drain birth."
+    {:signature [:=> [:catn [:ledger Ledger]] :boolean]})
   (Operation slice?
     "Whether the workstream is a drain's slice: its ledger holds a :slice birth."
     {:signature [:=> [:catn [:ledger Ledger]] :boolean]})

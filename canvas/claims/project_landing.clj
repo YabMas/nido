@@ -7,6 +7,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.landing :refer [land! names-pr?]]
+            [canvas.coordinator.reading.card]
             [canvas.coordinator.work :refer [coordinator-work core-resolve! person-says!]]
             [canvas.core.api :refer [core-api]]
             [canvas.core.domain :refer [core-domain]]
@@ -42,8 +43,12 @@
   {:evidence "round" :owner coordinator-work :reads [coordinator-work core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim answering-never-grants-the-landing
-  "Answering a question on a gate gives no :merge grant, whatever :grants the option chosen carries: gate-actions offers a question's options as answers, none of them labelled Land, and core-resolve! resolving an option, several answers or a reply sends the core no :give-grant of :merge. The gate's Land controls are where a gate grants a landing [land-gate-grants-never-ships]."
-  {:evidence "test" :owner coordinator-work :reads [canvas.coordinator.work/gate-actions core-resolve!] :kind "guarantee" :source "judged"})
+  "Answering a question on a gate gives no :merge grant, whatever :grants the option chosen carries: core-resolve! resolving an option, several answers or a reply sends the core no :give-grant of :merge. The gate's Land controls are where a gate grants a landing [land-gate-grants-never-ships]."
+  {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
+
+(Claim answering-never-grants-the-landing-offered
+  "gate-actions offers a question's options as answers, none of them labelled Land, whatever :grants an option carries."
+  {:evidence "test" :owner canvas.coordinator.reading.card/gate-actions :reads [canvas.coordinator.reading.card/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim answering-never-grants-the-landing-blocker-answer
   "blocker-answer* refuses a :grants that names :merge, saying the landing is given with the Land button, and then records no answer and sends the core nothing."

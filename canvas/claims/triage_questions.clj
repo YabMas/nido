@@ -7,7 +7,8 @@
             [canvas.coordinator.record.tickets :refer [complete!]]
             [canvas.coordinator.report :refer [accepted-answers blocker-parts coordinator-report parse-event triage-questions validate-event]]
             [canvas.coordinator.report.ask :refer [Ask ask report-ask]]
-            [canvas.coordinator.work :refer [coordinator-work apply! gate-actions read-gates resolve-gate! workstream]]
+            [canvas.coordinator.reading.card :refer [gate-actions]]
+            [canvas.coordinator.work :refer [coordinator-work apply! read-gates resolve-gate! workstream]]
             [canvas.ui.surface :refer [needs-fragment ui-components-ask ui-server workstream-pane]]))
 
 (Claim questions-write-shape
@@ -55,8 +56,12 @@
   {:evidence "test" :owner report-ask :reads [report-ask] :kind "guarantee" :source "judged"})
 
 (Claim no-letter-actions
-  "A triage gate whose report asks at least one question, each with no more directions than there are letters to answer by (report/answerable?), offers Accept (:apply, the one primary), Defer decision (:defer) and Dismiss, plus Reply when parked. With no question, or with a stored one whose directions outrun the letters, it offers Apply and Dismiss. No gate offers a :direction-<letter> action, and resolve-gate! knows none."
-  {:evidence "test" :owner coordinator-work :reads [gate-actions resolve-gate!] :kind "guarantee" :source "judged"})
+  "resolve-gate! knows no :direction-<letter> action."
+  {:evidence "test" :owner resolve-gate! :reads [resolve-gate!] :kind "guarantee" :source "judged"})
+
+(Claim no-letter-actions-offered
+  "A triage gate whose report asks at least one question, each with no more directions than there are letters to answer by (report/answerable?), offers Accept (:apply, the one primary), Defer decision (:defer) and Dismiss, plus Reply when parked. With no question, or with a stored one whose directions outrun the letters, it offers Apply and Dismiss. No gate offers a :direction-<letter> action."
+  {:evidence "test" :owner gate-actions :reads [gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim accept-once-checked
   "apply! writes nothing and answers :triage-stale unless the Accept's :seq names the report the gate answers, no acceptance of that report already stands, the answer count equals that report's question count, and each letter names a direction of its question; Defer accepts with every question left open."

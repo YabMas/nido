@@ -91,6 +91,12 @@
   #{:closed :reopened :stage-set :findings-resolved :scratch :activated :deactivated :paused :resumed :notion-status
     :conduct-decision :drain :slice :rebased :rebase-failed})
 
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
+  newest-record
+  "The index row of the newest entry that records the work rather than its status, or nil."
+  [w]
+  (last (remove #(status-kinds (:kind %)) (:entries w))))
+
 ;; ── generations ──────────────────────────────────────────────────────────────
 
 (def ^:private spanless-kinds

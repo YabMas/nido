@@ -3,6 +3,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.standing :as standing-reading]
             [fukan.common.typing.malli]))
 
 (Module record-drain
@@ -80,7 +81,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation drain?
     "Whether `w` is a drain: its ledger holds a :drain birth entry."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [standing-reading/drain?]})
   (Operation exit-observed
     "The :exit-observed entry, or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -181,7 +183,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation slice?
     "Whether `w` is a slice: its ledger holds a :slice birth entry."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [standing-reading/slice?]})
   (Operation slices
     "The drain's slices, from its own :slice-started entries: `{:ws-id :plan :started-at}`."
     {:signature [:=> [:catn [:w :any]] :any]})

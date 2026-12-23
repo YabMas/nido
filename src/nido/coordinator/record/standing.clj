@@ -145,10 +145,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   born-scratch?
-  "Whether the workstream was born a one-off: its ledger holds the :scratch entry birth appends.
-   A ref-less workstream without one — a described intent waiting for its agent — was not."
+  "Whether the workstream was born a one-off: its ledger holds the :scratch entry birth appends
+   (`reading/born-scratch?`)."
   [w]
-  (boolean (some #(= :scratch (:kind %)) (:entries w))))
+  (reading/born-scratch? w))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   activated?

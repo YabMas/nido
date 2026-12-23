@@ -35,9 +35,11 @@
             [canvas.coordinator.lane.start :as coordinator-lane-start]
             [canvas.coordinator.lane.work :as coordinator-lane-work]
             [canvas.coordinator.reading.activity :as coordinator-reading-activity]
+            [canvas.coordinator.reading.card :as coordinator-reading-card]
             [canvas.coordinator.reading.establish :as coordinator-reading-establish]
             [canvas.coordinator.reading.goals :as coordinator-reading-goals]
             [canvas.coordinator.reading.ledger :as coordinator-reading-ledger]
+            [canvas.coordinator.reading.naming :as coordinator-reading-naming]
             [canvas.coordinator.reading.phase :as coordinator-reading-phase]
             [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
             [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
@@ -228,9 +230,11 @@
             coordinator-lane-start/lane-start
             coordinator-lane-work/lane-findings coordinator-lane-work/lane-phase
             coordinator-reading-activity/reading-activity
+            coordinator-reading-card/reading-card
             coordinator-reading-establish/reading-establish
             coordinator-reading-goals/reading-goals
             coordinator-reading-ledger/reading-ledger
+            coordinator-reading-naming/reading-naming
             coordinator-reading-phase/reading-phase
             coordinator-reading-pipeline/reading-pipeline
             coordinator-reading-reentry/reading-reentry

@@ -997,6 +997,19 @@
                              :detail (str "a QA plan or walk could not be read on " (:id ledger)
                                           " — its QA cannot be derived, so it reads owed")}))))
 
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  born-scratch?
+  "Whether the workstream was born a one-off: its ledger holds the :scratch entry birth appends.
+   A ref-less workstream without one — a described intent waiting for its agent — was not."
+  [w]
+  (boolean (some #(= :scratch (:kind %)) (:entries w))))
+
+(defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
+  drain?
+  "Whether the workstream is a drain: its ledger holds a :drain birth entry."
+  [ledger]
+  (boolean (some #(= :drain (:kind %)) (:entries ledger))))
+
 (defn ^{:malli/schema [:=> [:cat :Ledger] :boolean]}
   slice?
   "Whether the workstream is a drain's slice: its ledger holds a :slice birth entry."

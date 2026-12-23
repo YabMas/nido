@@ -57,6 +57,9 @@
      older one in its place."
     {:signature [:=> [:catn [:ledger Ledger] [:kind :keyword]] [:maybe :map]]
      :delegates [entry-at]})
+  (Operation newest-record
+    "The index row of the newest entry that records the work rather than a status decision, or nil."
+    {:signature [:=> [:catn [:w :any]] [:maybe :map]]})
   (Operation generation-of
     "The generation number the entry at `seq` belongs to, or nil for a kind that belongs to none."
     {:signature [:=> [:catn [:entries [:sequential :map]] [:seq :int]] [:maybe :int]]})

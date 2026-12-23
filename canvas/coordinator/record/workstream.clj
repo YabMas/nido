@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.goals :as goals]
+            [canvas.coordinator.reading.ledger :as reading-ledger]
             [canvas.coordinator.reading.standing :as standing-reading]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.generation :as generation]
@@ -301,7 +302,8 @@
   (Operation newest-record
     "The index row of the newest entry that records the work rather than a status decision —
      what every reader asking `what happened last` means."
-    {:signature [:=> [:catn [:w Workstream]] [:maybe :map]]})
+    {:signature [:=> [:catn [:w Workstream]] [:maybe :map]]
+     :delegates [reading-ledger/newest-record]})
   (Operation newest-goal
     "The goal the newest :intent entry states, or nil — what the work is for, once anyone has
      said."

@@ -4,7 +4,8 @@
    own, and heard by whoever asked. Each Claim's name is the claim's id, its docstring the
    statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [coordinator-work core-ask-card core-resolve! person-says!]]
+            [canvas.coordinator.reading.card :refer [core-ask-card]]
+            [canvas.coordinator.work :refer [coordinator-work core-resolve! person-says!]]
             [canvas.core.ask-tool :refer [core-ask-tool]]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.core.domain :refer [core-domain]]

@@ -89,7 +89,8 @@
      :delegates [reading/verdict workstream/entries-of]})
   (Operation born-scratch?
     "Whether the workstream was born a one-off: its ledger holds the birth entry."
-    {:signature [:=> [:catn [:w :any]] :boolean]})
+    {:signature [:=> [:catn [:w :any]] :boolean]
+     :delegates [reading/born-scratch?]})
   (Operation activated?
     "Whether nido's recipe runs on the workstream: the newer of its :activated and :deactivated
      entries is an :activated one. Nothing drives, and nothing is owed on, one where it does not."
