@@ -1106,7 +1106,11 @@
   (let [dw (ws/read-ws project drain-id)]
     (when-let [why (cond (nil? (drain/version dw))       "the drain has no recipe"
                          (nil? (drain/newest-census dw)) "the drain has no census under its current recipe")]
-      (refuse! (str "No slice starts: " why) :not-startable {:ws-id drain-id :plan plan-seq})))
+      ;; A new recipe has no census until one is read under it: an open plan's start waits for that.
+      (refuse! (str "No slice starts: " why) :not-startable
+               {:ws-id drain-id :plan plan-seq
+                :owed? (boolean (and (nil? (ws/closure dw))
+                                     (some #(= plan-seq (:seq %)) (drain/open-plans dw))))})))
   (when (wake-pending? project drain-id core)
     (refuse! (str drain-id "'s coordinator has not yet heard its newest wake") :wake-pending {:ws-id drain-id}))
   ;; Read before the slice is made, so a plan that cannot be started on what it rests on is
@@ -1124,13 +1128,16 @@
                                         :seat-failed {:ws-id slice}))))}))
 
 (defn- definitive?
-  "Whether refusal `e` of a fire is its answer — the drain's own records refusing the start (no
-   recipe, no census, the plan not open), or the plan's rested-on work that cannot be merged
-   (:base-failed, recorded refused below) — rather than something that may yet clear, which
-   leaves the fire owed."
+  "Whether refusal `e` of a fire is its answer — the drain's own records refusing the start (the
+   plan not open), or the plan's rested-on work that cannot be merged (:base-failed, recorded
+   refused below) — rather than something that may yet clear, which leaves the fire owed. An open
+   plan's start refused for want of a recipe or a census (:owed?) is no answer: a source fires a
+   start once, so one retired while a new recipe waits for its census would never start its plan,
+   nor any plan after it."
   [e]
   (let [d (ex-data e)]
-    (or (= :drain (:refused d)) (#{:not-startable :base-failed} (:reason d)))))
+    (and (not (:owed? d))
+         (or (= :drain (:refused d)) (#{:not-startable :base-failed} (:reason d))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!

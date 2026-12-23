@@ -65,7 +65,7 @@
     "The coordinator moving an instance between batches, as record-drain's move-instance! refuses it."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:move :map]] :any]})
   (Operation handle-fire!
-    "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start refused because what it decided from has moved is logged, not thrown: the next poll decides again."
+    "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start whose plan is no longer open is logged and answered. One refused for what may yet clear — a wake unheard, a new recipe with no census yet — is thrown, so the envelope stays claimed and is dispatched again: a source fires a plan's start once."
     {:signature [:=> [:catn [:core :map] [:fire :any]] :any]})
   (Operation land!
     "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."

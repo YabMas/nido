@@ -756,6 +756,28 @@
                                                                      {:refused :drain})))]
             (is (nil? (lane/handle-fire! *core* fire)))))))))
 
+(deftest a-start-refused-while-a-new-recipe-waits-for-its-census-is-owed-again
+  ;; A source fires a plan's start once: one retired in this window never started its plan, and the
+  ;; plan being the oldest, no plan after it either.
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            fire   {:kind "start-slice" :project "brian" :drain d :plan plan :id (str d "/start/" plan)}
+            v2     (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe}))]
+        (is (= :not-startable (refused #(lane/handle-fire! *core* fire)))
+            "an open plan's start is thrown, so the envelope stays claimed")
+        (testing "refused by the drain's records, when the census went between the two reads"
+          (is (:owed? (try (drain/start-slice! p d plan :nido) nil
+                           (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+        (testing "a start whose plan is not open is answered"
+          (is (nil? (lane/handle-fire! *core* (assoc fire :plan 999)))))
+        (drain/record-census! p d {:recipe v2 :remaining 4 :due due-all})
+        (deliver-wakes! d)
+        (lane/handle-fire! *core* fire)
+        (is (= [plan] (mapv :plan (drain/slices (ws/read-ws p d)))) "dispatched again, it starts its slice")))))
+
 ;; ── the mode, and nido's acts under it ──────────────────────────────────────
 
 (defn- cleared-slice

@@ -726,7 +726,10 @@
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-let [why (startable w plan-seq)]
-                 (refuse! (str "No slice starts: " why) {:ws-id ws-id :plan plan-seq}))
+                 (refuse! (str "No slice starts: " why)
+                          ;; an open plan lacks only a recipe or a census, and may start once it has them
+                          {:ws-id ws-id :plan plan-seq
+                           :owed? (boolean (some #(= plan-seq (:seq %)) (open-plans w)))}))
                (let [birth   {:format :slice :drain ws-id :recipe (version w) :plan plan-seq}
                      started #(hash-map :format :slice-started :plan plan-seq :ws-id % :by by)]
                  ;; The slice's id is not minted yet; the drain's own id stands in for it in the
