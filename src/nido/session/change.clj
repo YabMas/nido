@@ -321,6 +321,16 @@
         (lines (jj! dir "workspace" "list" "-T"
                     "if(current_workspace, \"\", name ++ \" \" ++ target.commit_id() ++ \"\\n\")"))))
 
+(defn- standing-on
+  "Each workspace of `names` in `dir`'s repository to its working-copy commit; one the list
+   no longer holds is left out. Where the list cannot be read, each is read by its name, and a
+   name that cannot be read throws."
+  [dir names]
+  (try (select-keys (other-workspaces dir) names)
+       (catch Exception _
+         (into {} (for [w names]
+                    [w (jj! dir "log" "--no-graph" "-r" (str (pr-str w) "@") "-T" "commit_id")])))))
+
 (defn- arc-over
   "The revset of what `jj rebase -b @ -d <commit>` rewrites: the arc between `commit` and the working
    copy, with every descendant of its roots — the layers above the working copy included."
@@ -477,33 +487,43 @@
           ;; the commit it had and the one the rewrite gave it — the undo gives the old one back
           ;; [undo-returns-carried-workspaces]
           carried! (fn []
-                     (let [now   (other-workspaces dir)
+                     (let [now   (when (seq wcs) (standing-on dir (keys wcs)))
                            moved (vec (for [[w was] wcs
                                             :let [is (get now w)]
                                             :when (and is (not= is was))]
                                         [w was is]))]
                        (when (seq moved)
                          (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved))))))
-          cut-off! (fn [e]
-                     ;; a rebase cut off part-way — refused, its command killed or past its deadline —
-                     ;; is undone before it is answered as failed [cut-off-rebase-is-undone]
-                     ;; [failed-rebase-loses-no-work]; one
-                     ;; that cannot be undone keeps its record and names where the edits are. A jj
+          undone!  (fn [e]
+                     ;; a rebase cut off part-way — refused, its command killed or past its deadline,
+                     ;; a read after it failing — is undone before it is answered as failed
+                     ;; [cut-off-rebase-is-undone] [failed-rebase-loses-no-work], as is one that
+                     ;; stopped on a conflict holding edits aside; one that cannot be undone keeps its record and names where the edits are. A jj
                      ;; rewrite that took effect before its command was cut off may have carried
                      ;; other workspaces along: they are recorded first, so the undo puts them back
-                     (try
-                       (when (or (not jj?)
-                                 (do (fresh! dir)
-                                     (when (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))
-                                       (carried!)
-                                       true)))
-                         (abandon-rebase* project asked))
-                       (catch Exception undo
-                         (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
-                                              (when-let [held (if jj? before edits)]
-                                                (str "; the uncommitted edits are in commit " held)))
-                                         {:session session :commit commit} undo))))
-                     (refused! e))]
+                     (let [unread
+                           (try
+                             (if-not jj?
+                               (do (abandon-rebase* project asked) nil)
+                               (do (fresh! dir)
+                                   (when (not= before (jj! dir "log" "--no-graph" "-r" "@" "-T" "commit_id"))
+                                     ;; which were carried cannot be read: the arc is undone all
+                                     ;; the same, and the answer says they were not put back
+                                     (let [unread (when-not (:workspaces (rebase-record rec))
+                                                    (try (carried!) nil
+                                                         (catch Exception why (or (ex-message why) (str (class why))))))]
+                                       (abandon-rebase* project asked)
+                                       unread))))
+                             (catch Exception undo
+                               (throw (ex-info (str (ex-message e) "; undoing what it left failed too: " (ex-message undo)
+                                                    (when-let [held (if jj? before edits)]
+                                                      (str "; the uncommitted edits are in commit " held)))
+                                               {:session session :commit commit} undo))))]
+                       (refused! (if unread
+                                   (ex-info (str (ex-message e) "; it is undone, but whether it moved another workspace ("
+                                                 (str/join ", " (sort (keys wcs))) ") could not be read, so none was put back: " unread)
+                                            (or (ex-data e) {}) e)
+                                   e))))]
       (fs/create-dirs (fs/parent rec))
       (spit (str rec) (pr-str (cond-> {:before before :onto commit :tried commit :vcs (if jj? :jj :git)}
                                 token         (assoc :token token)
@@ -518,31 +538,31 @@
              ;; undo's reach: a read that fails after the rewrite is a rebase cut off part-way
              (carried!)
              (conflicts dir (own (arc-over commit)))
-             (catch Exception e (cut-off! e)))
+             (catch Exception e (undone! e)))
         (let [{:keys [exit err timed-out]} (try (launch/sh! {:dir dir :timeout-ms vcs-ms}
                                                             "git" "rebase" "--autostash" commit)
-                                                (catch Exception e (cut-off! e)))
+                                                (catch Exception e (undone! e)))
               ;; read inside the undo's reach: git may hold the tracked edits aside until the
               ;; rebase ends, so a read that fails here is a rebase cut off part-way
               ;; [failed-rebase-loses-no-work]
-              left (try (git-conflicts dir) (catch Exception e (cut-off! e)))]
+              left (try (git-conflicts dir) (catch Exception e (undone! e)))]
           (cond
             timed-out
-            (cut-off! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
+            (undone! (ex-info (str "git rebase onto " commit " ran past its deadline") {:commit commit :exit exit}))
             (zero? exit)        left
-            ;; stopped on a conflict, git holds the tracked edits aside until the rebase ends — in
-            ;; neither the working copy nor a path it names — so the rebase is undone, which gives
-            ;; them back [uncommitted-work-survives-the-rebase]
+            ;; not cut off: git ended by itself, stopped on a conflict. It holds the tracked edits
+            ;; aside until the rebase ends — in neither the working copy nor a path it names — so
+            ;; the rebase is undone, which gives them back [uncommitted-work-survives-the-rebase]
             (and (seq left) stash)
-            (cut-off! (ex-info (str "git rebase onto " commit " conflicts in " (str/join ", " left)
-                                    ", and git would hold the working copy's uncommitted edits aside until it ends:"
-                                    " commit them, then rebase again")
-                               ;; reached `failed` only once the undo succeeded: the arc is back
-                               {:commit commit :conflicts left :put-back (vec left)}))
+            (undone! (ex-info (str "git rebase onto " commit " conflicts in " (str/join ", " left)
+                                   ", and git would hold the working copy's uncommitted edits aside until it ends:"
+                                   " commit them, then rebase again")
+                              ;; reached `failed` only once the undo succeeded: the arc is back
+                              {:commit commit :conflicts left :put-back (vec left)}))
             (seq left)          left
-            (try (git-rebasing? dir) (catch Exception e (cut-off! e)))
-            (cut-off! (ex-info (str "git rebase onto " commit " stopped with no conflict") {:commit commit :exit exit}))
-            :else (cut-off! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
+            (try (git-rebasing? dir) (catch Exception e (undone! e)))
+            (undone! (ex-info (str "git rebase onto " commit " stopped with no conflict") {:commit commit :exit exit}))
+            :else (undone! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
@@ -667,8 +687,9 @@
         ;; given back the commit it had — set from its own root, its files left alone, so it reads
         ;; as it did before the rebase and nothing of it is abandoned; one that has moved since is
         ;; left where it is
-        (let [now (other-workspaces dir)]
-          (doseq [[w was is] (:workspaces kept)
+        (let [carried (:workspaces kept)
+              now     (when (seq carried) (standing-on dir (map first carried)))]
+          (doseq [[w was is] carried
                   :when (= is (get now w))]
             (jj! (jj! dir "workspace" "root" "--name" w) "--ignore-working-copy" "edit" was)))
         ;; what the rebase made is read once, while the working copy still stands on it, and kept:

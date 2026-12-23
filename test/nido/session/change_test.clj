@@ -1047,6 +1047,38 @@
           (is (= before (rev wt "@")) "the session is undone")
           (is (= was (rev wt "on-arc@")) "and the workspace it carried along is back on the commit it had"))))))
 
+(deftest a-jj-rebase-whose-carried-workspaces-cannot-be-read-is-undone
+  (doseq [by-name? [true false]]
+    (with-wt [wt]
+      (with-home [_]
+        (let [on-arc (str (fs/path (fs/parent wt) "on-arc"))]
+          (jj wt "workspace" "add" "--name" "on-arc" "-r" "@" on-arc)
+          (let [was      (rev wt "on-arc@")
+                before   (rev wt "@")
+                m        (move-main! wt "m.txt" "m\n")
+                rebased? (atom false)
+                sh!      launch/sh!
+                [answer undone]
+                         (with-redefs [launch/sh!
+                                       (fn [opts & argv]
+                                         (let [argv' (vec (flatten argv))]
+                                           (when (= ["jj" "rebase"] (take 2 argv')) (reset! rebased? true))
+                                           ;; once the rewrite took effect the list never answers again
+                                           (if (and @rebased?
+                                                    (or (= ["jj" "workspace" "list"] (take 3 argv'))
+                                                        (and (not by-name?) (some #{"\"on-arc\"@"} argv'))))
+                                             {:exit 1 :out "" :err "the workspaces could not be read"}
+                                             (apply sh! opts argv))))]
+                           [(change/rebase-onto! :nido "s" m)
+                            (when by-name? (change/abandon-rebase! :nido "s"))])]
+            (is @rebased?)
+            (is (= before (rev wt "@")) "the arc is back on the commit it had")
+            (if by-name?
+              (do (is (= [{:conflicts []} {:restored m}] [answer undone]) "read by its name, nothing failed")
+                  (is (= was (rev wt "on-arc@")) "and the workspace is put back too"))
+              (is (re-find #"another workspace \(.*on-arc.*\).*none was put back" (str (:failed answer)))
+                  "one that could not be read at all is said not to be put back"))))))))
+
 (deftest no-rebase-or-undo-pushes
   (let [pushed (atom []) sh! launch/sh!
         spy (fn [opts & argv] (when (some #{"push"} (flatten argv)) (swap! pushed conj argv)) (apply sh! opts argv))]

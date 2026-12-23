@@ -51,6 +51,29 @@
                              (tx 150 [{:unit "u" :onto "c100" :how :failed :by :agent}] {:owed [] :mains {"u" "c100"}})])]
       (is (= [1 1 1.0] [(get-in f [:owed :failed]) (get-in f [:owed :agent]) (get-in f [:owed :agent-share])])))))
 
+(deftest a-main-that-moves-away-and-back-is-owed-anew
+  (let [txs [(tx 100 [] (st "c100" {"u" "c0"} :by :agent))
+             (tx 150 (rebased "u" "c100" :agent) (st "c100" {"u" "c100"}))
+             (tx 200 [] (st "c200" {"u" "c100"}))
+             (tx 210 (rebased "u" "c200" :core) (st "c200" {"u" "c200"}))
+             (tx 300 [] (st "c100" {"u" "c200"}))]]
+    (testing "the first rebase onto it keeps its end, and the agent it was handed to is not the second's"
+      (is (= {:all 3 :rebased 2 :open 1 :agent 1 :agent-share (double 1/3)}
+             (select-keys (:owed (figures 0 1000 txs)) [:all :rebased :open :agent :agent-share]))))
+    (testing "a window holding only the return counts it"
+      (is (= {:all 1 :open 1 :agent 0} (select-keys (:owed (figures 250 1000 txs)) [:all :open :agent]))))
+    (testing "one overtaken is owed anew too"
+      (is (= {:all 3 :overtaken 2 :open 1}
+             (select-keys (:owed (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"})) (tx 200 [] (st "c200" {"u" "c0"}))
+                                                  (tx 300 [] (st "c100" {"u" "c0"}))]))
+                          [:all :overtaken :open]))))))
+
+(deftest a-rebase-owed-again-within-one-move-is-the-same-one
+  (let [f (figures 0 1000 [(tx 100 [] (st "c100" {"u" "c0"}))
+                           (tx 150 [] {:owed [] :mains {"u" "c100"}})      ; its change waits in the landing queue
+                           (tx 200 [] (st "c100" {"u" "c0"}))])]
+    (is (= {:all 1 :dropped 0 :open 1} (select-keys (:owed f) [:all :dropped :open])))))
+
 (deftest a-window-counts-what-began-in-it-and-nothing-after-it
   (is (= {:all 2 :rebased 1 :overtaken 1 :open 0} (select-keys (:owed (figures 200 400 moves)) [:all :rebased :overtaken :open])))
   (is (= (figures 200 400 moves) (figures 200 400 (take 5 moves))) "read later, the same window answers the same")
