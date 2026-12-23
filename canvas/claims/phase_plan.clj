@@ -75,7 +75,7 @@
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board-row-progress
-  "Every row list-workstreams answers in a band the board draws, of a workstream whose governing design is phased and still stands, carries its phase progress."
+  "Every row list-workstreams answers for an unfinished workstream in a band the board draws, where its governing design is phased and still stands, carries its phase progress; a finished workstream's row, done or dismissed, carries none."
   {:evidence "round" :owner list-workstreams :reads [list-workstreams] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-show-progress

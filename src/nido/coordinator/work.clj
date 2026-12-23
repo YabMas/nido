@@ -449,10 +449,9 @@
       (dissoc :source)))
 
 (def ^:private unrendered-bands
-  "Bands the board does not draw a row for, and so does not need a position for.
-   :done is dropped by grouped-by-stage outright; :dismissed renders its own
-   muted row with one action and nothing about where the work stood; :drained is every drain
-   and slice, whose own page is /drains."
+  "Stages with no band on the board (`board-bands`), whose rows carry no phase progress.
+   :done is dropped by grouped-by-stage outright; :dismissed is grouped there and never
+   banded; :drained is every drain and slice, whose own page is /drains."
   #{:done :dismissed :drained})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
@@ -836,13 +835,14 @@
         (read-rows project))))
 
 (def ^:private board-stages
-  "The stages `wsv/grouped-by-stage` draws a band for."
+  "The stages `wsv/grouped-by-stage` groups rows under. Not every one is a band of the board:
+   which are is `board-bands`'s to say."
   [:incoming :awaiting-gate :in-progress :shipping :triage :dismissed])
 
 (declare held-winding-down)
 
 (defn- held-grouped
-  "`grouped` from `p`'s held rows: the rows of the stages the board draws, and the
+  "`grouped` from `p`'s held rows: the rows of the stages grouped-by-stage groups, and the
    winding-down band."
   [p]
   (assoc (wsv/grouped-by-stage (into [] (mapcat #(get (:by-stage p) %)) board-stages))
