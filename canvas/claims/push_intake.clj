@@ -186,7 +186,7 @@
   {:evidence "round" :owner coordinator-source-core/source-queue :reads [coordinator-source-core/source-queue coordinator-source-core/dispatch-threw! coordinator-source-core/refused coordinator-source-core/retire!] :kind "guarantee" :source "judged"})
 
 (Claim refused-dispatch-shown-in-status
-  "bb nido:coordinator:status lists every claimed envelope whose dispatch has thrown, whether or not the intake host is running: its source type and source-config, its identity, the last refusal, how often its dispatch threw and when it last did."
+  "bb nido:coordinator:status lists every claimed envelope whose dispatch has thrown, whether or not the intake host is running: its source type and source-config — or, for a direct-target envelope, which no source delivered, the project and trigger it is aimed at — its identity, the last refusal, how often its dispatch threw and when it last did."
   {:evidence "round" :owner tasks-nido-coordinator/nido-coordinator :reads [tasks-nido-coordinator/nido-coordinator tasks-nido-coordinator/status] :kind "guarantee" :source "judged"})
 
 (Claim breaker-holds-first-fire

@@ -9,7 +9,7 @@
             [canvas.integration.notion :refer [notion-client]]))
 
 (Claim product-page-has-no-analysis
-  "The body filing writes for a proposal carrying :product, from conclude! or apply!, is one callout block holding the :product sections and the Slack source link. It contains no technical field's text (:problem, :root-cause, :fix, :request, :proposed-change, :rationale, :watch-out) and no value it also wrote as a property (title, type, priority, status, lifecycle, app domain); what a :product section may hold is bounded by one-text-per-reader."
+  "The body filing writes for a proposal carrying :product, from conclude! or apply!, is one callout block holding the :product sections and the Slack source link. It contains no technical field's text (:problem, :root-cause, :fix, :request, :proposed-change, :rationale, :watch-out) and no value it also wrote as a property (title, type, priority, status, lifecycle, app domain); what a :product section may hold is bounded by one-text-per-reader. Accepting the proposal leaves that callout as filed and adds the technical text to the same page beside it, inside its Engineering notes & history toggle."
   {:evidence "round" :owner coordinator-work :reads [conclude! apply!] :kind "guarantee" :source "judged"})
 
 (Claim filed-for-verification
