@@ -539,7 +539,11 @@
   (Operation representable?
     "Whether canonical writes a value faithfully: as EDN that reads back = to it, and the same as
      every value = to it. The log and the engine refuse a value it does not."
-    {:signature [:=> [:catn [:x :any]] :boolean]}))
+    {:signature [:=> [:catn [:x :any]] :boolean]})
+  (Operation read-back
+    "A value as its canonical serialization reads back, or nil when that does not write it
+     faithfully: what the log and the engine hold for it."
+    {:signature [:=> [:catn [:x :any]] :any]}))
 
 (Module murmur-replay
   "The replay harness.

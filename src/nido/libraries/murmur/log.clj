@@ -53,11 +53,7 @@
    :touches names, a key explain is asked for, a slice a read or a subscription asks for — is
    taken through this, and refused where it answers nil."
   [x]
-  (try
-    (let [s (client/canonical x)
-          y (edn/read-string s)]
-      (when (and (= x y) (= s (client/canonical y))) y))
-    (catch Exception _ nil)))
+  (client/read-back x))
 
 (defn- refuse [rel rule why] (throw (ex-info why {:murmur/rel rel :murmur/rule rule})))
 

@@ -93,6 +93,109 @@
       (and (= x y) (= s (canonical y))))
     (catch #?(:clj Exception :cljs :default) _ false)))
 
+;; Reading a value back without its text. `direct` answers only for what it can prove: every type it
+;; names is one whose every value the reader gives back equal and alone under its `=`, held in the
+;; very class the reader builds. Anything else, at any depth, is `unproven`, and the whole value
+;; takes the round trip.
+
+(def ^:private unproven #?(:clj (Object.) :cljs #js {}))
+
+#?(:clj (def ^:private vector-class (class [])))
+#?(:clj (def ^:private small-map-class (class (array-map))))
+#?(:clj (def ^:private map-class (class (hash-map 1 1))))
+#?(:clj (def ^:private set-class (class (hash-set))))
+
+#?(:clj
+   (defn- plain-name?
+     "Whether `s` is an ASCII letter followed by letters, digits and - _ . ? ! * + < > =: a
+      keyword's name or namespace the reader reads as itself, whatever it stands beside. Each of
+      these characters sorts after a space."
+     [^String s]
+     (let [n (.length s)]
+       (and (pos? n)
+            (loop [i 0]
+              (if (= i n)
+                true
+                (let [c (int (.charAt s i))]
+                  (if (or (<= 97 c 122) (<= 65 c 90)
+                          (and (pos? i)
+                               (or (<= 48 c 57)
+                                   (case c (45 95 46 63 33 42 43 60 62 61) true false))))
+                    (recur (inc i))
+                    false))))))))
+
+#?(:clj
+   (defn- text-of
+     "The canonical serialization of `x`, which `direct` answered."
+     ^String [x]
+     (if (keyword? x) (str x) (canonical x))))
+
+#?(:clj (def ^:private by-text (fn [a b] (.compareTo ^String (nth a 0) ^String (nth b 0)))))
+
+#?(:clj
+   (defn- direct
+     "`x` as its canonical serialization reads back, made without writing it, or `unproven`. Maps and
+      sets are built in the order of their members' text, as the reader builds them, so they iterate
+      alike too: no member's text begins another's but where a character after a space follows, so a
+      map's entries sort as their keys' text does."
+     [x]
+     (let [c (class x)]
+       (cond
+         (nil? x)                   nil
+         (identical? c String)      x
+         (keyword? x)               (if (and (plain-name? (name x)) (or (nil? (namespace x)) (plain-name? (namespace x))))
+                                      x
+                                      unproven)
+         (identical? c Long)        x
+         (identical? c Integer)     (long x)
+         (or (identical? x true) (identical? x false)) x
+         ;; a zero may be the -0.0 written 0.0
+         (identical? c Double)      (let [d (double x)]
+                                      (if (or (zero? d) (Double/isNaN d) (Double/isInfinite d)) unproven x))
+         (or (identical? c small-map-class) (identical? c map-class))
+         (let [entries (reduce-kv (fn [acc k v]
+                                    (let [k (direct k)
+                                          v (if (identical? unproven k) k (direct v))]
+                                      (if (identical? unproven v)
+                                        (reduced v)
+                                        (conj! acc [(text-of k) k v]))))
+                                  (transient []) x)]
+           (if (identical? unproven entries)
+             entries
+             (persistent! (reduce (fn [m e] (assoc! m (nth e 1) (nth e 2)))
+                                  (transient {}) (sort by-text (persistent! entries))))))
+         (identical? c vector-class)
+         (let [ys (reduce (fn [acc v]
+                            (let [v (direct v)] (if (identical? unproven v) (reduced v) (conj! acc v))))
+                          (transient []) x)]
+           (if (identical? unproven ys) ys (persistent! ys)))
+         (identical? c set-class)
+         (let [members (reduce (fn [acc v]
+                                 (let [v (direct v)]
+                                   (if (identical? unproven v) (reduced v) (conj! acc [(text-of v) v]))))
+                               (transient []) x)]
+           (if (identical? unproven members)
+             members
+             (persistent! (reduce (fn [s m] (conj! s (nth m 1)))
+                                  (transient #{}) (sort by-text (persistent! members))))))
+         :else                      unproven))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  read-back
+  "`x` as its canonical serialization reads back, or nil when that serialization does not write it
+   faithfully (`representable?`). The round trip decides it, and is taken for every value but one
+   built whole of what is known to come back equal: strings, longs, ints (as longs), booleans, nil,
+   plainly named keywords, finite doubles but zero, and Clojure's own vectors, maps and sets of them."
+  [x]
+  (try
+    (let [y #?(:clj (direct x) :cljs unproven)]
+      (if (identical? unproven y)
+        (let [s (canonical x)
+              y (edn/read-string s)]
+          (when (and (= x y) (= s (canonical y))) y))
+        y))
+    (catch #?(:clj Exception :cljs :default) _ nil)))
+
 (defn- hex [bs]
   (apply str (map #(let [s (Integer/toHexString (bit-and (int %) 0xff))]
                      (if (= 1 (count s)) (str "0" s) s))
