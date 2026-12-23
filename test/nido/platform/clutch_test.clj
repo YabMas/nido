@@ -2,6 +2,7 @@
   (:require
    [babashka.fs :as fs]
    [clojure.edn :as edn]
+   [clojure.pprint :as pprint]
    [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -284,6 +285,36 @@
           (is (= {:cwd (str here "/sessions/nido/s")}
                  (clutch/resolve-home-refs here {:cwd (str m "/sessions/nido/s")}))
               "a value written before the encoding, wholly under the legacy home, is rebased"))))))
+
+(deftest serialized-text-is-rewritten-only-where-a-path-in-it-changes
+  (with-machine
+    (fn [m]
+      (clutch/register! {:name "mothership" :band [9000 9099]} m)
+      (clutch/register! {:name "brian" :band [9100 9199]} m)
+      (let [here   (str m "/homes/brian")
+            pretty #(with-out-str (pprint/pprint %))
+            old    {:cwd (str m "/runs/r") :steps ["/elsewhere/x" "a"]}
+            new    {:cwd (str here "/runs/r") :steps ["/elsewhere/x" "a"]}
+            kept   {:cwd "/elsewhere/r" :why (str "failed under " here "/x")}
+            loose  #(str "{:cwd   " (pr-str (:cwd %)) "}")]
+        (with-redefs [clutch/current (constantly [:clutch {:name "brian" :home here :machine m}])]
+          (testing "a changed path is written again in the form the text was in"
+            (doseq [form [pr-str pretty]]
+              (is (= (form new) (clutch/resolve-home-refs here (form old))))
+              (is (= (form (assoc new :cwd {:home-relative "runs/r"}))
+                     (clutch/home-refs here (form new))))
+              (is (= (form {:body (form new)}) (clutch/resolve-home-refs here (form {:body (form old)})))
+                  "in text nested in text too")))
+          (testing "text in no form nido writes is kept, whatever path it holds"
+            (is (= (loose old) (clutch/resolve-home-refs here (loose old))))
+            (is (= (loose new) (clutch/home-refs here (loose new))))
+            (is (= (str (pr-str old) " :more") (clutch/resolve-home-refs here (str (pr-str old) " :more"))))
+            (is (= (str (pr-str old) "}") (clutch/resolve-home-refs here (str (pr-str old) "}")))))
+          (testing "text no path of which changes is kept without being printed"
+            (with-redefs [clutch/printers (fn [& _] (throw (Error. "printed")))]
+              (doseq [s [(pr-str kept) (pretty kept)]]
+                (is (= s (clutch/resolve-home-refs here s)))
+                (is (= s (clutch/home-refs here s)))))))))))
 
 (deftest a-home-whose-path-holds-a-space-still-names-its-files-relatively
   (with-machine

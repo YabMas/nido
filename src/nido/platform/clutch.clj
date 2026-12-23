@@ -319,24 +319,34 @@
   [fmt v]
   (case fmt :pr (pr-str v) :pprint (with-out-str (pprint/pprint v))))
 
-(defn- serialized
-  "[value format] when string `s` is wholly one EDN map or vector exactly as nido writes data as
-   text (`printers`) — a typed ledger entry's body — else nil. Text in any other form, prose
-   included, is kept as written, so the codec rewrites only what it can write back identically:
-   decoding what it encoded gives the text that was written."
+(defn- whole-data
+  "[value] when string `s` reads wholly as one EDN map or vector, else nil."
   [s]
-  (when (and (string? s) (re-find #"^[\[{]" s))
+  (when (re-find #"^[\[{]" s)
     (try (let [r (java.io.PushbackReader. (java.io.StringReader. s))
                v (edn/read {:eof ::none} r)]
            (when (and (coll? v) (= ::none (edn/read {:eof ::none} r)))
-             (some #(when (= s (printers % v)) [v %]) [:pr :pprint])))
+             [v]))
          (catch Exception _ nil))))
 
-(defn- reserialized
-  "Serialized string `s`, holding `v` in format `fmt`, with `f` applied to `v`: written again in
-   that format where `f` changed something, else `s` itself."
-  [s [v fmt] f]
-  (let [v' (f v)] (if (= v v') s (printers fmt v'))))
+(defn- written-as
+  "Which of nido's `printers` writes `v` as exactly the string `s`, or nil when none does."
+  [s v]
+  (try (some #(when (= s (printers % v)) %) [:pr :pprint])
+       (catch Exception _ nil)))
+
+(defn- within-serialized
+  "String `s` with `f` applied to the data it holds, when it is wholly one EDN map or vector exactly
+   as nido writes data as text (`printers`) — a typed ledger entry's body — and written again in
+   that form; `s` itself where `f` changes nothing, and for text in any other form, prose included,
+   which could not be written back identically. Printing a long entry costs far more than reading
+   it, so the form is looked for only once `f` has changed something."
+  [s f]
+  (or (when-let [[v] (whole-data s)]
+        (let [v' (f v)]
+          (when (not= v v')
+            (some-> (written-as s v) (printers v')))))
+      s))
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :any]}
   home-refs
@@ -351,9 +361,8 @@
                      {:home-relative rel}
                      ;; Serialized text that never names the home holds no path under it, so it
                      ;; would be written back as it is: it is not read and printed again to say so.
-                     (if-let [d (and (string? v) (some #(str/includes? v %) (home-forms home))
-                                     (serialized v))]
-                       (reserialized v d #(home-refs home %))
+                     (if (and (string? v) (some #(str/includes? v %) (home-forms home)))
+                       (within-serialized v #(home-refs home %))
                        v)))
                  x))
 
@@ -381,9 +390,7 @@
                      ;; a nested string shows its quote in the text, escaped or not.
                      (and (string? v)
                           (or (str/includes? v ":home-relative") (str/includes? v "\"/")))
-                     (if-let [d (serialized v)]
-                       (reserialized v d #(resolve-home-refs* home % rehome))
-                       v)
+                     (within-serialized v #(resolve-home-refs* home % rehome))
                      :else v))
                  x))
 
