@@ -76,7 +76,7 @@
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim obsolete-waiting-rebase-bars-nothing
-  "Once a newer main is noted for a unit's project, the core's rebase Job of that unit onto an older main that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended, and bars neither the rebase onto the newer main nor any Job of the unit."
+  "The core's rebase Job of a unit that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended once a newer main is noted for the unit's project, the unit is recorded as holding the main it rebases onto, a failed rebase of the unit onto that main is recorded or the unit ends, and from then on bars neither a rebase onto a newer main nor any Job of the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
 (Claim agent-share-printed-over-all-owed
@@ -200,7 +200,7 @@
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
 (Claim cut-off-rebase-is-undone
-  "rebase-onto! undoes a rebase cut off part-way after its rewrite took effect — its command refused, killed or past its deadline, or a read after it of the workspaces it carried or the conflicts it left failing — before it answers."
+  "rebase-onto! undoes a rebase cut off part-way after its rewrite took effect — its command refused, killed or past its deadline, or a read after it of the workspaces it carried or the conflicts it left failing — before it answers, save where undoing it fails, which it answers :failed."
   {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
 
 (Claim cut-off-rebase-answers-failed

@@ -11,6 +11,7 @@
             [nido.coordinator.view.rebases :as view]
             [nido.core.client :as core-client]
             [nido.core.provision :as provision]
+            [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]
@@ -95,14 +96,16 @@
   600000)
 
 (defn- figures
-  "`view/figures`, read on a JVM of its own when this process is babashka, which cannot open the log."
+  "`view/figures`, read on a JVM of its own when this process is babashka, which cannot open the log.
+   That JVM runs in nido's source, so it is told this process's clutch, never left to read one off
+   where it runs [across-clutches-by-owner]."
   [project from to]
   (if-not (System/getProperty "babashka.version")
     (view/figures project from to)
     (let [form (pr-str `(do (require 'nido.coordinator.view.rebases)
                             (println (str "FIGURES " (pr-str (nido.coordinator.view.rebases/figures ~project ~from ~to))))
                             (shutdown-agents)))
-          {:keys [exit out err]} (launch/sh! {:dir (str (core/nido-source-dir)) :timeout-ms figures-ms}
+          {:keys [exit out err]} (launch/sh! {:dir (str (core/nido-source-dir)) :env (clutch/child-env) :timeout-ms figures-ms}
                                              "clojure" "-J--enable-native-access=ALL-UNNAMED" "-M" "-e" form)
           line (some #(when (str/starts-with? % "FIGURES ") (subs % 8)) (str/split-lines (str out)))]
       (when-not (and (zero? exit) line)

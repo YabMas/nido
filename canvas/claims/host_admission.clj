@@ -36,7 +36,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/start] :kind "guarantee" :source "judged"})
 
 (Claim order-is-class-then-arrival-queues-show-the-order
-  "The queues list the waiting Jobs, and number their positions, in the order the dispatcher goes through them — nested first, then by admission class, then by arrival — each with its class, and after all of those the Jobs it asks nothing for yet, a conductor's waiting out its backoff and a unit's whose unknowns have not settled. A position is a place in that order, not a promise of being admitted next: a Job whose counted resource is full keeps its place while the dispatcher passes it over for a later one that fits."
+  "The queues list the waiting Jobs, and number their positions, in the order the dispatcher goes through them — nested first, then by admission class, then by arrival — each with its class, and after all of those the Jobs it asks nothing for yet, a conductor's waiting out its backoff, a unit's whose unknowns have not settled and a unit's that decide refuses to admit in the state the queues are read from. A position is a place in that order, not a promise of being admitted next: a Job whose counted resource is full keeps its place while the dispatcher passes it over for a later one that fits."
   {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-turn

@@ -5,6 +5,7 @@
             [nido.coordinator.lane.rebase :as lrebase]
             [nido.core.client :as core-client]
             [nido.executor.command :as command]
+            [nido.platform.clutch :as clutch]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]
             [tasks.nido-rebase :as sut]))
@@ -79,3 +80,12 @@
     (is (some #(str/includes? % "median 25 min, p90 100 min, over 104") lines))
     (is (some #(str/includes? % "53 of 439 owed (12%)") lines) "the fraction and its percentage over all owed")
     (is (str/includes? (last lines) "nothing before it is counted"))))
+
+(deftest the-figures-jvm-is-told-the-callers-clutch
+  ;; [across-clutches-by-owner]: it runs in nido's source, whose clutch may be another
+  (when (System/getProperty "babashka.version")
+    (let [env (atom nil)]
+      (with-redefs [clutch/child-env (fn [] {"NIDO_HOME" "/homes/mine"})
+                    launch/sh!       (fn [opts & _] (reset! env (:env opts)) {:exit 0 :out "FIGURES {:project \"p\"}" :err ""})]
+        (is (= {:project "p"} (#'sut/figures "p" 0 1)))
+        (is (= {"NIDO_HOME" "/homes/mine"} @env))))))
