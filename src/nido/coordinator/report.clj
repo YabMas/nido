@@ -4515,10 +4515,12 @@
    instructed stage by stage. Written by nido at the workstream's birth — every workstream but a
    one-off a person starts by hand is born running it — or by a person's activate verb. A
    workstream whose ledger holds none is a plain one — nothing is owed and no conductor drives
-   it; a Run's own session is driven by its Run either way."
+   it; a Run's own session is driven by its Run either way. `:unit` is the unit the activation
+   opens, absent where it opens none (a birth) and on an entry of before it was recorded."
   [:map {:closed true}
    [:format  [:= :activated]]
    [:by      [:enum :person :nido]]
+   [:unit    {:optional true} string?]
    [:session {:optional true} string?]
    [:note    {:optional true} string?]])
 

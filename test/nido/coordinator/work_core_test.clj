@@ -284,6 +284,37 @@
         (is (= [:activated] (map :kind (:entries (workstream/read-ws :brian id))))
             "minted with only the person's grant: the recipe runs on it, and no :scratch mark, so no reaper takes it for a one-off")))))
 
+(deftest a-goal-starts-own-session-is-the-one-owed-a-revive
+  ;; [revive-owed-per-workstream]: of several sessions a person works in, the activation's unit's,
+  ;; whatever the unit is named.
+  (with-ws
+    (fn [c ws-id]
+      (let [open!  (fn [id unit] (wcore/act! :brian id {:command :open-unit :unit unit :project "brian" :goal "g"}))
+            goal   (work/start-goal! :brian "widget" "Build the widget.")
+            dead   (fn [id] {:boot-id "b" :instance-id (str "brian--" id) :project "brian" :runtime-key id
+                             :worktree "/wt/x" :session (str id "--conductor")})
+            owed   (fn [id]
+                     (with-redefs [nido.session.casualties/unsettled
+                                   (constantly {:casualties [(dead id)] :unreadable []})
+                                   ;; the units the activation opened, which the fake core holds
+                                   workstream/units    (fn [_ i] (mapv (fn [u] {:id (:id u) :open? true})
+                                                                       (vals (:units (core-state c i)))))
+                                   workstream/sessions (fn [_ i] (#'workstream/unit-sessions (core-state c i)))
+                                   nido.session.lifecycle/session-coords (fn [n _] {:wt-path (str "/wt/" n)})]
+                       (mapv (juxt :session :worktree) (:casualties (work/owed-revivals)))))]
+        (open! goal "another")
+        (open! goal "zebra")
+        (is (= [["widget" "/wt/widget"]] (owed goal)))
+        (testing "an activation that does not say its unit opened the one named for the workstream"
+          (workstream/append-entry! :brian ws-id {:kind :activated} (pr-str {:format :activated :by :person}))
+          (open! ws-id "another")
+          (open! ws-id "zebra")
+          (is (= [] (owed ws-id)) "none is it, and a revive is never a guess")
+          (open! ws-id ws-id)
+          (is (= [[ws-id (str "/wt/" ws-id)]] (owed ws-id))
+              "a unit's session is named for the unit, here the workstream's own"))
+        (is (= "widget" (:unit (workstream/entry-at-seq :brian goal 1))) "as its entry records")))))
+
 (deftest activation-records-the-grant-on-the-ledger
   (with-ws
     (fn [_c ws-id]

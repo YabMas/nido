@@ -542,23 +542,26 @@
   [w]
   (standing-reading/activation (ledger-of w)))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any] [:? :string]] :Workstream]}
   activate!
   "Append the person's :activated entry — the grant that nido's recipe runs on the workstream —
    naming `session` when it was given from one. Appends nothing while the recipe already runs; a
    deactivated workstream is activated again. Throws if the workstream is absent or closed, as read
    under the append lock. Given `then`, a function of the record, it runs under that lock once the
-   grant stands, so a core command it issues follows from a ledger no close has moved since.
-   Returns the record."
-  ([project ws-id session] (activate! project ws-id session nil))
-  ([project ws-id session then]
+   grant stands, so a core command it issues follows from a ledger no close has moved since. Given
+   `unit`, the entry names it as the unit this activation opens. Returns the record."
+  ([project ws-id session] (activate! project ws-id session nil nil))
+  ([project ws-id session then] (activate! project ws-id session then nil))
+  ([project ws-id session then unit]
    (record-status! project ws-id
                    (fn [w]
                      (when (closure w)
                        (throw (ex-info (str "Workstream " ws-id " is closed: there is nothing to activate")
                                        {:reason :closed :ws-id ws-id})))
                      (when-not (= :activated (activation w))
-                       (cond-> {:format :activated :by :person} session (assoc :session session))))
+                       (cond-> {:format :activated :by :person}
+                         session (assoc :session session)
+                         unit    (assoc :unit unit))))
                    then)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}

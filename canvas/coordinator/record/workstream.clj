@@ -250,9 +250,9 @@
     "Record a person's grant that nido's recipe runs on a workstream: an :activated entry, written
      only while the recipe does not run and never on a closed workstream. Given a function, it runs
      under the append lock once the grant stands, so a core command it issues follows from a ledger
-     no close has moved since."
+     no close has moved since. Given a unit, the entry names it as the one this activation opens."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session [:maybe :string]]
-                            [:then [:? :any]]] Workstream]
+                            [:then [:? :any]] [:unit [:? :string]]] Workstream]
      :delegates [read-ws closure activation append-lock-path]})
   (Operation pause
     "A person's standing pause on a workstream: its newest :paused index row with no :resumed

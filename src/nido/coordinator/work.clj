@@ -4755,7 +4755,8 @@
                      (when-not @already?
                        (vreset! o (wcore/act! p ws-id (cond-> {:command :open-unit :unit unit :project (name p)
                                                                :goal (intent-goal p ws-id)}
-                                                        brief (assoc :first-job {:spec {:instructions brief}})))))))
+                                                        brief (assoc :first-job {:spec {:instructions brief}}))))))
+                   unit)
     (when (and @o (not (wcore/admitted? @o)))
       (throw (ex-info (str "the core refused — " (or (some-> (get-in @o [:refused :reason]) name) (:error @o)))
                       {:ws-id ws-id :outcome @o})))
@@ -4947,18 +4948,27 @@
                                              [(:app-port m) (:nrepl-port m)]))))))
         (:states (replica/project (str "session:" (name project)) []))))
 
+(defn- activation-unit
+  "The unit workstream `ws-id`'s newest activation opened, as its entry names it; one that names
+   none opened the unit named by the workstream's id."
+  [project ws-id]
+  (or (some->> (:entries (cws/read-ws project ws-id)) (filter #(= :activated (:kind %))) last :seq
+               (cws/entry-at-seq project ws-id) :unit)
+      ws-id))
+
 (defn- person-session
   "The session of workstream `ws-id` a person works in, as the core holds its units: of the open
    units no trigger opened, the one holding `registered` (the session the runtime was registered
-   under), else the workstream's own (its activation's unit, named by its id), else the only one.
+   under), else the workstream's own (its activation's unit, `activation-unit`), else the only one.
    nil when none is, or when several are and none of those picks one — a revive offered is never a
    guess."
   [project ws-id registered]
-  (let [mine (into #{} (keep #(when (and (:open? %) (not (:trigger %))) (:id %)))
+  (let [own  (activation-unit project ws-id)
+        mine (into #{} (keep #(when (and (:open? %) (not (:trigger %))) (:id %)))
                    (cws/units project ws-id))
         ss   (filterv #(and (mine (:unit %)) (:name %)) (cws/sessions project ws-id))]
     (or (some #(when (= registered (:name %)) %) ss)
-        (some #(when (= ws-id (:unit %)) %) ss)
+        (some #(when (= own (:unit %)) %) ss)
         (when (= 1 (count ss)) (first ss)))))
 
 (defn ^{:malli/schema [:=> [:cat] :Unsettled]}
