@@ -5608,18 +5608,25 @@
     (and (not (str/includes? t "\n")) (<= (count t) needs-max) (str/ends-with? t "?"))))
 
 (defn- questions-problems
-  "What is wrong with a body's :questions, each as the instruction that fixes it: ids out of
-   order, and the first question that is not one question, named. Empty for a body that asks in
-   :needs."
+  "What is wrong with a body's :questions, each as the instruction that fixes it: ids missing or
+   out of order, and every question that is left out or is not one question, named by its id, or
+   by its place when it has none. Empty for a body that asks in :needs."
   [questions]
-  (let [ids       (mapv :id questions)
-        bad       (first (remove (comp one-question? :question) questions))]
-    (cond-> []
-      (not= ids (mapv #(str "q" %) (range 1 (inc (count questions)))))
-      (conj (str ":questions are numbered q1, q2… in order, not " (str/join ", " ids)))
-      bad
-      (conj (str ":questions " (:id bad) " is not one question — each is one sentence of at most "
-                 needs-max " characters ending in '?'; move its situation and reasoning to its :context")))))
+  (let [ids      (mapv :id questions)
+        expected (mapv #(str "q" %) (range 1 (inc (count questions))))]
+    (into (if (= ids expected)
+            []
+            [(str ":questions are numbered q1, q2… in order, each in its :id, not "
+                  (str/join ", " (map #(or % "(no :id)") ids)))])
+          (keep (fn [[place {:keys [id question]}]]
+                  (when-not (one-question? question)
+                    (str ":questions " (or id place)
+                         (if (nil? question)
+                           " has no :question — write it there, "
+                           " is not one question — each is ")
+                         "one sentence of at most " needs-max
+                         " characters ending in '?'; move its situation and reasoning to its :context"))))
+          (map vector expected questions))))
 
 (defn- blocker-part-problems
   "What is missing or malformed in a blocker written today, each as the instruction that fixes it.
@@ -5675,14 +5682,18 @@
     report))
 
 (defn- refuse-partless-blocker
-  "Refuse a blocker that leaves its question or its :summary out with the instruction its parts
-   carry (`enforce-blocker-parts`). Asked before the schema, which would refuse it with a dump
-   that says nothing of what belongs there; a record malformed any other way is the schema's."
-  [{:keys [questions] :as report}]
+  "Refuse a blocker that leaves out its question, its :summary, or the :question or :id of one of
+   its :questions with the instruction its parts carry (`enforce-blocker-parts`). Asked before the
+   schema, which would refuse it with a dump that says nothing of what belongs there; a record
+   with a part of the wrong type is the schema's."
+  [{:keys [needs questions summary after] :as report}]
   (when (and (map? report)
              (or (nil? questions) (and (sequential? questions) (every? map? questions)))
-             (or (nil? (:summary report))
-                 (not (or (contains? report :needs) (contains? report :questions)))))
+             (every? #(or (nil? %) (string? %))
+                     (concat [needs summary after] (mapcat (juxt :id :question) questions)))
+             (or (nil? summary)
+                 (not (or (contains? report :needs) (contains? report :questions)))
+                 (some #(or (nil? (:id %)) (nil? (:question %))) questions)))
     (enforce-blocker-parts report)))
 
 (defn ^{:malli/schema [:=> [:cat :EntryKind :LedgerEvent] :LedgerEvent]}

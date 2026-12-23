@@ -1913,13 +1913,28 @@
   (testing "ids run q1, q2… in order"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"numbered q1, q2"
                           (report/validate-event :blocker (assoc-in two-question-blocker [:questions 1 :id] "q3")))))
-  (testing "the first question that is not one question is named"
+  (testing "a question that is not one question is named"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #":questions q2 is not one question"
                           (report/validate-event :blocker (assoc-in two-question-blocker [:questions 1 :question]
                                                                     "First line?\nSecond line?"))))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #":questions q1 is not one question"
                           (report/validate-event :blocker (assoc-in two-question-blocker [:questions 0 :question]
                                                                     (str (apply str (repeat 240 "x")) "?"))))))
+  (testing "a question left out of :questions is asked for by its id, not answered with a schema dump"
+    (let [refusal (fn [b] (try (report/validate-event :blocker b) nil
+                               (catch clojure.lang.ExceptionInfo e e)))
+          one     (refusal (update-in two-question-blocker [:questions 0] dissoc :question))
+          both    (refusal (update two-question-blocker :questions (partial mapv #(dissoc % :question))))
+          no-id   (refusal (update-in two-question-blocker [:questions 1] dissoc :id))]
+      (is (re-find #"not written in its parts.*:questions q1 has no :question — write it there" (ex-message one)))
+      (is (not (re-find #"q2" (subs (ex-message one) (str/index-of (ex-message one) "has no :question")))))
+      (is (nil? (:explain (ex-data one))))
+      (is (re-find #"q1 has no :question.*q2 has no :question" (ex-message both)))
+      (is (re-find #"numbered q1, q2.*not q1, \(no :id\)" (ex-message no-id)))))
+  (testing "a part of the wrong type beside one left out is the schema's to refuse"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid"
+                          (report/validate-event :blocker (-> two-question-blocker (assoc :after 7)
+                                                              (update-in [:questions 0] dissoc :question))))))
   (testing "no option of a question approves a design"
     (is (thrown? clojure.lang.ExceptionInfo
                           (report/validate-event :blocker (assoc-in two-question-blocker
