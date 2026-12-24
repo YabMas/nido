@@ -40,3 +40,17 @@
           (is (= start (main b)))
           (is (= start (main (repos/template ::start (fn [_])))))))
       (finally (run! fs/delete-tree [a b])))))
+
+(deftest a-template-git-is-still-maintaining-is-not-copied-yet
+  (let [copy (repos/copy! ::maintained
+                          (fn [dir]
+                            (let [objects (fs/create-dirs (fs/path dir "src" ".git" "objects"))
+                                  lock    (fs/path objects "maintenance.lock")]
+                              (spit (str lock) "")
+                              (future (Thread/sleep 500)
+                                      (spit (str (fs/path objects "packed")) "")
+                                      (fs/delete lock)))))]
+    (try
+      (is (= ["packed"] (map (comp str fs/file-name) (fs/list-dir (fs/path copy "src" ".git" "objects"))))
+          "the copy holds what the maintenance left, and none of its lock")
+      (finally (fs/delete-tree copy)))))

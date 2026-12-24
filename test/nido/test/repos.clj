@@ -15,6 +15,19 @@
 
 (defonce ^:private templates (atom {}))
 
+(defn- await-maintenance!
+  "Wait until git's background maintenance, which a commit or a push starts, has ended in every
+   repository under `dir`. git takes its lock before that commit or push returns, so none left
+   is none running."
+  [dir]
+  (let [busy? #(try (boolean (seq (fs/glob dir "**{maintenance.lock,gc.pid}" {:hidden true})))
+                    (catch Exception _ true))      ; a file went while it was listed
+        end   (+ (System/currentTimeMillis) 60000)]
+    (while (busy?)
+      (when (> (System/currentTimeMillis) end)
+        (throw (ex-info (str "git's maintenance under " dir " has not ended in a minute") {:dir dir})))
+      (Thread/sleep 50))))
+
 (defn template
   "The directory holding the template `k`, which `(build! dir)` fills the first time it is asked
    for in this process. Never handed to a test: `copy!` is."
@@ -24,6 +37,7 @@
         (or (get @templates k)
             (let [dir (str (fs/create-temp-dir {:prefix "repo-template-"}))]
               (build! dir)
+              (await-maintenance! dir)
               (swap! templates assoc k dir)
               dir)))))
 
