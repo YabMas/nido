@@ -254,6 +254,62 @@
     (is (= ["e-pg" "e-pg"] @ended) "ended, and again until the end is confirmed")
     (is (= [[2 :completed]] @submitted))))
 
+(deftest an-exit-that-could-not-be-read-ends-no-service
+  ;; [observations-expire] [service-launch-unawaited] a reading that failed is no evidence that the
+  ;; wrapper is gone: the Job stays as it is, and the next pass reads again
+  (let [st   (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                         :spec {} :now 1000})
+                 (step! {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                         :bound {:launcher launcher :session session-k} :now 1020}))
+        reap (fn [exit-of & [state]]
+               (let [submitted (atom [])]
+                 (reconcile/reap! {:states (constantly {session-k (or state st)})
+                                   :end! (constantly {:ended true})
+                                   :submit (fn [e] (swap! submitted conj e) nil)
+                                   :alive? (constantly true) :live (constantly {:live #{}})
+                                   :members (constantly {:members []}) :sample (constantly nil)
+                                   :kept (constantly nil) :chat-ports (constantly []) :exit-of exit-of
+                                   :start-grace-ms 10 :now (constantly 900000) :retry-ms 1})
+                 (mapv #(get-in % [:command :outcome]) @submitted)))]
+    (is (= [] (reap (fn [& _] (throw (java.io.IOException. "Too many open files")))))
+        "past its start grace, still nothing is committed on a reading that failed")
+    (is (= [] (reap (constantly {:running true}))) "nor while its wrapper runs")
+    (is (= [:failed] (reap (constantly {:unrecorded true}))) "one read as gone with no exit kept is failed")
+    (is (= [:failed] (reap (constantly {:exit 3}))) "and so is one whose exit is read")
+    (is (= [:completed] (reap (fn [& _] (throw (java.io.IOException. "Permission denied")))
+                              (step! st {:command :commit-session-down :now 2000})))
+        "one whose exit can never be read is still ended by its Session's down, which reads none")))
+
+(deftest an-exit-that-cannot-be-read-is-told-once-per-job
+  ;; [observations-expire] a Job left open on it is shown nowhere else; the memory of it goes with the Job
+  (let [st   (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-job :job "pg-told" :type :service/pg :owner {:kind :session :id session-k}
+                         :spec {} :now 1000})
+                 (step! {:command :record-attempt :job "pg-told" :attempt 1 :enclosure "e-pg"
+                         :bound {:launcher launcher :session session-k} :now 1020}))
+        pass (fn [state]
+               (let [err (java.io.StringWriter.)]
+                 (binding [*err* err]
+                   (reconcile/reap! {:states (constantly {session-k state}) :submit (constantly nil)
+                                     :alive? (constantly true) :live (constantly {:live #{}})
+                                     :members (constantly {:members []}) :sample (constantly nil)
+                                     :end! (constantly {:ended true}) :kept (constantly nil)
+                                     :chat-ports (constantly [])
+                                     :exit-of (fn [& _] (throw (java.io.IOException. "Permission denied")))
+                                     :start-grace-ms 10 :now (constantly 900000) :retry-ms 1}))
+                 (filterv #(str/includes? % "pg-told") (str/split-lines (str err)))))
+        told (pass st)]
+    (is (= 1 (count told)))
+    (is (every? #(str/includes? (str (first told)) %) ["service/pg" session-k "Permission denied"])
+        "it names the service, its Session and why")
+    (is (= [] (pass st)) "a second pass writes no second line")
+    (pass (step! st {:command :record-outcome :job "pg-told" :attempt 1 :outcome :completed
+                     :detail {:reason :session-down} :now 2000}))
+    (is (not-any? #(= "pg-told" (second %)) (some-> (ns-resolve 'nido.core.reconcile 'unread-exits) deref deref)) "once the Job closed, it is forgotten")))
+
 (defn- chat-enc [id]
   {:id id :owner {:kind :session :id session-k} :class :session :driver :darwin :caps {} :capabilities {}})
 
@@ -573,6 +629,62 @@
     (pass!)
     (is (= [[:stop "u"] [:end "chat-a"] [:remove "u"]] @log)
         "the next pass ends its chat, and only then removes the session")))
+
+(deftest an-ended-owners-session-is-removed-only-once-its-failed-service-is-confirmed-ended
+  ;; [owner-ends-state-ends] a service that failed was committed so without its Enclosure being
+  ;; ended, and a listing that does not show it is no confirmation that it is
+  (let [ws   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                 (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                 (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done
+                         :cwd "/wt/u" :session session-k})
+                 (step! {:command :record-merge :unit "u"})
+                 (step! {:command :close-workstream}))
+        sess (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                         :spec {} :now 1000})
+                 (step! {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                         :bound {:launcher launcher :session session-k} :now 1020})
+                 (step! {:command :record-outcome :job "pg" :attempt 1 :outcome :failed
+                         :detail {:reason :service-exited} :now 1500})
+                 (step! {:command :commit-session-down :now 2000}))
+        log  (atom [])
+        pass! (fn [end! stop?]
+                (reconcile/reap! {:states (constantly {"p/ws" ws session-k sess}) :submit (constantly nil)
+                                  :alive? (constantly true) :live (constantly {:live #{}})
+                                  :chat-ports (constantly []) :end! end! :stop? stop?
+                                  :remove! (fn [a] (swap! log conj [:remove (:unit a)])
+                                             {:key "k" :ws (:ws a)
+                                              :command {:command :record-provision-outcome :unit (:unit a)
+                                                        :attempt (:attempt a) :want (:want a) :outcome :done}})
+                                  :retry-ms 1 :now (constantly 5000)}))]
+    (pass! (fn [id] (swap! log conj [:end id]) {:ended false}) #(< 1 (count @log)))
+    (is (= [[:end "e-pg"] [:end "e-pg"]] @log) "asked until the pass is stopped, and never removed unanswered")
+    (reset! log [])
+    (pass! (fn [id] (swap! log conj [:end id]) {:ended (< 1 (count @log))}) (constantly false))
+    (is (= [[:end "e-pg"] [:end "e-pg"] [:remove "u"]] @log) "removed once its end is confirmed")))
+
+(deftest a-refused-destroy-is-made-again-only-while-its-refusal-is-not-committed
+  ;; [refused-is-terminal-refused-destroy-attempted-once]
+  (let [st    (atom (step! (closed-with-a-job)
+                           {:command :record-session-runtime :unit "u" :session "session:p/gone"}))
+        made  (atom 0)
+        pass! (fn [submit]
+                (reconcile/reap! {:states (fn [] {"p/ws" @st}) :submit submit
+                                  :alive? (constantly true) :live (constantly {:live #{}})
+                                  :chat-ports (constantly []) :end! (constantly {:ended true})
+                                  :remove! (fn [a] (swap! made inc)
+                                             {:key (str "k" @made) :ws (:ws a)
+                                              :command {:command :record-provision-outcome :unit (:unit a)
+                                                        :attempt (:attempt a) :want (:want a) :outcome :refused}})
+                                  :retry-ms 1 :now (constantly 5000)}))]
+    (pass! (constantly nil))
+    (is (= 1 @made))
+    (pass! (fn [{:keys [command]}] (swap! st step! (assoc command :now 5000)) nil))
+    (is (= [2 :refused] [@made (get-in @st [:units "u" :session :status])])
+        "a refusal lost before its commit leaves the destroy owed, and it is made again")
+    (pass! (constantly nil))
+    (is (= 2 @made) "and once committed, never")))
 
 (deftest a-session-no-session-is-named-for-is-held-until-its-session-is-named
   ;; An :up recorded before Sessions were named on it — or one that never came up — holds its

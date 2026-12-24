@@ -57,7 +57,7 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim observations-expire
-  "core-reconcile acts on an observation of something nido does not own only within the pass that made it: the next pass observes again, and an observation that failed is unavailable, on which nothing is ended or recorded as gone, never read as absent or empty. The one thing it keeps across passes is the usage it last sampled of an Attempt, which is only ever recorded as that Attempt's measure."
+  "core-reconcile acts on an observation of something nido does not own only within the pass that made it: the next pass observes again, and an observation that failed is unavailable, on which nothing is ended or recorded as gone, never read as absent or empty. It keeps two things across passes: the usage it last sampled of an Attempt, which is only ever recorded as that Attempt's measure, and, until the Job closes, which open service Jobs it has already said in the log have an exit that cannot be read, which decides nothing but whether that line is written again."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim events-before-probes

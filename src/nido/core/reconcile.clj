@@ -91,6 +91,23 @@
      :command {:command :record-outcome :job (:id t) :attempt (:attempt t) :outcome :cancelled
                :detail {:reason :opener-gone}}}))
 
+(defonce ^:private unread-exits
+  ;; [stream-key job-id] of each running service Job whose exit could not be read and was said so in
+  ;; the log. It decides nothing but whether the line is written again.
+  (atom #{}))
+
+(defn- tell-unread-exit!
+  "Write that the exit of service Job `t` of stream `k` cannot be read, for `e`: once per Job for as
+   long as this process runs, since nothing else shows a Job left open on it."
+  [k t ^Throwable e]
+  (let [[before] (swap-vals! unread-exits conj [k (:id t)])]
+    (when-not (contains? before [k (:id t)])
+      (binding [*out* *err*]
+        (println "nido-reaper - the exit of" (str (symbol (:type t))) (str "(" k ", job " (:id t) ")")
+                 "cannot be read:" (or (ex-message e) (str e))
+                 "- it stays open until it can be, or its session goes down")
+        (flush)))))
+
 (defonce ^:private retained
   ;; enclosure-id -> the last usage a pass sampled of it: what a service's Enclosure measured
   ;; while it lived, kept for the outcome of one whose process is gone by the time it is read.
@@ -359,7 +376,9 @@
    holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
    is committed, a reading of its Enclosure's members that answers none — read until it answers,
    whether or not the driver lists the Enclosure live — commits it :failed, its
-   Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
+   Attempt carrying the exit `exit-of` reads, or none where the process went without one; an exit
+   that could not be read decides nothing, is told in the log once per Job, and is read again by
+   the next pass. One whose
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
    A chat's Enclosure is ended the same way once each Session that recorded it has a down
    committed since that neither keeps the chat nor leaves it to another, and nothing is committed
@@ -375,7 +394,8 @@
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
    recorded in is confirmed not live by this pass, and the Session the session came up on is down
-   with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended
+   with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended, a service's
+   by an end this pass made and had answered, since a listing can miss one
    [owner-ends-state-ends]: a Session not down, or not yet named — the verb then names it, and it
    is recorded on the unit — is brought down through `:stop!`, and its
    Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is an
@@ -440,6 +460,9 @@
                 :let [t (get owners id)]
                 :when (and t (owner-ended? t))]
           (ended! id)))
+      ;; A Job that has closed is forgotten, so what was told does not grow.
+      (let [open (into #{} (map (fn [[k t]] [k (:id t)])) (service-jobs (states)))]
+        (swap! unread-exits #(into #{} (filter open) %)))
       ;; A Session's service Jobs, from the same reading.
       (doseq [[k t down?] (service-jobs (states))
               :let [enc   (get-in t [:launch :enclosure])
@@ -468,10 +491,12 @@
                                                  (constantly nil) enc)))))
 
           (not live?)
-          (let [exit (try (exit-of k (:id t) n) (catch Throwable _ {:unrecorded true}))
+          ;; An exit that could not be read is no evidence that none was kept, nor that the wrapper
+          ;; is gone: nothing is committed on it, and the next pass reads again.
+          (let [exit (try (exit-of k (:id t) n) (catch Throwable e (tell-unread-exit! k t e) nil))
                 code (:exit exit)]
             (when (or (int? code)
-                      (and (not (:running exit))
+                      (and (:unrecorded exit)
                            (> (- (now) (or (get-in t [:launch :at]) 0)) start-grace-ms)))
               (await! (submit (metered-command
                                (service-outcome k t :failed {:reason :service-exited}
@@ -496,7 +521,16 @@
       ;; still holds them [owner-ends-state-ends] [reap-converges].
       (when remove!
         (let [still-live #(and (not (contains? @ended %))
-                               (or (contains? (:live reading) %) (unread? % reading)))]
+                               (or (contains? (:live reading) %) (unread? % reading)))
+              ;; Whether each service Enclosure of the Session unit `unit` of `k` runs on is
+              ;; confirmed ended. A service that failed was committed so without ending its
+              ;; Enclosure, and one no listing shows may have been missed by it: each is ended here,
+              ;; which answers so for one that holds nothing.
+              services-ended? (fn [k unit]
+                                (let [sts (states)
+                                      sk  (get-in sts [k :units unit :session :runtime])]
+                                  (every? #(or (contains? @ended %) (ended! %))
+                                          (distinct (job-enclosures (get sts sk))))))]
           ;; A session whose Session is still up is brought down first: its down committed, the
           ;; passes after it end what that Session holds, and only then is it removed.
           ;; One no Session is named for is brought down the same way, and the Session the verb
@@ -521,7 +555,8 @@
                   :when (provision/claim! control [k (:unit a)])]
             (try
               (let [prior (provision/standing (attempt k (:unit a)))]
-                (when-not (provision/backing-off? prior :destroyed t)
+                (when (and (not (provision/backing-off? prior :destroyed t))
+                           (services-ended? k (:unit a)))
                   (let [a (assoc a :ws k :attempt (str (:unit a) " destroyed " t))
                         [post rec] (provision/settle (remove! a) prior :destroyed (now))
                         answer (when post (await! (submit post)))]
