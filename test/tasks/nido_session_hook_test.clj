@@ -109,6 +109,17 @@
       (state/remove-from-registry! "/w/told")
       (is (nil? (prompt)) "nor while its services are not up"))))
 
+(deftest a-chat-of-a-session-with-no-database-is-told-its-new-addresses-too
+  (telling
+    (fn [{:keys [up! start prompt]}]
+      (up! 4100 nil)
+      (start "startup")
+      (up! 4200 nil)
+      (let [note (str (:additionalContext (prompt)))]
+        (is (every? #(str/includes? note %) ["http://localhost:4200" "4201"]))
+        (is (not (re-find #"(?i)database|postgres" note)) "and nothing of a database it has not"))
+      (is (nil? (prompt)) "once"))))
+
 (deftest a-chat-still-on-its-old-database-is-told-to-change-no-data
   ;; What a chat left running by a move to another database meets [chat-told-new-addresses]: the
   ;; old one, up for other sessions, holds its port.

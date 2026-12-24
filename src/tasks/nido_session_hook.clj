@@ -139,8 +139,11 @@
                                     (when postgres (str "PostgreSQL port " postgres))]))
        ". They replace every address you were given for them earlier in this conversation, your"
        " session briefing included: use no other. The working copy is the same as before."
-       (if (contains? #{nil postgres} (:postgres started))
-         " So is the database."
+       (cond
+         ;; It started with no database, so its tools are connected to no old one.
+         (nil? (:postgres started)) nil
+         (= postgres (:postgres started)) " So is the database."
+         :else
          (str " Your database connection is not up to date: your database tools were connected when"
               " this chat started, to PostgreSQL port " (:postgres started) ", and are still"
               " connected to that old one"
@@ -175,9 +178,12 @@
           say?  (and (seq told)
                      (case hook-name
                        "SessionStart"     (some #(not= now %) told)
-                       "UserPromptSubmit" new?))]
+                       "UserPromptSubmit" new?))
+          ;; Made before the addresses are recorded as told: were it to fail after, no later
+          ;; prompt would say them.
+          note  (when say? (addresses-note now (first told)))]
       (when new? (events/append! id {:event :addresses :session session :told now}))
-      (when say? (addresses-note now (first told))))))
+      note)))
 
 (defn ^{:malli/schema [:=> [:cat :string [:maybe :string]] [:maybe :string]]}
   hook*
