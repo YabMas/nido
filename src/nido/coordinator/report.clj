@@ -1892,6 +1892,15 @@
    design and recording a landing are not here, and so stay the person's own."
   #{:intent :merge})
 
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  names-goal?
+  "Whether `text` — a string, or a record or ask read as one — speaks of a goal: the word goal or
+   intent, or doel, as the person may write it. Read to tell whether the person has had a say on a
+   workstream's goal, so it errs towards yes."
+  [text]
+  (boolean (and text (re-find #"(?i)(?<![a-z])(goal|intent|doel)(s|en)?(?![a-z])"
+                              (if (string? text) text (pr-str text))))))
+
 (def BlockerOption
   "One answerable branch of a blocker — what the human is picking BETWEEN.
 

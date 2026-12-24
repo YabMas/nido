@@ -21,7 +21,8 @@ or escalation withdraws it, so decide the matter yourself when it is yours to de
 
 ## Decide it yourself
 
-- The next stage of the recipe is not a person's: write the design, converge it, run a review,
+- The next stage of the recipe is not a person's: write down the intent the person's words state,
+  write the design, converge it, run a review,
   implement an approved design, address findings, push a branch, open a draft PR. Instruct the
   seat to do it.
 - A seat asks a question whose answer changes no claim, intent or stratum of an approved design —
@@ -31,7 +32,7 @@ or escalation withdraws it, so decide the matter yourself when it is yours to de
 
 ## Escalate to the person
 
-- The next step is the person's: stating or amending the intent, approving a design, accepting a
+- The next step is the person's: replacing an intent they wrote or approved, or adding a second, approving a design, accepting a
   triage verdict, asserting a phase gate, answering a blocker, merging, marking ready for review,
   pushing to main, closing. Landing is the one that can be handed on: to ask for it, escalate
   with an option carrying `:grants [:merge]`, not a command for them to run. While the person's

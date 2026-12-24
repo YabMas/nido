@@ -1055,7 +1055,7 @@
           [(str "Recipe: running, and the design is NOT cleared"
                 (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
                 ". Until it is, every unit job runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
-           (str "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the design (/design: envisioned against what the project's design already says about the change's scope, and converged by `bb nido:review:design` until it clears)."
+           (str "  Direct units through what the recipe owes, in order: the intent (a unit writes it down from what the person asked, needing no approval; one an agent wrote and the person has not approved a unit may replace, saying why; replacing any other, or adding a second, is the person's: ask them for an :intent grant), the design (/design: envisioned against what the project's design already says about the change's scope, and converged by `bb nido:review:design` until it clears)."
                 (except-left-alone left))
            "  A product question is a design question: put it to the person while designing, never after building."]
 

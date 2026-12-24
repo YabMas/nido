@@ -23,11 +23,12 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [gate/settings-json]})
   (Operation refusal
-    "Why a command must not run, or nil: a person's act — an intent, a design grant, a triage
+    "Why a command must not run, or nil: a person's act — a design grant, a triage
      acceptance, a phase gate, an answer, a landing, a PR merge or a close — run in a turn the core
      runs, a unit's or the conductor's, judged over what the commit gate reads the command to do,
      and admitted only as an unspent grant in the turn's workstream's core state, read through
      core-api, admits it. A turn the core does not run is the person's, and its acts are allowed.
-     Pushing, whatever the branch, and opening or readying a PR are not a person's act."
+     Writing down the goal of the turn's own workstream, pushing, whatever the branch, and opening
+     or readying a PR are not a person's act."
     {:signature [:=> [:catn [:input :map] [:env [:? [:maybe :map]]]] [:maybe :string]]
      :delegates [gate/acts]}))

@@ -30,8 +30,9 @@ the commit, since the origin clutch picks the fix up at its next `bb nido:core:u
 
 ## 2. Fix it
 
-Write down the goal yourself, from the message: it needs nobody's approval. Changing a goal that
-already stands, or adding a second, is the person's to decide; ask them.
+Write down the goal yourself, from the message: it needs nobody's approval. You may replace a goal
+an agent of this workstream wrote (`:supersedes`, saying why) as long as the person has not approved
+it. Replacing one they wrote or approved, or adding a second, is theirs to decide; ask them.
 
 Work in this workstream's worktree. A fix carries the test that fails without it. Follow
 CLAUDE.md's *Landing work — no pull requests*: one layer per commit with its brief, `bb nido:test`

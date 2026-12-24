@@ -4,12 +4,13 @@
    hook on Bash. Exit 2 with the reason on stderr blocks the command; 0 lets it
    run. Two judges: the project's own convention
    (`nido.session.commit-gate/verdict`), which fails open, and `refusal`: a
-   person's act is not run in a turn the core runs unless the person granted it.
+   person's act is not run in a turn the core runs unless the person granted it. Writing down the
+   goal of the turn's own workstream is an agent's to do, and needs no grant.
 
    A turn the core runs says so in its environment — NIDO_CORE_WS, its workstream's core key, and
    NIDO_CORE_UNIT for a unit's turn — and a grant is read from that workstream's state in the core,
    never from a ledger file. A background run's turn says NIDO_CORE_WORK instead: it has no
-   workstream to hold a grant, and is refused what no grant could ever admit (`never-a-runs?`)."
+   workstream to hold a grant, and is refused what only a grant could admit (`never-a-runs?`)."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -100,14 +101,16 @@
   (or (= :gh-pr kind) (and (= :nido-task kind) (contains? #{"nido:land" "nido:ship"} task))))
 
 (defn- never-a-runs?
-  "Whether the person's act `act` is refused a background run's turn: merging a pull request,
-   giving a grant — an ask's answer, words passed on with one, a drain slice's Land — taking one back
-   by sending a landing back, setting a drain's mode, or confirming an Establish workstream's outcome. The other person's acts are not refused there, because a run's skill is made to do
-   them — a recovery restores the sessions it repaired, a nido defect's fix lands."
-  [{:keys [kind task args]}]
-  (or (= :gh-pr kind)
+  "Whether the person's act `act` is refused a background run's turn: landing or merging, which
+   takes the person's Land and a run has no workstream to hold one; giving a grant — an ask's
+   answer, words passed on with one, a drain slice's Land — taking one back by sending a landing
+   back, setting a drain's mode, or confirming an Establish workstream's outcome. The other person's
+   acts are not refused there, because a run's skill is made to do them — a recovery restores the
+   sessions it repaired."
+  [{:keys [kind task args] :as act}]
+  (or (landing-act? act)
       (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
-        "nido:workstream:send-back" "nido:establish:confirm"} task)
+        "nido:workstream:send-back" "nido:workstream:pr:land" "nido:establish:confirm"} task)
       (and (generic-appends task) (appends-kind? never-a-runs-kinds args))))
 
 (defn- under?
@@ -121,33 +124,49 @@
                (fs/starts-with? (fs/real-path dir) (fs/real-path root)))
           (catch Exception _ nil)))))
 
+(defn- read-args
+  "The options `args` name, as task-args reads them, or nil when the gate cannot read one."
+  [args]
+  (let [[pos opts] (try (task-args/split-args args #{:pr}) (catch Exception _ nil))]
+    (when (and (some? opts) (not-any? #{:opaque} pos) (not-any? #{:opaque} (vals opts))) opts)))
+
+(defn- goal-entry?
+  "Whether `act` appends an :intent, a workstream's goal, through `nido:workstream:entry:add`."
+  [{:keys [kind task args]}]
+  (boolean (and (= :nido-task kind) (= "nido:workstream:entry:add" task) (appends-kind? #{:intent} args))))
+
+(defn- own-goal?
+  "Whether `act` writes the goal of workstream `ws-id` of `project`, the turn's own, naming it and
+   the kind where the gate can read them. No grant is asked for: an agent writes down the goal of
+   its own work. The goal's text is not judged here — a command may write the file it then
+   appends — so a change to a goal that stands is `entry-add*`'s to refuse without a grant."
+  [project ws-id {:keys [args] :as act}]
+  (boolean
+   (when (goal-entry? act)
+     ;; where the text comes from may be a variable: it does not say whose goal it is
+     (let [[pos opts] (try (task-args/split-args args) (catch Exception _ nil))
+           said       (fn [k] (when-let [v (get opts k)] (cond (= :opaque v) ::unread (keyword? v) (name v) :else (str v))))]
+       (and (not-any? #{:opaque} pos)
+            (= "intent" (said :kind))
+            (= ws-id (said :ws-id))
+            (contains? #{nil (name project)} (said :project)))))))
+
 (defn- granted?
-  "Whether `act` is one the person granted to unit turn `turn` ({:ws :unit :state}) by a grant
-   unspent in its workstream's core state: under :intent, `nido:workstream:entry:add` of an :intent
-   naming this workstream by its :ws-id; under :merge, `nido:workstream:pr:land` naming no PR or
+  "Whether `act` is one the person granted to unit turn `turn` ({:ws :unit :state}) by a :merge
+   grant unspent in its workstream's core state: `nido:workstream:pr:land` naming no PR or
    one the workstream records as its own (`ws/own-pr`), run in the unit's working copy, which it
    lands. Arguments the gate cannot read are granted nothing, a raw merge never is, and the
-   conductor's turn is granted nothing: a grant is the person's to a unit."
+   conductor's turn is granted nothing: a grant is the person's to a unit. Who gave it is not
+   asked: nido gives one to a drain's slice under the autonomy the person gave the drain."
   [{:keys [project ws-id unit state]} {:keys [kind task args dir]}]
   (boolean
-   (when (and (= :nido-task kind) unit)
-     (let [grants (set (keys (:grants state)))
-           [pos opts] (try (task-args/split-args args #{:pr}) (catch Exception _ nil))
-           readable? (and (some? opts) (not-any? #{:opaque} pos) (not-any? #{:opaque} (vals opts)))
-           own? (or (nil? (:ws-id opts)) (= ws-id (str (:ws-id opts))))]
-       (cond
-         (= "nido:workstream:entry:add" task)
-         (and readable? (= ws-id (str (:ws-id opts))) (= :intent (try (keyword (:kind opts)) (catch Exception _ nil)))
-              (contains? grants :intent))
-
-         (= "nido:workstream:pr:land" task)
-         (and readable? own? (contains? grants :merge)
-              (or (nil? (:pr opts))
-                  (some-> (try (ws/read-ws project ws-id) (catch Exception _ nil))
-                          (ws/own-pr (:pr opts))))
-              (under? dir (get-in state [:units unit :session :cwd])))
-
-         :else false)))))
+   (when (and (= :nido-task kind) unit (= "nido:workstream:pr:land" task) (contains? (:grants state) :merge))
+     (when-let [opts (read-args args)]
+       (and (or (nil? (:ws-id opts)) (= ws-id (str (:ws-id opts))))
+            (or (nil? (:pr opts))
+                (some-> (try (ws/read-ws project ws-id) (catch Exception _ nil))
+                        (ws/own-pr (:pr opts))))
+            (under? dir (get-in state [:units unit :session :cwd])))))))
 
 (def ^:private readable
   "What an agent is told of a call the gate could not read."
@@ -167,9 +186,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :map [:? [:maybe :map]]] [:maybe :string]]}
   refusal
-  "Why a Bash command must not run, or nil: a person's act — an intent, an answer, a landing, a PR
+  "Why a Bash command must not run, or nil: a person's act — an answer, a landing, a PR
    merge or a close — run in a turn the core runs, judged over what the commit gate reads the
    command to do, unless an unspent grant in that workstream's core state admits it (`granted?`).
+   The goal of the turn's own workstream is its agent's to write (`own-goal?`); another's is not.
    In a background run's turn, which has no workstream, only what `never-a-runs?` names is refused.
    A turn the core does not run is the person's, and its acts are allowed. `env` is the hook's
    environment (default the process's). A core that does not answer within `core-wait-ms` admits
@@ -189,9 +209,17 @@
                  state (delay (in-time end #(wcore/state p ws-id)))
                  turn  (delay {:project p :ws-id ws-id :unit (get env "NIDO_CORE_UNIT") :state @state})]
              (when-let [[a act] (some #(when-let [phrase (persons-act %)]
-                                         (when-not (and @state (in-time end (fn [] (granted? @turn %)))) [% phrase]))
+                                         (when-not (or (own-goal? p ws-id %)
+                                                       (and (not (goal-entry? %)) @state
+                                                            (in-time end (fn [] (granted? @turn %)))))
+                                           [% phrase]))
                                       acts)]
                (cond
+                 (goal-entry? a)
+                 (str "Blocked: a turn nido runs writes the goal of its own workstream only, and the gate cannot tell "
+                      "that this command does. Write it out: `bb --config <nido>/bb.edn nido:workstream:entry:add "
+                      ":project " (name p) " :ws-id " ws-id " :kind intent :file <edn>`.")
+
                  (nil? @state)
                  (str "Blocked: " act " is the person's to do, and nido's core did not answer whether they "
                       "granted it. Nothing was refused for good: run the command again in a minute. If the "

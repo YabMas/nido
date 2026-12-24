@@ -176,6 +176,9 @@
      before is legacy, asked under a fixed line with its :needs leading the context. A summary
      that only says where the blocker came from is no context and is dropped."
     {:signature [:=> [:catn [:blocker [:maybe :map]]] :map]})
+  (Operation names-goal?
+    "Whether `text`, a string or a record or ask read as one, speaks of a goal; errs towards yes."
+    {:signature [:=> [:catn [:text :any]] :boolean]})
   (Operation blocker-questions
     "A blocker's questions, in either form and era, as a vector of parts {:id :question :context
      :recommendation? :options} — a blocker asking in :needs is one question, read through

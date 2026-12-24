@@ -31,8 +31,16 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-intent
-  "An :intent that entry-add* appends in a unit's turn on that workstream spends the :intent grant that admitted it: entry-add* sends the core one :spend-grant, keyed by the intent's ledger seq. A core that does not answer leaves the grant held, and entry-add* says so."
-  {:evidence "round" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
+  "An :intent that entry-add* appends to a workstream that states a goal already, in a unit's turn on it that holds the person's :intent grant, spends that grant: entry-add* sends the core one :spend-grant, keyed by the intent's ledger seq. An :intent admitted without the grant spends none. A core that does not answer after the append leaves the grant held, and entry-add* says so."
+  {:evidence "test" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
+
+(Claim the-persons-goal-is-changed-by-the-person
+  "In a turn the core runs, entry-add* replaces a workstream's goal without the person's :intent grant only in a turn of that workstream, and only a goal whose index row says an agent wrote it and nobody approved it, the person having had no say since: no answer or message of theirs there speaks of its goal and no grant, a Land included, was given. A goal they wrote or approved, one whose row does not say who wrote it, and a second goal beside the first need the grant, held by the unit whose turn it is; without it, or when the core does not answer, entry-add* refuses and appends nothing. The goal replaced stays on the ledger, named by the new one's :supersedes."
+  {:evidence "test" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
+
+(Claim an-agents-goal-says-so
+  "entry-add* marks an :intent on its index row as an agent's and unapproved exactly when a turn the core runs writes it without the person's :intent grant. The goal's text cannot carry the mark, so no writer sets it or leaves it out."
+  {:evidence "test" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-landing-closed-set
   "What may be granted is one closed set in the report vocabulary, which both the option and the answer schema enumerate."

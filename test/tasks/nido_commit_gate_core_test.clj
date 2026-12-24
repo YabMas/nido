@@ -64,7 +64,65 @@
           t   (System/currentTimeMillis)]
       (is (re-find #"core did not answer" (or (gate/refusal (bash land "/x") env) "")))
       (is (< (- (System/currentTimeMillis) t) 10000))
-      (is (nil? (gate/refusal (bash "bb nido:session:status" "/x") env)) "and holds up nothing else"))))
+      (is (nil? (gate/refusal (bash "bb nido:session:status" "/x") env)) "and holds up nothing else")
+      (is (nil? (gate/refusal (bash "bb nido:workstream:entry:add :project brian :ws-id ws-1 :kind intent :file /tmp/i.edn" "/x") env))
+          "nor the goal, which needs no grant"))))
+
+(deftest an-agent-writes-the-goal-of-its-own-workstream
+  ;; the person decided (2026-12-24): writing down a goal needs no approval, whoever started the work
+  (with-redefs [wcore/state (fn [_ _] (throw (ex-info "the core is not asked" {})))]
+    (let [goal "bb --config /n/bb.edn nido:workstream:entry:add :project brian :kind intent :file /tmp/i.edn"]
+      (doseq [env [{"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "brian/ws-1"}]]
+        (testing "its own, named"
+          (doseq [cmd [(str goal " :ws-id ws-1")
+                       "bb nido:workstream:entry:add :ws-id ws-1 :kind :intent :file \"$F\""
+                       (str "cat > /tmp/i.edn <<'EOF'\n{:format :intent}\nEOF\n" goal " :ws-id ws-1")]]
+            (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))
+        (testing "no other's, and none the gate cannot tell is its own"
+          (doseq [cmd [(str goal " :ws-id ws-2") goal (str goal " :ref BR-9") (str goal " :ws-id \"$W\"")
+                       "bb nido:workstream:entry:add :project fukan :ws-id ws-1 :kind intent :file /tmp/i.edn"
+                       "bb nido:workstream:entry:add :ws-id ws-1 :kind \"$K\" :file /tmp/i.edn"
+                       "bb nido:ticket:append :br BR-9 :kind intent :file /tmp/i.edn"]]
+            (is (re-find #"^Blocked: " (or (gate/refusal (bash cmd "/x") env) "")) cmd))
+          (is (re-find #":project brian :ws-id ws-1 :kind intent" (or (gate/refusal (bash goal "/x") env) ""))
+              "and it is told how to write it"))
+        (testing "every other record of the person's stays theirs"
+          (doseq [kind ["triage-accepted" "phase-gate" "blocker-answered" "grant" "merged" "closed" "recipe"
+                        "autonomy-granted" "establish"]]
+            (is (some? (gate/refusal (bash (str "bb nido:workstream:entry:add :project brian :ws-id ws-1 :kind " kind
+                                                " :content x") "/x") env)) kind)))))))
+
+(deftest a-slice-lands-under-the-grant-its-drain-earned-and-no-other
+  ;; nido gives a cleared slice its grant under the autonomy the person gave the drain
+  (fake-core/with-fake-core
+    (fn [c]
+      (doseq [s ["ws-s1" "ws-s2" "ws-d"]]
+        (fake-core/seed! c :brian s [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}]))
+      (fake-core/seed! c :brian "ws-s1" [{:command :give-grant :grant :merge :by "nido"}])
+      (is (nil? (gate/refusal (bash land *wt*) {"NIDO_CORE_WS" "brian/ws-s1" "NIDO_CORE_UNIT" "u"}))
+          "the slice it covers")
+      (doseq [env [{"NIDO_CORE_WS" "brian/ws-s2" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "brian/ws-d"}
+                   {"NIDO_CORE_WS" "brian/ws-d" "NIDO_CORE_UNIT" "u"}]]
+        (is (re-find #"person's to do" (or (gate/refusal (bash land *wt*) env) "")) (pr-str env))
+        (is (some? (gate/refusal (bash (str land " :ws-id ws-s1") *wt*) env)) "nor by naming the covered slice"))
+      (doseq [act ["nido:drain:land :slice ws-s2" "nido:drain:approve :proposal 3" "nido:drain:mode :mode autonomous"
+                   "nido:drain:close"]]
+        (is (some? (gate/refusal (bash (str "bb " act) *wt*) {"NIDO_CORE_WS" "brian/ws-d"})) act)))))
+
+(deftest nidos-own-repair-waits-for-land
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :nido "ws-f" [{:command :open-unit :unit "phonehome-defect-1" :project "nido" :goal "g" :session-cwd *wt*}])
+      (let [env {"NIDO_CORE_WS" "nido/ws-f" "NIDO_CORE_UNIT" "phonehome-defect-1"}]
+        (doseq [cmd [land "bb nido:land" "bb nido:ship"]]
+          (is (re-find #"person's to do" (or (gate/refusal (bash cmd *wt*) env) "")) cmd))
+        (fake-core/seed! c :nido "ws-f" [{:command :give-grant :grant :merge :by "person"}])
+        (is (nil? (gate/refusal (bash land *wt*) env)) "once they press Land it lands")
+        (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash "bb nido:land" *wt*) env) "")) "by that verb alone")))))
+
+(deftest a-persons-own-session-lands-as-it-did
+  (doseq [cmd ["bb nido:land" "bb nido:land :rev abc" land "bb nido:land:record"]]
+    (is (nil? (gate/refusal (bash cmd *wt*) {"HOME" "/h"})) cmd)))
 
 (deftest a-gh-call-the-gate-cannot-read-says-how-to-write-it
   (fake-core/with-fake-core
@@ -109,17 +167,18 @@
           (is (re-find #"person's to do" (or (gate/refusal back env) "")) (pr-str env)))
         (is (nil? (gate/refusal back {})) "outside every turn it is the person's")))))
 
-(deftest a-background-runs-turn-merges-nothing-and-sets-no-mode
+(deftest a-background-runs-turn-lands-nothing-and-sets-no-mode
   (let [env {"NIDO_CORE_WORK" "work:brian/run-1"}]
     (doseq [cmd ["gh pr merge 12 --squash" "gh pr \"$V\" 12" "gh api -X PUT repos/o/r/pulls/1/merge"
                  "bb nido:drain:mode :drain ws-d :mode autonomous" "bb nido:drain:land :slice ws-s" "bb nido:establish:confirm :ws-id ws-e"
                  "bb nido:workstream:blocker:answer :answer yes :grants merge"
                  "bb nido:workstream:tell :words go :grants merge"
+                 "bb nido:land" "bb nido:land :rev abc" "bb nido:ship" land
                  "bb nido:workstream:entry:add :ws ws-d :kind autonomy-granted :content x"
                  "bb nido:workstream:entry:add :ws ws-e :kind establish-concluded :content x"]]
       (is (re-find #"person's to do" (gate/refusal (bash cmd "/x") env)) cmd))
     (testing "what a run's skill is made to do still runs"
-      (doseq [cmd ["bb nido:recovery:restore" "bb nido:land" "jj git push -b fix" "gh pr create --title t"
+      (doseq [cmd ["bb nido:recovery:restore" "bb nido:land:check" "jj git push -b fix" "gh pr create --title t"
                    "bb nido:workstream:tell :words hello"]]
         (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))))
 
@@ -140,21 +199,14 @@
   (fake-core/with-fake-core
     (fn [c]
       (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
-                                        {:command :give-grant :grant :merge :by "person"}
-                                        {:command :give-grant :grant :intent :by "person"}])
+                                        {:command :give-grant :grant :merge :by "person"}])
       (with-redefs [ws/read-ws (fn [_ id] (when (= "ws-1" id)
                                             {:id id :external-refs [{:adapter :github :id "o/r#7"}]}))]
         (let [env     {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}
-              refused (fn [cmd] (gate/refusal (bash cmd *wt*) env))
-              intent  "bb nido:workstream:entry:add :project brian :kind intent :file /tmp/i.edn"]
+              refused (fn [cmd] (gate/refusal (bash cmd *wt*) env))]
           (testing "a landing names no PR, or the workstream's own"
             (is (nil? (refused land)))
             (is (nil? (refused (str land " :pr 7"))))
             (is (nil? (refused (str land " :pr o/r#7"))))
             (is (some? (refused (str land " :pr 8"))))
-            (is (some? (refused (str land " :pr o/other#7")))))
-          (testing "an intent is appended to this workstream, by its id"
-            (is (nil? (refused (str intent " :ws-id ws-1"))))
-            (is (some? (refused (str intent " :ws-id ws-2"))))
-            (is (some? (refused (str intent " :ref BR-9"))) "a ref may name another workstream")
-            (is (some? (refused "bb nido:ticket:append :br BR-9 :kind intent :file /tmp/i.edn")))))))))
+            (is (some? (refused (str land " :pr o/other#7"))))))))))

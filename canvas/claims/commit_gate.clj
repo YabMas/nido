@@ -38,6 +38,14 @@
   "In a turn the core runs, a person's act runs only on an answer that admits it: refusal answers within a bound well short of the one the host puts on the hook, past which the host would let the command run, and refuses the act when the core has not said by then what is granted."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
+(Claim a-turn-writes-its-own-goal
+  "In a unit's or the conductor's turn, refusal admits nido:workstream:entry:add of an :intent that names the turn's own workstream, with no grant and without asking the core. One naming another workstream or none, one whose kind, workstream or project the gate cannot read, and an :intent through any other generic append are refused, whatever is granted."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
+(Claim a-background-run-lands-nothing
+  "In a background run's turn, which no person's Land can reach, refusal refuses every landing it reads in the command: nido:workstream:pr:land, nido:land, nido:ship and a gh merge."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
 (Claim gate-that-cannot-run-blocks-a-core-turn
   "The installed hook blocks the command it was started for when the gate itself could not run in a turn the core runs; in a person's session it lets the command through."
   {:evidence "test" :owner with-gate :reads [with-gate] :kind "guarantee" :source "judged"})

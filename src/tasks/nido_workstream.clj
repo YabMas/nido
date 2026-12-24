@@ -114,9 +114,100 @@
                              " and name the digest it prints")
                         {:missing (vec missing)}))))))
 
+(defn- turn-env
+  "This process's environment, which names the core turn it runs in."
+  []
+  (into {} (System/getenv)))
+
+(defn- read-goal
+  "The :intent record `body` holds, or nil when it is no map."
+  [body]
+  (let [r (try (edn/read-string body) (catch Exception _ nil))] (when (map? r) r)))
+
+(defn- past-the-first?
+  "Whether the :intent `body` joins a workstream that states a goal already: it replaces one
+   (:supersedes) or stands beside it (:independent). The append refuses a later goal that says
+   neither, and a first one that says either."
+  [body]
+  (let [r (read-goal body)] (boolean (or (:supersedes r) (:independent r)))))
+
+(defn- says-on-the-goal
+  "How often the person had a say on the goal of workstream `ws-id`, whose core state is `state`: each
+   ask they answered, blocker they answered, grant recorded in words and message they wrote that
+   speaks of it (`report/names-goal?`), and every grant given there, a Land above all, which approves
+   what the work is judged against. An answer whose words cannot be found counts. Nothing counted is
+   ever taken away, so a higher number than an earlier one is a say since."
+  [project ws-id state]
+  (let [entries (fn [k] (keep #(ws/entry-at-seq project ws-id (:seq %))
+                              (filter #(= k (:kind %)) (:entries (ws/read-ws project ws-id)))))
+        n       (fn [pred xs] (count (filter pred xs)))]
+    (+ (n (fn [{:keys [binds content] :as ask}]
+            (when (and (= :answered (:status ask)) (not (d/machine-ask? ask)))
+              (let [said (keep #(get-in state [:jobs % :resolution :answered]) binds)]
+                (or (empty? said) (report/names-goal? content) (some report/names-goal? said)))))
+          (vals (:operator-asks state)))
+       (n #(and (= :person (:from %)) (report/names-goal? (:text %))) (:chat state))
+       (n #(and (not= :nido (:by %))
+                (or (report/names-goal? %)
+                    (report/names-goal? (ws/entry-at-seq project ws-id (:blocker-seq %)))))
+          (entries :blocker-answered))
+       (n report/names-goal? (entries :grant))
+       (:grant-seq state 0))))
+
+(defn- agents-goal?
+  "Whether the goal `body` replaces is an agent's to replace: one whose index row nido stamped as
+   written by an agent and approved by nobody (`:unapproved`), the person having had no say on it
+   since (`says-on-the-goal`). Any other — written by the person, approved by them, or not said
+   whose — is the person's."
+  [project ws-id body state]
+  (let [n     (get-in (read-goal body) [:supersedes :seq])
+        stamp (some #(when (and (= n (:seq %)) (= :intent (:kind %))) (:unapproved %))
+                    (:entries (ws/read-ws project ws-id)))]
+    (boolean (and stamp (<= (says-on-the-goal project ws-id state) (:said stamp 0))))))
+
+(defn- goal-leave!
+  "By whose leave the :intent `body` joins workstream `ws-id`: nil outside every turn the core runs,
+   where it is the person's; {:by :granted} under the person's :intent grant, held by a unit whose
+   turn this is; else {:by :agent :said n} — a workstream's first goal, or one replacing a goal that
+   is the agent's own (`agents-goal?`), in a turn of that workstream — with how often the person had
+   a say by then, left out when the core does not answer. Any other is refused: the work is judged
+   against its goal, so moving one the person wrote or approved, or adding a second a design may
+   serve instead, is theirs. A core that cannot say what they granted or answered admits no change."
+  [project ws-id body env]
+  (when (or (get env "NIDO_CORE_WS") (get env "NIDO_CORE_WORK"))
+    (let [state  (try (wcore/state project ws-id) (catch Exception _ ::unanswered))
+          own?   (= (wcore/ws-key project ws-id) (get env "NIDO_CORE_WS"))
+          agents (fn [] (cond-> {:by :agent}
+                          (not= ::unanswered state) (assoc :said (says-on-the-goal project ws-id state))))]
+      (cond
+        (not (past-the-first? body)) (agents)
+
+        (and own? (= ::unanswered state))
+        (throw (ex-info (str "This workstream states a goal already, and nido's core did not answer whether the "
+                             "person approved it or granted another. Run it again in a minute.")
+                        {:reason :core-unanswered}))
+
+        (and own? (get env "NIDO_CORE_UNIT") (contains? (:grants state) :intent)) {:by :granted}
+        (and own? (agents-goal? project ws-id body state))                        (agents)
+
+        :else
+        (throw (ex-info (str "This workstream states a goal already, and it is the person's to change: they wrote or "
+                             "approved it, or the record does not say whose it is. Replacing it (:supersedes), or "
+                             "adding one beside it (:independent), takes their word. Ask them with nido's ask tool, "
+                             "saying what would change and why.")
+                        {:reason :goal-change-not-granted}))))))
+
+(defn- goal-stamp
+  "What the index row of an :intent appended by `leave` (`goal-leave!`) says of who wrote it: under
+   :unapproved, that an agent did with no word of the person's, and how often they had a say by then.
+   It is on the row and never in the goal's text, which the writer hands over: no writer sets it or
+   leaves it out, and a reader that does not know it reads the goal as ever."
+  [{:keys [by] :as leave}]
+  (when (= :agent by) {:unapproved (into {:by :agent} (select-keys leave [:said]))}))
+
 (defn- spend-intent-grant!
   "Spend the person's :intent grant on workstream `ws-id` once a unit's turn has appended the
-   intent it admitted, at ledger seq `n`: one grant admits one intent. `env` is the environment of
+   change of goal it admitted, at ledger seq `n`: one grant admits one change. `env` is the environment of
    the process appending. Outside a unit's turn on this workstream there is no grant to spend, and
    the core refuses where none is held. A core that does not answer leaves the grant held, and that
    is said."
@@ -136,7 +227,9 @@
    same split nido:ticket:append makes, and for the same reason: a typed report
    is EDN, which does not survive a shell argument intact at any useful size.
 
-   An :intent appended in a unit's turn spends the person's grant that admitted it. One that
+   In a turn the core runs an agent writes the workstream's first :intent, and replaces one that is
+   an agent's own, with no approval, and nido marks it so on its index row (`goal-stamp`); any other change of goal needs
+   the person's :intent grant, and spends it (`goal-leave!`). One that
    amends a goal something was already built on is followed by
    what the amendment still owes, so its author reads the whole chain at the
    append that started it rather than one refusal at a time."
@@ -146,9 +239,11 @@
         k     (keyword (or kind "note"))
         body  (if file (slurp (str file)) (or content ""))
         _     (check-walk-screenshots! k body)
-        n     (ws/append-entry! p ws-id {:kind k} body)]
+        env   (turn-env)
+        leave (when (= :intent k) (goal-leave! p ws-id body env))
+        n     (ws/append-entry! p ws-id (merge {:kind k} (goal-stamp leave)) body)]
     (when (= :intent k)
-      (spend-intent-grant! p ws-id n (System/getenv))
+      (when (= :granted (:by leave)) (spend-intent-grant! p ws-id n env))
       (run! println (owed-lines p ws-id n)))
     n))
 

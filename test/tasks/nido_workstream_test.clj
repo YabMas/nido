@@ -734,3 +734,171 @@
               (fake-core/seed! c :brian id [{:command :give-grant :grant :intent :by "person"}])
               (spend 3 env)
               (is (held?) "the same append asked again spends no later grant"))))))))
+
+(defn- answered-ask
+  "Core state in which the person answered `answer` to an ask asking `question`."
+  [question answer]
+  {:operator-asks {"a" {:id "a" :status :answered :binds #{"c1"} :content {:question question :explored "x"}}}
+   :jobs {"c1" {:id "c1" :resolution (when answer {:answered answer})}}})
+
+(deftest a-land-approves-the-goal-as-it-stands
+  ;; the grant names no goal: it approves what the work it lands is judged against
+  (with-tmp
+    (fn [_]
+      (fake-core/with-fake-core
+        (fn [c]
+          (let [id    (:id (ws/create! :brian {:external-refs []}))
+                env   {"NIDO_CORE_WS" (str "brian/" id) "NIDO_CORE_UNIT" "u"}
+                goals (fn [] (filter (comp #{:intent} :kind) (:entries (ws/read-ws :brian id))))
+                add   (fn [r] (with-redefs [task/turn-env (constantly env)]
+                                (task/entry-add* {:project "brian" :ws-id id :kind "intent" :content (pr-str r)})))
+                goal  {:format :intent :goal "g" :done-when ["d"]}]
+            (fake-core/seed! c :brian id [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+            (with-out-str
+              (add goal)
+              (add (assoc goal :goal "g1" :supersedes {:seq (:seq (last (goals))) :why "w"})))
+            (is (= 2 (count (goals))) "before Land the agent adjusts its own goal")
+            (let [stands (:seq (last (goals)))
+                  change (assoc goal :goal "g2" :supersedes {:seq stands :why "w"})
+                  refused? #(= :goal-change-not-granted
+                               (try (add change) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))]
+              (fake-core/seed! c :brian id [{:command :give-grant :grant :merge :by "person"}])
+              (is (refused?))
+              (is (= ["g1" stands] ((juxt :goal :seq) (ws/latest-entry :brian id :intent))) "the goal still stands")
+              (fake-core/seed! c :brian id [{:command :spend-grant :grant :merge}])
+              (is (refused?) "nor once the Land is spent"))))))))
+
+(deftest a-goal-is-changed-by-whoever-it-belongs-to
+  ;; the person decided (2026-12-24): an agent writes a goal, and changes one an agent wrote; one the
+  ;; person wrote or approved, or whose writer nothing says, takes their word
+  (with-tmp
+    (fn [_]
+      (let [goal   {:format :intent :goal "g" :done-when ["d"]}
+            state  (atom {})
+            spent  (atom [])
+            fresh  #(:id (ws/create! :brian {:external-refs []}))
+            unit   (fn [id] {"NIDO_CORE_WS" (str "brian/" id) "NIDO_CORE_UNIT" "u"})
+            seat   (fn [id] {"NIDO_CORE_WS" (str "brian/" id)})
+            ;; each goal as read, with who its index row says wrote it
+            goals  (fn [id] (mapv #(assoc (ws/entry-at-seq :brian id (:seq %)) :by (get-in % [:unapproved :by]))
+                                  (filter (comp #{:intent} :kind) (:entries (ws/read-ws :brian id)))))
+            add    (fn [env id r]
+                     (with-redefs [task/turn-env (constantly env)]
+                       (let [e (atom nil)]
+                         (with-out-str
+                           (try (task/entry-add* {:project "brian" :ws-id id :kind "intent" :content (pr-str r)})
+                                (catch clojure.lang.ExceptionInfo x (reset! e x))))
+                         (:reason (ex-data @e)))))
+            change (fn [id] (assoc goal :goal (str "g" (count (goals id)))
+                                   :supersedes {:seq (:seq (last (goals id))) :why "moved"}))
+            agents (fn [] (let [id (fresh)] (is (nil? (add (unit id) id goal))) id))
+            persons (fn [] (let [id (fresh)] (is (nil? (add {} id goal))) id))]
+        (with-redefs [wcore/state (fn [_ _] @state)
+                      task/spend-intent-grant! (fn [_ _ n _] (swap! spent conj n) (swap! state dissoc :grants))]
+          (testing "the first goal needs no approval, and says an agent wrote it"
+            (is (= [:agent] (map :by (goals (agents)))))
+            (is (= [nil] (map :by (goals (persons)))) "while one written outside every turn does not"))
+          (testing "an agent's goal nobody approved is changed by an agent of that workstream, both versions kept"
+            (doseq [env [unit seat]]
+              (let [id (agents)]
+                (is (nil? (add (env id) id (change id))))
+                (is (nil? (add (env id) id (change id))) "and again")
+                (let [[a b c] (goals id)]
+                  (is (= ["g" "g1" "g2"] (map :goal [a b c])))
+                  (is (= [(:seq a) (:seq b)] (map #(get-in % [:supersedes :seq]) [b c])))
+                  (is (= :agent (:by c))))))
+            (is (= [] @spent) "no grant is spent"))
+          (testing "but by no agent of another workstream, and no background run"
+            (let [id (agents)]
+              (doseq [env [(unit "ws-other") (seat "ws-other") {"NIDO_CORE_WORK" "work:brian/r"}]]
+                (is (= :goal-change-not-granted (add env id (change id))) (pr-str env)))
+              (is (= 1 (count (goals id))))))
+          (testing "a second goal beside it stays the person's"
+            (let [id (agents)]
+              (is (= :goal-change-not-granted (add (unit id) id (assoc goal :independent true))))))
+          (testing "a goal the person wrote, or whose writer nothing says, is the person's"
+            (let [id (persons)]
+              (doseq [env [unit seat]]
+                (is (= :goal-change-not-granted (add (env id) id (change id)))))
+              (is (= 1 (count (goals id))))))
+          (testing "one the person approved, or answered about, is the person's from then on"
+            (doseq [[what st] {"an ask about the goal"       (answered-ask "Is the goal right?" "Yes")
+                               "an answer naming it"         (answered-ask "Which way?" "Yes, that goal is good")
+                               "an answer in Dutch"          (answered-ask "Which way?" "Ja, dat doel klopt")
+                               "an answer nothing holds"     (answered-ask "Which way?" nil)
+                               "a message about it"          {:chat [{:id "m" :from :person :text "The goal is fine."}]}
+                               "a Land"                      {:grants {:merge {:by "person" :occurrence 1}} :grant-seq 1}
+                               "a Land since spent"          {:grant-seq 1}}]
+              (reset! state {})
+              (let [id (agents)]
+                (reset! state st)
+                (is (= :goal-change-not-granted (add (unit id) id (change id))) what)
+                (is (= 1 (count (goals id))))))
+            (reset! state {})
+            (let [id (agents)]
+              (ws/append-entry! :brian id {:kind :blocker}
+                                (pr-str {:format :blocker :summary "s" :needs "Is this goal right?" :after "it goes on"}))
+              (is (nil? (add (unit id) id (change id))) "a question still open approves nothing")
+              (ws/append-entry! :brian id {:kind :blocker-answered}
+                                (pr-str {:format :blocker-answered :summary "Yes."
+                                         :blocker-seq (:seq (last (:entries (ws/read-ws :brian id))))}))
+              (is (some? (add (unit id) id (change id))))))
+          (testing "what they said before it was written approves nothing written since"
+            (reset! state {:chat [{:id "m" :from :person :text "The goal is up to you."}] :grant-seq 1})
+            (let [id (agents)]
+              (is (nil? (add (unit id) id (change id))))
+              (is (nil? (add (unit id) id (change id))))
+              (swap! state update :chat conj {:id "m2" :from :person :text "That goal is right."})
+              (is (= :goal-change-not-granted (add (unit id) id (change id))) "and what they say after does")
+              (is (= 3 (count (goals id)))))
+            (reset! state {}))
+          (testing "words that do not speak of it leave it the agent's"
+            (let [id (agents)]
+              (doseq [st [(answered-ask "Red or blue?" "Red")
+                          {:chat [{:id "m" :from :conductor :text "The goal is written."}]}
+                          (assoc-in (answered-ask "Is the goal right?" nil) [:operator-asks "a" :status] :withdrawn)]]
+                (reset! state st)
+                (is (nil? (add (unit id) id (change id))) (pr-str st))))
+            (reset! state {}))
+          (testing "the person's goal is changed under their grant, once, and stays the person's"
+            (let [id (persons)]
+              (reset! state {:grants {:merge {:by "person"}}})
+              (is (= :goal-change-not-granted (add (unit id) id (change id))) "a Land is no word on the goal")
+              (reset! state {:grants {:intent {:by "person"}}})
+              (is (= :goal-change-not-granted (add (seat id) id (change id))) "the grant is a unit's")
+              (is (nil? (add (unit id) id (change id))))
+              (is (= 1 (count @spent)))
+              (is (= [nil nil] (map :by (goals id))))
+              (is (= :goal-change-not-granted (add (unit id) id (change id))))
+              (reset! state {:grants {:intent {:by "person"}}})
+              (is (nil? (add (unit id) id (assoc goal :independent true))) "or one is added beside it")
+              (is (nil? (add {} id (assoc goal :goal "p" :supersedes {:seq (:seq (last (goals id))) :why "w"})))
+                  "outside every turn the person changes it as before")))
+          (testing "nobody says for nido who wrote it"
+            (let [id (fresh)]
+              (doseq [env [{} (unit id)]]
+                (doseq [k [:by :unapproved]]
+                  (let [e (try (with-redefs [task/turn-env (constantly env)]
+                                 (task/entry-add* {:project "brian" :ws-id id :kind "intent" :unapproved {:by :agent}
+                                                   :content (pr-str (assoc goal k {:by :agent}))}))
+                               (catch clojure.lang.ExceptionInfo x x))]
+                    (is (instance? Throwable e) "the text takes no such field"))))
+              (is (= [] (goals id)))
+              (with-redefs [task/turn-env (constantly {})]
+                (task/entry-add* {:project "brian" :ws-id id :kind "intent" :unapproved {:by :agent} :content (pr-str goal)}))
+              (is (= [nil] (map :by (goals id))) "nor does the command")))
+          (testing "one written while the core did not answer is an agent's, on which any say counts"
+            (let [id (fresh)]
+              (with-redefs [wcore/state (fn [_ _] (throw (ex-info "no core" {})))]
+                (is (nil? (add (unit id) id goal))))
+              (is (= [:agent] (map :by (goals id))))
+              (reset! state {:chat [{:id "m" :from :person :text "The goal is fine."}]})
+              (is (= :goal-change-not-granted (add (unit id) id (change id))))
+              (reset! state {})
+              (is (nil? (add (unit id) id (change id))))))
+          (testing "a core that does not answer admits no change"
+            (let [id (agents)]
+              (with-redefs [wcore/state (fn [_ _] (throw (ex-info "no core" {})))]
+                (is (= :core-unanswered (add (unit id) id (change id)))))
+              (is (= 1 (count (goals id)))))))))))
+
