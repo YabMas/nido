@@ -90,7 +90,7 @@
   {:evidence "round" :owner core/platform-core :reads [core/loaded-root core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim services-run-a-release-verbs-run-the-checkout
-  "The skills, hooks and verbs a clutch's services hand an agent or run for it are nido's live source, the checkout a release was copied from, never the release's copy: the intake host and the dashboard take nido-source-dir, and the core the checkout its service definition names. What must agree with the core that runs is the exception and comes from the release the clutch has installed: the conductor's tools, the executor's hook and ask tool, and the nido verbs a core turn is told to run."
+  "The skills, hooks and verbs a clutch's services hand an agent or run for it are nido's live source, the checkout a release was copied from, never the release's copy: the intake host and the dashboard take nido-source-dir, and the core the checkout its service definition names. What must agree with the core that runs is the exception and comes from the release the clutch has installed: the conductor's tools, the executor's hook and ask tool, the nido verbs a core turn is told to run, and the front of an on-demand runtime, which shares the admission gate with it."
   {:evidence "round" :owner core/platform-core :reads [core/nido-source-dir core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership

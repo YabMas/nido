@@ -341,7 +341,8 @@
         cfg-path  (state/front-config-file instance-id svc-name)
         pid-path  (front-pid-file instance-id svc-name)
         log-path  (state/log-file instance-id (str (name svc-name) "-front"))
-        ;; The front lives as long as the runtime, not as long as the worktree that started it.
+        ;; The front lives as long as the runtime, not as long as the worktree that started it, and
+        ;; shares the admission gate with its starter: it runs the release its starter runs.
         nido-dir  (core/lasting-source-dir)]
     (when (str/blank? (:command cfg))
       (throw (ex-info ":process service missing :command or :command-template"

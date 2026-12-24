@@ -5,7 +5,8 @@
    The home itself is platform-clutch's to resolve; this module builds paths under it."
   (:require [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.module :refer [Module]]
-            [canvas.platform.clutch :as clutch]))
+            [canvas.platform.clutch :as clutch]
+            [canvas.vocab.claim :refer [Claim]]))
 
 (Module platform-core
   "Where nido lives on disk, and the single redirect seam for pointing a test run elsewhere."
@@ -27,10 +28,20 @@
     {:signature [:=> [:catn] :string]
      :delegates [loaded-root]})
   (Operation lasting-source-dir
-    "The nido tree a process meant to outlive its caller runs from: the source checkout of the jj
-     workspace nido was loaded from, else that tree — a run's worktree goes when its run does."
+    "The nido tree a process meant to outlive its caller runs from: the release the caller runs,
+     else the release the clutch has installed, else the source checkout of the jj workspace nido
+     was loaded from, else that tree. Given a tree, it answers as for a caller loaded from it."
     {:signature [:=> [:catn [:dir [:? :string]]] :string]
-     :delegates [nido-source-dir]})
+     :delegates [loaded-root nido-home]}
+    (Claim lasting-tree-is-the-callers-release
+      "Called in a process that runs a core release, lasting-source-dir answers that release's own directory, never the checkout the release was copied from."
+      {:evidence "round" :kind "guarantee" :source "judged"})
+    (Claim lasting-tree-is-the-installed-release
+      "Called in a process that runs no release, lasting-source-dir answers the release the current clutch has installed, where it has one."
+      {:evidence "round" :kind "guarantee" :source "judged"})
+    (Claim lasting-tree-is-no-link
+      "The installed release's directory lasting-source-dir answers is the one core/current points at, never the core/current link itself."
+      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation nido-root
     "The nido home as the single redirect seam. Deliberately distinct from nido-home: the
      session band addresses nido-home directly and is NOT redirected by it, so a test that

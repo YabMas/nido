@@ -460,3 +460,28 @@
                                                      ctx {})))]
           (is (str/includes? (ex-message e) "announced port 55555"))))
       (finally (delete-home! tmp)))))
+
+(deftest a-front-is-started-from-its-starters-release-and-works-in-it
+  ;; A front shares the admission gate with the release that starts it and outlives any checkout's
+  ;; currency: it runs that release's code, not the checkout the release was copied from.
+  (let [tmp     (str (fs/canonicalize (fs/create-temp-dir)))
+        release (str (fs/path tmp "core" "releases" "r1"))
+        started (atom nil)]
+    (try
+      (fs/create-dirs release)
+      (spit (str (fs/path release "bb.edn")) "{}")
+      (core/mark-source! release (str (fs/create-dirs (fs/path tmp "checkout"))))
+      (with-redefs-fn {#'core/nido-home    (constantly tmp)
+                       #'core/nido-root    (constantly tmp)
+                       #'core/log-step     (constantly nil)
+                       #'core/running-tree release
+                       #'nido.session.services.process/start-job!      (fn [job] (reset! started job) {:pid 777 :job "j"})
+                       #'nido.session.services.process/wait-for-front! (constantly :up)}
+        #(service/start-service! {:type :process :name :repl :command "clojure" :on-demand {}}
+                                 {:session {:project-name "proj" :project-dir tmp :instance-id "inst-f"}
+                                  :repl    {:port 5123 :front-apps []}}
+                                 {}))
+      (is (str/includes? (str (:command @started)) (str (proc/quoted (str release "/bb.edn")) " ")))
+      (is (str/includes? (str (:command @started)) "nido:session:front"))
+      (is (= release (:project-dir @started)) "its working directory is that release")
+      (finally (fs/delete-tree tmp)))))

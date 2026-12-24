@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.core :as core]
             [canvas.platform.launch :as launch]
             [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
@@ -28,7 +29,13 @@
      owned by its clutch's :operator Owner; where the systemd driver encloses, that class places it
      in nido-sessions.slice at oom_score_adj 200 with no memory cap."
     {:signature [:=> [:catn [:service-def :map] [:ctx :map] [:opts :any]] :map]
-     :delegates [launch/start-service!]})
+     :delegates [launch/start-service! core/lasting-source-dir]})
+  (Claim front-runs-its-starters-release
+    "An on-demand front started by a process that runs a core release is started with that release's own bb.edn."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim front-works-in-its-own-tree
+    "An on-demand front's working directory is the tree whose bb.edn it is started with."
+    {:evidence "round" :kind "guarantee" :source "judged"})
   (Operation stop-service!
     "Bring one declared service down, given what starting it saved."
     {:signature [:=> [:catn [:service-def :map] [:saved-state :any]] :any]})

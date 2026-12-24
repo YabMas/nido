@@ -55,23 +55,47 @@
     (or (when (.isFile mark) (not-empty (str/trim (slurp mark))))
         root)))
 
-(defn ^{:malli/schema [:=> [:cat [:? :string]] :string]}
-  lasting-source-dir
-  "The nido tree a process meant to outlive this one should run from: the source checkout of the
-   jj workspace `dir` (default `nido-source-dir`) is, when it is one and that checkout holds a
-   bb.edn, else `dir` itself. A run's or session's worktree is destroyed when its work ends, and a
-   process still loading from it then finds no source and no resources — a session's front, which
-   reads the admission cost table at every on-demand start, refused every one as unmeasured."
-  [& [dir]]
+;; Services are started through a link an upgrade moves (`core/current`, `core/dashboard`), and one
+;; still running when it moves has loaded the release the link named before: resolved as this
+;; namespace loads, never at a later call.
+(def ^:private running-tree
+  "The directory this process's nido was loaded from, no link in it: a release's own directory."
+  (str (fs/canonicalize (loaded-root))))
+
+(defn- installed-release
+  "The directory of the release the current clutch has installed — the one its `core/current` link
+   points at, never the link — or nil where it has none."
+  []
+  (let [link (fs/path (nido-home) "core" "current")]
+    (when (fs/directory? link) (str (fs/canonicalize link)))))
+
+(defn- source-checkout
+  "The source checkout of the jj workspace `dir` is, when it is one and that checkout holds a
+   bb.edn; else nil."
+  [dir]
   ;; A workspace's `.jj/repo` is a file naming the source's `.jj/repo`; the source's own is a dir.
-  (let [dir     (or dir (nido-source-dir))
-        pointer (fs/path dir ".jj" "repo")
+  (let [pointer (fs/path dir ".jj" "repo")
         source  (when (fs/regular-file? pointer)
                   (some-> (fs/path (fs/parent pointer) (str/trim (slurp (str pointer))))
                           fs/canonicalize fs/parent fs/parent))]
-    (if (and source (fs/exists? (fs/path source "bb.edn")))
-      (str source)
-      (str dir))))
+    (when (and source (fs/exists? (fs/path source "bb.edn"))) (str source))))
+
+(defn ^{:malli/schema [:=> [:cat [:? :string]] :string]}
+  lasting-source-dir
+  "The nido tree a process meant to outlive this one should run from, for a caller loaded from
+   `dir` (default: the tree this process was loaded from): `dir` itself when it is a core release
+   (`mark-source!`), so the process runs its starter's code; else the release the current clutch has
+   installed; else the source checkout of the jj workspace `dir` is; else `dir`.
+
+   A run's or session's worktree is destroyed when its work ends, and a process still loading from
+   it then finds no source and no resources. The source checkout outlives it, but nothing keeps it
+   current: a process run from a stale one shares the host with releases whose code it does not
+   match."
+  [& [dir]]
+  (let [dir (if dir (str (fs/canonicalize dir)) running-tree)]
+    (if (fs/regular-file? (fs/path dir source-mark))
+      dir
+      (or (installed-release) (source-checkout dir) dir))))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-root
