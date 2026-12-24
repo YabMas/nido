@@ -223,7 +223,7 @@
   {:evidence "round" :owner job/core-job :reads [job/JobType job/Job job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim session-row
-  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it since the down before — its chat's tokens, those of a chat that came from another Session from when that one accounted for it, so none is on two rows — while each of its services that starts a program is accounted on its own Job's row."
+  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it since the down before — its chat's tokens, those of a chat that came from another Session from when that one accounted for it, so none is on two rows — while each of its services that starts a program is accounted on its own Job's row. One limit: where a move from a Session that stays up was committed on the Session it goes to, but its answer and the look for it after were both lost, the session stays where it was while its chat is metered on the Session it was to move to, and what it spends after a down of that one is on no row until the move is made again."
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity
