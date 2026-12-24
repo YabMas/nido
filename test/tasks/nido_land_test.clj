@@ -35,10 +35,11 @@
   (client/value! {:unavailable {:message "the core daemon does not answer" :socket "/s"}} :states))
 
 (defn- run
-  "Drive the gate with both halves stubbed. `structure` defaults to nil = the cwd belongs to no
-   registered project, which is what every standing-only case wants. `named` stands for the read of which workstream
+  "Drive the gate with both halves stubbed. `structure` defaults to nil = the project declares no
+   design, which is what every standing-only case wants; `unplaced?` = the cwd belongs to no
+   registered project. `named` stands for the read of which workstream
    has the session the cwd is the worktree of, made for real where it is given."
-  [{:keys [named session? design standing structure activation owed fabric outcome base args read based]}]
+  [{:keys [named unplaced? session? design standing structure activation owed fabric outcome base args read based]}]
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
@@ -52,10 +53,10 @@
                     pipeline/of (fn [& _] {:next {:stage owed}})
                     standing/governing-design (fn [& _] design)
                     standing/of-design (constantly standing)
-                    nido-design/coords (fn [_] (when structure ["nido" "/wt"]))
+                    nido-design/coords (fn [_] (when-not unplaced? ["nido" "/wt"]))
                     ;; :files rides on the result — the check resolved the config to run, so
                     ;; the gate is handed where the declaration lives rather than re-resolving it
-                    design/check (constantly (cond-> structure
+                    design/check (constantly (cond-> (or structure {:status :unmodelled})
                                                (and structure (not= :unmodelled (:status structure)))
                                                (assoc :files ["/wt/canvas/bands.clj"])))
                     ;; `fabric` is what the change's reading answers: nothing at stake by default
@@ -338,6 +339,30 @@
 (deftest a-cwd-that-is-no-session-lands
   (let [[code _] (run {:session? false})]
     (is (zero? code))))
+
+(deftest a-tree-of-no-known-project-is-refused-and-says-why
+  ;; [the-landing-wants-an-answered-lens]: not knowing whose tree it is, nothing was asked of it.
+  (let [[code out] (run {:session? false :unplaced? true})]
+    (is (= 1 code) out)
+    (is (str/includes? out "/wt belongs to no project nido holds"))
+    (is (str/includes? out "whether its code obeys a declared design cannot be told"))
+    (is (str/includes? out "whether a review saw this change"))
+    (is (str/includes? out "nido:project:add") "and how to clear it"))
+  (testing "claims-check alone refuses it, whatever a review's outcome would say"
+    (with-redefs [nido-design/coords (constantly nil)
+                  impl/outcome-of    (constantly {:lens :answered :gaps []})]
+      (let [code (atom nil)]
+        (with-out-str (reset! code (land/claims-check "/wt" "/wt")))
+        (is (= 1 @code))))))
+
+(deftest a-worktree-no-session-owns-is-still-its-projects
+  (with-redefs [lifecycle/session-from-cwd (constantly nil)
+                nido.platform.config/read-projects
+                (constantly {"nido"  {:directory "/code/nido"}
+                             "other" {:directory "/code/other"}})]
+    (doseq [d ["/code/nido" "/code/nido/src" "/code/nido-worktrees/close-ui"]]
+      (is (= ["nido" d] (nido-design/coords d))))
+    (is (nil? (nido-design/coords "/tmp/a-copy-of-nido")) "elsewhere, nothing says whose it is")))
 
 (deftest a-design-nothing-cleared-is-refused-and-told-how-to-clear-it
   (let [[code out] (run {:session? true :design a-design

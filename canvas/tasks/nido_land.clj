@@ -31,7 +31,8 @@
      unaccounted for; and, when its workstream's design was envisioned on the fabric, that design
      still clears. What a review judged is read back from the fabric's ledgers; a judge is asked
      only of claims that passed on this tree and that a finding alone now holds back, and not at
-     all where its caller says another check refuses already. A reading that cannot be had refuses."
+     all where its caller says another check refuses already. A reading that cannot be had refuses,
+     and so does a tree whose project cannot be told."
     {:signature [:=> [:catn [:files :string] [:cwd :string] [:may-ask? [:? :boolean]]] :int]})
   (Operation cmd
     "bb entry point: exits non-zero on a refusal, so a recipe that runs it before"

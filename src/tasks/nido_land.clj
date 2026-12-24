@@ -291,6 +291,18 @@
   (when-let [[project worktree] (nido-design/coords cwd)]
     [project (if (= files cwd) worktree files)]))
 
+(defn- unplaced
+  "Refuse a tree checked for `cwd` when `cwd` is in no project's checkout and in no session
+   (`coords` nil): `unasked`, what a check could not ask of it, is unknown, and unknown is never a
+   pass. Answers the exit code."
+  [cwd unasked]
+  (println (str "land:check REFUSED · " cwd " belongs to no project nido holds, so " unasked))
+  (println "\nHow to clear it:")
+  (println (str "  Run it from the project's checkout or one of its session worktrees — or register the\n"
+                "  project: bb nido:project:add <name> <directory>. Which projects nido holds is its\n"
+                "  clutch's to say: " (core/nido-root) " is the home asked here (NIDO_HOME names another)."))
+  1)
+
 (defn- structure-check
   "Refuse unless the CODE still obeys the design the project declared.
 
@@ -334,7 +346,7 @@
                                        "  to tell. Fix the checker — bb nido:design:check reproduces\n"
                                        "  it — rather than landing on an answer that was never given."))
                          2)))
-    0))
+    (unplaced cwd "whether its code obeys a declared design cannot be told")))
 
 (defn- slice-check
   "Refuse a drain's slice that may not land yet — a slice it rests on has not landed, or its newest
@@ -627,7 +639,9 @@
    on every tree. Where that alone holds the change back (`impl/held-by-findings`) — nothing else
    these readings say, and, by `may-ask?`, no other check — the judge is asked again of exactly
    those claims on this tree, then, for what fails here, on main's, and both are read again. What it
-   leaves open refuses."
+   leaves open refuses.
+
+   A tree whose project cannot be told is refused: nothing says whether a review saw it."
   ([files cwd] (claims-check files cwd true))
   ([files cwd may-ask?]
    (if-let [[project worktree] (coords files cwd)]
@@ -653,7 +667,7 @@
            (let [ctx    (judge-ctx project ws-id worktree)
                  answer (ask-again! ctx (:tip change) held)]
              (verdicts (implementation-reading project ws-id worktree design ctx held) (envision) held answer)))))
-     0)))
+     (unplaced cwd "whether a review saw this change, or what it put at stake is clear, cannot be told"))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   check
