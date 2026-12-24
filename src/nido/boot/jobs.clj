@@ -27,15 +27,15 @@
                (into {}
                      (mapcat
                       (fn [{:keys [since conversations codex-since but-dirs] own :dirs}]
-                        (let [in (or own dirs)]
+                        (let [in (vec (remove (set but-dirs) (or own dirs)))]
                           (concat
-                           (when (seq conversations)
+                           (when (and (seq conversations) (seq in))
                              (select-keys (sample/dir-conversations claude in since) conversations))
                            ;; A terminal Codex chat's interactive rollouts in the Session's
                            ;; directories are its chat's. With no time there was no chat, and a
                            ;; window from nothing would read every rollout the machine ever wrote.
-                           (when-let [ds (and codex-since (seq (remove (set but-dirs) in)))]
-                             (sample/dir-codex-conversations codex (vec ds) codex-since))))))
+                           (when (and codex-since (seq in))
+                             (sample/dir-codex-conversations codex in codex-since))))))
                      (domain/session-chat-windows (:state (client/state session)))))
              (catch Exception _ nil)))
       {}))
@@ -61,11 +61,16 @@
                     ;; which Enclosures the chat it kept, or ended, ran in
                     (cond-> a
                       (and (= :committed (:answer a)) (seq chats)) (assoc :chats (mapv :id chats)))))
-   ;; read after the down that left the chat to `to`, or while `from` stays up for others
+   ;; read after the down that left the chat to `to`, or while `from` stays up for others, which
+   ;; then holds the chat's Enclosure still and is told the chat run in `dirs` is no longer its own
    :carry-chat  (fn [{:keys [from to dirs]}]
-                  (let [chat (some-> (:state (client/state from))
-                                     (domain/session-chat-to-carry (:session to)))]
-                    (cond-> (agent/carry-chat! (merge {:to to :dirs dirs} chat))
+                  (let [st   (:state (client/state from))
+                        chat (some-> st (domain/session-chat-to-carry (:session to)))
+                        came (some #(when (some (set dirs) (:dirs %)) (:since %)) (:came chat))]
+                    (cond-> (agent/carry-chat!
+                             (cond-> (merge {:to to :dirs dirs} (dissoc chat :came))
+                               came (assoc :since came)
+                               (some-> st domain/session-chat-enclosures seq) (assoc :from from)))
                       chat (assoc :chats (mapv :id (:enclosures chat))))))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!

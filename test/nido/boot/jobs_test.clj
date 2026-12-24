@@ -75,7 +75,7 @@
                                                    (swap! reads conj [:codex dirs since]) {})]
       (is (= {"own" {"m" {:input 1}} "came" {"m" {:input 2}}}
              (#'jobs/chat-conversations "session:nido/i" ["/a" "/b"])))
-      (is (= #{[:claude ["/a" "/b"] 1000] [:codex ["/b"] 1000] [:claude ["/a"] 1990] [:codex ["/a"] 1990]}
+      (is (= #{[:claude ["/b"] 1000] [:codex ["/b"] 1000] [:claude ["/a"] 1990] [:codex ["/a"] 1990]}
              (set @reads))))))
 
 (deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at

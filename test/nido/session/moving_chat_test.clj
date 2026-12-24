@@ -221,6 +221,123 @@
         (with-out-str (engine/stop-session! wt-a))
         (is (= [chat] (reap!)) "until the runtime goes down")))))
 
+(defn- restart!
+  "Restart `a` as `lifecycle/restart!` does, its stop a plain one, then `after` between the two."
+  [wt runtime-key & [after]]
+  (with-out-str
+    (engine/restart-session! wt {:runtime-key runtime-key :session-name "a"}
+                             (fn [] (engine/stop-session! wt) (when after (after)) nil)
+                             nil)))
+
+(deftest a-chat-outlives-its-sessions-own-restart
+  (doseq [mode [:shared :isolated]]
+    (testing mode
+      (run-in mode
+        (fn [{:keys [wt-a chat! reap! removed stopped row]}]
+          (let [chat (chat! "p--ws-1")
+                data (state/pg-data-dir "p--ws-1")]
+            (hold-port! "p--ws-1" 4100)
+            (fs/create-dirs data)
+            (is (not (str/includes? (restart! wt-a "ws-1") "chat was stopped")))
+            (is (seq @stopped))
+            (is (int? (:down-at (row "p--ws-1"))) "its down is committed")
+            (is (empty? (:chat-ends (row "p--ws-1"))) "and says, itself, that the chat runs on")
+            (is (empty? (reap!)))
+            (is (empty? @removed) "in the session home it was started in")
+            (is (= [chat] (mapcat :chats (proc/chat-ports))))
+            (with-out-str (engine/stop-session! wt-a))
+            (is (= [chat] (reap!)) "until the session goes down")))))))
+
+(deftest a-restart-onto-another-runtime-is-a-move-its-chat-outlives
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap! row]}]
+      (let [chat (chat! "p--ws-1")]
+        (restart! wt-a "ws-2")
+        (is (= "p--ws-2" (engine/resolve-instance-id wt-a)))
+        (is (= (client/session-key "p" "p--ws-2") (:to (peek (:chat-ends (row "p--ws-1"))))))
+        (is (empty? (reap!)))
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)))))))
+
+(deftest a-restart-that-changes-the-database-ends-the-chat-and-says-so
+  (testing "its mode changed before the restart"
+    (run-in :shared
+      (fn [{:keys [wt-a chat! reap!]}]
+        (let [chat (chat! "p--ws-1") defs [(pg :isolated) repl]]
+          (with-redefs [engine/load-session-edn (constantly {:services defs})
+                        engine/read-session-edn (constantly {:services defs})]
+            (is (str/includes? (restart! wt-a "ws-1") "chat was stopped")))
+          (is (= [chat] (reap!)))))))
+  (testing "its own cluster dropped between the stop and the start"
+    (run-in :isolated
+      (fn [{:keys [wt-a chat! reap!]}]
+        (let [chat (chat! "p--ws-1") data (state/pg-data-dir "p--ws-1")]
+          (fs/create-dirs data)
+          (is (str/includes? (restart! wt-a "ws-1" #(fs/delete-tree data)) "chat was stopped"))
+          (is (= [chat] (reap!))))))))
+
+(deftest a-restart-that-does-not-start-leaves-the-chat-until-the-sessions-next-down
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap!]}]
+      (let [chat (chat! "p--ws-1")]
+        (with-redefs [service/start-service! (fn [& _] (throw (ex-info "no JVM" {})))]
+          (is (thrown? clojure.lang.ExceptionInfo (restart! wt-a "ws-1"))))
+        (is (empty? (reap!)))
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)))))))
+
+(defn- session-state
+  "The state of Session `id` after `commands`."
+  [id & commands]
+  (reduce (fn [st c] (let [[st' _ refused] (d/step st c)] (assert (nil? refused) (pr-str refused)) st'))
+          d/empty-state
+          (cons {:command :open-session :session {:id id :project "p" :instance-id id}} commands)))
+
+(deftest a-chat-that-moves-on-while-its-runtime-stays-up-is-on-no-row-twice
+  ;; from r to s at 100, then on to t while others keep s, whose own latest down was at 50
+  (let [e     {:id "e" :class :session :owner {:kind :session :id "r"}}
+        came  {:command :open-chat-enclosure :enclosure e :now 110
+               :moved {:since 100 :dirs ["/a"] :conversations #{"c"}}}
+        own   {:command :open-chat-enclosure :enclosure (assoc e :id "o" :owner {:kind :session :id "s"}) :now 60}
+        s     (session-state "s" {:command :commit-session-down :now 50} own
+                             {:command :record-chat-conversation :conversation "b" :now 61} came)
+        left  {:command :open-chat-enclosure :enclosure e :now 200 :moved {:to "t" :dirs ["/a"]}}
+        gone  (first (d/step s left))
+        reads (fn [st] (set (map (juxt :dirs :since) (rest (d/session-chat-windows st)))))]
+    (is (= [{:dirs ["/a"] :since 100}] (:came (d/session-chat-to-carry s "t")))
+        "it is accounted for up to when r did, not s's earlier down")
+    (is (= 50 (:since (d/session-chat-to-carry s "t"))) "s's own chat up to that down")
+    (is (= #{[["/a"] 100]} (reads s)))
+    (testing "once it left, s meters it no more and still holds the Enclosure for the others"
+      (is (empty? (reads gone)))
+      (is (= #{"/a"} (:but-dirs (first (d/session-chat-windows gone)))))
+      (is (contains? (:conversations (first (d/session-chat-windows gone))) "b") "b's chat stays metered")
+      (is (= #{"o" "e"} (set (map :id (d/session-chat-enclosures gone))))))
+    (testing "and back again, it is metered from when t accounted for it"
+      (let [back (first (d/step gone (assoc came :now 300 :moved {:since 250 :dirs ["/a"] :conversations #{"c"}})))]
+        (is (= #{[["/a"] 250]} (reads back)))))
+    (testing "a session that comes back with no chat of t's is metered from its return"
+      (let [back (first (d/step gone {:command :record-session-member :name "a" :member {:worktree "/a"} :now 400}))]
+        (is (= #{[["/a"] 400]} (reads back)))))
+    (is (= :chat-enclosure-not-held
+           (:reason (nth (d/step (session-state "s") left) 2))))))
+
+(deftest a-chat-that-left-a-runtime-others-keep-up-is-metered-on-the-one-it-moved-to-alone
+  (run-in :shared
+    (fn [{:keys [wt-a wt-b chat! row]}]
+      (chat! "p--ws-1")
+      (service-job/record-chat-conversation! ["p" "p--ws-1"] "conv")
+      (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+      (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                             :project-dir (str wt-a "-checkout")
+                                             :members {wt-a "a" wt-b "b"}))
+      (move! wt-a)
+      (let [in-a? (fn [i] (boolean (some #(and (:since %) (some #{wt-a} (:dirs %)))
+                                         (d/session-chat-windows (row i)))))]
+        (is (in-a? "p--ws-2"))
+        (is (not (in-a? "p--ws-1")))
+        (is (contains? (:but-dirs (first (d/session-chat-windows (row "p--ws-1")))) wt-a))))))
+
 (deftest what-a-moved-chat-spent-is-on-one-row-and-never-on-two
   (run-in :shared
     (fn [{:keys [wt-a chat! row]}]

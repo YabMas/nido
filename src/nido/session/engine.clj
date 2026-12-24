@@ -742,6 +742,13 @@
   [was now]
   (or (nil? was) (= was now) (and (= :shared was) (nil? now))))
 
+(def ^:private ^:dynamic *restart-stop*
+  "What the stop a restart was handed does with the chat, while `restart-session!` runs it:
+   {:project-dir :chat :down}, `:chat` what `stop-session!` takes for the session there and `:down`
+   an atom given what it answered. The stop is the caller's and names no chat, so without this its
+   down would end one that runs on."
+  nil)
+
 (def ^:private chat-ended-note
   "What a verb that ended a running chat for its database says."
   ;; One that ran on would keep working on the old database.
@@ -1276,6 +1283,38 @@
             (reconcile-app! runtime)))
         nil))))
 
+(defn- keeps-database?
+  "Whether a chat run on runtime `on` may run on once its session comes up on runtime `instance-id`
+   — `existing`, joined when `join?` — as `destination` answered `dest` (`outlives?`)."
+  [on instance-id existing join? dest]
+  (outlives? (some-> (state/read-session on) runtime-database)
+             (if (and join? (empty? (:missing dest)))
+               (runtime-database existing)
+               (database-of instance-id (:defs dest) (shared-defs? (:defs dest))))))
+
+(defn- leave-for!
+  "Take the session `session-name` in `project-dir` off runtime `on` for runtime `instance-id`, with
+   `stop!` — given what becomes of its chat, as `stop-session!` takes it, and answering the down it
+   committed — and say what became of a chat its new database (`keep?` false) parts it from."
+  [project-dir project-name on instance-id session-name keep? stop!]
+  (let [;; Others keep the runtime up, so no down can end this session's chat and spare theirs.
+        stays?   (seq (dissoc (some-> (state/read-session on) state/members) (str project-dir)))
+        runs-on? (or keep? stays?)
+        ;; Kept before the stop: once the session is off its runtime, nothing else names the one a
+        ;; down must reach to end its chat, should the start that follows fail.
+        _        (when runs-on?
+                   (state/note-chat-runtime! project-dir instance-id session-name))
+        down     (stop! (when runs-on? {:to instance-id}))
+        chats    (if runs-on?
+                   (carry-chat! project-name on instance-id project-dir session-name)
+                   (:chats down))]
+    (cond
+      (or keep? (empty? chats)) nil
+      (not stays?)              (println chat-ended-note)
+      (service-job/chat-may-run-in?
+       chats (session-chat-dirs project-name project-dir session-name))
+      (println chat-left-note))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :map] :any]}
   start-session!
   "Bring the session in `project-dir` up on the runtime `(:runtime-key opts)` names, using the
@@ -1318,14 +1357,6 @@
     (let [moves? (and on (not= on instance-id))
           dest   (when moves? (destination project-dir project-name instance-id
                                            session-edn opts existing join?))
-          keep?  (when moves?
-                   (outlives? (some-> (state/read-session on) runtime-database)
-                              (if (and join? (empty? (:missing dest)))
-                                (runtime-database existing)
-                                (database-of instance-id (:defs dest) (shared-defs? (:defs dest))))))
-          ;; Others keep the runtime up, so no down can end this session's chat and spare theirs.
-          stays? (when moves?
-                   (seq (dissoc (some-> (state/read-session on) state/members) (str project-dir))))
           opts (if moves?
                  (let [{:keys [code refuses?]} dest]
                    (cond-> opts
@@ -1339,21 +1370,9 @@
                  opts)]
       (when moves?
         (core/log-step (str "Leaving runtime " on " for " instance-id))
-        ;; Kept before the stop: once the session is off its runtime, nothing else names the one a
-        ;; down must reach to end its chat, should this start fail.
-        (let [runs-on? (or keep? stays?)
-              _        (when runs-on?
-                         (state/note-chat-runtime! project-dir instance-id (:session-name opts)))
-              down     (stop-session! project-dir (when runs-on? {:to instance-id}))
-              chats    (if runs-on?
-                         (carry-chat! project-name on instance-id project-dir (:session-name opts))
-                         (:chats down))]
-          (cond
-            (or keep? (empty? chats)) nil
-            (not stays?)              (println chat-ended-note)
-            (service-job/chat-may-run-in?
-             chats (session-chat-dirs project-name project-dir (:session-name opts)))
-            (println chat-left-note))))
+        (leave-for! project-dir project-name on instance-id (:session-name opts)
+                    (keeps-database? on instance-id existing join? dest)
+                    #(stop-session! project-dir %)))
       ;; A chat a failed move left on some other runtime is reached by no later down of this one.
       (when-not (contains? #{nil instance-id} (:runtime (state/chat-runtime project-dir)))
         (end-moved-chat! project-dir))
@@ -1373,6 +1392,35 @@
           #(start-services! project-dir project-name instance-id session-edn opts
                             (if existing (still-on project-dir existing) {}) project-dir))))))
 
+(defn- restart-stop!
+  "Run `stop!`, a restart's stop of the session in `project-dir`, on runtime `on` and coming up on
+   `instance-id`, with its down saying what becomes of the chat: that it runs on where `keep?`, on
+   the runtime it moves to where that is another. Answers the Enclosures of a chat that runs on
+   through a restart of its own runtime, whose ports the start keeps for it."
+  [project-dir project-name on instance-id session-name keep? stop!]
+  (let [stop (fn [chat]
+               (let [down (atom nil)]
+                 (binding [*restart-stop* {:project-dir (str project-dir) :chat chat :down down}]
+                   (stop!))
+                 @down))]
+    (cond
+      (nil? on) (do (stop nil) nil)
+      (not= on instance-id)
+      (do (leave-for! project-dir project-name on instance-id session-name keep? stop) nil)
+      :else
+      (let [data     (state/pg-data-dir instance-id)
+            own?     (and (= instance-id (some-> (state/read-session on) runtime-database))
+                          (fs/exists? data))
+            ;; As a move's: what a later down ends the chat by, should the start fail.
+            _        (when keep? (state/note-chat-runtime! project-dir instance-id session-name))
+            chats    (:chats (stop (when keep? :kept)))
+            dropped? (and keep? own? (not (fs/exists? data)))]
+        (when dropped?
+          (end-moved-chat! project-dir)
+          (proc/release-ports! instance-id))
+        (when (and (seq chats) (or dropped? (not keep?))) (println chat-ended-note))
+        (when (and keep? (not dropped?)) chats)))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :map :any [:maybe :any]] :any]}
   restart-session!
   "Stop the session in `project-dir` and bring it up again on runtime `(:runtime-key opts)`, as
@@ -1383,7 +1431,12 @@
    then writes. So a conflict or a migration the runtime would refuse refuses the restart with
    the session still running and nothing deleted; `refused!`, when given, is called first, to
    undo what the caller changed before asking. Read the pg mode the start will have before
-   calling: it is what admits."
+   calling: it is what admits.
+
+   A chat the session runs is left running by the down `stop!` commits, which says so, unless the
+   start gives it another database (`keeps-database?`): then it ends, and the restart says so. A
+   `stop!` that dropped the runtime's own cluster, which nothing tells beforehand, has the chat
+   ended by a down of its own before the start."
   [project-dir opts stop! refused!]
   (let [opts         (assoc opts :profile (or (:profile opts) {:services :all
                                                                 :worktree {:strategy :git-worktree}}))
@@ -1393,8 +1446,8 @@
         existing     (state/read-session instance-id)
         join?        (boolean (and existing (session-alive? existing)
                                    (seq (still-on project-dir existing))))
-        {:keys [code refuses?]} (destination project-dir project-name instance-id session-edn
-                                             opts existing join?)
+        {:keys [code refuses?] :as dest} (destination project-dir project-name instance-id session-edn
+                                                      opts existing join?)
         [main candidate]
         (when (checkout? (keys code))
           (try (let [main (pinned-main code refuses?)]
@@ -1404,8 +1457,20 @@
                (catch Throwable e
                  (when refused! (refused!))
                  (throw e))))]
-    (stop!)
-    (start-session! project-dir (cond-> opts candidate (assoc :candidate candidate :main main)))))
+    (let [on    (resolve-instance-id project-dir)
+          chats (restart-stop! project-dir project-name on instance-id (:session-name opts)
+                               (boolean (when on (keeps-database? on instance-id existing join? dest)))
+                               stop!)]
+      (try
+        (start-session! project-dir (cond-> opts
+                                      candidate   (assoc :candidate candidate :main main)
+                                      (seq chats) (assoc :chats chats)))
+        (catch Throwable e
+          ;; A start that failed before it reached its services left the ports the chat knows held
+          ;; for a runtime that is not up.
+          (when (and (seq chats) (not (state/read-session instance-id)))
+            (proc/keep-ports-for-chat! instance-id chats #{}))
+          (throw e))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Legacy session detection
@@ -1439,8 +1504,9 @@
    services keep running for the others — unless none of them asks for a service, as a conductor
    does not: then the runtime is restarted cold under what they ask for, which is nothing, so the
    last member that wanted a JVM takes it down with it. Their chats outlive that restart unless
-   their database goes with it (`outlives?`). `chat`, given by a move the session's own chat
-   outlives, keeps the session home that chat runs in."
+   their database goes with it (`outlives?`) — and not for the session's own restart (`chat`
+   :kept), which brings that database back. `chat`, given by a move or a restart the session's own
+   chat outlives, keeps the session home that chat runs in."
   [project-dir session chat]
   (let [instance-id (:instance-id session)
         session-name (get (state/members session) (str project-dir))
@@ -1473,8 +1539,9 @@
         (let [profile   (read-profile-for-session (:project-name session) member)
               defs      (runtime-service-defs (:project-name session) session-edn instance-id profile
                                               (dissoc others dir))
-              keep?     (outlives? (runtime-database session)
-                                   (database-of instance-id defs (shared-defs? defs)))
+              keep?     (or (= :kept chat)
+                            (outlives? (runtime-database session)
+                                       (database-of instance-id defs (shared-defs? defs))))
               down      (stop-services! session instance-id (when keep? :kept))
               _         (when (and (not keep?) (seq (:chats down))) (println chat-ended-note))
               restarted (start-services! dir (:project-name session) instance-id session-edn
@@ -1494,8 +1561,14 @@
    other session is on it. A session its chat outlived the runtime of, by a move whose start then
    failed, has that chat ended. `chat`, given by a move the chat outlives, is what
    `stop-services!` takes; the session home the chat runs in is then left to the start that
-   follows. Answers the down it committed, if it stopped the runtime."
-  ([project-dir] (stop-session! project-dir nil))
+   follows. With none given, a restart's stop does with the chat what the restart decided
+   (`*restart-stop*`) and any other ends it. Answers the down it committed, if it stopped the
+   runtime."
+  ([project-dir]
+   (let [{:keys [chat down] :as restart} *restart-stop*]
+     (if (and restart (= (str project-dir) (:project-dir restart)))
+       (reset! down (stop-session! project-dir chat))
+       (stop-session! project-dir nil))))
   ([project-dir chat]
   (let [instance-id (resolve-instance-id project-dir)
         session (or (some-> instance-id state/read-session)
