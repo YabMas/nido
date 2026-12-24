@@ -218,7 +218,7 @@
   {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/ui-side-chat side-chat/write-operator!] :kind "guarantee" :source "judged"})
 
 (Claim defect-message-reaches-fix-nido-defect
-  "In the mothership the nido project's built-in :phonehome-defect trigger opens one fix-nido-defect workstream per :defect message id with the body and origin in its payload, whatever produced the body. Which kind of defect it is — a recovery's [recovery-in-every-clutch-phoned-home-body-says-what-is-held] or a person's report [person-requested-defect] — is said by the body itself, so the trigger forwards it whole and adds nothing to it."
+  "In the mothership the nido project's built-in :phonehome-defect trigger opens one fix-nido-defect workstream per :defect message id. The workstream's payload carries that id, the origin clutch and the body whole, as the source read them from the message, whatever produced the body — only a path in it under a home this clutch was adopted or split from is named under this clutch's own. The trigger reads nothing out of a body and leaves nothing of it out; what a body says of its defect is the promise of whoever composes it, a recovery's phone-home [recovery-in-every-clutch-phoned-home-body-says-what-is-held] or the verb a person reports by [person-requested-defect]."
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake intake/dispatch!] :kind "guarantee" :source "judged"})
 
 (Claim defect-message-reaches-fix-nido-defect-message-shape

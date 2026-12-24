@@ -388,17 +388,20 @@
     (fn [_]
       (let [f    (keep-failure! {} "Timed out waiting for .nrepl-port")
             w    (recovery-run! f :diagnosed? false)
+            body (str "a race in up!\n\nCause " (failure/cause f) ", held in the origin clutch under release "
+                      "20261101-000000-abc: " (:id f))
             sent (atom [])]
         (records/append-to-run! w {:kind :session-diagnosis :failures [(:id f)] :verdict :nido-defect
                                    :cause "a race in up!" :evidence ["lifecycle.clj:1"]
                                    :remedy "phone it home"})
         (records/append-to-run! w {:kind :session-phoned-home :failures [(:id f)] :release "20261101-000000-abc"
-                                   :defect {:id "defect-recorded-earlier" :body "boom"}})
+                                   :defect {:id "defect-recorded-earlier" :body body}})
         (with-redefs [start-failures/running-release (constantly "20261102-000000-abc")
                       start-failures/clutch-projects (constantly [:nido :brian])
                       phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
           (phone-home-in! w "boom"))
-        (is (= ["defect-recorded-earlier"] (map :id @sent)))
+        (is (= [{:kind :defect :id "defect-recorded-earlier" :body body}] @sent)
+            "the message recorded is the one sent, naming its cause, failures and release")
         (is (= 1 (count (filter #(= :session-phoned-home (:kind %)) (records/of w))))
             "no second record")))))
 

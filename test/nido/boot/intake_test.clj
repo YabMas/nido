@@ -623,7 +623,12 @@
         by (into {} (map (juxt :name identity)) (filter #(= :phonehome (-> % :source :type)) ts))]
     (is (= [{:kind "defect"}] (map :filter (vals by))) "a daily report matches no trigger")
     (is (= #{:session-recovery :phonehome-defect :nightly-suite} (names ts))
-        "and nothing of the retired sweep is built in")))
+        "and nothing of the retired sweep is built in")
+    (let [body "It broke.\n\nCause c1, held under release r1: f1, f2 — {{event/origin}} as typed\n"]
+      (is (= (str "Defect report d1 from clutch brian.\n\n" body)
+             (triggers/render-payload (:payload (:phonehome-defect by))
+                                      {:id "d1" :kind "defect" :origin "brian" :body body}))
+          "its payload names the message and its origin and carries the body whole, as it was sent"))))
 
 (deftest the-nido-project-in-the-mothership-runs-its-suite-nightly
   (let [n (first (filter #(= :nightly-suite (:name %)) (with-builtins :nido [] {:nido? true})))]

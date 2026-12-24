@@ -212,7 +212,8 @@
         id      (or (-> prior first :defect :id) (defect-id cause release))
         ;; The message is read from its body alone in the mothership: the cause, the failures held
         ;; here and the release they are held under are said in it
-        ;; [defect-message-reaches-fix-nido-defect].
+        ;; [recovery-in-every-clutch-phoned-home-body-says-what-is-held]. One recorded is sent as it
+        ;; was: it is reused only under the source that recorded it, so it says them too.
         body    (or (-> prior first :defect :body)
                     (str body "\n\nCause " cause ", held in the origin clutch under release " release ": "
                          (str/join ", " owed)))]
