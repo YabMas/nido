@@ -399,6 +399,23 @@
                        (source-roots worktree))]
     (vec (remove (fn [r] (some #(and (not= % r) (str/starts-with? r (str % "/"))) roots)) roots))))
 
+(defn- whole-code?
+  "Whether a reading of `worktree`'s `tip-src` is certain to hold all of the project's code: its
+   `deps.edn` declares its `:paths`, and every one is a directory below the root that the worktree
+   holds. False where a root is guessed, is named by an alias, lies at or outside the root, or is
+   missing — `tip-src` leaves such a one out without a word, so what the reading does not hold may
+   still be there."
+  [worktree]
+  (let [f     (fs/path worktree "deps.edn")
+        paths (when (fs/regular-file? f)
+                (try (:paths (edn/read-string (slurp (fs/file f)))) (catch Exception _ nil)))]
+    (boolean
+     (and (sequential? paths) (seq paths)
+          (every? #(and (string? %)
+                        (not (re-find #"^/|(^|/)\.\.(/|$)|^[./]*$" %))
+                        (fs/directory? (fs/path worktree %)))
+                  paths)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :map]] :map]}
   design-delta
   "The delta the workstream's envisioned `design` lays over the design nido holds: its own
@@ -821,7 +838,8 @@
   read-drain
   "Drain `w`'s census, read on main: the fabric's reading of main as origin holds it (`project/main-checkout`) with the
    drain's approved claim — its :design and the intent it cites — over it, as record-drain's
-   `census-of` over the holders the claim establishes. {:failed :no-claim} while the drain's claim
+   `census-of` over the holders the claim establishes, told whether it read the project's whole code
+   (`whole-code?`). {:failed :no-claim} while the drain's claim
    is not approved; {:failed :reading-failed :detail why} when the reading did not complete. What
    the :drain source and a person's take of the census read."
   [project w]
@@ -833,7 +851,8 @@
               intent  (some->> (get-in d [:intent :seq]) (ws/entry-at-seq project (:id w)))
               reading (read! project (:id w) (str main) intent d)]
           (if (= :read (:status reading))
-            (drain/census-of reading (census-holders reading (drain/claim-holders w))
+            (drain/census-of (assoc reading :whole-code? (whole-code? (str main)))
+                             (census-holders reading (drain/claim-holders w))
                              (some-> (drain/claim-approval w) :at str java.time.Instant/parse .toEpochMilli))
             {:failed :reading-failed :detail (str (:error reading))}))
         (catch Exception e

@@ -41,8 +41,12 @@
   {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim an-unbound-instance-keeps-the-drain-open
-  "exit-holds? does not hold while the newest census names an instance unbound — one that left its role while holding — so a drain whose role's description lost a player because it was fixed cannot exit until the role is restated or the instance disputed."
+  "exit-holds? does not hold while the newest census names an instance unbound — one that left its role while holding, and that census-of does not name absent — so a drain whose role's description lost a player because it was fixed cannot exit until the role is restated or the instance disputed."
   {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})
+
+(Claim an-absent-instance-holds-no-drain-open
+  "census-of names an instance that left its role while holding under :absent, and not under :unbound, exactly when the reading says both that its element is absent from the model and that it was taken over the project's whole code; an instance whose element is present or unread, or of which the reading says neither, stays :unbound."
+  {:evidence "test" :owner census-of :reads [census-of] :kind "guarantee" :source "judged"})
 
 (Claim a-changed-claim-retires-its-instances
   "census-of counts as unbound only an instance whose held verdict is newer than the drain's newest claim approval: one last held before the person approved a change to the claim — its generic's text, its role's text or description — was retired with that claim, and holds no drain open."

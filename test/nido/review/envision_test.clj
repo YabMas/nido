@@ -654,6 +654,24 @@
       (is (= ["src"] (ev/tip-src wt)) "with no deps.edn, the conventional roots, read from the outermost held")
       (finally (fs/delete-tree wt)))))
 
+(deftest a-tree-s-whole-code-is-read-only-when-every-declared-root-is-there
+  (let [wt    (str (fs/create-temp-dir {:prefix "nido-whole-code"}))
+        with! (fn [deps] (spit (str (fs/path wt "deps.edn")) (pr-str deps)) (#'ev/whole-code? wt))]
+    (try
+      (is (false? (#'ev/whole-code? wt)) "no deps.edn: the roots are guessed")
+      (doseq [d ["src/main" "resources"]] (fs/create-dirs (fs/path wt d)))
+      (is (true? (with! {:paths ["src/main" "resources"]})) "a root holding no Clojure leaves nothing out")
+      (is (true? (with! {:paths ["./src/main"]})))
+      (doseq [[paths why] {["src/main" "src/js"] "a declared root is missing"
+                           ["src/main" :more]    "an alias names roots"
+                           ["src/main" "."]      "the root itself is never read"
+                           ["src/main" "../lib"] "outside the tree"
+                           ["src/main" "/lib"]   "absolute"
+                           []                    "none declared"}]
+        (is (false? (with! {:paths paths})) why))
+      (is (false? (with! {:deps {}})) "no :paths at all")
+      (finally (fs/delete-tree wt)))))
+
 (deftest a-claim-due-for-an-argument-not-met-is-the-argument-s-never-the-person-s
   (let [row (fn [& why] {:node "c" :kind :claim :status :due :root-cause true :assumption true
                          :why (vec (for [b why] {:because b}))})]

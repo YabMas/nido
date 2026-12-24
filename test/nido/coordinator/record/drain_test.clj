@@ -754,6 +754,44 @@
     (is (not-any? #{"pure@unknown"} (:unbound (drain/census-of reading ["rule"] 200)))
         "a held verdict at no known instant is not newer than the approval: never unbound")))
 
+(deftest an-instance-whose-element-is-gone-is-absent-not-unbound
+  (let [reading {:generics [{:generic "pure" :holder "rule" :doc "Pure."}]
+                 :nodes    []
+                 :whole-code? true
+                 :flags    {:unbound [{:instance "pure@deleted" :generic "pure" :held-at 300 :element :absent}
+                                      {:instance "pure@fixed" :generic "pure" :held-at 300 :element :present}
+                                      {:instance "pure@unread" :generic "pure" :held-at 300 :element :unread}
+                                      {:instance "pure@unsaid" :generic "pure" :held-at 300}
+                                      {:instance "pure@old-claim" :generic "pure" :held-at 100 :element :absent}
+                                      {:instance "other@deleted" :generic "other" :held-at 300 :element :absent}]}}
+        of      #(select-keys (drain/census-of % ["rule"] 200) [:unbound :absent])
+        all     ["pure@deleted" "pure@fixed" "pure@unread" "pure@unsaid"]]
+    (is (= {:unbound ["pure@fixed" "pure@unread" "pure@unsaid"] :absent ["pure@deleted"]} (of reading))
+        "only one the reading says is gone, of the drain's own generics and its current claim")
+    (testing "a reading not said to hold the whole code tells nothing gone"
+      (is (= {:unbound all} (of (assoc reading :whole-code? false))))
+      (is (= {:unbound all} (of (dissoc reading :whole-code?)))))
+    (testing "a fukan that says nothing of the element leaves every one unbound"
+      (is (= {:unbound all}
+             (of (update-in reading [:flags :unbound] (partial mapv #(dissoc % :element)))))))))
+
+(deftest an-absent-instance-holds-no-drain-open
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version]} (with-recipe-and-census d)
+            census! #(drain/record-census! p d (merge {:recipe version :remaining 0 :bound 3 :due [] :exempt []} %))]
+        (census! {:absent ["g@deleted"] :unbound ["g@left"]})
+        (is (not (drain/exit-holds? (ws/read-ws p d))) "one still unbound holds it")
+        (census! {:absent ["g@deleted"]})
+        (let [w (ws/read-ws p d)]
+          (is (= ["g@deleted"] (:absent (drain/newest-census w))) "still named")
+          (is (drain/exit-holds? w))
+          (is (= :drain-exhausted (drain/drain-standing w)))
+          (is (empty? (drain/newly-unbound w))))
+        (census! {:absent ["g@deleted"] :remaining 1 :due ["g@renamed"]})
+        (is (not (drain/exit-holds? (ws/read-ws p d))) "a renamed player is due under its new name")))))
+
 (deftest an-unbound-instance-holds-the-drain-open
   ;; CR decision 3: an unstable role means the claim no longer says what was drained
   (with-tmp

@@ -466,7 +466,7 @@
                        :recipe      recipe
                        :recipes     recipes
                        :proposals   proposals
-                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :unbound :laws :at]))
+                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :unbound :absent :laws :at]))
                        :readings    (mapv (fn [c] {:seq (:seq c) :at (:at c) :remaining (:remaining c)
                                                    :recipe (:recipe c)
                                                    :exempt (when (contains? c :exempt) (count (:exempt c)))})

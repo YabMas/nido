@@ -5001,6 +5001,9 @@
    [:generics  {:optional true} [:map-of [:string {:min 1}] :string]]
    ;; instances that left their role while holding (fukan's :unbound) — present only when some did
    [:unbound   {:optional true} [:vector [:string {:min 1}]]]
+   ;; instances that held until their element left the code, deleted or renamed — present only when
+   ;; some did; named for the coordinator, never a figure the drain's exit reads
+   [:absent    {:optional true} [:vector [:string {:min 1}]]]
    ;; the fabric laws main's model breaks or could not decide — present only when some did; a
    ;; reading the census keeps, never a figure the drain's exit reads (record-drain's census-laws)
    [:laws      {:optional true} [:map {:closed true}

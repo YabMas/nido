@@ -70,6 +70,12 @@
         (testing "a reading with no instance unbound reads the same as the census that recorded it"
           (let [none (fn [_ _] (assoc (census 3) :unbound []))]
             (is (contains? (sd/take-census! p d none) :unchanged))))
+        (testing "an instance newly absent is a reading that moved, once"
+          (let [gone (fn [_ _] (assoc (census 3) :absent ["g@gone"]))]
+            (is (contains? (sd/take-census! p d gone) :census))
+            (is (= ["g@gone"] (:absent (drain/newest-census (ws/read-ws p d)))))
+            (is (contains? (sd/take-census! p d gone) :unchanged))
+            (is (contains? (sd/take-census! p d (counting 3)) :census))))
         (testing "a reading whose every fabric law held reads the same as a census that recorded none"
           (let [held (fn [_ _] (merge (census 3) (#'drain/census-laws [])))]
             (is (contains? (sd/take-census! p d held) :unchanged))
@@ -89,7 +95,7 @@
             (is (nil? (:laws (drain/newest-census (ws/read-ws p d)))) "a census with every law held records none")))
         (testing "a failed reading appends nothing"
           (is (= :reading-failed (:failed (sd/take-census! p d (fn [_ _] {:failed :reading-failed})))))
-          (is (= 5 (count (drain/censuses (ws/read-ws p d))))))))))
+          (is (= 7 (count (drain/censuses (ws/read-ws p d))))))))))
 
 (deftest the-first-reading-after-a-landing-is-kept-though-it-reads-the-same
   (with-tmp

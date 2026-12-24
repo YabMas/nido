@@ -365,7 +365,11 @@
                 (when (seq (:unbound c))
                   (str "Unbound — left the role while holding, so the drain cannot exit: "
                        (str/join ", " (:unbound c))
-                       ". Restate the role so a fix keeps its player, or dispute the instance.\n"))))
+                       ". Restate the role so a fix keeps its player, or dispute the instance.\n"))
+                (when (seq (:absent c))
+                  (str "Absent — held until their element left the code, deleted or renamed, so they hold"
+                       " nothing up: " (str/join ", " (:absent c))
+                       ". A renamed one is an instance under its new name, due until judged.\n"))))
          "Plans:\n" (if-let [ps (seq (drain/plans w))]
                       (bullet-list (map #(str "#" (:seq %) " " (name (:state %))
                                               ;; a plan nothing can start is named, never listed whole

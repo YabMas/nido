@@ -68,7 +68,7 @@
   take-census!
   "Read drain `ws-id` on main through `read` — `(read project w)`, answering record-drain's
    `census-of` or {:failed cause} — and append the reading, citing the current recipe, unless it
-   reads the same as the newest under that recipe (its :bound, :remaining, :due, :exempt, :unbound,
+   reads the same as the newest under that recipe (its :bound, :remaining, :due, :exempt, :unbound, :absent,
    the fabric laws it reads broken or undecided, `:laws`, and :computed), was taken after the
    drain's newest claim approval, and
    no slice of the drain has landed since that one was taken (`landed-since?`). Answers {:census
@@ -84,13 +84,14 @@
       :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
-            ;; a census records :unbound and :computed only when some instance or generic is, and
-            ;; a reading always carries them; :laws, only when some fabric law is broken or
+            ;; a census records :unbound, :absent and :computed only when some instance or generic
+            ;; is, and a reading may carry them empty; :laws, only when some fabric law is broken or
             ;; undecided — a law broken or fixed is a reading that moved, and none is none either
             ;; way. A reading that newly reads a generic computed is recorded, since the graduation
             ;; the drain's exit owes (D9) is read off the recorded censuses
-            read-as (fn [c] (-> (select-keys c [:bound :remaining :due :exempt :unbound :laws :computed])
+            read-as (fn [c] (-> (select-keys c [:bound :remaining :due :exempt :unbound :absent :laws :computed])
                                 (update :unbound (fnil vec []))
+                                (update :absent (fnil vec []))
                                 (update :laws #(when (seq (:rows %)) %))
                                 (update :computed (fnil vec []))))]
         (cond

@@ -548,7 +548,11 @@
    drain's newest claim approval (nil: none approved, so any held verdict is newer). One last held
    before it, or held at no known instant, was retired with the claim the person changed (D15:
    every change to a generic's or a role's text, or a description, is a claim approval), not
-   unbound by a fix. `:generics` carries each
+   unbound by a fix. One whose element the reading says is gone from the model (`:element`
+   `:absent`) lost its player to a deletion or a rename, not to a fix: it is named under `:absent`
+   instead, present only when there is one — but only when the reading says it was taken over the
+   project's whole code (`:whole-code?`), since from part of it an element read nowhere may be
+   elsewhere. `:generics` carries each
    generic's statement, for the briefs that list instances. `:laws`, only when the reading breaks
    or could not decide some fabric law (`census-laws`), is main's whole model's — for a design nido
    holds, the only law check there is — and a reading, never a figure the drain's exit reads.
@@ -568,21 +572,25 @@
         due  (sort (map (comp str :node) (filter due? inst)))
         computed (into (sorted-set)
                        (concat (keep #(when (= "computed" (some-> (:source %) name)) (str (:generic %))) gens)
-                               (keep #(when (:computed %) (str (:instance-of %))) inst)))]
+                               (keep #(when (:computed %) (str (:instance-of %))) inst)))
+        left (for [u (get-in reading [:flags :unbound])
+                   :when (and (gid (str (:generic u)))
+                              (some? (:held-at u))
+                              (or (nil? approved-at)
+                                  (> (long (:held-at u)) (long approved-at))))]
+               u)
+        gone? #(and (true? (:whole-code? reading)) (= :absent (:element %)))
+        named #(vec (sort (map (comp str :instance) %)))]
     (cond->
     {:bound     (count inst)
      :remaining (count due)
      :due       (vec due)
      :exempt    (vec (sort-by :instance (for [r ex] {:instance (str (:node r))
                                                      :why "the design does not ask the claim of it"})))
-     :unbound   (vec (sort (for [u (get-in reading [:flags :unbound])
-                                 :when (and (gid (str (:generic u)))
-                                            (some? (:held-at u))
-                                            (or (nil? approved-at)
-                                                (> (long (:held-at u)) (long approved-at))))]
-                             (str (:instance u)))))
+     :unbound   (named (remove gone? left))
      :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))}
-      (seq computed) (assoc :computed (vec computed))))
+      (some gone? left) (assoc :absent (named (filter gone? left)))
+      (seq computed)    (assoc :computed (vec computed))))
     (census-laws (:laws reading)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
@@ -681,7 +689,7 @@
   record-census!
   "nido's census reading (`census-of`) under the recipe it cites, which must be the current one.
    Answers its seq."
-  [project ws-id {:keys [recipe remaining bound due exempt generics unbound laws computed]}]
+  [project ws-id {:keys [recipe remaining bound due exempt generics unbound absent laws computed]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
@@ -691,6 +699,7 @@
                          :bound (or bound (+ remaining (count exempt))) :due (vec due)
                          :exempt (vec exempt) :generics (into {} generics) :by :nido}
                          (seq unbound) (assoc :unbound (vec unbound))
+                         (seq absent) (assoc :absent (vec absent))
                          (seq (:rows laws)) (assoc :laws laws)
                          (seq computed) (assoc :computed (vec computed)))))))
 
