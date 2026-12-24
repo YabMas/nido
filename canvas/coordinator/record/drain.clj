@@ -110,6 +110,9 @@
   (Operation open-misfits
     "The misfits no :misfit-answered names."
     {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation rulings
+    "What the coordinator ruled on the instances a slice met misfits at, by instance: the :rebuttal of the newest answer to a misfit of that slice there, where that answer disputes it. A later answer of another kind ends it; an open misfit answers nothing."
+    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] [:map-of :string :string]]})
   (Operation open-plans
     "The plans no start has consumed and none has withdrawn or replaced."
     {:signature [:=> [:catn [:w :any]] :any]})

@@ -270,8 +270,9 @@
 ;; ── implementation review ────────────────────────────────────────────────────
 
 (defn- slice-batch
-  "The batch a drain slice's review holds it to — `{:plan p :instances [...]}`, the plan it was
-   started from as it holds it now (`drain/batch-held`) — or nil for a workstream that is no slice,
+  "The batch a drain slice's review holds it to — `{:plan p :instances [...] :rulings {...}}`, the
+   plan it was started from as it holds it now (`drain/batch-held`), with what the coordinator ruled
+   on the instances it met misfits at (`drain/rulings`) — or nil for a workstream that is no slice,
    or one whose drain or plan cannot be read."
   [project ws-id]
   (let [w (try (ws/read-ws project ws-id) (catch Exception _ nil))]
@@ -279,7 +280,7 @@
       (let [d    (some->> (drain/drain-of w) (ws/read-ws project))
             n    (:plan (drain/slice-birth w))
             plan (when d (first (filter #(= n (:seq %)) (drain/plans d))))]
-        (when plan {:plan n :instances (drain/batch-held d plan)})))))
+        (when plan {:plan n :instances (drain/batch-held d plan) :rulings (drain/rulings d ws-id)})))))
 
 (defn- review-entry
   "The :review entry a finished review `r` writes, citing the design it was judged under — or, for
@@ -302,7 +303,7 @@
                                       :pre-existing-at (impl/pre-existing-path (:project r) run-id))
     (:error r)                 (assoc :error (str (:error r)))
     (:fukan r)                 (assoc :fukan (:fukan r))
-    batch                      (assoc :batch batch)
+    batch                      (assoc :batch (select-keys batch [:plan :instances]))
     (and (not batch) design)   (assoc :design {:seq (:seq design)})))
 
 (def ^:private owed-line
@@ -502,7 +503,8 @@
         held    (under-claim project ws-id run-id {:base (:base chg)}
                   (fn [progress]
                     (let [r (impl/review! {:project project :ws-id ws-id :worktree (str worktree) :design design
-                                           :run run-id :dir dir :must-hold (:instances batch) :budget budget :progress progress
+                                           :run run-id :dir dir :must-hold (:instances batch)
+                                           :rulings (:rulings batch) :budget budget :progress progress
                                            :reviewer (launch/reviewer-for reviewer (:reviewer (nido-project/get-project (name project))))
                                            :fixer-model fixer-model
                                            :max-rounds (some-> max-rounds long)

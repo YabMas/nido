@@ -1132,7 +1132,8 @@
    the project's fabric ledger), the agents' `:dir`, `:budget`, `:reviewer`, `:fixer-model`,
    `:max-rounds`, `:wall-clock-ms`, `:must-hold` (claims wanted of the change, which must hold at
    its tip whatever the base says, and is stale where the tip reading does not produce it —
-   `route`); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
+   `route`); `:rulings` (`{claim-id text}`, what a drain's coordinator ruled on a claim of its slice,
+   shown to the judge as a statement to weigh, `ev/judge-prompt`); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
    `lens!`, `fix!` and `base-verdicts!` — the lens is called with `:worktree` a private checkout of
    the round's change, never the live worktree; `:progress` is called with `{:round :phase :findings}` as
    the run moves."

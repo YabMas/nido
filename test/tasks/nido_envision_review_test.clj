@@ -31,7 +31,7 @@
     (is (= {:seq 7} (:design e)) "it cites the design it was judged under")
     (is (= ["design:board-sorts"] (:fixer e)))
     (testing "a drain slice's cites the batch it held the slice to instead"
-      (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} {:plan 3 :instances ["g@a"]})]
+      (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} {:plan 3 :instances ["g@a"] :rulings {"g@a" "home.edn says so"}})]
         (is (m/validate report/FabricReview e) (pr-str (m/explain report/FabricReview e)))
         (is (= {:plan 3 :instances ["g@a"]} (:batch e)))
         (is (nil? (:design e)))
@@ -46,14 +46,14 @@
   "Run the review verb's body over a stubbed project `p`, its configured reviewer `configured`, a
    review that ends `status` and an append answering `append`: `{:code :reviewer :appended
    :appended-held?}` — the last whether the review claim was held when the entry was appended."
-  [{:keys [opts configured status append ws-id] :or {ws-id "ws-1"}}]
+  [{:keys [opts configured status append ws-id batch] :or {ws-id "ws-1"}}]
   (let [seen (atom {})
         held (atom false)]
     (with-redefs [lifecycle/worktree-from-cwd     (constantly "/wt")
                   nido-design/coords              (constantly ["p" "/wt"])
                   envision/ws-of                  (constantly ws-id)
                   standing/governing-design       (constantly nil)
-                  envision/slice-batch            (constantly nil)
+                  envision/slice-batch            (constantly batch)
                   impl/change                     (constantly {:base "b" :files []})
                   nido-project/get-project        (constantly (cond-> {} configured (assoc :reviewer configured)))
                   agent/agents                    (constantly #{:claude :codex})
@@ -61,7 +61,7 @@
                   envision/under-claim            (fn [_ _ _ _ f]
                                                     (reset! held true)
                                                     (try (f (fn [& _])) (finally (reset! held false))))
-                  impl/review!                    (fn [ctx] (swap! seen assoc :reviewer (:reviewer ctx))
+                  impl/review!                    (fn [ctx] (swap! seen assoc :reviewer (:reviewer ctx) :ctx ctx)
                                                     {:status status :rounds 1 :change {:base "b" :files []}})
                   envision/print-review!          (fn [_])
                   ws/append-entry-holding-claim!  (fn [& _] (swap! seen assoc :appended true :appended-held? @held) (append))]
@@ -75,6 +75,13 @@
       "else the project's configured :reviewer")
   (is (= :claude (:reviewer (run-review {:status :clean :append (constantly {})})))
       "else the registry's default"))
+
+(deftest a-slice-s-review-is-given-its-batch-with-the-coordinator-s-rulings
+  ;; [a-ruling-is-weighed-never-obeyed]
+  (let [batch {:plan 3 :instances ["g@a" "g@b"] :rulings {"g@a" "home.edn says so"}}
+        ctx   (:ctx (run-review {:status :clean :append (constantly {}) :batch batch}))]
+    (is (= {:must-hold ["g@a" "g@b"] :rulings {"g@a" "home.edn says so"}} (select-keys ctx [:must-hold :rulings]))
+        "the ruled instance is still held to: a ruling excuses nothing")))
 
 (deftest a-passing-review-the-workstream-did-not-record-does-not-exit-clean
   (is (= 0 (:code (run-review {:status :clean :append (constantly {})}))) "recorded, it passes")

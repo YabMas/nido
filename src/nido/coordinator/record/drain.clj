@@ -186,6 +186,17 @@
   [w]
   (filterv (complement :answer) (misfits w)))
 
+(defn ^{:malli/schema [:=> [:cat :any :any] [:map-of :string :string]]}
+  rulings
+  "What the coordinator ruled on the instances slice `slice-ws-id` met misfits at, `{instance
+   text}`: the :rebuttal of the newest answer to a misfit of that slice at the instance, where that
+   answer disputes it (`:disputed`). A later answer of another kind ends it; a misfit still open
+   answers nothing."
+  [w slice-ws-id]
+  (into {} (keep (fn [[instance {:keys [as rebuttal]}]] (when (= :disputed as) [instance rebuttal])))
+        (reduce (fn [m {:keys [instance answer]}] (assoc m instance answer)) {}
+                (filter #(and (= slice-ws-id (:slice %)) (:instance %) (:answer %)) (misfits w)))))
+
 (defn- clearances
   "Every :slice-cleared on the drain, oldest first."
   [w]
