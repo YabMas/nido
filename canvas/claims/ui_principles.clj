@@ -7,7 +7,7 @@
             [canvas.coordinator.lane.drive :refer [arc stage-active]]
             [canvas.coordinator.report.ask :refer [report-ask Ask]]
             [canvas.coordinator.work :refer [coordinator-work gates workstream]]
-            [canvas.ui.surface :refer [ui-views shell workstream-pane workstreams-fragment]]))
+            [canvas.ui.surface :refer [ui-views ui-stylesheet ui-components-ask shell workstream-pane workstreams-fragment]]))
 
 (Claim principles-stated
   "docs/reference/ui-principles.md states the web dashboard's principles of hierarchy, type, colour, actions, disclosure and orientation, each as a rule a reader can check a page against and each naming the established pattern it is drawn from; it governs the web dashboard and says it does not govern the TUI."
@@ -18,8 +18,16 @@
   {:evidence "round" :owner ui-views :reads [ui-views shell] :kind "guarantee" :source "judged"})
 
 (Claim prose-is-proportional
-  "The dashboard's body text is set in the prose face token (a system-ui stack); the mono face token is applied only to code, pre, kbd and the classes that carry identifiers, paths, commands and machine facts. Prose blocks on the gate pane are bounded to a reading measure in ch, never truncated."
+  "The dashboard's body text is set in the prose face token (a system-ui stack); the mono face token is applied only to code, pre, kbd and the classes that carry identifiers, paths, commands and machine facts. Prose on the gate pane is drawn only in paragraphs and in the blocks held to the reading measure [prose-keeps-the-reading-measure] [prose-keeps-the-reading-measure-ask]."
   {:evidence "round" :owner ui-views :reads [ui-views shell] :kind "guarantee" :source "judged"})
+
+(Claim prose-keeps-the-reading-measure
+  "ui-stylesheet's rules bound every paragraph on the gate pane, and every other block of prose there that is not the ask card's or its action bar's, to the reading measure, a width in ch, and truncate none: what a plan's phases claim, the evidence and criteria of their gates and why one cannot be undone; what a standing record says and its verdict; why a workstream is paused; what failed and why; a refused action's words; an environment's error; an opened entry's text. A title or a line of facts, a ledger row's or a review round's, is no block of prose."
+  {:evidence "round" :owner ui-stylesheet :reads [ui-stylesheet] :kind "guarantee" :source "judged"})
+
+(Claim prose-keeps-the-reading-measure-ask
+  "The rules the ask card and its action bar carry bound every block of prose they style, a question, its recommendation, what an answer does and a gate's criterion among them, to the reading measure and truncate none."
+  {:evidence "round" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim gate-carries-no-pane-facts
   "A gate map carries no :arc and no :position key; of the gate and workstream maps, only the workstream map carries them."

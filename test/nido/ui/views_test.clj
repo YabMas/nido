@@ -1834,7 +1834,7 @@
                            :when (str/includes? body "max-width:var(--measure)")
                            selector (str/split selectors #",")]
                        (str/trim selector)))]
-    (doseq [block [".plan .cl" ".plan .pm" ".hold .hb" ".hold .hf" ".pause-line > span" ".gate-note"
+    (doseq [block [".plan .cl" ".plan .pm" ".hold .hb" ".hold .hf" ".pause-line > span" ".pane p" ".ws-dock-panel p"
                    ".arc-past > span" ".error-block h3" ".error-block p" ".error-failures" ".action-err" ".md"]]
       (is (contains? bounded block)))))
 
