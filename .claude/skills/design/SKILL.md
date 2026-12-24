@@ -245,7 +245,8 @@ On a workstream that already states a goal, say how the new one stands to it:
 `:supersedes {:seq <n> :why "…"}` or `:independent true`. If the description
 cannot carry a falsifiable `:done-when`, do not invent one: halt on a `:blocker`
 naming what you need, and record the answer with
-`bb nido:workstream:blocker:answer :answer "<their words>"`.
+`bb nido:workstream:blocker:answer :answer "<their words>"`. In a turn nido runs, ask through
+nido's ask tool instead: nido records the answer, and the commit gate refuses that verb.
 
 **A design is immutable once written.** When it turns out wrong — the converge
 verb refuted it, review found it wrong, the goal moved — append a new one with

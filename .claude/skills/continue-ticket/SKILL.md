@@ -200,7 +200,8 @@ Session reminders:
   newest open blocker; pass `:blocker-seq <n>` for another). A blocker is
   cleared only by an answer that names it — work appended after it does not
   clear it, so an unrecorded answer leaves the workstream showing as waiting
-  on a person.
+  on a person. In a turn nido runs, skip this: you ask through nido's ask tool,
+  nido records the answer, and the commit gate refuses the verb.
 
   **Before filing a `:blocker` about scope, check you actually read the ticket
   (Step 1.5).** A halt whose `:needs` is "what does this ticket mean" and whose
@@ -212,4 +213,9 @@ Session reminders:
   lands (`bb nido:findings:resolve :project brian :ws <ws-id> :items [<id>] :by <ref>`) —
   the board's open-findings badge and the round's completeness both read that
   tracker. Leftover open items only warn at merge; they don't block, but an
-  unresolved item silently means "still outstanding."
+  unresolved item silently means "still outstanding." In a turn nido runs, the
+  commit gate refuses the verb, because resolving the last item can close the
+  workstream. Do not ask for it and do not wait. When you end the turn, name the
+  fixed items with the commit or PR that fixes each, and say that they stay open
+  until the person runs the command above in a terminal of their own; write it
+  out for them, filled in. No button on the dashboard does it.

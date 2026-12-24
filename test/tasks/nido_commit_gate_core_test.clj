@@ -120,6 +120,18 @@
         (is (nil? (gate/refusal (bash land *wt*) env)) "once they press Land it lands")
         (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash "bb nido:land" *wt*) env) "")) "by that verb alone")))))
 
+(deftest a-landing-refused-without-a-grant-says-how-one-comes
+  ;; A unit still reading a skill from before landings waited for Land runs nido:land itself: the
+  ;; refusal alone must tell it to stop, and by which verb nido will have it land.
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :nido "ws-1" [{:command :open-unit :unit "u" :project "nido" :goal "g" :session-cwd *wt*}])
+      (doseq [cmd ["bb nido:land" "bb nido:ship" "gh pr merge 7 --squash" land]
+              :let [why (str (gate/refusal (bash cmd *wt*) {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u"}))]]
+        (is (str/includes? why "Land button") cmd)
+        (is (str/includes? why "nido:workstream:pr:land") cmd)
+        (is (str/includes? why "Do not ask them") cmd)))))
+
 (deftest a-persons-own-session-lands-as-it-did
   (doseq [cmd ["bb nido:land" "bb nido:land :rev abc" land "bb nido:land:record"]]
     (is (nil? (gate/refusal (bash cmd *wt*) {"HOME" "/h"})) cmd)))

@@ -241,6 +241,14 @@
                       (get-in @state [:units (get env "NIDO_CORE_UNIT") :session :cwd])
                       ", with any argument written out rather than in a variable.")
 
+                 (or (landing-act? a) (= "nido:workstream:pr:land" (:task a)))
+                 (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Do not ask them "
+                      "for it, and do not land another way. nido offers them its Land button once this "
+                      "workstream's review has passed and its QA is settled; a drain's slice is granted by its "
+                      "drain. Only then does nido start a turn to land in, with `bb --config <nido>/bb.edn "
+                      "nido:workstream:pr:land`. Say that the work is ready to land, or what is still "
+                      "missing, and end the turn.")
+
                  :else (ask act))))
            (when run
              (some #(when (never-a-runs? %) (when-let [act (persons-act %)]

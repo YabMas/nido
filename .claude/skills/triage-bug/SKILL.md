@@ -320,6 +320,15 @@ If they say no, treat as redo or cancel.
 
 **Unparseable input** — ask for clarification. Don't guess. Use the verb table above to suggest what they can say.
 
+> **In a turn nido runs, accepting is not yours to carry out.** Its commit gate refuses `bb nido:ticket:apply`, `bb nido:ticket:complete` and `bb nido:ticket:dismiss` there, whatever the reply said, because each is the person's own act on the report. Their answer in the conversation carries nothing out by itself: a button on this workstream's page in nido's dashboard does. So when they have answered, say which one to press, say that nothing happens until they do, and end the turn:
+>
+> - `apply`: **Apply**, or **Accept** when the report asks questions, with their choice made on each. **Defer decision** accepts it with the questions left open.
+> - `apply: <override>`: first append a new report that carries the override (Step 1.6), because the button applies the newest report as it is written. Then **Apply** or **Accept**.
+> - `dismiss`: **Dismiss**.
+> - `redo` and `cancel` need no button: carry them out as Steps 6 and 7 say.
+>
+> When one of these verbs is refused, do not ask for the verdict again and do not write to Notion yourself. Steps 4 and 5 are for a session the person runs.
+
 ## Step 4 — Apply (the only Notion-write step)
 
 > **Slack run:** this entire step is Notion-only. For a Slack run, `apply` does NOT touch Notion — the verdict already lives in the nido record (Step 1.6). Skip the concurrency check and the `bb nido:ticket:apply` call below; instead run `bb nido:ticket:complete :project brian :br <slack-id>` directly. There is no Notion mutation. See "Source adapter".

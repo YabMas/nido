@@ -7,9 +7,12 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.core.api :as api]
             [nido.core.ask-tool :as ask-tool]
             [nido.core.domain :as d]
+            [nido.core.feed :as feed]
             [nido.core.reconcile :as rec]
+            [nido.core.release :as release]
             [nido.core.store :as store]
             [nido.core.turn :as turn]
             [nido.core.writer :as writer]
@@ -178,10 +181,91 @@
     (with-core [{:keys [s cmd!]} {}]
       (open! cmd!)
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
-                  :spec (spec "echo \"{:outcome :completed :detail {:home \\\"$NIDO_HOME\\\" :machine \\\"$NIDO_MACHINE\\\" :job \\\"$NIDO_CORE_JOB\\\" :ws \\\"$NIDO_CORE_WS\\\"}}\""
+                  :spec (spec "echo \"{:outcome :completed :detail {:home \\\"$NIDO_HOME\\\" :machine \\\"$NIDO_MACHINE\\\" :job \\\"$NIDO_CORE_JOB\\\" :ws \\\"$NIDO_CORE_WS\\\" :unit \\\"$NIDO_CORE_UNIT\\\"}}\""
                               :cwd "/tmp")})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
-      (is (= {:home "/nowhere-m" :machine "/nowhere" :job "t" :ws "ws"} (:detail (turn-of s "ws" "t")))))))
+      (is (= {:home "/nowhere-m" :machine "/nowhere" :job "t" :ws "ws" :unit "u"} (:detail (turn-of s "ws" "t")))))))
+
+(def gated-claude
+  "A stand-in for the `claude` program: it reads the settings file its arguments name, puts each
+   shell command of its prompt — an EDN vector — to every Bash PreToolUse hook there as Claude Code
+   does, and ends with what each hook answered. It runs none of the commands. NIDO_CORE_LOCAL,
+   which the test suite sets, would give the hook a core of its own instead of this test's."
+  (str "#!/usr/bin/env bb\n"
+       (pr-str
+        '(do
+           (require '[babashka.process :as p] '[cheshire.core :as json] '[clojure.edn :as edn])
+           (let [args     (vec *command-line-args*)
+                 after    (fn [k] (second (drop-while #(not= k %) args)))
+                 hooks    (for [m (get-in (json/parse-string (slurp (after "--settings")) true) [:hooks :PreToolUse])
+                                :when (= "Bash" (:matcher m))
+                                h (:hooks m)]
+                            (:command h))
+                 answers  (for [c (edn/read-string (after "--")) h hooks]
+                            (let [r (p/shell {:in (json/generate-string {:tool_name "Bash" :tool_input {:command c}
+                                                                         :cwd (System/getProperty "user.dir")})
+                                              :out :string :err :string :continue true
+                                              :env (dissoc (into {} (System/getenv)) "NIDO_CORE_LOCAL")}
+                                             "sh" "-c" h)]
+                              [(:exit r) (:err r)]))]
+             (println (json/generate-string {:type "system" :subtype "init"}))
+             (println (json/generate-string {:type "result" :subtype "success" :is_error false :stop_reason "end_turn"
+                                             :result (pr-str (vec answers))})))))))
+
+(deftest a-drains-slice-lands-in-a-turn-of-the-core-only-under-its-grant
+  ;; The whole path a slice's landing takes to the gate: a unit's turn started by the core, with
+  ;; the argv, the settings and the environment the Claude executor gives it, whose hook asks this
+  ;; core over its socket what the workstream holds. Nothing is landed: the hook answers, and the
+  ;; command is not run.
+  (let [home (.getCanonicalPath (io/file (str "/tmp/nido-gate-" (System/nanoTime))))
+        wt   (str home "/wt")
+        stub (io/file home "claude")
+        land "bb --config /n/bb.edn nido:workstream:pr:land"]
+    (.mkdirs (io/file wt))
+    (spit stub gated-claude)
+    (.setExecutable stub true)
+    (with-redefs [clutch/child-env (fn [& _] {"NIDO_HOME" home "NIDO_MACHINE" home})]
+      (let [gate (with-redefs [pcore/nido-root (constantly home)
+                               launch/inherited-enclosure inside-an-enclosure]
+                   (release/commit-gate-hooks (System/getProperty "user.dir") nil))]
+        (is (seq (:PreToolUse gate)) "the gate's own verb prints the hook the core puts on its runs")
+        (with-core [{:keys [s w cmd!]} {:executors {:claude (claude/executor {:claude-bin (str stub) :hooks gate})}}]
+          (let [f    (feed/create)
+                srv  (api/serve! {:socket (str home "/core/core.sock")
+                                  :submit #(writer/submit! w %) :open-session #(feed/session f s)})
+                run! (fn [ws job & commands]
+                       (cmd! ws {:command :start-job :job job :unit "slice"
+                                 :spec {:executor :claude :cwd wt :instructions (pr-str (vec commands))}})
+                       (is (await-until #(#{:completed :failed} (:status (turn-of s ws job))) patience-ms))
+                       (let [t (turn-of s ws job)]
+                         (is (= :completed (:status t)) (pr-str (:detail t)))
+                         (edn/read-string (get-in t [:detail :summary]))))]
+            (try
+              (is (:events (cmd! "brian/ws-slice" {:command :create-workstream
+                                                   :identity {:project :brian :created-at "2026-12-25T00:00:00Z"
+                                                              :external-refs [{:adapter :github :id "o/r#7"}]}})))
+              (doseq [ws ["brian/ws-slice" "brian/ws-other"]
+                      c (sessions/ready {:command :open-unit :unit "slice" :project "brian" :goal "slice"} wt)]
+                (cmd! ws c))
+              (testing "with no grant the landing is refused, and the refusal says who grants it"
+                (let [[[exit why] [own]] (run! "brian/ws-slice" "before" land (str land " :pr o/r#7"))]
+                  (is (= [2 2] [exit own]))
+                  (is (str/includes? why "Land button"))
+                  (is (str/includes? why "nido:workstream:pr:land"))))
+              ;; as `nido.coordinator.work`'s :grant! gives one for a drain on its standing permission
+              (is (:events (cmd! "brian/ws-slice" {:command :give-grant :grant :merge :by "nido"})))
+              (testing "under the grant nido gives a drain's slice the same command is admitted"
+                (is (= [0 2 2] (map first (run! "brian/ws-slice" "under" land "gh pr merge 7 --squash" "bb nido:land")))
+                    "and no other landing is")
+                (is (= [0 0 2] (map first (run! "brian/ws-slice" "its-pr" (str land " :pr o/r#7")
+                                                (str land " :pr \"o/r#7\"") (str land " :pr o/r#8"))))
+                    "naming the pull request the slice records as its own, and none it does not"))
+              (testing "another slice's turn is admitted nothing by it"
+                (is (= [2] (map first (run! "brian/ws-other" "beside" land)))))
+              (is (:events (cmd! "brian/ws-slice" {:command :spend-grant :grant :merge :by "nido"})))
+              (testing "nor is this one's once the grant is spent"
+                (is (= [2] (map first (run! "brian/ws-slice" "after" land)))))
+              (finally (api/close! srv)))))))))
 
 (deftest an-asked-job-ends-and-resumes-with-its-resolution
   (with-core [{:keys [s cmd!]} {}]
