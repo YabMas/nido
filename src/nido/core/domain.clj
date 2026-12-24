@@ -664,8 +664,10 @@
    rebasing its unit, or will before anything else starts in it
    [units-turn-waits-for-the-core-rebase]; it was never admitted, and the landing queue is moving
    its unit's change while the unit is not on the newest noted main
-   [queued-units-turn-waits-while-behind]; or it is the unit's first Job and the unit owes a
-   rebase, whoever makes it [first-turn-is-not-admitted-while-a-rebase-is-owed]."
+   [queued-units-turn-waits-while-behind]; or it is the unit's first Job, never admitted, and the
+   unit owes a rebase, whoever makes it [first-turn-is-not-admitted-while-a-rebase-is-owed]. One
+   already admitted goes on when its call is resolved: it bars the rebase until it ends, so neither
+   may wait for the other [resumed-first-turn-waits-for-no-rebase]."
   [state {:keys [id unit] :as t} now]
   (when (and unit (not (:unit-of-work state)) (not (client-job? t)) (not (core-rebase? t)))
     (let [others (remove #(= id (:id %)) (unended-jobs state unit))]
@@ -674,7 +676,7 @@
             (some #(and (= unit (:unit %)) (contains? #{nil :turn-ending} (:bar %))) (core-rebases-owed-now state now)))
         :unit-is-rebasing
         (and (never-admitted? t) (landing-queued? state unit) (behind-main? state unit)) :queued-unit-is-behind-main
-        (and (first-job? state unit id) (owes-rebase? state unit)) :unit-owes-a-rebase
+        (and (first-job? state unit id) (never-admitted? t) (owes-rebase? state unit)) :unit-owes-a-rebase
         ;; the ids that may stay beside it: a Job admitted beside any other is a second (`active-together?`)
         (seq (remove (comp (set [id (waiting-first-job state unit)]) :id) (session-jobs state unit)))
         :unit-has-active-job))))

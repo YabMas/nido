@@ -372,6 +372,40 @@
             (is (nil? (refusal (steps s {:command :record-outcome :job "r" :outcome :completed :now 44})
                                {:command :admit-job :job "n first" :now 45})))))))))
 
+(deftest a-first-turn-whose-question-was-answered-goes-on-though-main-moved
+  ;; [resumed-first-turn-waits-for-no-rebase]: unended, it bars the rebase, so waiting for that
+  ;; rebase would hold both for good
+  (let [s (-> (steps (ws) {:command :open-unit :unit "n" :project "p" :goal "g" :first-job {:spec agent-spec}}
+                     (note "c1" 10 "u")
+                     {:command :record-provision-outcome :unit "n" :attempt "a" :want :up :outcome :done :cwd "/n"})
+              (tried 20 {:outcome :rebased :onto "c1" :from "c0"})
+              (steps {:command :start-job :job "n first" :unit "n" :spec agent-spec :now 22}
+                     {:command :admit-job :job "n first" :now 23})
+              (process-started "n first" 24)
+              (steps {:command :record-outcome :job "n first" :attempt 1 :outcome :asked :call call :now 25}
+                     (note "c2" 30 "u")
+                     {:command :answer-call :job "n first" :answer "A" :now 40}))]
+    (is (not (due? s 41)) "the unended turn bars the rebase")
+    (let [s (steps s {:command :resume-job :job "n first" :now 41})]
+      (is (not (due? s 42)))
+      (is (nil? (refusal s {:command :admit-job :job "n first" :now 42})) "so the turn does not wait for it")
+      (let [s (steps s {:command :admit-job :job "n first" :now 42}
+                     {:command :record-outcome :job "n first" :attempt 2 :outcome :completed :now 50})]
+        (is (due? s 51) "and once it ended the rebase is due")))))
+
+(deftest a-later-turn-whose-question-was-answered-goes-on-though-main-moved
+  (let [s (steps (ws) {:command :start-job :job "t" :unit "u" :spec agent-spec :now 5}
+                 {:command :admit-job :job "t" :now 6}
+                 {:command :record-outcome :job "t" :attempt 1 :outcome :asked :call call :now 7}
+                 (note "c1" 10))]
+    (is (not (due? s 11)) "a turn that waits for its answer bars the rebase")
+    (let [s (steps s {:command :answer-call :job "t" :answer "A" :now 12}
+                   {:command :resume-job :job "t" :now 13})]
+      (is (nil? (refusal s {:command :admit-job :job "t" :now 14})))
+      (is (due? (steps s {:command :admit-job :job "t" :now 14}
+                       {:command :record-outcome :job "t" :attempt 2 :outcome :completed :now 20})
+                21) "the rebase comes once it ended"))))
+
 (deftest settled-rebases-leave-the-state
   (let [busy {:outcome :occupied :onto "c1" :words "open"}
         s (loop [s (moved) now 100 n 1]

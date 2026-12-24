@@ -202,8 +202,12 @@
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/rebases-owed] :kind "guarantee" :source "judged"})
 
 (Claim first-turn-is-not-admitted-while-a-rebase-is-owed
-  "decide refuses to admit an opened automatic first Job while rebases-owed names its unit."
+  "decide refuses to admit an opened automatic first Job that was never admitted while rebases-owed names its unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/rebases-owed] :kind "guarantee" :source "judged"})
+
+(Claim resumed-first-turn-waits-for-no-rebase
+  "decide does not refuse to admit a unit's automatic first Job again, once its call is resolved, because the unit owes a rebase."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim rebase-is-no-first-turn
   "A Job started as a unit's rebase does not keep first-jobs-owed from naming the unit."
