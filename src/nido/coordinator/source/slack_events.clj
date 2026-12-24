@@ -159,7 +159,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :any :map] :map]}
   start-instance!
   "Subscribe this instance to the daemon's connection — opening it when no Slack instance has —
-   and answer {:stop!}, which unsubscribes it (the last to go closes the connection). Opts may
+   and answer {:stop!}, which unsubscribes it (the last to go closes the connection) and returns
+   once a reaction being read has been dealt with. Opts may
    carry :token, :app-token, and :attempts / :retry-ms for reading an unready thread."
   [source-config deliver {:keys [token app-token] :as opts}]
   (let [_         (sources/adopt-state! source-config)
@@ -168,13 +169,18 @@
         app-token (or app-token (socket/app-token))
         lock      (Object.)
         heard     (atom nil)
-        c         (subscribe! k {:on-event  #(on-reaction! source-config % token deliver opts)
+        reading   (Object.)   ; held while a reaction is read and delivered
+        stopped?  (atom false)
+        c         (subscribe! k {:on-event  #(locking reading
+                                               (and (not @stopped?) (on-reaction! source-config % token deliver opts)))
                                  :on-status #(locking lock (reset! heard %) (write-health! source-config %))}
                               app-token)]
     ;; A status heard since subscribing is newer than what subscribe! answered.
     (locking lock (when-not @heard (write-health! source-config c)))
     {:stop! (fn []
+              (reset! stopped? true)
               (unsubscribe! k)
+              (locking reading)
               ;; Gone before the connection closes, it hears no :closed: say it stopped listening.
               (locking lock
                 (write-health! source-config

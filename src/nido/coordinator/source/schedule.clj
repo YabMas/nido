@@ -194,8 +194,7 @@
    from then on, so its cursor stays where it was and the instance started after it (intake
    resumed) settles that instant again; a pass cut short that way is no failure of the source and
    counts toward no breaker, and persists none of what it settled. :stop! returns only once a pass
-   in flight has ended (bounded by a minute, so a wedged one cannot wedge the host): from its
-   return, no poll-once! of this instance is running. The check and the delivery are one step
+   in flight has ended, or after a minute (`sources/await-worker!`). The check and the delivery are one step
    under the instance's gate, and :stop! takes that gate: a delivery already under way finishes
    before :stop! returns, and none starts after it."
   ([source-config deliver] (start-instance! source-config deliver {}))
@@ -259,8 +258,7 @@
       :stop!     (fn []
                    (locking gate (reset! stopped? true))
                    (locking sleeper (.notifyAll sleeper))
-                   (when (and worker (not= worker (Thread/currentThread)))
-                     (.join ^Thread worker 60000)))})))
+                   (when worker (sources/await-worker! source-config worker (:stop-ms opts))))})))
 
 (def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
 

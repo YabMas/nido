@@ -210,10 +210,11 @@
         retrying  (atom false)]
     (letfn [(catch-up []
               (locking lock
-                (try (catch-up! source-config token deliver)
-                     (catch Throwable t
-                       (write-state! source-config (fn [s] (assoc s :caught-up? false :last-poll-result
-                                                                  {:error :threw :detail (ex-message t)}))))))
+                (when-not @stopped?
+                  (try (catch-up! source-config token deliver)
+                       (catch Throwable t
+                         (write-state! source-config (fn [s] (assoc s :caught-up? false :last-poll-result
+                                                                    {:error :threw :detail (ex-message t)})))))))
               (when-not (:caught-up? (read-state source-config)) (retry-later!)))
             ;; Behind the present: read history again later, whatever arrives live meanwhile.
             (retry-later! []
@@ -223,7 +224,7 @@
                         (when-not @stopped? (catch-up)))))]
       (let [c (slack-events/subscribe!
                k
-               {:on-event  #(let [ack? (locking lock (on-message! source-config % token deliver))]
+               {:on-event  #(let [ack? (locking lock (and (not @stopped?) (on-message! source-config % token deliver)))]
                               (when-not ack? (retry-later!))
                               ack?)
                 :on-status (fn [c]

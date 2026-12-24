@@ -288,12 +288,17 @@
      One pass at a time runs on a state-key, from its read to its write: a replacement instance's
      pass waits for a stopped instance's pass still in flight, and reads what it wrote."
     {:signature [:=> [:catn [:source-config :map] [:state-key :string] [:pass :any] [:opts [:? :map]]] :any]})
+  (Operation await-worker!
+    "Wait until a stopped instance's thread has ended, for at most a minute or the limit given; say
+     on stderr that one still runs, and answer whether it ended."
+    {:signature [:=> [:catn [:source-config :map] [:worker :any] [:limit-ms [:? [:maybe :int]]]] :boolean]})
   (Operation poller
     "The handle of a polling adapter's instance: a thread of its own runs its pass at once and
-     then every :poll, until stopped. The host calls only :stop!, which starts no further pass and
-     does not wait for one in flight — poll-pass! keeps a replacement's pass from overlapping it."
+     then every :poll, until stopped. The host calls only :stop!, which starts no further pass,
+     interrupts the one in flight and waits for its end, for a minute at most — poll-pass! keeps a
+     replacement's pass from overlapping one that runs on."
     {:signature [:=> [:catn [:source-config :map] [:pass :any] [:opts [:? :map]]] :map]
-     :delegates [poll-pass! duration-ms adopt-state!]})
+     :delegates [poll-pass! duration-ms adopt-state! await-worker!]})
   (Operation emit-broadcast!
     "deliver!, the function every adapter is handed and the only place an event is parsed: parse one
      untrusted value against [Event] — a registered :type, a

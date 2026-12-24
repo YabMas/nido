@@ -115,6 +115,24 @@
         (is (= :stopped (:state c)))
         (is (= "s" (:last-connected-at c)))))))
 
+;; [halt-is-downtime]: a stop returns once the reaction being read has been dealt with, and a
+;; reaction handed over after it is neither read nor acked.
+(deftest a-stop-waits-for-the-reaction-being-read
+  (let [entered (promise) release (promise) reads (atom 0) handlers (atom nil)]
+    (with-redefs [se/subscribe!   (fn [_ hs _] (reset! handlers hs) {:state :open :since "s"})
+                  se/unsubscribe! (fn [_] nil)
+                  se/on-reaction! (fn [& _] (swap! reads inc) (deliver entered true) @release true)]
+      (let [h       (se/start-instance! sc (constantly :delivered) {:token "t" :app-token "x"})
+            reading (future ((:on-event @handlers) {:kind :reaction}))
+            _       (deref entered 5000 nil)
+            stop    (future ((:stop! h)) :stopped)]
+        (is (= ::waiting (deref stop 200 ::waiting)) "the stop waits for the reaction under way")
+        (deliver release true)
+        (is (= :stopped (deref stop 5000 ::waiting)))
+        (is (true? @reading))
+        (is (not ((:on-event @handlers) {:kind :reaction})) "a later one is left for Slack to redeliver")
+        (is (= 1 @reads) "and not read")))))
+
 (deftest a-restarted-instance-still-says-when-it-last-held-its-connection
   ;; [catch-up-or-say-so]: a push-only adapter states since when it last held its connection — a
   ;; restart whose new connection has not opened yet does not erase it.

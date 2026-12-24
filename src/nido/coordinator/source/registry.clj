@@ -254,14 +254,18 @@
 
 (defn- poll-pass-locked!
   "`poll-pass!`'s pass, run while it holds the state-key's lock."
-  [source-config state-key pass {:keys [cooldown-s deliver] :or {cooldown-s default-cooldown-s}}]
-  (let [prior (or (sst/read-state state-key) {})
-        typed #(assoc % :type (:type source-config) :source-config source-config)]
-    (when-not (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s)))
+  [source-config state-key pass {:keys [cooldown-s deliver stopped?]
+                                 :or   {cooldown-s default-cooldown-s stopped? (constantly false)}}]
+  (let [prior  (or (sst/read-state state-key) {})
+        typed  #(assoc % :type (:type source-config) :source-config source-config)
+        ;; an error of a pass its instance's stop cut short says nothing of the platform
+        settle #(if (and (:error (:result %2)) (stopped?)) (merge %1 (:state %2)) (settle %1 %2 (clock/now-iso)))]
+    (when-not (or (stopped?)
+                  (and (= :open (:breaker prior)) (not (cooldown-elapsed? prior cooldown-s))))
       (let [{:keys [event advance] :as pending} (:pending prior)
             answer (when pending (deliver event))]
         (if (= :failed answer)
-          (let [next (settle (typed prior) {:result {:error :deliver-failed}} (clock/now-iso))]
+          (let [next (settle (typed prior) {:result {:error :deliver-failed}})]
             (sst/write-state! state-key next)
             next)
           (let [state    (atom (cond-> prior pending (-> (dissoc :pending) (apply-advance advance))))
@@ -271,7 +275,7 @@
                          (try (pass @state)
                               (catch Throwable t {:result {:error :threw :detail (ex-message t)}})))
                   kept (reduce apply-advance (merge @state (:state r)) @advanced)
-                  next (settle (typed kept) (dissoc r :state) (clock/now-iso))]
+                  next (settle (typed kept) (dissoc r :state))]
               (sst/write-state! state-key next)
               next)))))))
 
@@ -292,11 +296,32 @@
    A pass that throws is an error like any other, and keeps what it persisted before it threw, a
    :pending among it. One pass at a time runs on a state-key, from its read to its write: a pass
    that starts while another holds the key — a replacement instance's, while the stopped one's is
-   still in flight — waits for it, and reads what it wrote. Answers the state written, or nil when
-   skipped."
+   still in flight — waits for it, and reads what it wrote. Once :stopped? in `opts` answers true
+   no pass starts, and an error of the pass under way counts toward no breaker. Answers the state
+   written, or nil when skipped."
   [source-config state-key pass & [opts]]
   (locking (pass-lock state-key)
     (poll-pass-locked! source-config state-key pass opts)))
+
+(def ^:private stop-limit-ms
+  "How long a stop waits for a pass under way: a wedged one must not wedge the host."
+  60000)
+
+(defn ^{:malli/schema [:=> [:cat :map :any [:? [:maybe :int]]] :boolean]}
+  await-worker!
+  "Wait until `worker`, the thread of a stopped instance of `source-config`, has ended — for at
+   most a minute, or `limit-ms`. One still running then is said on stderr. Answers whether it has
+   ended; true at once for a worker stopping itself."
+  [source-config worker & [limit-ms]]
+  (let [^Thread worker worker
+        limit (or limit-ms stop-limit-ms)]
+    (or (= worker (Thread/currentThread))
+        (do (.join worker (long limit))
+            (not (.isAlive worker)))
+        (do (binding [*out* *err*]
+              (println "nido source:" (name (:type source-config)) "pass still running"
+                       (str limit "ms") "after its instance was stopped"))
+            false))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any [:? :map]] :map]}
   poller
@@ -304,16 +329,17 @@
    does) at once and then every :poll of `source-config` (`default-poll` when unset, or :poll-ms
    in `opts`), until :stop!. The handle is {:stop! :poll-now!}: the host calls only :stop!; a
    test drives :poll-now!, and passes :manual? true to start no thread. :stop! starts no further
-   pass and returns at once, without waiting for one in flight: the pass of an instance started in
-   its place on the same state-key waits for it instead (`poll-pass!`).
+   pass, interrupts the one under way and returns once it has ended, or after a minute (:stop-ms
+   in `opts`) with it still running (`await-worker!`): the pass of an instance started in its
+   place on the same state-key then waits for it (`poll-pass!`).
    `opts` may carry :state-key (default the instance's `state-key`), :cooldown-s, :default-poll,
    and :deliver — the instance's deliver!, which an adapter that delivers through
    `deliver-advancing!` must pass."
-  [source-config pass {:keys [state-key poll-ms default-poll manual?] :as opts}]
+  [source-config pass {:keys [state-key poll-ms default-poll manual? stop-ms] :as opts}]
   (let [k        (or state-key (adopt-state! source-config))
         every-ms (or poll-ms (duration-ms (:poll source-config)) (duration-ms default-poll) 300000)
-        once     #(poll-pass! source-config k pass opts)
         stopped? (atom false)
+        once     #(poll-pass! source-config k pass (merge {:stopped? (fn [] @stopped?)} opts))
         worker   (when-not manual?
                    (doto (Thread.
                           ^Runnable
@@ -335,4 +361,6 @@
     {:poll-now! once
      :stop!     (fn []
                   (reset! stopped? true)
-                  (when worker (.interrupt ^Thread worker)))}))
+                  (when worker
+                    (.interrupt ^Thread worker)
+                    (await-worker! source-config worker stop-ms)))}))

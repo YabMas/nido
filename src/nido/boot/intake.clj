@@ -883,22 +883,57 @@ exit \"${PIPESTATUS[0]}\"")
                  projects))))))
 
 (defn- gated
-  "`deliver` behind a gate of one instance's own: [deliver! close!]. Once close! has returned,
-   deliver! answers :failed and delivers nothing — a delivery under way finishes first — so a pass
-   still in flight in an adapter that was stopped delivers nothing more, and its cursor, which moves
-   only past what was delivered, leaves the event to the instance started after it."
+  "`deliver` behind a gate of one instance's own: {:deliver! :close! :settled!}. While intake is
+   halted — from the moment the halt is recorded, before any tick has seen it — and once close! has
+   been called, deliver! answers :failed and delivers nothing, so a pass still in flight in an
+   adapter that was stopped leaves the event, its cursor moving only past what was delivered, to the
+   instance started after it. close! never waits: a delivery then under way runs on, and settled!
+   returns once it has finished."
   [deliver]
-  (let [gate (Object.) open? (atom true)]
-    [(fn [event] (locking gate (if @open? (deliver event) :failed)))
-     (fn [] (locking gate (reset! open? false)))]))
+  (let [gate    (Object.) open? (atom true)
+        taking? #(and @open? (not (halt/halted?)))]
+    {:deliver! (fn [event]
+                 ;; read before the wait for a delivery under way, and again after it
+                 (if (taking?)
+                   (locking gate (if (taking?) (deliver event) :failed))
+                   :failed))
+     :close!   (fn [] (reset! open? false))
+     :settled! (fn [] (locking gate nil))}))
 
-(defn- stop-source!
-  "Stop instance `k`: ask its adapter to, then close its gate, after which it delivers nothing."
-  [k]
-  (when-let [{:keys [stop! close!]} (get @!sources k)]
-    (try (stop!) (catch Exception _ nil))
-    (close!))
-  (swap! !sources dissoc k))
+(defn- heartbeat!
+  "Write the host's heartbeat — its pid, whether it runs or is halted, and when — where the
+   surfaces read the coordinator's liveness from."
+  [halted?]
+  (try (heartbeat/write! {:pid (.pid (java.lang.ProcessHandle/current))
+                          :status (if halted? :halted :running)})
+       (catch Throwable t (warn "heartbeat not written — " (ex-message t)))))
+
+(def ^:private stops-limit-ms
+  "How long the host waits for the instances it stops: longer than an adapter waits for its own
+   pass, so one that says itself that its pass runs on is not said twice."
+  65000)
+
+(defn- stop-sources!
+  "Stop the instances `ks`: close every gate, after which nothing more is taken from any of them,
+   then ask each adapter to stop, all at once, and wait until each has and its delivery under way
+   has finished — for `limit-ms` in all, whatever a stop or a delivery does, calling `meanwhile`
+   every second. One still running then is said and left to end by itself."
+  ([ks meanwhile] (stop-sources! ks meanwhile stops-limit-ms))
+  ([ks meanwhile limit-ms]
+   (let [stopping (select-keys @!sources ks)
+         end      (+ (System/currentTimeMillis) limit-ms)]
+     (doseq [{:keys [close!]} (vals stopping)] (close!))
+     (let [stops (mapv (fn [[k {:keys [stop! settled!]}]]
+                         [k (future (try (stop!) (catch Exception _ nil)) (settled!))])
+                       stopping)]
+       (doseq [[k stop] stops]
+         (loop []
+           (let [left (- end (System/currentTimeMillis))]
+             (when (= ::running (deref stop (max 0 (min 1000 left)) ::running))
+               (if (pos? left)
+                 (do (meanwhile) (recur))
+                 (warn "source " k " is still running after its stop; nothing more is taken from it")))))))
+     (apply swap! !sources dissoc ks))))
 
 (defn- fingerprint [s]
   (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes (str s) "UTF-8"))]
@@ -950,13 +985,14 @@ exit \"${PIPESTATUS[0]}\"")
 
 (defn- reconcile-sources! [triggers-by-project]
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
-    (doseq [k (set/difference (set (keys @!sources)) (set (keys want)))] (stop-source! k))
-    (doseq [[k sc] want :when (and (not (contains? @!sources k)) (claimed? sc))]
+    (stop-sources! (set/difference (set (keys @!sources)) (set (keys want))) #(heartbeat! false))
+    ;; the wait above can be a minute long: a halt recorded meanwhile starts nothing
+    (doseq [[k sc] want :when (and (not (halt/halted?)) (not (contains? @!sources k)) (claimed? sc))]
       ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
       ;; The host only ever starts and stops one.
-      (let [[deliver! close!] (gated sources/emit-broadcast!)
+      (let [{:keys [deliver! close! settled!]} (gated sources/emit-broadcast!)
             handle ((:start! (sources/lookup (:type sc))) sc deliver!)]
-        (swap! !sources assoc k {:stop! (:stop! handle) :close! close! :source-config sc})))))
+        (swap! !sources assoc k {:stop! (:stop! handle) :close! close! :settled! settled! :source-config sc})))))
 
 ;; ── throttled passes ─────────────────────────────────────────────────────────
 
@@ -1048,14 +1084,6 @@ exit \"${PIPESTATUS[0]}\"")
         (desk/request! (assoc n :kind :notify)))
       (reset! !attention-seen (set (keys current))))))
 
-(defn- heartbeat!
-  "Write the host's heartbeat — its pid, whether it runs or is halted, and when — where the
-   surfaces read the coordinator's liveness from."
-  [halted?]
-  (try (heartbeat/write! {:pid (.pid (java.lang.ProcessHandle/current))
-                          :status (if halted? :halted :running)})
-       (catch Throwable t (warn "heartbeat not written — " (ex-message t)))))
-
 (defn ^{:malli/schema [:=> [:cat] :any]}
   tick!
   "One pass of the loop: a dispatch pass, a retry pass and a held pass. A halt stops intake —
@@ -1079,7 +1107,7 @@ exit \"${PIPESTATUS[0]}\"")
     (off-the-loop :dead-loops #(end-dead-loops! now-ms))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
     (when (halt/read-halt-info)
-      (doseq [k (keys @!sources)] (stop-source! k))
+      (stop-sources! (keys @!sources) #(heartbeat! true))
       (record-running-sources!))
     (when-not (halt/read-halt-info)
       (reconcile-sources! tbp)
@@ -1175,7 +1203,7 @@ exit \"${PIPESTATUS[0]}\"")
         stop-collector! (collector/start! {:db-user-by-home (cluster-db-users declared)})]
     (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop-collector!)))
   (retry/register-settled! :triage-bug work/triage-settled?)
-  (.addShutdownHook (Runtime/getRuntime) (Thread. #(doseq [k (keys @!sources)] (stop-source! k))))
+  (.addShutdownHook (Runtime/getRuntime) (Thread. #(stop-sources! (keys @!sources) (fn []) 5000)))
   (reset! !in-background? true)
   (loop []
     (try (tick!) (catch Throwable t (warn "tick failed — " (ex-message t))))

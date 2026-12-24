@@ -9,6 +9,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
    [malli.core :as m]
+   [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.workstream :as ws]
@@ -341,7 +342,116 @@
             (is (= :failed (deliver {:type :test-push :source-config sc :event-id "e2"
                                      :payload {:id "BR-10"}}))
                 "a pass its adapter still had in flight delivers nothing once it is stopped"))
-          (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
+          (#'intake/stop-sources! (keys @@#'intake/!sources) (fn [])))))))
+
+;; [halt-is-downtime]: the tick that sees a halt returns with nothing of a source running: a pass
+;; under way in a polling adapter is waited for, and what it hands over meanwhile is delivered nowhere.
+(deftest a-halt-ends-the-pass-under-way-before-the-tick-returns
+  (with-home
+    (fn [_]
+      (let [entered (promise) release (promise) ended (atom 0) beats (atom []) answers (atom [])
+            slow? (atom true) taken (atom nil)]
+        (sources/register-source!
+         {:type :test-poll :schema [:map] :events [:map]
+          :start! (fn [sc deliver]
+                    (reset! taken deliver)
+                    (sources/poller sc (fn [_]
+                                         (when (compare-and-set! slow? true false)
+                                           (clojure.core/deliver entered true)
+                                           ;; a platform's answer an interrupt does not cut short
+                                           (while (not (realized? release))
+                                             (try (Thread/sleep 20) (catch InterruptedException _ nil)))
+                                           (swap! answers conj (deliver {:type :test-poll :source-config sc
+                                                                         :event-id "e1" :payload {:id "e1"}}))
+                                           (swap! ended inc))
+                                         {:result :ok :state {}})
+                                    {}))})
+        (let [tbp {:brian [{:name :poll :skill :fix :payload "p" :source {:type :test-poll :poll "1h"}
+                            :limits {:budget "1h"}}]}]
+          (with-redefs [intake/load-all-triggers        (constantly tbp)
+                        intake/off-the-loop             (fn [& _])
+                        intake/record-running-sources!  (fn [])
+                        intake/heartbeat!               (fn [h?] (swap! beats conj h?))]
+            (intake/tick!)
+            (is (deref entered 5000 nil) "the instance's first pass is under way")
+            (halt/halt! {:source :user})
+            (let [{:keys [source-config]} (first (filter #(= :test-poll (:type (:source-config %)))
+                                                         (vals @@#'intake/!sources)))]
+              (is (= :failed (@taken {:type :test-poll :source-config source-config
+                                      :event-id "e0" :payload {:id "e0"}}))
+                  "nothing is taken from the moment of the halt, before a tick has seen it"))
+            (let [tick (future (intake/tick!))]
+              (is (= ::running (deref tick 1500 ::running)) "the tick waits for the pass")
+              (is (< 1 (count (filter true? @beats))) "and the host's heart beats meanwhile")
+              (deliver release true)
+              (is (not= ::running (deref tick 10000 ::running)))
+              (is (= 1 @ended) "the pass has ended when the tick returns")
+              (is (= [:failed] @answers) "what it handed over after the halt was not taken")
+              (is (empty? @@#'intake/!sources)))
+            (halt/resume!)
+            (intake/tick!)
+            ;; beside the host's own drain census and main watcher, where those are registered
+            (is (= 1 (:test-poll (frequencies (map (comp :type :source-config) (vals @@#'intake/!sources)))))
+                "resumed, its instance is started again, once"))
+          (#'intake/stop-sources! (keys @@#'intake/!sources) (fn [])))))))
+
+(deftest a-stop-that-never-answers-holds-the-host-for-its-limit-only
+  (with-home
+    (fn [_]
+      (let [never (promise) stopped (atom 0)]
+        (sources/register-source! {:type :test-stuck :schema [:map] :events [:map]
+                                   :start! (fn [sc _] {:stop! #(if (:stuck sc) @never (swap! stopped inc))})})
+        (let [t (fn [n stuck] {:name n :skill :fix :payload "p" :limits {:budget "1h"}
+                               :source {:type :test-stuck :stuck stuck}})]
+          (#'intake/reconcile-sources! {:brian [(t :a true) (t :b false)]})
+          (let [err (java.io.StringWriter.) t0 (System/currentTimeMillis)]
+            (binding [*out* err *err* err]
+              (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []) 200))
+            (is (< (- (System/currentTimeMillis) t0) 30000))
+            (is (re-find #"still running after its stop" (str err)) "the one that did not answer is said")
+            (is (= 1 @stopped) "and holds no other instance's stop back")
+            (is (empty? @@#'intake/!sources))))
+        (deliver never true)))))
+
+;; [stopping-sources-is-bounded]: a delivery that blocks — on the queue's file lock, say — holds up
+;; neither the halt, nor another source's stop, nor the host's heartbeat, and is named in the log.
+(deftest a-delivery-that-blocks-does-not-hold-up-a-halt
+  (with-home
+    (fn [_]
+      (let [entered (promise) release (promise) delivers (atom {}) stopped (atom []) beats (atom [])
+            event   (fn [sc id] {:type :test-block :source-config sc :event-id id :payload {:id id}})]
+        (sources/register-source! {:type :test-block :schema [:map] :events [:map]
+                                   :start! (fn [sc deliver!]
+                                             (swap! delivers assoc (:n sc) [sc deliver!])
+                                             {:stop! #(swap! stopped conj (:n sc))})})
+        (let [t   (fn [n] {:name n :skill :fix :payload "p" :limits {:budget "1h"}
+                           :source {:type :test-block :n n}})
+              tbp {:brian [(t :a) (t :b)]}
+              err (java.io.StringWriter.)]
+          (with-redefs [intake/load-all-triggers       (constantly tbp)
+                        intake/source-configs          (fn [_] [{:type :test-block :n :a :project :brian}
+                                                                {:type :test-block :n :b :project :brian}])
+                        intake/off-the-loop            (fn [& _])
+                        intake/record-running-sources! (fn [])
+                        intake/heartbeat!              (fn [h?] (swap! beats conj h?))
+                        intake/stops-limit-ms          2500
+                        sources/emit-broadcast!        (fn [_] (deliver entered true) @release :delivered)]
+            (intake/tick!)
+            (let [[sc deliver!] (:a @delivers)
+                  blocked       (future (deliver! (event sc "e1")))]
+              (is (deref entered 5000 nil) "a delivery is under way, and blocks")
+              (let [tick (future (binding [*out* err *err* err] (halt/halt! {:source :user}) (intake/tick!)) :returned)]
+                (try
+                  (is (= :returned (deref tick 20000 ::held)) "the halted tick returns at its limit")
+                  (is (= #{:a :b} (set @stopped)) "every source was asked to stop")
+                  (is (< 1 (count (filter true? @beats))) "the host's heart beat meanwhile")
+                  (is (re-find #"test-block.* is still running after its stop" (str err)) "and the one that ran on is named")
+                  (is (= 1 (count (re-seq #"still running" (str err)))) "it alone")
+                  (halt/resume!)
+                  (is (= :failed (deref (future (deliver! (event sc "e2"))) 5000 ::held))
+                      "a delivery after the close is refused at once, though another is blocked and the halt lifted")
+                  (finally (deliver release true))))
+              (is (= :delivered (deref blocked 5000 ::held)) "the one under way finishes"))))))))
 
 (deftest a-lane-consumer-receives-its-projects-events-whether-or-not-a-trigger-matches
   (with-home
@@ -594,7 +704,7 @@
                                       :broadcast {:type :test-push :source-config sc :payload {:kind "x"}}})
               (is (empty? (:watches (get @(:states c) "nido/ws-9"))) "and its event fires it"))
             (#'intake/reconcile-sources! {:brian []})
-            (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k))))))))
+            (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
 
 (deftest an-event-watch-is-fired-by-the-source-it-names-and-starts-none
   (with-home
@@ -638,7 +748,7 @@
           (is (not-any? #(str/starts-with? % "test-push:")
                         (:running-sources (get @(:states c) nido.core.domain/sources-stream)))
               "a stopped instance is recorded as no longer running")
-          (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
+          (#'intake/stop-sources! (keys @@#'intake/!sources) (fn [])))))))
 
 (deftest a-project-that-works-with-notion-has-its-workstreams-tickets-followed
   ;; A ticket's status reaches its workstream through the linked pages it follows — for every

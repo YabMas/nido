@@ -122,9 +122,9 @@
       (finally (babashka.fs/delete-tree tmp)))))
 
 (deftest a-replacement-pass-waits-for-the-stopped-instances-pass-in-flight
-  ;; [catch-up-or-say-so]: :stop! does not wait for a pass in flight, so the instance started in
-  ;; its place on the same state-key must: its pass reads what the stopped one wrote, never runs
-  ;; beside it and is never overwritten by it.
+  ;; [catch-up-or-say-so]: :stop! waits for a pass in flight only so long, so the instance started
+  ;; in its place on the same state-key must wait too: its pass reads what the stopped one wrote,
+  ;; never runs beside it and is never overwritten by it.
   (let [tmp (babashka.fs/create-temp-dir)]
     (try
       (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
@@ -150,4 +150,56 @@
             @in-old @in-new
             (is (= :old @seen) "and then reads what the stopped pass wrote")
             (is (= :new (:cursor (read))) "whose write the replacement's follows, not the other way"))))
+      (finally (babashka.fs/delete-tree tmp)))))
+
+;; [halt-is-downtime]: a stop returns once the pass under way has ended — cut short by the stop, it
+;; is no failure of the source — or, where the pass does not end, after its limit, and says so.
+(deftest a-stop-returns-once-the-pass-under-way-has-ended
+  (let [tmp (babashka.fs/create-temp-dir)]
+    (try
+      (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
+        (nido.coordinator.record.state/ensure-dirs!)
+        (let [sc      {:type :github :project :brian :poll "5m"}
+              state   #(nido.coordinator.source.state/read-state (sources/state-key sc))
+              entered (promise)
+              ended   (atom false)
+              p       (sources/poller sc (fn [_]
+                                           (deliver entered true)
+                                           (try (Thread/sleep 60000)
+                                                (finally
+                                                  ;; what a pass does on its way out, uninterrupted
+                                                  (Thread/interrupted)
+                                                  (Thread/sleep 300)
+                                                  (reset! ended true))))
+                                      {})]
+          @entered
+          ((:stop! p))
+          (is @ended "no pass of the instance runs once :stop! has returned")
+          (is (some? (state)))
+          (is (zero? (or (:consecutive-failures (state)) 0)) "a pass cut short counts toward no breaker")))
+      (finally (babashka.fs/delete-tree tmp)))))
+
+(deftest a-pass-that-does-not-end-is-said-when-the-stop-stops-waiting
+  (let [tmp (babashka.fs/create-temp-dir)]
+    (try
+      (with-redefs [nido.platform.core/nido-root (constantly (str tmp))]
+        (nido.coordinator.record.state/ensure-dirs!)
+        (let [sc      {:type :github :project :brian :poll "5m"}
+              entered (promise)
+              release (promise)
+              left    (promise)
+              p       (sources/poller sc (fn [_]
+                                           (deliver entered true)
+                                           (while (not (realized? release))
+                                             (try (Thread/sleep 20) (catch InterruptedException _ nil)))
+                                           (deliver left true)
+                                           {:result :ok :state {}})
+                                      {:stop-ms 200})
+              err     (java.io.StringWriter.)]
+          @entered
+          (binding [*err* err] ((:stop! p)))
+          (is (not (realized? left)) "the stop did not wait for ever")
+          (is (re-find #"github pass still running" (str err)))
+          (deliver release true)
+          (is (deref left 5000 nil))))
       (finally (babashka.fs/delete-tree tmp)))))

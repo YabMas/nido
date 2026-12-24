@@ -102,8 +102,16 @@
 ;; ── the brakes, as every trigger has them ───────────────────────────────────
 
 (Claim halt-is-downtime
-  "While intake is halted, tick! runs no source instance — a :schedule instance among them — and starts its instances again only once intake resumes."
+  "An event a source instance hands to deliver! while intake is halted is refused; a delivery already under way when the halt is recorded may finish. Once a tick! made while intake is halted returns, no source instance runs — a :schedule instance among them — except one whose pass or delivery did not end within about a minute of its stop, which the host's log says. tick! starts instances again only once intake resumes. A dispatch pass already running when intake is halted finishes the arrivals accepted before the halt."
   {:evidence "round" :owner intake/tick! :reads [intake/tick!] :kind "guarantee" :source "judged"})
+
+(Claim stopping-sources-is-bounded
+  "The intake host waits for the source instances it stops for one bounded time in all — about a minute in tick!, five seconds as its process ends — whatever an instance's stop or a delivery of its under way does: no instance's holds back another's stop, tick! writes the heartbeat meanwhile, and each instance still running at the end of that time is named in the host's log."
+  {:evidence "round" :owner intake/boot-intake :reads [intake/tick! intake/run!] :kind "guarantee" :source "judged"})
+
+(Claim stop-ends-the-pass
+  "A poller's :stop! starts no further pass and returns once the pass under way has ended, or after a minute with it still running, which it says on stderr. An error of a pass its stop cut short counts toward no breaker."
+  {:evidence "round" :owner coordinator-source-core/poller :reads [coordinator-source-core/poller] :kind "guarantee" :source "judged"})
 
 (Claim schedule-owned-by-the-projects-clutch
   "An intake host starts a :schedule instance only for a trigger of a project its own clutch's registry holds."

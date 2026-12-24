@@ -56,7 +56,7 @@
   (Operation start-instance!
     "Start one configured instance on its deliver function: a poller of its own runs each pass."
     {:signature [:function [:=> [:catn [:source-config :map] [:deliver :any]] :map] [:=> [:catn [:source-config :map] [:deliver :any] [:opts :map]] :map]]
-     :delegates [poll-once! source/poller]})
+     :delegates [poll-once! source/poller source/await-worker!]})
   (Operation register! "Register this plugin with the source registry, at load time."
     {:signature [:=> [:catn] :any]
      :delegates [source/register-source! start-instance!]}))
