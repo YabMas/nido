@@ -59,6 +59,14 @@
                                {"NIDO_CORE_WS" "brian/ws-d"})))
     (is (nil? (gate/refusal (bash mode "/x") {})) "outside every turn it is the person's")))
 
+(deftest a-slice-is-returned-from-its-coordinators-turn
+  ;; The return carries no grant, so it is no person's act; who may run it is lane-drain's to refuse.
+  (is (nil? (gate/refusal (bash "bb --config /n/bb.edn nido:drain:return :slice ws-s :note \"rerun the gate\"" "/x")
+                          {"NIDO_CORE_WS" "brian/ws-d"})))
+  (is (re-find #"person's to do"
+               (or (gate/refusal (bash "bb nido:workstream:entry:add :ws-id ws-s :kind grant :content x" "/x")
+                                 {"NIDO_CORE_WS" "brian/ws-d"}) ""))))
+
 (deftest a-landing-is-sent-back-from-no-turns-command
   ;; [sent-back-restarts-gate-refuses]: the conductor's send_back tool runs the verb itself
   (fake-core/with-fake-core

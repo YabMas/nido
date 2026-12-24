@@ -146,6 +146,28 @@
         (is (= :not-the-coordinator (refused #(in-turn "ws-else" (fn [] (lane/plan! p d a-plan))))))
         (is (int? (in-turn c #(lane/plan! p d a-plan))))))))
 
+(deftest only-the-coordinator-returns-a-slice
+  ;; [only-the-drains-coordinator-returns-a-slice]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            [d2 c2] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)
+            before (count (:entries (ws/read-ws p d)))]
+        (doseq [who [nil "ws-else" s c2]]
+          (is (= :not-the-coordinator (refused #(in-turn who (fn [] (lane/return! p d s "more")))))))
+        (is (= :not-the-coordinator
+               (try (with-redefs-fn {#'lane/turn-ws (constantly ["brian" d]) #'lane/turn-unit (constantly "u")}
+                      #(lane/return! p d s "more"))
+                    nil
+                    (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
+            "nor a unit's turn on the drain")
+        (is (= before (count (:entries (ws/read-ws p d)))))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no slice of" (in-turn c2 #(lane/return! p d2 s "more")))
+            "another drain's coordinator returns its own slices only")
+        (is (int? (in-turn c #(lane/return! p d s "more"))))))))
+
 (deftest a-slice-starts-once-the-coordinator-heard-its-newest-wake
   (with-tmp
     (fn []
@@ -1595,3 +1617,211 @@
           (let [b (lane/slice-brief! p s)]
             (is (str/includes? b "- pure"))
             (is (not (str/includes? b "tidy")))))))))
+
+;; ── a slice returned ────────────────────────────────────────────────────────
+
+(defn- returned-notices [s] (filterv #(str/starts-with? (:id %) "slice:returned:") (wakes s)))
+
+(deftest a-returned-slice-hears-the-coordinators-words-once
+  ;; [a-returned-slice-hears-the-coordinators-words]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)
+            n     (in-turn c #(lane/return! p d s "Rerun the gate on the merged tree."))]
+        (is (empty? (:jobs ((:state *core*) p s))) "nothing of the slice runs")
+        (lane/wakes! p *core*)
+        (lane/wakes! p *core*)
+        (let [[{:keys [id text]} & more] (returned-notices s)]
+          (is (empty? more) "once")
+          (is (= (str "slice:returned:" n) id))
+          (is (str/includes? text "Rerun the gate on the merged tree."))
+          (is (str/includes? text "never the person's"))
+          (is (str/includes? text "it grants nothing"))
+          (is (str/includes? text "But a landing granted on this slice since goes first")))
+        (is (= :notice (:kind (first (vals (:inbox ((:state *core*) p s))))))
+            "it waits in the slice conductor's inbox, which wakes it")
+        (testing "the brief lists the lever, and the slice with what it was returned for"
+          (let [b (lane/coordinator-brief p d)]
+            (is (str/includes? b "nido:drain:return :slice"))
+            (is (str/includes? b (str "returned by you at #" n ": Rerun the gate")))))
+        (testing "one a clearance withdrew before it was posted is not posted"
+          (in-turn c #(lane/return! p d s "Again."))
+          (in-turn c #(lane/clear! p d s))
+          (lane/wakes! p *core*)
+          (is (= 1 (count (returned-notices s))))
+          (is (not (str/includes? (lane/coordinator-brief p d) "returned by you"))))
+        (testing "nor one a clearance withdrew after the pass read the drain"
+          (in-turn c #(lane/return! p d s "Once more."))
+          (let [events   @#'lane/return-events
+                cleared? (atom false)]
+            (with-redefs-fn {#'lane/return-events
+                             (fn [w slice]
+                               (let [es (doall (events w slice))]
+                                 (when (and (seq es) (compare-and-set! cleared? false true))
+                                   (in-turn c #(lane/clear! p d s)))
+                                 es))}
+              #(lane/wakes! p *core*))
+            (is @cleared?)
+            (is (= 1 (count (returned-notices s))))))))))
+
+(deftest a-return-is-not-heard-under-a-landing
+  ;; [a-return-is-not-heard-under-a-landing]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)
+            unit  (some :name (ws/sessions p s))]
+        (in-turn c #(lane/return! p d s "Rebase it."))
+        (testing "a landing the person granted since the return holds it back"
+          (is (= :granted (:granted (lane/land! *core* p s))))
+          (lane/wakes! p *core*)
+          (is (empty? (returned-notices s)))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"landing is under way"
+                                (in-turn c #(lane/return! p d s "More."))))
+          (is (:under-way? (grants-of d s)) "and the landing is untouched"))
+        (testing "failed, it is heard once no turn of the slice runs, and the person's grant stands"
+          (slice-cmd! s "t1" {:command :start-job :job "t1" :unit unit :spec {:executor :fake :instructions "land"}})
+          (refuse-landing-step! s)
+          (lane/wakes! p *core*)
+          (is (empty? (returned-notices s)) "not while a turn of it runs")
+          (is (:granted? (grants-of d s)))
+          (slice-cmd! s "t1-end" {:command :record-outcome :job "t1" :attempt 1 :outcome :failed})
+          (lane/wakes! p *core*)
+          (let [[{:keys [text]} & more] (returned-notices s)]
+            (is (empty? more))
+            (is (str/includes? text "The person's landing grant on this slice, whose landing failed, still stands"))
+            (is (str/includes? text "return doesn't take it back"))
+            (is (not (str/includes? text "Landing is still granted on this slice only"))))
+          (is (= {:granted? true :failed? true :grant-by "person" :occurrence 1}
+                 (select-keys (grants-of d s) [:granted? :failed? :grant-by :occurrence]))
+              "the very grant the person gave"))))))
+
+(deftest a-return-spends-only-a-failed-grant-nido-gave
+  ;; [a-return-is-not-heard-under-a-landing]
+  (doseq [[by spent?] [["nido" true] ["person" false] [nil false] ["someone" false]]]
+    (testing (str "a grant given by " (pr-str by))
+      (with-tmp
+        (fn []
+          (let [[d c] (coordinated-drain)
+                s     (cleared-slice d c)
+                unit  (some :name (ws/sessions p s))]
+            (in-turn c #(lane/return! p d s "Rebase it."))
+            ((:grant! *core*) p s by "give")
+            (is (:under-way? (grants-of d s)))
+            (lane/wakes! p *core*)
+            (is (empty? (returned-notices s)) "held back while its landing is under way")
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"landing is under way"
+                                  (in-turn c #(lane/return! p d s "More."))))
+            (slice-cmd! s "t1" {:command :start-job :job "t1" :unit unit :spec {:executor :fake :instructions "land"}})
+            (refuse-landing-step! s)
+            (lane/wakes! p *core*)
+            (is (empty? (returned-notices s)) "not while a turn of it runs")
+            (is (:granted? (grants-of d s)) "nor is anything spent meanwhile")
+            (slice-cmd! s "t1-end" {:command :record-outcome :job "t1" :attempt 1 :outcome :failed})
+            (lane/wakes! p *core*)
+            (lane/wakes! p *core*)
+            (let [[{:keys [text]} & more] (returned-notices s)]
+              (is (empty? more) "once")
+              (is (= (not spent?) (:granted? (grants-of d s))))
+              (is (= (not spent?) (str/includes? (str text) "The person's landing grant on this slice")))
+              (is (= spent? (str/includes? (str text) "Landing is still granted on this slice only by the person"))))))))))
+
+(deftest a-return-never-spends-a-grant-the-person-gave-meanwhile
+  ;; [a-return-is-not-heard-under-a-landing]
+  (with-tmp
+    (fn []
+      (let [[d c]    (coordinated-drain)
+            s        (cleared-slice d c)
+            unit     (some :name (ws/sessions p s))
+            spend    (:spend! *core*)
+            renewed? (atom false)]
+        (in-turn c #(lane/return! p d s "Rebase it."))
+        ((:grant! *core*) p s "nido" "give")
+        (slice-cmd! s "t1" {:command :start-job :job "t1" :unit unit :spec {:executor :fake :instructions "land"}})
+        (refuse-landing-step! s)
+        (slice-cmd! s "t1-end" {:command :record-outcome :job "t1" :attempt 1 :outcome :failed})
+        (lane/wakes! p (assoc *core* :spend! (fn [proj slice k & by]
+                                               (when (compare-and-set! renewed? false true)
+                                                 (spend proj slice nil)
+                                                 ((:grant! *core*) proj slice "person" nil))
+                                               (apply spend proj slice k by))))
+        (is @renewed?)
+        (is (= [true "person"] ((juxt :granted? :grant-by) (grants-of d s))))
+        (is (empty? (returned-notices s)) "held back: the person's landing is under way")))))
+
+(deftest nido-lands-no-returned-slice-until-it-is-cleared-again
+  ;; [no-landing-granted-on-a-withdrawn-clearance]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)]
+        (lane/set-mode! p d :autonomous)
+        (in-turn c #(lane/return! p d s "One gate is missing."))
+        (lane/advance! p *core*)
+        (is (empty? (:requests (grants-of d s))) "the clearance is older than the return")
+        (in-turn c #(lane/clear! p d s))
+        (testing "a return between nido's request and its give keeps the grant from being given"
+          (let [request! drain/grant-landing!]
+            (with-redefs [drain/grant-landing! (fn [& args]
+                                                 (let [n (apply request! args)]
+                                                   (in-turn c #(lane/return! p d s "And another."))
+                                                   n))]
+              (lane/advance! p *core*)))
+          (is (= 1 (count (:requests (grants-of d s)))))
+          (is (false? (:granted? (grants-of d s)))))
+        (testing "nor is it given by a pass that read the clearance before the return"
+          (with-redefs-fn {#'lane/grantable (constantly [s])} #(lane/advance! p *core*))
+          (is (= 1 (count (:requests (grants-of d s)))))
+          (is (false? (:granted? (grants-of d s)))))
+        (in-turn c #(lane/clear! p d s))
+        (lane/advance! p *core*)
+        (is (:under-way? (grants-of d s)) "cleared again, it lands")
+        (is (= 1 (count (:requests (grants-of d s)))) "on the request already made")))))
+
+(deftest a-returned-slice-hands-back-anew
+  ;; [a-returned-slice-hands-back-anew]
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s     (cleared-slice d c)
+            unit  (str s "--slice-g1")
+            slice! (fn [k v] (swap! (:states *core*) assoc-in [s k] v))
+            jobs! (fn [& statuses]
+                    (slice! :jobs (into {} (map-indexed (fn [i st] [(str "u" i) {:id (str "u" i) :unit unit :status st}])) statuses)))
+            handed (fn [] (lane/wakes! p *core*)
+                     (count (filter #(str/starts-with? (:id %) (str "wake:handed-back:" s)) (wakes d))))]
+        (jobs! :completed)
+        (is (= 0 (handed)) "cleared")
+        (in-turn c #(lane/return! p d s "Rerun the gate."))
+        (is (= 0 (handed)) "returned, and not yet heard by the slice")
+        (is (= 0 (handed)) "in its conductor's inbox")
+        (slice! :inbox {})
+        (jobs! :completed :running)
+        (is (= 0 (handed)) "the returned work runs")
+        (jobs! :completed :completed)
+        (is (= 1 (handed)))
+        (is (= 1 (handed)) "once")
+        (testing "returned again, it hands back though its conductor started no more work"
+          (in-turn c #(lane/return! p d s "Still missing."))
+          (is (= 1 (handed)))
+          (slice! :inbox {})
+          (is (= 2 (handed))))
+        (testing "and though its returned work ended on a review that did not pass"
+          (in-turn c #(lane/return! p d s "And the last gate."))
+          (is (= 2 (handed)))
+          (unresolved-review! s)
+          (slice! :inbox {})
+          (is (= 3 (handed)))
+          (is (= 3 (handed)) "once")
+          (is (some #(str/includes? (:text %) "no passed review of it stands") (wakes d))))
+        (testing "and though no unit of it ever had a job"
+          (in-turn c #(lane/return! p d s "Start it."))
+          (jobs!)
+          (is (= 3 (handed)))
+          (slice! :inbox {})
+          (is (= 4 (handed))))
+        (testing "but not while a landing of it is under way"
+          (jobs! :completed :completed :completed)
+          ((:grant! *core*) p s "person" nil)
+          (is (= 4 (handed))))))))

@@ -1,6 +1,7 @@
 (ns canvas.coordinator.lane.drain
   "Self-spec: `nido.coordinator.lane.drain` — running a drain."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
 
@@ -15,8 +16,8 @@
    The coordinator's LEVERS, each a typed append through this lane: plan a slice, withdraw or
    replace an unconsumed plan, order slices by what they rest on, clear a ready slice with the
    residue it leaves and each item's disposition (a carved misfit answer carries its site's the
-   same way), dispose of a residue item again (a follow-up slice now, or the closing residue
-   slice), answer a misfit, and propose a recipe or a change to it — which becomes the drain's
+   same way), return a slice to its own conductor with what it still owes, dispose of a residue item
+   again (a follow-up slice now, or the closing residue slice), answer a misfit, and propose a recipe or a change to it — which becomes the drain's
    recipe only by the person's approval. Each slice lands in its own session, in parallel with its
    siblings, once the core grants it the landing.
 
@@ -61,6 +62,12 @@
   (Operation coordinator-brief
     "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] :any]})
+  (Operation return!
+    "The coordinator returning a slice to its own conductor with what it still owes, as record-drain's return-slice! refuses it. Answers the :slice-returned seq."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id] [:note :any]] :any]}
+    (Claim only-the-drains-coordinator-returns-a-slice
+      "return! is refused (:not-the-coordinator), recording nothing, from anywhere but the conductor turn of the drain it names."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation move!
     "The coordinator moving an instance between batches, as record-drain's move-instance! refuses it."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:move :map]] :any]})
@@ -91,8 +98,17 @@
     "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census, a landing or a failed landing: a wake not posted, or posted and still in its conductor's inbox. While one is pending, no slice of the drain starts."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:core :map]] :any]})
   (Operation wakes!
-    "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Post likewise, to the conductor of each slice neither landed nor closed, each move of an instance onto or off its batch since it started and each answer to a misfit it recorded. First of all, withdraw each landing nido granted a slice of a drain given up, and write on its ledger each close the core alone holds. Answers what each post and close answered."
-    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]})
+    "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Post likewise, to the conductor of each slice neither landed nor closed, each move of an instance onto or off its batch since it started and each answer to a misfit it recorded, and each standing return of it. First of all, withdraw each landing nido granted a slice of a drain given up, and write on its ledger each close the core alone holds. Answers what each post and close answered."
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]}
+    (Claim a-returned-slice-hears-the-coordinators-words
+      "wakes! posts each standing return of a slice neither landed nor closed to the slice's conductor, once, as a notice carrying the coordinator's note and saying it is the coordinator's word, never the person's, that it grants nothing and that any earlier clearance is withdrawn. The notice needs no session or turn of the slice running. A return a newer clearance withdrew before it was posted is not posted."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-return-is-not-heard-under-a-landing
+      "wakes! posts no return of a slice whose landing it reads as under way, whoever gave the grant: it waits until that landing lands or fails. A landing granted after that reading is put first by the notice itself, which tells the slice's conductor to start none of the returned work while a landing is under way. Under a :merge grant whose landing failed it posts one only once no turn of the slice runs, and then by who the core says gave the grant: one it names nido's is spent first, so the returned work starts under no grant nido gave on the withdrawn clearance, and a grant the person gives in the meantime is never the one spent; any other — the person's, or one whose giver the core does not name — is left held, and the notice says that the person's landing grant still stands and that the coordinator's return doesn't take it back."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-returned-slice-hands-back-anew
+      "A slice with a standing return is handed back to its drain's coordinator again once that return was posted to it and nothing of it is running or waiting, whether or not its conductor gave a unit more work: the wake's key names the newest standing return."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation reject!
     "The person rejecting a recipe proposal with their reason; the drain's coordinator is woken with it. Answers the :recipe-rejected seq."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any] [:reason :any]] :any]})
@@ -101,7 +117,10 @@
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:mode :keyword]] :any]})
   (Operation advance!
     "nido's acts on each of `project`'s autonomous drains open in the core and on its ledger, through `core`: complete the newest landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each cleared slice slice-unlandable admits, neither landed nor closed, that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."
-    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]}
+    (Claim no-landing-granted-on-a-withdrawn-clearance
+      "advance! gives a slice's :merge grant, a request asked again included, only while record-drain's cleared? answers the slice cleared, read under the drain's append lock it holds until the core answered the give — so a return and nido's grant fall one before the other, and a slice returned first is not landed by nido until it is cleared again."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation withdraw!
     "The coordinator withdrawing an open plan."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:plan-seq :any] [:why :any]] :any]}))

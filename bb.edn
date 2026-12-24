@@ -1193,6 +1193,12 @@
    :doc "The coordinator clears a ready slice. :slice <ws-id>"
    :task (apply nido-drain/clear-cmd *command-line-args*)}
 
+  nido:drain:return
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
+   :doc "The coordinator returns a slice to its own conductor with what it still owes, withdrawing any clearance it gave. It grants nothing; refused on a blank note, a slice landed or closed, and one whose landing is under way. :slice <ws-id> :note \"…\""
+   :task (apply nido-drain/return-cmd *command-line-args*)}
+
   nido:drain:move
   {:admission :light
    :requires ([tasks.nido-drain :as nido-drain])

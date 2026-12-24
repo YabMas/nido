@@ -5120,6 +5120,16 @@
    [:residue {:optional true} [:vector [:string {:min 1}]]]
    [:by      [:= :coordinator]]])
 
+(def SliceReturned
+  "The coordinator sending a slice back to its own conductor with what it still owes (`:note`). It
+   withdraws every clearance given the slice before it, and carries no grant: it is the
+   coordinator's word, never the person's."
+  [:map {:closed true}
+   [:format [:= :slice-returned]]
+   [:slice  DrainWsId]
+   [:note   [:re #"\S"]]
+   [:by     [:= :coordinator]]])
+
 (def Residue
   "One item of the drain's residue: a site, and the clearance or carved misfit answer that left it."
   [:map {:closed true}
@@ -5269,7 +5279,7 @@
   "Every kind a drain's records are written in. The ledger's generic appends refuse each: they are
    appended only through `nido.coordinator.record.drain`."
   #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
-    :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
+    :slice-rebased :misfit :misfit-answered :slice-cleared :slice-returned :residue :residue-disposed
     :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted
     :claim-approved :moved :graduated})
 
@@ -5394,6 +5404,7 @@
    :misfit                   Misfit
    :misfit-answered          MisfitAnswered
    :slice-cleared            SliceCleared
+   :slice-returned           SliceReturned
    :residue                  Residue
    :residue-disposed         ResidueDisposed
    :moved                    Moved
@@ -7486,6 +7497,7 @@
      :misfit-answered          (str "Misfit " (:misfit report) " answered " (name (get-in report [:answer :as])))
      :slice-cleared            (str "Slice cleared: " (:slice report)
                                     (when (seq (:residue report)) (str " (" (count (:residue report)) " residue)")))
+     :slice-returned           (str "Slice returned: " (:slice report) " — " (first-line (str/triml (:note report))))
      :residue                  (str "Residue: " (first-line (:site report)))
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
      :moved                    (str "Moved " (:instance report) (when (:from report) (str " off plan " (:from report)))

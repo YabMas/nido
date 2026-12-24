@@ -1,7 +1,7 @@
 ;; src/tasks/nido_drain.clj
 (ns tasks.nido-drain
   "bb-task entrypoints: a drain's verbs — the person's (start, approve, land, close), the
-   coordinator's levers (propose, plan, withdraw, clear, dispose, answer, graduate), a slice's misfit, and the
+   coordinator's levers (propose, plan, withdraw, clear, return, dispose, answer, graduate), a slice's misfit, and the
    census. Who may run each is lane-drain's and the commit gate's to refuse."
   (:require
    [clojure.edn :as edn]
@@ -170,6 +170,16 @@
   (let [[_ opts] (task-args/split-args args)
         [p id]   (drain-target opts)]
     (refusing #(drain-lane/clear! p id (str (:slice opts))))))
+
+(defn return-cmd
+  "The coordinator returning `:slice <ws-id>` to its own conductor with `:note \"…\"`, what it
+   still owes — taken word for word. Any other option is refused: a return carries no grant."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:slice :note})
+        [p id]   (drain-target opts)]
+    (refusing #(if-let [why (task-args/unknown-opts-refusal opts #{:slice :note :project :drain :cwd})]
+                 (throw (ex-info why {}))
+                 (drain-lane/return! p id (:slice opts) (:note opts))))))
 
 (defn move-cmd
   "The coordinator moving `:instance \"…\"` between batches: off `:from <plan seq>` (none for an

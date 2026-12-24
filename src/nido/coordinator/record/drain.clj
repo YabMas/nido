@@ -1,6 +1,6 @@
 (ns nido.coordinator.record.drain
   "A drain's records: its charter, its claim, recipe versions, census readings, slice plans — each
-   a BATCH of instance ids — and roster, misfits, clearances, moves of instances between batches,
+   a BATCH of instance ids — and roster, misfits, clearances, returns, moves of instances between batches,
    its mode and nido's landing requests under it, the graduation of its computed generics to laws (D9),
    and its exit observation — all on the drain's ledger — and each slice's birth and
    rebase entries naming its drain and recipe version. One reading joins more than the drain's
@@ -192,10 +192,21 @@
   (entries-in w :slice-cleared))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
-  cleared?
-  "Whether the coordinator has cleared the slice `slice-ws-id`."
+  standing-returns
+  "The coordinator's returns of slice `slice-ws-id` that still stand — each :slice-returned of it
+   newer than its newest clearance — oldest first."
   [w slice-ws-id]
-  (boolean (some #(= slice-ws-id (:slice %)) (clearances w))))
+  (let [mine    (fn [es] (filter #(= slice-ws-id (:slice %)) es))
+        cleared (or (:seq (last (mine (clearances w)))) 0)]
+    (filterv #(> (:seq %) cleared) (mine (entries-in w :slice-returned)))))
+
+(defn ^{:malli/schema [:=> [:cat :any :any] :any]}
+  cleared?
+  "Whether the slice `slice-ws-id` stands cleared: the coordinator cleared it, and has not returned
+   it since."
+  [w slice-ws-id]
+  (boolean (and (some #(= slice-ws-id (:slice %)) (clearances w))
+                (empty? (standing-returns w slice-ws-id)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   moves
@@ -803,8 +814,8 @@
   grant-landing!
   "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido — the key
    nido's :merge grant on the slice is then given under. Refuses a slice that is no slice of the
-   drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under
-   the drain's append lock, already number `landing-request-cap`. A renewal names, as `:renews`,
+   drain, a drain that is not autonomous, a slice that does not stand cleared (`cleared?`), and a
+   slice whose :landing-granted entries, counted under the drain's append lock, already number `landing-request-cap`. A renewal names, as `:renews`,
    the occurrence of the failed grant it is to spend, so a pass cut off before that spend knows it
    is still owed. Answers the seq."
   [project ws-id {:keys [slice renews]}]
@@ -814,6 +825,9 @@
                  (refuse! (str slice " is no slice of " ws-id) {:ws-id ws-id :slice slice}))
                (when-not (autonomous? w)
                  (refuse! (str ws-id " is not autonomous: landing " slice " is the person's")
+                          {:ws-id ws-id :slice slice}))
+               (when-not (cleared? w slice)
+                 (refuse! (str slice " does not stand cleared by the drain's coordinator")
                           {:ws-id ws-id :slice slice}))
                (when (<= landing-request-cap (count (landing-requests w slice)))
                  (refuse! (str "nido requested " slice "'s landing " landing-request-cap
@@ -937,6 +951,42 @@
                (when-not (some #(= slice-ws-id (:ws-id %)) (slices w))
                  (refuse! (str slice-ws-id " is no slice of " ws-id) {:ws-id ws-id :slice slice-ws-id}))
                (append! {:format :slice-cleared :slice slice-ws-id :by :coordinator}))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :any :any] [:maybe :string]]}
+  unreturnable
+  "Why slice `slice-ws-id` of drain `w` may not be returned to its conductor now, or nil when it
+   may: the drain is closed, it is no slice of the drain, it has landed — its ledger says so, or the
+   core holds a unit of it merged — it is closed, or its landing is under way (`landing-grants`),
+   which words asking for more work could make push while its PR is in the merge queue. Closed is
+   `ws/shut?`: a Done or a Drop closes a workstream in the core before its ledger says so."
+  [project w slice-ws-id]
+  (cond
+    (ws/shut? project (:id w))
+    (str (:id w) " is closed")
+    (not (some #(= slice-ws-id (:ws-id %)) (slices w)))
+    (str slice-ws-id " is no slice of " (:id w))
+    (or (ws/stands-landed? project slice-ws-id) (some :merged? (ws/units project slice-ws-id)))
+    (str slice-ws-id " has landed")
+    (ws/shut? project slice-ws-id)
+    (str slice-ws-id " is closed")
+    (:under-way? (landing-grants project w slice-ws-id))
+    (str slice-ws-id "'s landing is under way: it may be in the merge queue, and more work on it now "
+         "could push over its landing. Return it if the landing fails")))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
+  return-slice!
+  "The coordinator returning a slice of this drain to its own conductor with `note`, what it still
+   owes. Refuses a blank note and whatever `unreturnable` names, read under the drain's append
+   lock. A clearance given before it stands no more (`cleared?`). Answers the :slice-returned seq."
+  [project ws-id slice-ws-id note]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (when (str/blank? (str note))
+                 (refuse! "A return says what the slice still owes" {:ws-id ws-id :slice slice-ws-id}))
+               (when-let [why (unreturnable project w slice-ws-id)]
+                 (refuse! why {:ws-id ws-id :slice slice-ws-id}))
+               (append! {:format :slice-returned :slice slice-ws-id :note (str/trim (str note))
+                         :by :coordinator}))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] [:vector :string]]}
   unbatched

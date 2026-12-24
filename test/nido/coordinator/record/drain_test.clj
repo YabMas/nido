@@ -10,6 +10,7 @@
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.report :as report]
    [nido.core.client :as client]
    [nido.test.drain-claim :refer [claimed!]]
    [nido.test.units :as units]))
@@ -264,6 +265,96 @@
         (is (drain/cleared? (ws/read-ws p d) s))
         (is (refused? #(drain/clear-slice! p d "ws-not-a-slice")))))))
 
+(deftest a-return-withdraws-the-clearance-and-grants-nothing
+  ;; [a-return-withdraws-the-clearance] [a-return-is-the-coordinators-word-and-no-grant]
+  ;; [no-landing-requested-without-a-standing-clearance]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s  (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)
+            s2 (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census census}) :nido)
+            w  #(ws/read-ws p d)]
+        (drain/grant-autonomy! p d)
+        (drain/clear-slice! p d s)
+        (drain/clear-slice! p d s2)
+        (let [before (count (:entries (w)))]
+          (doseq [blank ["" "  \n" nil]]
+            (is (refused? #(drain/return-slice! p d s blank)) "a blank note"))
+          (is (= before (count (:entries (w)))) "and a refusal appends nothing"))
+        (let [n (drain/return-slice! p d s " state the PR body's claims\n")]
+          (is (= {:format :slice-returned :slice s :note "state the PR body's claims" :by :coordinator}
+                 (dissoc (ws/entry-at-seq p d n) :seq :at)))
+          (is (= [n] (map :seq (drain/standing-returns (w) s)))))
+        (is (not (drain/cleared? (w) s)))
+        (is (drain/cleared? (w) s2) "another slice's clearance stands")
+        (is (refused? #(drain/grant-landing! p d {:slice s})) "nido requests no landing on a withdrawn clearance")
+        (is (= :slice-started (drain/slice-position p (ws/read-ws p s))) "placed as an uncleared slice is")
+        (drain/clear-slice! p d s)
+        (is (drain/cleared? (w) s) "cleared again")
+        (is (empty? (drain/standing-returns (w) s)))
+        (is (int? (drain/grant-landing! p d {:slice s})))
+        (testing "a return is the coordinator's record alone"
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (ws/append-entry! p d {:kind :slice-returned}
+                                         (pr-str {:format :slice-returned :slice s :note "x" :by :coordinator}))))
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (report/validate-event :slice-returned {:format :slice-returned :slice s :note "x" :by :person})))
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (report/validate-event :slice-returned {:format :slice-returned :slice s :note "x" :by :coordinator
+                                                               :grants [:merge]}))))))))
+
+(deftest only-an-open-slice-not-landing-is-returned
+  ;; [only-an-open-slice-not-landing-is-returnable]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            start  #(drain/start-slice! p d (drain/plan-slice! p d {:instances [%] :rests-on [] :census census}) :nido)
+            why    #(drain/unreturnable p (ws/read-ws p d) %)
+            s      (start "g@a")
+            closed (start "g@b")]
+        (is (nil? (why s)))
+        (is (str/includes? (why "ws-other") "no slice of"))
+        (ws/append-entry! p closed {:kind :closed} (pr-str {:format :closed :outcome :dropped :note "given up"}))
+        (is (str/includes? (why closed) "is closed"))
+        (is (refused? #(drain/return-slice! p d closed "more")))
+        (testing "a landing under way, whoever granted it, refuses it; a failed one does not"
+          (units/open-unit! p s "u1" {:session "s1"})
+          (client/command! (client/ws-key p s) "g1" {:command :give-grant :grant :merge :by "person"})
+          (is (str/includes? (why s) "landing is under way"))
+          (is (refused? #(drain/return-slice! p d s "more")))
+          (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))
+          (is (nil? (why s))))
+        (testing "a slice whose unit merged has landed, before its ledger says so"
+          (with-redefs [ws/units (constantly [{:id "u1" :merged? true :granted? false}])]
+            (is (str/includes? (why s) "has landed"))))
+        (testing "a closed drain returns nothing"
+          (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dropped :note "stopped"}))
+          (is (refused? #(drain/return-slice! p d s "more"))))))))
+
+(deftest a-slice-or-drain-closed-in-the-core-alone-is-not-returnable
+  ;; [only-an-open-slice-not-landing-is-returnable]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            start #(drain/start-slice! p d (drain/plan-slice! p d {:instances [%] :rests-on [] :census census}) :nido)
+            why   #(drain/unreturnable p (ws/read-ws p d) %)
+            drop! (fn [id]
+                    (is (not (:refused (client/command! (client/ws-key p id) (str "drop-" id)
+                                                        {:command :close-workstream :outcome :dropped}))))
+                    (is (nil? (ws/closure (ws/read-ws p id))) "its ledger does not say so yet"))
+            s     (start "g@a")
+            other (start "g@b")]
+        (drop! s)
+        (is (= (str s " is closed") (why s)))
+        (is (refused? #(drain/return-slice! p d s "more")))
+        (is (nil? (why other)))
+        (drop! d)
+        (is (= (str d " is closed") (why other)))
+        (is (refused? #(drain/return-slice! p d other "more")))))))
+
 (deftest the-exit-is-every-instance-live-or-exempt
   (with-tmp
     (fn [_]
@@ -431,6 +522,8 @@
         (is (refused? #(drain/grant-landing! p d {:slice s})) "supervised: the person's")
         (drain/grant-autonomy! p d)
         (is (refused? #(drain/grant-landing! p d {:slice "ws-other"})) "no slice of the drain")
+        (is (refused? #(drain/grant-landing! p d {:slice s})) "not cleared")
+        (drain/clear-slice! p d s)
         (dotimes [_ 3] (drain/grant-landing! p d {:slice s}))
         (is (refused? #(drain/grant-landing! p d {:slice s})) "a fourth request is refused")
         (let [g (drain/landing-grants p (ws/read-ws p d) s)]

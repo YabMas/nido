@@ -1,12 +1,13 @@
 (ns canvas.coordinator.record.drain
   "Self-spec: `nido.coordinator.record.drain` — a drain's records, and its slices' tie to it."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
 
 (Module record-drain
   "A drain's records: its charter, recipe versions, census readings, slice plans, slice roster, misfits and
-   their answers, clearances, residue items and their dispositions, open escalations, its mode and
+   their answers, clearances and returns, residue items and their dispositions, open escalations, its mode and
    nido's landing grants under it, and exit observation, all on the drain's ledger, and each
    slice's birth and rebase entries naming its drain and recipe version. Two positions join more
    than these records: drain-position joins the drain's mode with whether its slices stand landed,
@@ -54,8 +55,26 @@
     "The coordinator clearing a slice of this drain for landing. An instance it leaves behind is moved off its batch, never named here. Answers the :slice-cleared seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:slice-ws-id :any]] :any]})
   (Operation cleared?
-    "Whether the coordinator has cleared the slice `slice-ws-id`."
+    "Whether the slice `slice-ws-id` stands cleared."
+    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]}
+    (Claim a-return-withdraws-the-clearance
+      "cleared? answers a slice cleared exactly when its drain's ledger holds a :slice-cleared of it and no :slice-returned of it newer than the newest of those: a return withdraws every clearance given before it, and a clearance given after it stands."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation standing-returns
+    "The :slice-returned entries of a slice newer than its newest clearance, oldest first."
     {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]})
+  (Operation unreturnable
+    "Why a slice of drain `w` may not be returned to its conductor now, or nil when it may."
+    {:signature [:=> [:catn [:project :project/id] [:w :any] [:slice-ws-id :any]] [:maybe :string]]}
+    (Claim only-an-open-slice-not-landing-is-returnable
+      "unreturnable answers a reason for each of these, and nil otherwise: the drain is closed; the workstream is no slice of the drain; the slice stands landed or a unit of it is merged; the slice is closed; its landing is under way as landing-grants reads it — a held :merge grant, the person's or nido's, whose landing has not failed."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation return-slice!
+    "The coordinator returning a slice of this drain to its own conductor with a note on what it still owes. Answers the :slice-returned seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:slice-ws-id :any] [:note :any]] :any]}
+    (Claim a-return-is-the-coordinators-word-and-no-grant
+      "return-slice! appends one :slice-returned holding the slice, the note and :by :coordinator — an entry with no place for a grant or for the person's name — and refuses, appending nothing, a blank note and any slice unreturnable, read under the drain's append lock, gives a reason for."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation drain-of
     "The ws-id of the drain a slice belongs to, or nil for a workstream that is no slice."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -212,8 +231,11 @@
     "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest of the drain's :autonomy-granted and :autonomy-revoked entries is a grant. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})
   (Operation grant-landing!
-    "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. A renewal names the occurrence of the failed grant it spends. Answers the seq."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:grant :any]] :any]})
+    "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido. Refuses a slice that is no slice of the drain, a drain that is not autonomous, a slice that does not stand cleared, and a slice whose :landing-granted entries, counted under the drain's append lock, already number three. A renewal names the occurrence of the failed grant it spends. Answers the seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:grant :any]] :any]}
+    (Claim no-landing-requested-without-a-standing-clearance
+      "grant-landing! refuses, appending nothing, a slice cleared? does not answer cleared under the drain's append lock."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation landing-grants
     "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: every :landing-granted on the drain for it, oldest first, and whether its landing is under way — a unit of the slice holds a landing granted on it, and record-workstream's units answers no unit of the slice that holds it as failed: the grant is the slice's, so a failed turn of any of its units fails it."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:slice-ws-id :any]] :any]}))
