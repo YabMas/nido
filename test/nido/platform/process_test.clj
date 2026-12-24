@@ -421,6 +421,15 @@
       (is (= "/tmp/m" (get env "NIDO_MACHINE")))
       (is (= "1" (get env "X"))))))
 
+(deftest a-project-shell-is-the-callers-environment-its-clutch-and-what-the-call-sets
+  (with-redefs [sut/inherited-env (constantly {"PATH" "/bin" "BASH_ENV" "env.sh" "ENV" "rc" "NIDO_HOME" "/other"})
+                nido.platform.clutch/current (constantly [:clutch {:name "t" :home "/tmp/m-t" :machine "/tmp/m"}])]
+    (is (= (merge {"PATH" "/bin"} (nido.platform.clutch/child-env) {"X" "1"})
+           (sut/project-shell-env {"X" "1"}))
+        "no startup file of the caller's, and nothing else added or lost")
+    (is (= "mine.sh" (get (sut/project-shell-env {"BASH_ENV" "mine.sh"}) "BASH_ENV"))
+        "the call may still set one")))
+
 (deftest a-restarted-server-takes-its-held-port-again-and-strands-none
   ;; A preview's preference was taken when it first started, so it was handed another port; once
   ;; the preference is free again a restart must not move it and leave the old port held.

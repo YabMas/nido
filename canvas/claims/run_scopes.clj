@@ -69,7 +69,7 @@
   {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-domain] :kind "guarantee" :source "judged"})
 
 (Claim project-shells-run-without-a-callers-startup-file
-  "project-shell-env is the calling process's environment minus BASH_ENV and ENV, plus the variables the call site sets for that command, so a BASH_ENV or ENV in a shell run under it is one those variables set, never one inherited from the caller."
+  "project-shell-env is the calling process's environment, carrying the clutch that process acts for, minus BASH_ENV and ENV, with the variables the call site sets for that command on top, so a BASH_ENV or ENV in a shell run under it is one those variables set, never one inherited from the caller."
   {:evidence "test" :owner process/project-shell-env :reads [process/project-shell-env] :kind "guarantee" :source "judged"})
 
 (Claim project-shells-run-without-a-callers-startup-file-every-project-shell-uses-it
