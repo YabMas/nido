@@ -61,6 +61,11 @@
     (when p (io/write-edn! (rq/plan-path id) p))
     id))
 
+(defn- nightly-run!
+  "The plan run `day`'s nightly fire started: it records the envelope that fired it."
+  [day status & [p]]
+  (plan-run! {:id (str "nightly-" day) :nightly "true" :fired-by (str "review-queue-nightly-brian-" day)} status p))
+
 (defn- drained-triggers [] (mapv #(get-in % [:target :trigger]) (queue/drain!)))
 
 ;; ── when it is due ──────────────────────────────────────────────────────────
@@ -103,7 +108,7 @@
     (fn []
       (poll-at after-midnight)
       (queue/drain!)
-      (let [id (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done plan)]
+      (let [id (nightly-run! "2026-10-19" :done plan)]
         (rq/decide! id 3 :skipped)                       ; a person got there first
         (is (= {id :begun} (:applied (poll-at after-midnight))))
         (is (= {1 :approved 2 :approved 3 :skipped} (:decisions (rq/read-decisions id)))
@@ -122,7 +127,7 @@
     (fn []
       (poll-at after-midnight)
       (queue/drain!)
-      (let [empty-id (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done
+      (let [empty-id (nightly-run! "2026-10-19" :done
                                 {:tickets [] :items []})]
         (is (= {empty-id :begun} (:applied (poll-at after-midnight))))
         (is (= [:review-queue-apply] (drained-triggers)))
@@ -134,7 +139,7 @@
     (fn []
       (poll-at after-midnight)
       (queue/drain!)
-      (let [id (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :running)]
+      (let [id (nightly-run! "2026-10-19" :running)]
         (poll-at after-midnight)
         (is (= {:decisions {}} (rq/read-decisions id)) "no plan yet, nothing decided")
         (io/write-edn! (rq/plan-path id) plan)
@@ -152,13 +157,25 @@
         (is (= {:decisions {}} (rq/read-decisions id)))
         (is (empty? (queue/drain!)))))))
 
+(deftest a-grooming-fired-with-the-nightly-s-own-payload-is-still-a-person-s
+  ;; `bb nido:trigger:fire` takes any payload, so nothing a fire says of itself makes it the night's.
+  (with-root
+    (fn []
+      (poll-at after-midnight)
+      (queue/drain!)
+      (let [id (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done plan)]
+        (is (empty? (:applied (poll-at after-midnight))))
+        (is (= {:decisions {}} (rq/read-decisions id)) "nothing decided or frozen")
+        (is (empty? (queue/drain!)) "no apply queued")
+        (is (false? (:nightly? (first (work/review-queues)))))))))
+
 (deftest a-decision-made-while-the-night-applies-is-kept
   ;; The person's skip lands after the source has read the plan and before it freezes.
   (with-root
     (fn []
       (poll-at after-midnight)
       (queue/drain!)
-      (let [id    (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done plan)
+      (let [id    (nightly-run! "2026-10-19" :done plan)
             read! rq/read-decisions
             first? (atom true)]
         (with-redefs [rq/read-decisions (fn [run]
@@ -172,7 +189,7 @@
 (deftest an-unapplied-earlier-plan-is-applied-but-not-by-the-poll-that-queues-today
   (with-root
     (fn []
-      (let [old (plan-run! {:id "nightly-2026-10-18" :nightly "true"} :done plan)]
+      (let [old (nightly-run! "2026-10-18" :done plan)]
         (is (nil? (:applied (poll-at after-midnight))) "the poll that queued today's plan applies nothing")
         (is (= [:review-queue] (drained-triggers)))
         (is (= {old :begun} (:applied (poll-at after-midnight))) "the next poll carries it out")
@@ -189,7 +206,7 @@
         (Thread/sleep 5)                                 ; the nightly run starts later
         (poll-at after-midnight)
         (queue/drain!)
-        (let [night (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done plan)]
+        (let [night (nightly-run! "2026-10-19" :done plan)]
           (poll-at after-midnight)
           (let [[q] (work/review-queues)
                 html (views/review-queue-fragment [q] #{})]

@@ -7,7 +7,7 @@
             [canvas.coordinator.control :refer [fire!]]
             [canvas.coordinator.source.core :refer [source-queue]]
             [canvas.coordinator.source.review-queue-nightly :refer [due-day poll-once!]]
-            [canvas.coordinator.work :refer [coordinator-work begin-review-apply! decide-review-item! review-queues]]
+            [canvas.coordinator.work :refer [coordinator-work begin-review-apply! decide-review-item! review-queues start-reaction!]]
             [canvas.ui.surface :refer [handle-request review-queue-fragment]]))
 
 (Claim review-apply-fires-once-on-frozen-decisions
@@ -65,3 +65,7 @@
 (Claim groomings-logged-with-decider-page
   "The review queue page renders each project's log of plan runs under the project's grooming."
   {:evidence "round" :owner canvas.ui.surface/ui-views :reads [canvas.ui.surface/ui-views review-queue-fragment] :kind "guarantee" :source "judged"})
+
+(Claim run-records-what-fired-it
+  "The payload start-reaction! records a run with names, as :fired-by, the identity of the envelope that fired it, and carries no :fired-by for a fire that has none; whatever the fire's own payload says there is replaced."
+  {:evidence "round" :owner start-reaction! :reads [start-reaction!] :kind "guarantee" :source "judged"})

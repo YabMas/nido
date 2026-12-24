@@ -16,7 +16,8 @@
    a property of the write instead of a property of this source's own state. The apply's key is
    the one the page's Apply uses, so the page and this source cannot both queue one plan.
 
-   It decides only plan runs it fired itself. A grooming a person started is theirs to decide."
+   It decides only plan runs it fired itself, known by the envelope each run records as having
+   fired it. A grooming a person started is theirs to decide."
   (Operation due-day
     "The local calendar day a nightly grooming is due for at an instant, or nil before :at that
      day."

@@ -3972,6 +3972,13 @@
                              " — " (str/trim (str err)))
                         {:project project :trigger (:name trigger) :exit exit}))))))
 
+(defn- with-fire
+  "`payload` as the run it starts records it: carrying as :fired-by the identity of the envelope
+   that fired it, or no :fired-by for a fire that has none. Whatever the fire's own payload says
+   there is replaced, so what a reader finds is who fired the run and not who it says fired it."
+  [payload event-id]
+  (cond-> (dissoc payload :fired-by) event-id (assoc :fired-by event-id)))
+
 (defn- run-spec [project trigger payload id]
   (if (:command trigger)
     (command-spec project trigger)
@@ -4000,7 +4007,8 @@
    trigger's one Job runs its argv on the command executor in the project's directory, with no
    session and no agent (`command-spec`). Either's Jobs carry the trigger's limits, its :limits
    :budget as each one's :budget Timeout, and a trigger declaring :subject has it recorded in its
-   run's payload first (`with-start-subject`). Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
+   run's payload first (`with-start-subject`); the run's payload names the envelope that fired it
+   (`with-fire`). Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
    that key — the one an earlier dispatch admitted, when one did — else the one it named; throws
    when the core committed nothing (`wcore/committed!`). Given `id`, the run it names is that one
    — a retry attempt's recorded target."
@@ -4017,7 +4025,7 @@
                        :key     (fire-key "run" project tname routed (or (:id payload) id))
                        :command {:command :start-unit-of-work
                                  :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
-                                                   :payload (with-start-subject project trigger payload) :fired-at (str (java.time.Instant/now))}
+                                                   :payload (with-fire (with-start-subject project trigger payload) (:event-id routed)) :fired-at (str (java.time.Instant/now))}
                                             (and (:session-profile trigger) (not (:command trigger)))
                                             (assoc :profile (:session-profile trigger))
                                             (trigger-limits project trigger payload) (assoc :limits (trigger-limits project trigger payload)))

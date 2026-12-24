@@ -4,7 +4,8 @@
 
    Pure over what the records hold — the plan run, its plan, decisions and
    results, and the apply run if one was fired. No reads here; the work plane
-   gathers them.")
+   gathers them."
+  (:require [nido.coordinator.record.review-queue :as rq]))
 
 (defn- unit-of-work-status
   "Where a run stands, as the core says (`nido.core.domain/unit-of-work-status`)."
@@ -39,9 +40,10 @@
       :else                                             :failed)))
 
 (defn- nightly?
-  "Whether the nightly source fired this plan run — it marks the payload it queues."
-  [plan-run]
-  (= "true" (str (get-in plan-run [:payload :nightly]))))
+  "Whether the nightly source fired this plan run, or decided it: a run from before runs recorded
+   what fired them says it only by who froze its decisions."
+  [project plan-run decisions]
+  (or (rq/nightly-run? project plan-run) (= :nightly (get-in decisions [:applying :by]))))
 
 (defn- decided-by
   "Who decided a frozen grooming: :nightly or :person, nil while nothing is frozen. A plan
@@ -82,7 +84,7 @@
         outcomes (frequencies (keep (comp :outcome :result) items))]
     {:project    project
      :stage      (stage in)
-     :nightly?   (nightly? plan-run)
+     :nightly?   (and (some? plan-run) (nightly? project plan-run decisions))
      :decided-by (decided-by decisions)
      :run-id     (:id plan-run)
      :started-at (:fired-at plan-run)

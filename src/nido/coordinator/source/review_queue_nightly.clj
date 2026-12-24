@@ -13,9 +13,10 @@
    (record.review-queue/apply-key), so the page's Apply and this source cannot
    both queue one plan.
 
-   IT DECIDES ONLY WHAT IT FIRED. A plan run carries `:nightly \"true\"` in its
-   payload exactly when this source queued it; a grooming a person started from
-   the page has none and is never touched here. An item a person decided
+   IT DECIDES ONLY WHAT IT FIRED. A plan run records the envelope that fired it,
+   and this source knows its own by their key (record.review-queue/nightly-run?);
+   a grooming a person started, from the page or a terminal, was fired by another
+   and is never touched here, whatever its payload says. An item a person decided
    on a nightly plan before its decisions are frozen keeps that decision.
 
    Every nightly plan that is written and whose apply is not recorded is carried
@@ -46,9 +47,6 @@
     (when-not (.isBefore (.toLocalTime local) at)
       (str (.toLocalDate local)))))
 
-(defn- nightly? [run]
-  (= "true" (str (get-in run [:payload :nightly]))))
-
 (defn- plan-id [day] (str "nightly-" day))
 
 (defn- queue-plan!
@@ -56,7 +54,7 @@
    key}` after."
   [project day]
   (queue/enqueue-keyed!
-   (str "review-queue-nightly-" (name project) "-" day)
+   (rq/nightly-key project day)
    {:target  {:project project :trigger rq/plan-trigger}
     :payload {:id (plan-id day) :nightly "true"}}))
 
@@ -86,7 +84,7 @@
                   (into {}
                         (keep (fn [{:keys [id]}]
                                 (when-let [r (decide-and-apply! project id)] [id (:decision r)])))
-                        (filter nightly? (rq/plan-runs project))))]
+                        (filter #(rq/nightly-run? project %) (rq/plan-runs project))))]
     {:type             :review-queue-nightly
      :source-config    source-config
      :last-polled-at   (clock/now-iso)

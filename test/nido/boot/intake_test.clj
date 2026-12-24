@@ -178,6 +178,19 @@
           (#'intake/route-fire! (fire groom {:id "nightly-2026-11-25" :nightly "true"}))
           (is (= 1 (count @(:states c)))))))))
 
+(deftest a-run-records-the-envelope-that-fired-it-whatever-its-payload-claims
+  (let [groom {:name :review-queue :skill :review-queue :payload "Groom ({{event/id}})."
+               :source {:type :manual} :run? true :session-profile :lite}
+        recorded (fn [routed]
+                   (with-home
+                     (fn [c]
+                       (#'intake/route-fire! routed)
+                       (:payload (:unit-of-work (first (vals @(:states c))))))))]
+    (is (= {:id "n" :fired-by "envelope-1"}
+           (recorded (assoc (fire groom {:id "n" :fired-by "someone-else"}) :event-id "envelope-1"))))
+    (is (= {:id "n"} (recorded (fire groom {:id "n" :fired-by "someone-else"})))
+        "a fire with no envelope identity records none, whatever it says")))
+
 (deftest each-cluster-home-logs-in-as-its-own-declared-role
   (with-redefs [project/list-projects (fn [] {"a" {} "b" {}})
                 nido.session.engine/read-session-edn

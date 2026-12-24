@@ -27,6 +27,23 @@
   "The trigger whose runs carry out a plan's approved items."
   :review-queue-apply)
 
+(defn- nightly-key-prefix [project] (str "review-queue-nightly-" (name project) "-"))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
+  nightly-key
+  "The queue key the nightly source fires `project`'s plan run for `day` under: that envelope's
+   identity, which the run it starts records as its payload's :fired-by."
+  [project day]
+  (str (nightly-key-prefix project) day))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :boolean]}
+  nightly-run?
+  "Whether the nightly source fired plan run `run` of `project`: the envelope the run records as
+   having fired it is one of `nightly-key`'s. Read off nothing the fire's own payload says, so a
+   grooming a person fired is never one, whatever they fired it with."
+  [project run]
+  (str/starts-with? (str (get-in run [:payload :fired-by])) (nightly-key-prefix project)))
+
 (defn- artifact [run-id file]
   (str (fs/path (cstate/run-artifacts-dir run-id) file)))
 
