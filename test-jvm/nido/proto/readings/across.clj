@@ -69,12 +69,13 @@
 
 (def drain-kinds
   "The kinds of entry the drain and slice relations read off a ledger."
-  #{:slice :slice-cleared :landing-granted :autonomy-granted :autonomy-revoked :claim-approved
+  #{:slice :slice-cleared :slice-returned :landing-granted :autonomy-granted :autonomy-revoked :claim-approved
     :recipe :slice-started :slice-planned :moved :merged})
 
 (defn drain-entry? [row] (contains? drain-kinds (:kind row)))
 (defn slice-birth? [row] (= :slice (:kind row)))
 (defn clearance? [row] (= :slice-cleared (:kind row)))
+(defn slice-return? [row] (= :slice-returned (:kind row)))
 (defn landing-request? [row] (= :landing-granted (:kind row)))
 (defn mode-entry? [row] (contains? #{:autonomy-granted :autonomy-revoked :claim-approved :recipe} (:kind row)))
 (defn slice-start? [row] (= :slice-started (:kind row)))
@@ -99,10 +100,15 @@
     (keep #(f k %) (each-parsed rows))))
 
 (defn cleared
-  "`:cleared`: each slice the drain cleared, by its :slice-cleared entries — a fact about the slice,
-   keyed by the entry that says it."
-  [{k :ws} {:keys [live e]}]
-  (drain-rows k live e (fn [k c] (when (:slice c) {:ws k :seq (:seq c) :slice (key-of (first (deep/split-key k)) (:slice c))}))))
+  "`:cleared`: each clearance the drain gave a slice that still stands, as `drain/cleared?` reads
+   them — every :slice-cleared entry newer than the last :slice-returned of that slice (`returns`),
+   which withdraws each one before it. A fact about the slice, keyed by the entry that says it."
+  [{k :ws} {:keys [live e returns]}]
+  (when (live? live)
+    (let [returned (into {} (map (juxt :slice :seq)) (each-parsed returns))]
+      (drain-rows k live e (fn [k c]
+                             (when (and (:slice c) (> (:seq c) (get returned (:slice c) 0)))
+                               {:ws k :seq (:seq c) :slice (key-of (first (deep/split-key k)) (:slice c))}))))))
 
 (defn landing-request
   "`:landing-request`: each landing nido requested for a slice on the drain (:landing-granted)."
@@ -342,6 +348,7 @@
    :drain-entries {:select {:from :ledger-index :where `drain-entry?}}
    :slice-births {:select {:from :drain-entries :where `slice-birth?}}
    :clearances {:select {:from :drain-entries :where `clearance?}}
+   :slice-returns {:select {:from :drain-entries :where `slice-return?}}
    :landing-requests {:select {:from :drain-entries :where `landing-request?}}
    :mode-entries {:select {:from :drain-entries :where `mode-entry?}}
    :slice-starts {:select {:from :drain-entries :where `slice-start?}}
@@ -351,7 +358,8 @@
    :slice-of {:group [:ws] :key [:ws] :fn `slice-of
               :reads {:live {:rel :ws-live :bounded 1} :births {:rel :slice-births :bounded ix-bound}}}
    :cleared {:group [:ws] :key [:ws :seq] :fn `cleared
-             :reads {:live {:rel :ws-live :bounded 1} :e {:rel :clearances :bounded ix-bound}}}
+             :reads {:live {:rel :ws-live :bounded 1} :e {:rel :clearances :bounded ix-bound}
+                     :returns {:rel :slice-returns :bounded ix-bound}}}
    :landing-request {:group [:ws] :key [:ws :seq] :fn `landing-request
                      :reads {:live {:rel :ws-live :bounded 1} :e {:rel :landing-requests :bounded ix-bound}}}
    :roster {:group [:ws] :key [:ws :seq] :fn `roster
@@ -437,7 +445,7 @@
 (def families
   "The R3 relations by the reading they make up, in the order the report lists them."
   {:binding [:binding :binding-live]
-   :drain-slice [:drain-entries :slice-births :clearances :landing-requests :mode-entries :slice-starts
+   :drain-slice [:drain-entries :slice-births :clearances :slice-returns :landing-requests :mode-entries :slice-starts
                  :slice-plans :batch-moves :merged-entries :slice-of :cleared :landing-request :roster :slice-plan
                  :batch-move :slice-moves :drain-mode :landed :roster-landed :slice-drain-mode :slice-rests :slice-siblings-landed
                  :slice-position :drain-position]
