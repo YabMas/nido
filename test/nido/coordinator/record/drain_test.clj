@@ -173,7 +173,14 @@
               (let [m3 (drain/record-misfit! p d {:slice s :instance "g@c" :note "once more"})]
                 (is (= {"g@c" "r-1"} (drain/rulings (ws/read-ws p d) s)) "an open misfit answers nothing yet")
                 (drain/answer-misfit! p d m3 {:as :escalated :asks "Is g@c in the claim?"})
-                (is (= {} (drain/rulings (ws/read-ws p d) s)) "a later answer that disputes nothing ends it")))))))))
+                (is (= {} (drain/rulings (ws/read-ws p d) s)) "a later answer that disputes nothing ends it"))
+              (testing "newest by when it was answered, not by when its misfit was met"
+                (let [older (drain/record-misfit! p d {:slice s :instance "g@c" :note "first met"})
+                      newer (drain/record-misfit! p d {:slice s :instance "g@c" :note "met after"})]
+                  (drain/answer-misfit! p d newer {:as :escalated :asks "Does g@c hold?"})
+                  (is (= {} (drain/rulings (ws/read-ws p d) s)))
+                  (drain/answer-misfit! p d older {:as :disputed :rebuttal "r-2"})
+                  (is (= {"g@c" "r-2"} (drain/rulings (ws/read-ws p d) s))))))))))))
 
 (defn- escalatable
   "A drain with an open misfit at g@a: [drain misfit-seq slice]."

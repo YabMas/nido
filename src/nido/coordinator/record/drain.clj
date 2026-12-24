@@ -194,8 +194,13 @@
    answers nothing."
   [w slice-ws-id]
   (into {} (keep (fn [[instance {:keys [as rebuttal]}]] (when (= :disputed as) [instance rebuttal])))
-        (reduce (fn [m {:keys [instance answer]}] (assoc m instance answer)) {}
-                (filter #(and (= slice-ws-id (:slice %)) (:instance %) (:answer %)) (misfits w)))))
+        ;; In the order the answers were given: misfits may be answered in another order than they
+        ;; were met.
+        (let [instance-of (into {} (comp (filter #(= slice-ws-id (:slice %))) (map (juxt :seq :instance)))
+                                (entries-in w :misfit))]
+          (reduce (fn [m {:keys [misfit answer]}]
+                    (if-let [instance (instance-of misfit)] (assoc m instance answer) m))
+                  {} (entries-in w :misfit-answered)))))
 
 (defn- clearances
   "Every :slice-cleared on the drain, oldest first."
