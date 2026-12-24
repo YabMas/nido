@@ -7,6 +7,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [fukan.canvas.core.structure :refer [defrelation]]
+            [canvas.coordinator.agent :as agent]
             [canvas.coordinator.record.workstream :as record-ws]
             [canvas.coordinator.view.machine :as machine]
             [canvas.coordinator.view.spend :as spend]
@@ -189,8 +190,12 @@
   "After this change lands, and once the fukan the mothership's :fukan alias resolves to attributes :spawn as [spawn-classified] states, `bb nido:design:check` is run on main with the job-launch SpawnSeam law in force and whether it passes is recorded on this workstream; it is checked after landing and is not a condition of the landing."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
+(Claim a-one-shot-call-is-metered-however-it-ends
+  "launch! ends the Job of an Attempt it started with that Attempt's meter, whatever throws once it ran: the tokens and the conversation of the output it had read, or else of what the Attempt's launcher kept, and the Enclosure's usage the launcher kept — empty where nothing of it is known, never absent."
+  {:evidence "test" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
+
 (Claim every-attempt-is-metered
-  "An Attempt's meter — its tokens, by model and kind, under the conversation it recorded (else under <job>/<n>), and its Enclosure's usage — is a fact of its end. Its tokens are read when its end is reported, from that conversation's transcript on the host, counting each message once, as the :agents pass counts it, from the Attempt's committed start on, so a later Attempt resuming the conversation counts only its own messages and an Attempt whose Launcher died is metered from what its conversation wrote; only where the host holds no transcript of it — it named no conversation, or ran where the host cannot read it — do the tokens its executor read stand. That meter is kept on its Job whatever the Job's state: a Job's AccountingRow folds every Attempt's meter, not only the last; and an Attempt whose end is reported after its Job's row was folded — a Job its owner's end cancelled, whose outcome is then refused — is still metered once, and amends that one row (:job-metered) in the store and the in-process core alike, so a row is never short of what a late Attempt spent and never written twice."
+  "An Attempt's meter — its tokens, by model and kind, under the conversation it recorded (else under <job>/<n>), and its Enclosure's usage — is a fact of its end, which whoever ends its Job reports with it, one that threw after its Attempt ran included [a-one-shot-call-is-metered-however-it-ends]. Its tokens are read when its end is reported, from that conversation's transcript on the host, counting each message once, as the :agents pass counts it, from the Attempt's committed start on, so a later Attempt resuming the conversation counts only its own messages and an Attempt whose Launcher died is metered from what its conversation wrote; only where the host holds no transcript of it — it named no conversation, or ran where the host cannot read it — do the tokens its executor read stand. That meter is kept on its Job whatever the Job's state: a Job's AccountingRow folds every Attempt's meter, not only the last; and an Attempt whose end is reported after its Job's row was folded — a Job its owner's end cancelled, whose outcome is then refused — is still metered once, and amends that one row (:job-metered) in the store and the in-process core alike, so a row is never short of what a late Attempt spent and never written twice."
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim operator-day-row

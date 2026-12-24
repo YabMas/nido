@@ -127,7 +127,12 @@
 
    HIDES systemd-run (an argv its wrap builds), scope naming, slice placement, OOM ranks and
    cgroup file reading; a scope it
-   stops through systemctl is stopped by the bounded call handed to it.")
+   stops through systemctl is stopped by the bounded call handed to it."
+  (Operation adopt-live!
+    "Move live processes into a new scope inside `enclosure`'s slice, under its caps and its class's
+     OOM policy and rank: this driver's adopt!, private to it and named here for the claims about it."
+    {:signature [:=> [:catn [:call fn?] [:enclosure Enclosure] [:pids [:sequential :int]]]
+                 [:map [:adopted [:vector :int]] [:failed [:vector [:map [:pid :int] [:why :string]]]]]]}))
 
 (Module enclosure-darwin
   "The macOS driver, userland and weaker than a kernel cap, and its Capabilities say so

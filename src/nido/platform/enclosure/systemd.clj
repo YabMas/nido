@@ -297,7 +297,9 @@
       (:memory caps) (conj (str "MemoryMax=" (:memory caps)))
       (:tasks caps)  (conj (str "TasksMax=" (:tasks caps))))))
 
-(defn- adopt!
+(defn- ^{:malli/schema [:=> [:cat fn? :Enclosure [:sequential :int]]
+                         [:map [:adopted [:vector :int]] [:failed [:vector [:map [:pid :int] [:why :string]]]]]]}
+  adopt-live!
   "Move the live `pids` into a new scope inside the Enclosure's slice, through the user manager's
    StartTransientUnit (busctl, run through `call`), hold that slice — the moved processes and every
    one later placed in the Enclosure beside them — to the Enclosure's caps, then give each moved
@@ -356,7 +358,7 @@
    :owner-of     owner-of
    :default-caps default-caps
    :wrap         wrap
-   :adopt!       adopt!
+   :adopt!       adopt-live!
    :members      members
    :end!         end!
    :sample       sample

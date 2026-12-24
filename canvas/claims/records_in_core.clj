@@ -19,7 +19,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim one-store-per-workstream-no-other
-  "record-workstream reads and writes a workstream's record only in the core, and nothing in src reads or writes it anywhere else but the surface bench, whose measuring child is handed a snapshot of the records its parent read from the live core, in a home of its own that no person's process serves [record-reaches-core-through-client]."
+  "record-workstream reads and writes a workstream's record only in the core, and nothing in src reads or writes it anywhere else but two benches, neither of which writes to the live core: the surface bench, whose measuring child is handed a snapshot of the records its parent read from it, in a home of its own that no person's process serves [record-reaches-core-through-client]; and the readings bench, which copies a clutch's whole store into a home of its own and measures on the copy."
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/read-ws] :kind "guarantee" :source "judged"})
 
 (Claim append-after-what-was-read
