@@ -2035,7 +2035,6 @@
    :ask          nil
    :core-ask     nil
    :session      nil
-   :denials      []
    :resume-error nil
    :working?     false})
 
@@ -2365,7 +2364,6 @@
    :ask          nil
    :core-ask     nil
    :session      nil
-   :denials      []
    :resume-error nil
    :working?     false})
 
@@ -2425,8 +2423,7 @@
 (defn- owes-card?
   "Whether spine row `row`, `settled?` as its engagement reads it, gets a Needs you card — the
    rule gates* applies, and the one the held rows and `gate`'s fresh reading share: not
-   dismissed, needing the person, and not settled unless it awaits a gate. A denial alone makes
-   no gate (all-denials notices it)."
+   dismissed, needing the person, and not settled unless it awaits a gate."
   [row settled?]
   (boolean (and (not= :dismissed (:stage row))
                 (:needs-you row)

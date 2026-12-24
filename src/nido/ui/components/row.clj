@@ -81,7 +81,7 @@
    both at once."
   [{:keys [part] {:keys [href chat?]
                   {:keys [project stage label tag report ask note session resume-error pending? error-msg
-                          doing status needs denials selected?]} :gate} :props}]
+                          doing status needs selected?]} :gate} :props}]
   [:a (merge (part :root) {:class (str "gate-card" (when selected? " sel")) :href href})
    [:div.gate-top (status-slot (state/needs-kind-mark needs)) [:span.lbl label] (when chat? (state/unread-chat-mark))]
    (tag-line tag)

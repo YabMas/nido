@@ -28,5 +28,5 @@
   {:evidence "round" :owner workstream-page :reads [workstream-page] :kind "guarantee" :source "judged"})
 
 (Claim one-page-href
-  "ui-views builds the path of a workstream's page in one function, and every link that names one workstream as a destination outside the board's own rows and Needs-you's rows — the open-the-gate links, hold rows, recovery rows, denials, pickup results, the gate-action confirmation, the drains' slice links and the pane's own link — uses it."
+  "ui-views builds the path of a workstream's page in one function, and every link that names one workstream as a destination outside the board's own rows and Needs-you's rows — the open-the-gate links, hold rows, recovery rows, pickup results, the gate-action confirmation, the drains' slice links and the pane's own link — uses it."
   {:evidence "round" :owner ui-views :reads [ui-views] :kind "guarantee" :source "judged"})
