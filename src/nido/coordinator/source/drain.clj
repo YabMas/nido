@@ -302,23 +302,43 @@
         (put! {:failed :poll-failed :detail (ex-message t)})
         (throw t)))))
 
+(defn- told
+  "The seq of the census drain `ws-id`'s coordinator was last told of the unbound instances of, as
+   the source's state keeps it — kept apart from the census itself, which is on the ledger before
+   its wake is delivered. Nil when no state says."
+  [project ws-id]
+  (->> (drain-states)
+       (filter #(= (name project) (some-> % :source-config :project name)))
+       (keep (fn [st] (:told (first (filter #(= ws-id (:drain %)) (:drains st))))))
+       sort last))
+
+(defn- told-through
+  "The seq of the newest census that leaves drain `w`'s coordinator nothing untold, given `since`,
+   the one it was last told through: the newest of all when no instance is newly unbound since,
+   else `since`. With no `since` it is taken as told of the census before the newest."
+  [w since]
+  (let [cs    (drain/censuses w)
+        since (or since (:seq (last (butlast cs))) 0)]
+    (if (seq (drain/newly-unbound w since)) since (or (:seq (last cs)) 0))))
+
 (defn- fire-for
-  "What one poll fires for drain `ws-id` given its census result `taken`: the census failure, when
-   the reading failed; else, when the census it appended reads an instance UNBOUND that the one
-   before did not (`drain/newly-unbound`), that — its coordinator restates the role or disputes the
-   instance; else the start of `next-start`'s plan; else nil."
-  [project ws-id taken cap]
-  (let [w (ws/read-ws project ws-id)]
+  "What one poll fires for drain `w` given its census result `taken`: the census failure, when the
+   reading failed; else, when its newest census reads an instance UNBOUND that the one at `since`
+   did not (`drain/newly-unbound`), that — its coordinator restates the role or disputes the
+   instance; else the start of `next-start`'s plan; else nil. Each is read off the drain's records
+   again on every poll, so one whose delivery failed is fired again by the next."
+  [project {ws-id :id :as w} taken since cap]
+  (let [unbound (drain/newly-unbound w since)]
     (cond
       (and (:failed taken) (not= :no-recipe (:failed taken)))
       {:adapter adapter :id (str ws-id "/census-failed/" (or (some-> (drain/newest-census w) :seq) 0))
        :project (name project) :drain ws-id :kind "census-failed"
        :cause (:failed taken) :detail (str (:detail taken))}
 
-      (and (:census taken) (seq (drain/newly-unbound w)))
-      {:adapter adapter :id (str ws-id "/unbound/" (:census taken))
+      (seq unbound)
+      {:adapter adapter :id (str ws-id "/unbound/" (:seq (last (drain/censuses w))))
        :project (name project) :drain ws-id :kind "instances-unbound"
-       :instances (drain/newly-unbound w)}
+       :instances unbound}
 
       :else
       (when-let [p (next-start project w cap)]
@@ -334,26 +354,36 @@
   "One poll over the project's open drains: take the census of each one owed a reading
    (`reading-owed?`) through `read`, fire at most one thing for it, and answer the state to persist
    — for each drain what its last reading came to and when that began, kept across the polls that
-   read nothing. A drain whose poll throws is logged and skipped, keeping what its last reading
+   read nothing, the fire delivered, and the census its coordinator was last `told` the unbound
+   instances of, which moves on only once none is left untold or `emit-fn` answered other than
+   :failed for them. A drain whose poll throws is logged and skipped, keeping what its last reading
    came to; a reading that throws is itself one that failed."
   [source-config emit-fn read]
    (let [project (:project source-config)
          cap     (or (:max-in-flight source-config) default-cap)
          results (vec (for [d (open-drains project)]
                         (let [reading (volatile! nil)
+                              since   (volatile! nil)
                               entry   (fn [] (let [{:keys [at outcome]} @reading]
                                                (cond-> {:drain d :read-at at}
-                                                 outcome (assoc :census outcome))))]
+                                                 outcome (assoc :census outcome)
+                                                 @since  (assoc :told @since))))]
                           (try
                             (vreset! reading (last-poll project d))
+                            (vreset! since (told project d))
                             (let [w     (ws/read-ws project d)
                                   prior (vreset! reading (last-reading project w))
+                                  _     (vswap! since #(told-through w %))
                                   taken (if (reading-owed? project w cap prior)
                                           (take-reading! project d read reading)
                                           {:unchanged (:seq (drain/newest-census w))})
-                                  fire  (fire-for project d taken cap)]
-                              (when fire (emit-fn fire))
-                              (assoc (entry) :fired (:id fire)))
+                                  w     (ws/read-ws project d)
+                                  fire  (fire-for project w taken @since cap)
+                                  sent? (and fire (not= :failed (emit-fn fire)))]
+                              (vswap! since #(if (and sent? (= "instances-unbound" (:kind fire)))
+                                               (:seq (last (drain/censuses w)))
+                                               (told-through w %)))
+                              (assoc (entry) :fired (when sent? (:id fire))))
                             (catch Throwable t
                               (binding [*out* *err*]
                                 (println (str "nido drain source: polling " d " failed — " (ex-message t))))

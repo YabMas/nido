@@ -54,7 +54,7 @@
   {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/source-registry coordinator-source-core/emit-broadcast! coordinator-source-core/register-source!] :kind "guarantee" :source "judged"})
 
 (Claim event-parsed-once
-  "An event is checked against the event schema once, in deliver! (emit-broadcast!): nothing after it — routing, trigger filters and payload templates, the Lane consumers, the retry rule and its settled? predicates — checks an admitted event against a schema again or refuses one as malformed. A time its consumers order or settle by is admitted only as text that reads as an instant. A direct-target envelope (enqueue-keyed!, enqueue!) is not an event: it does not pass through deliver! and nothing parses it as one."
+  "An event is checked against the event schema once, in deliver! (emit-broadcast!): nothing after it — routing, trigger filters and payload templates, the Lane consumers, the retry rule and its settled? predicates — checks an admitted event against a schema again or refuses one as malformed. A time its consumers order or settle by is admitted only as an instant: text that reads as one, or a whole number of epoch milliseconds, which orders as it stands. A direct-target envelope (enqueue-keyed!, enqueue!) is not an event: it does not pass through deliver! and nothing parses it as one."
   {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/source-registry coordinator-source-core/emit-broadcast!] :kind "guarantee" :source "judged"})
 
 (Claim event-parsed-once-drain
@@ -90,7 +90,7 @@
   {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/poller coordinator-source-core/source-registry] :kind "guarantee" :source "judged"})
 
 (Claim catch-up-or-say-so-github
-  "Holding a cursor, the GitHub poller delivers every PR merged since it, however many there were: it splits an interval whose listing comes back full and lists each half, and where it cannot list an interval whole it ends the pass in an error with the cursor kept, so no merge is passed over unsaid; with no cursor it starts at the present. It delivers each issue whose assignment differs between a listing of the open issues assigned — read page by page to its end, up to a bound of a million issues — and the last such listing it delivered from, each change versioned by the issue's update time as GitHub reports it — for an issue GitHub no longer shows, the update time that last listing reported for it; an assignment made and removed between two looks is not delivered."
+  "Holding a cursor, the GitHub poller delivers every PR merged since it, however many there were: it splits an interval whose listing comes back full and lists each half, and where it cannot list an interval whole it ends the pass in an error with the cursor kept, so no merge is passed over unsaid; with no cursor it starts at the present. It delivers each issue whose assignment differs between a listing of the open issues assigned — read page by page to its end, however many there are — and the last such listing it delivered from, each change versioned by the issue's update time as GitHub reports it — for an issue GitHub no longer shows, the update time that last listing reported for it; an assignment made and removed between two looks is not delivered."
   {:evidence "round" :owner coordinator-source-github/pass :reads [coordinator-source-github/pass] :kind "guarantee" :source "judged"})
 
 (Claim catch-up-or-say-so-notion

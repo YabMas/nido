@@ -112,35 +112,23 @@
         (is (= 5 (count @out)))
         (is (= "2026-11-26T12:00:00Z" (:merged-cursor state)))))))
 
-(deftest an-assigned-listing-is-read-up-to-its-bound-and-one-past-it-is-an-error
+(deftest an-assigned-listing-that-fills-its-limit-is-asked-for-again-with-more
   (let [asked  (atom [])
-        issues (fn [n] (for [k (range 1 (inc n))]
-                         {:number k :url (str "u" k) :title "t" :updated-at "2026-11-26T12:00:00Z"}))
-        prior  {9 {:number 9 :url "u9" :title "t" :updated-at "2026-11-26T11:00:00Z"}}
-        run    (fn [there prior]
-                 (reset! asked [])
-                 (let [out (atom [])]
-                   (with-redefs [gh-config/load-config      (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
-                                 gh/list-merged-prs         (fn [& _] {:status :ok :prs []})
-                                 src/assigned-listing-bound 3
-                                 gh/list-assigned-issues    (fn [_ _ limit]
-                                                              (swap! asked conj limit)
-                                                              {:status :ok :issues (vec (take limit (issues there)))})]
-                     (assoc (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned prior}
-                                      (collecting out :delivered))
-                            :out @out))))]
-    (testing "a listing that ends at the bound is whole"
-      (let [{:keys [result state out]} (run 3 {})]
+        issue  (fn [n] {:number n :url (str "u" n) :title "t" :updated-at "2026-11-26T12:00:00Z"})]
+    (with-redefs [gh-config/load-config   (fn [_] {:repo "o/r" :issues {:assignee "@me"}})
+                  gh/list-merged-prs      (fn [& _] {:status :ok :prs []})
+                  src/whole-listing-limit 2
+                  gh/list-assigned-issues (fn [_ _ limit]
+                                            (swap! asked conj limit)
+                                            {:status :ok :issues (vec (take limit (map issue (range 1 6))))})]
+      (let [out (atom [])
+            {:keys [result state]} (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {5 (issue 5)}}
+                                             (collecting out :delivered))]
         (is (= :ok result))
-        (is (= [4] @asked) "asked for once")
-        (is (= 3 (count out)))
-        (is (= #{1 2 3} (set (keys (:assigned state)))))))
-    (testing "one past the bound delivers nothing and advances nothing"
-      (let [{:keys [result state out]} (run 5 prior)]
-        (is (= {:error :listing-past-bound} result))
-        (is (= [4] @asked) "never asked for more")
-        (is (empty? out) "no issue left out is read as departed")
-        (is (not (contains? state :assigned)) "the last listing is kept")))))
+        (is (= [2 4 8] @asked))
+        (is (= #{"o/r#1" "o/r#2" "o/r#3" "o/r#4"} (set (map (comp :issue :payload) @out)))
+            "each newly assigned one, and none left out by a limit read as departed")
+        (is (= #{1 2 3 4 5} (set (keys (:assigned state)))))))))
 
 (deftest assignments-diff-a-complete-listing-and-view-what-departed
   ;; The listing is asked for whole (gh reads it page by page until it ends), and the
@@ -155,8 +143,8 @@
       (let [out (atom [])
             s   (:state (src/pass sc {:merged-cursor "2026-11-26T10:00:00Z" :assigned {1 {:number 1 :url "u1" :title "a" :updated-at "2026-11-26T12:01:00Z"}}}
                                   (collecting out :delivered)))]
-        (is (and (seq @asked) (every? #{1000001} @asked))
-            "every listing asked for once, to one past its bound")
+        (is (and (seq @asked) (every? #{1000000} @asked))
+            "every listing asked for whole, once: it came back short")
         (is (= #{"issue-assigned:o/r#2@2026-11-26T12:02:00Z" "issue-unassigned:o/r#1@2026-11-26T12:09:00Z"} (set (map :event-id @out))))
         (is (= "2026-11-26T12:09:00Z" (:updated-at (:payload (first (filter #(= "issue-unassigned" (-> % :payload :kind)) @out))))))
         (is (every? #(m/validate src/events (assoc (:payload %) :project "brian")) @out)

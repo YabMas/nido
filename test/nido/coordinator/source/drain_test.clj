@@ -241,14 +241,61 @@
     (fn [_]
       (let [d     (with-recipe)
             fired (atom [])
+            cfg   {:type :drain :project p}
             read  (fn [_ _] (assoc (census 1) :unbound ["g@left"]))]
-        (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) read)
+        (sst/write-state! (#'sd/instance-key cfg) (sd/poll-once! cfg (partial swap! fired conj) read))
         (is (= [{:kind "instances-unbound" :instances ["g@left"] :drain d}]
                (map #(select-keys % [:kind :instances :drain]) @fired)))
         (is (m/validate sd/events (first @fired)))
         (reset! fired [])
-        (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) read)
+        (sst/write-state! (#'sd/instance-key cfg) (sd/poll-once! cfg (partial swap! fired conj) read))
         (is (not-any? #(= "instances-unbound" (:kind %)) @fired) "an unchanged reading fires it no more")))))
+
+(deftest an-unbound-wake-whose-delivery-failed-is-fired-again
+  ;; The census is on the ledger before its wake is delivered, so the next poll reads nothing new:
+  ;; the wake is owed until a delivery is accepted.
+  (with-tmp
+    (fn [_]
+      (let [d       (with-recipe)
+            cfg     {:type :drain :project p}
+            answers (atom [])
+            fired   (atom [])
+            emit    (fn [fire]
+                      (swap! fired conj fire)
+                      (let [a (first @answers)]
+                        (swap! answers rest)
+                        (if (= :throw a) (throw (ex-info "emit" {})) (or a :delivered))))
+            unbound (atom ["g@left"])
+            poll!   (fn [& as]
+                      (reset! answers as)
+                      (reset! fired [])
+                      (let [st (binding [*err* (java.io.StringWriter.)]
+                                 (sd/poll-once! cfg emit (fn [_ _] (assoc (census 1) :unbound @unbound))))]
+                        (sst/write-state! (#'sd/instance-key cfg) st)
+                        (first (:drains st))))
+            wakes   #(filterv (fn [f] (= "instances-unbound" (:kind f))) @fired)
+            first-drain (poll! :failed)
+            id      (:id (first (wakes)))]
+        (is (= d (:drain first-drain)))
+        (is (string? id))
+        (is (nil? (:fired first-drain)) "nothing delivered is recorded as fired")
+        (poll! :throw)
+        (is (= [id] (mapv :id (wakes))) "fired again, under the same identity")
+        (is (= id (:fired (poll! :delivered))))
+        (is (= [["g@left"]] (mapv :instances (wakes))))
+        (poll!)
+        (is (empty? (wakes)) "delivered, it is fired no more")
+        (testing "a census taken while a wake is owed leaves out nothing"
+          (reset! unbound ["g@left" "g@b"])
+          (with-redefs [clock/now-iso (constantly (str (.plusSeconds (java.time.Instant/now) 3700)))]
+            (poll! :failed))
+          (is (= [["g@b"]] (mapv :instances (wakes))))
+          (reset! unbound ["g@left" "g@b" "g@c"])
+          (with-redefs [clock/now-iso (constantly (str (.plusSeconds (java.time.Instant/now) 7600)))]
+            (poll! :delivered)
+            (is (= [["g@b" "g@c"]] (mapv :instances (wakes))))
+            (poll!)
+            (is (empty? (wakes)))))))))
 
 (deftest a-failed-census-is-fired-not-recorded
   (with-tmp

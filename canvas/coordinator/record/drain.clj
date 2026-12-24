@@ -168,8 +168,8 @@
     "The instances moved out of every batch that the newest census still reads due: why a drain whose batches all landed has not exited."
     {:signature [:=> [:catn [:w :any]] [:vector :string]]})
   (Operation newly-unbound
-    "The instances the drain's newest census reads unbound that the census before it did not — what its coordinator is woken for, once."
-    {:signature [:=> [:catn [:w :any]] [:vector :string]]})
+    "The instances the drain's newest census reads unbound that an earlier one did not — the census before it, or the one at :since, the last its coordinator was told of — what its coordinator is woken for, once."
+    {:signature [:function [:=> [:catn [:w :any]] [:vector :string]] [:=> [:catn [:w :any] [:since :int]] [:vector :string]]]})
   (Operation exit-holds?
     "Whether the drain's exit holds: its newest census under the current recipe reads zero — every instance of its claim live on main, or exempt — and names no instance unbound. The one reading of a drain's exit."
     {:signature [:=> [:catn [:w :any]] :boolean]})

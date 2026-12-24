@@ -593,13 +593,20 @@
       (seq computed)    (assoc :computed (vec computed))))
     (census-laws (:laws reading)))))
 
-(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+(defn ^{:malli/schema [:function
+                       [:=> [:cat :any] [:vector :string]]
+                       [:=> [:cat :any :int] [:vector :string]]]}
   newly-unbound
-  "The instances drain `w`'s newest census reads unbound that the census before it did not — what
-   its coordinator is woken for, once."
-  [w]
-  (let [[prev newest] (take-last 2 (cons nil (censuses w)))]
-    (filterv (complement (set (:unbound prev))) (:unbound newest))))
+  "The instances drain `w`'s newest census reads unbound that an earlier one did not — what its
+   coordinator is woken for, once. The earlier one is the census before it, or the one at seq
+   `since`: the last whose unbound instances the coordinator was told of. No census at `since`
+   leaves every unbound instance new."
+  ([w]
+   (newly-unbound w (or (:seq (last (butlast (censuses w)))) 0)))
+  ([w since]
+   (let [cs   (censuses w)
+         told (some #(when (= since (:seq %)) %) cs)]
+     (filterv (complement (set (:unbound told))) (:unbound (last cs))))))
 
 (defn- stated-generics
   "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
