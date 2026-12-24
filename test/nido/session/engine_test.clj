@@ -15,6 +15,7 @@
    [nido.session.service :as service]
    [nido.session.service-job :as service-job]
    [nido.session.services.eval :as eval-svc]
+   [nido.session.services.process :as process-svc]
    [nido.session.shared-pg :as shared-pg]
    [nido.session.state :as state]
    [nido.session.test-pg :as test-pg]))
@@ -441,6 +442,28 @@
                       shared-pg/release-claims-of!  (fn [id] (swap! released conj id))]
           (with-out-str (engine/stop-session! wt-a)))
         (is (= ["p--ws-1"] @released))))))
+
+(deftest an-older-saved-pid-the-pid-file-names-is-stopped-only-through-the-files-check
+  ;; State saved before a :process service's state named its pid file: the pid it holds is the one
+  ;; the instance's pid file names, and whose process that is now cannot be told.
+  (with-runtime-home
+    (fn [wt-a _]
+      (let [svc      {:type :process :name :repl}
+            pid-file (state/pid-file "p--ws-1" :repl)
+            stopped  (atom [])]
+        (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                               :service-defs [svc] :service-states {:repl {:pid 4242}}))
+        (fs/create-dirs (fs/parent pid-file))
+        (spit pid-file "4242")
+        (with-redefs [engine/read-session-edn      (constantly {:services [svc]})
+                      service-job/commit-down!     (constantly {:answer :committed})
+                      process-svc/recorded-owner   (constantly :unknown)
+                      proc/stop-process!           (fn [p] (swap! stopped conj p) :killed)
+                      shared-pg/release-claims-of! (fn [_] nil)]
+          (let [said (with-out-str (engine/stop-session! wt-a))]
+            (is (empty? @stopped) "nothing is signalled")
+            (is (= "4242" (slurp pid-file)) "its pid file is kept")
+            (is (str/includes? said "Cannot tell whether pid 4242") "and the failure is reported")))))))
 
 (deftest unsaved-services-stop-in-reverse-start-order-and-the-claim-goes-last
   ;; An interrupted start saved no definitions: what it left is the project's services, which stop

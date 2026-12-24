@@ -550,6 +550,15 @@
   (or (boolean (some :job (vals (:service-states session))))
       (boolean (some #(fs/exists? (state/pid-file instance-id (:name %))) defs))))
 
+(defn- naming-its-pid-file
+  "`saved-state` of service `svc-def`, naming the pid file its instance keeps for it where it was
+   saved before a :process service's state named one: the pid saved there may be the one the file
+   names, which is stopped only through the file's ownership check [down-reaches-the-record]."
+  [svc-def instance-id saved-state]
+  (cond-> saved-state
+    (and instance-id (= :process (:type svc-def)) (not (:pid-file saved-state)))
+    (assoc :pid-file (state/pid-file instance-id (:name svc-def)))))
+
 (defn- stop-services!
   "Stop every service runtime `session` (instance `instance-id`) runs, in reverse start order. A
    service it declares but saved no state for is stopped from its own record, since a later start
@@ -606,7 +615,7 @@
                                               (ex-message e))))]
         (when saved-state
           (try (core/log-step (str "Stopping " (name svc-name) "..."))
-               (service/stop-service! svc-def saved-state)
+               (service/stop-service! svc-def (naming-its-pid-file svc-def instance-id saved-state))
                (catch Exception e (warn e))))
         (try (service/stop-recorded! svc-def instance-id)
              (catch Exception e (warn e)))))
