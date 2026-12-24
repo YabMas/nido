@@ -94,8 +94,6 @@
           "otherwise it waits on the ledger for whoever takes the workstream up next."))
    (case id
      :assert-gate  "Records what you observed as the gate's evidence and opens the next phase."
-     :land         (str "Queues the pull request on nido's merge lane, which drives it home with "
-                        "/drive-home in its session and merges it.")
      :apply        (case answers
                      :proposal  "Accepts the proposal and files it as a ticket."
                      :questions (str "Accepts the triage verdict with the fixes you chose and writes it to "
@@ -152,16 +150,16 @@
 
 (def ^:private grant-phrases
   "What choosing an option that grants a kind hands the seat, as the card says it."
-  {:intent "the seat writes the goal amendment itself"
-   :merge  "the seat lands the workstream itself, once, through nido:workstream:pr:land, by the procedure its project declares"})
+  {:intent "the seat writes the goal amendment itself"})
 
 (defn- blocker-option
   "A blocker's option as the card shows it. What picking it does beyond answering — handing the
    seat an act — is said beside the consequence: the person should see it before they pick it.
-   An :approves-design an older blocker carries is not said, because picking it approves nothing."
+   An :approves-design or a grant to land an older blocker carries is not said, because picking it
+   approves and lands nothing."
   [{:keys [label summary consequence recommended? grants]}]
-  (let [granted (when (seq grants)
-                  (str "Choosing this, " (str/join " and " (keep grant-phrases grants)) "."))
+  (let [granted (when-let [phrases (seq (keep grant-phrases grants))]
+                  (str "Choosing this, " (str/join " and " phrases) "."))
         said    (str/join " " (remove str/blank? [consequence granted]))]
     (cond-> {:label label :summary (str summary)}
       (not (str/blank? said)) (assoc :consequence said)
@@ -284,11 +282,6 @@
                      " refusals in a row — try again, or send it back for rework?"))
     :context  (fn [{:keys [refusal]}]
                 (apply non-blank (map #(str "Refused: " (:words %)) (:row refusal))))}
-
-   :land
-   {:record   (fn [_ newest _] (newest :pr-opened))
-    :question (fn [{:keys [title]}] (str "Land “" (or title "this pull request") "”?"))
-    :context  (fn [{:keys [url summary]}] (non-blank url summary))}
 
    :generic
    {:record   (fn [report _ _] report)

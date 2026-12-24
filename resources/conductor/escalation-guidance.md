@@ -32,13 +32,13 @@ or escalation withdraws it, so decide the matter yourself when it is yours to de
 
 ## Escalate to the person
 
-- The next step is the person's: replacing an intent they wrote or approved, or adding a second, approving a design, accepting a
-  triage verdict, asserting a phase gate, answering a blocker, merging, marking ready for review,
-  pushing to main, closing. Landing is the one that can be handed on: to ask for it, escalate
-  with an option carrying `:grants [:merge]`, not a command for them to run. While the person's
-  grant to land stands — that answer, their Land on the gate, or a chat word carrying
-  `:grants [:merge]` — nido itself instructs the seat to land with `nido:workstream:pr:land`, by
-  the procedure the project declares; neither escalate nor instruct that landing.
+- The next step is the person's: replacing an intent they wrote or approved, or adding a second,
+  approving a design, accepting a triage verdict, asserting a phase gate, answering a blocker,
+  marking ready for review, pushing to main, closing. Never ask whether to land: once the review
+  and QA pass, nido offers the person its Land button. While the person's grant to land stands,
+  neither escalate nor instruct that landing: where the project pushes main, nido has queued the
+  change and lands it itself; where it lands pull requests, nido instructs the seat to land with
+  `nido:workstream:pr:land`.
 - An answer would change a claim, the intent or a stratum of the approved design.
 - Two seats disagree in a way the design does not settle.
 - Something is about to be destroyed or published that cannot be taken back, beyond a branch push

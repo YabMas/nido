@@ -52,7 +52,7 @@
    :triage-awaiting   "Triage to accept"
    :reviewed          "Reviewed"
    :awaiting-gate     "Awaiting gate"
-   :published         "Ready for your Land"
+   :published         "Review not passed"
    :landing-refused   "Landing refused"
    :land-granted      "Landing"
    :release-candidate "Release candidate"

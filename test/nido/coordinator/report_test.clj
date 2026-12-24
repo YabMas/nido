@@ -2001,9 +2001,27 @@
                           (report/validate-event :conduct-decision (dissoc e :next)))
         "one that parks is the blocker's question, and is")))
 
+(deftest answering-a-question-never-grants-the-landing
+  (is (= #{:intent} report/answer-grants))
+  (let [options  (fn [grant] [{:label "Go" :summary "now" :grants [grant]} {:label "Hold" :summary "later"}])
+        blocker  (fn [grant] {:format :blocker :summary "It is stuck." :after "It resumes." :needs "Go on?"
+                              :options (options grant)})
+        several  (fn [grant] {:format :blocker :summary "It is stuck." :after "It resumes."
+                              :questions [{:id "q1" :question "Which way?"}
+                                          {:id "q2" :question "Go on?" :options (options grant)}]})
+        escalate (fn [grant] {:format :conduct-decision :hand-back "m" :position :triage-awaiting :by :conductor
+                              :decision [:escalate (dissoc (blocker grant) :format)]})
+        answered (fn [grant] {:format :blocker-answered :blocker-seq 1 :summary "s" :grants [grant]})]
+    (doseq [[kind record] [[:blocker blocker] [:blocker several] [:conduct-decision escalate]
+                           [:blocker-answered answered]]]
+      (is (= (record :intent) (report/validate-event kind (record :intent))) (str kind " may hand over an amendment"))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"never lands the work" (report/validate-event kind (record :merge)))
+          (str kind " may not hand over the landing"))
+      (is (= (record :merge) (report/parse-event kind (record :merge)))
+          (str kind " written before still reads")))))
+
 (deftest merge-is-grantable-and-closing-is-not
   (is (= #{:intent :merge} report/grantable-kinds))
-  (is (report/validate-event :blocker-answered {:format :blocker-answered :blocker-seq 1 :summary "s" :grants [:merge]}))
   (is (thrown? Exception (report/validate-event :blocker-answered {:format :blocker-answered :blocker-seq 1 :summary "s"
                                                                    :grants [:closed]}))
       "closing stays the person's own")

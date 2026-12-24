@@ -876,16 +876,17 @@
 
 (defn- grants-opt
   "The acts a `:grants` option names — one word, or a vector of them, colon or none — as keywords,
-   or nil when none is given. One no grant may hand (report/grantable-kinds) is refused: it stays
-   the person's own."
+   or nil when none is given. One outside `report/answer-grants` is refused: it stays the
+   person's own, and a landing is given with the Land button alone."
   [v]
   (when (some? v)
     (let [ks (->> (if (sequential? v) v [v])
                   (map #(keyword (str/replace (str (if (keyword? %) (name %) %)) #"^:" "")))
                   distinct vec)]
-      (when-let [bad (seq (remove report/grantable-kinds ks))]
-        (throw (ex-info (str "Only " (str/join ", " (map name (sort report/grantable-kinds)))
-                             " may be granted; " (str/join ", " (map name bad)) " stays the person's own")
+      (when-let [bad (seq (remove report/answer-grants ks))]
+        (throw (ex-info (str "Here only " (str/join ", " (map name (sort report/answer-grants)))
+                             " may be granted; " (str/join ", " (map name bad)) " stays the person's own"
+                             (when (some #{:merge} bad) ", given with the Land button"))
                         {:grants ks})))
       (not-empty ks))))
 
@@ -896,7 +897,7 @@
    awaiting them in the core as their command. A :blocker-seq that names no unanswered blocker is
    refused, and so is an answer with nothing awaiting it. :grants names the acts the person's
    answer hands the conductor (`grants-opt`), passed because they said so — the words are not
-   read for one."
+   read for one. An answer never lands the work: only `report/answer-grants` are taken."
   [{:keys [answer blocker-seq grants] :as opts}]
   (let [[p id] (here opts)
         owed   (unanswered-blockers p id)
@@ -937,7 +938,8 @@
   tell*
   "Pass :text on to the conductor of the workstream this runs in, as the person's chat message —
    or their answer, when an ask awaits them — and print where it went. :grants names the acts the
-   person's word hands the conductor (`grants-opt`), each given as the person's grant; :images
+   person's word hands the conductor (`grants-opt`), each given as the person's grant — never the
+   landing, which only the Land button gives: naming :merge is refused and passes nothing on; :images
    the person's images that go with it, by digest (`images-opt`)."
   [{:keys [text grants images] :as opts}]
   (when (and images (str/blank? (str text)))

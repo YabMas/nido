@@ -562,14 +562,18 @@ their refusals reach you in its output. A `:pr-squash` project is squash-merged
 at once instead.
 
 **On the conductor's instruction, landing is the person's act unless they
-granted it.** A grant is theirs to give — Land on the gate, the landing option
-on a gate card, or their word through the workstream's chat — and it hands you
-exactly one landing of this workstream; nido then instructs you to land it. Under it the gate admits the verb; a raw
-`gh pr merge` or `enqueuePullRequest` stays refused whatever was granted.
-Without a grant the gate refuses the verb too: then, and only then, escalate —
-say the PR is ready to land and why, and end your turn. Never hand the person a
-command to paste. If the collapsed top PR carries no `:github` ref, the verb
-refuses it and adding the ref is refused while the grant stands: escalate that.
+granted it.** The grant is theirs to give with the Land button, never in words
+in a chat — nido offers it once the implementation review has passed — and it
+hands you exactly one landing of this workstream. Where the project lands pull
+requests, nido then instructs you to land it; on a `:push-main` project nido
+queues the change and lands it itself, and you run nothing. Under it the gate
+admits the verb; a raw `gh pr merge` or `enqueuePullRequest` stays refused whatever was
+granted.
+Without a grant the gate refuses the verb too: then report that the PR is ready
+to land and end your turn. Never ask the person whether to land, and never hand
+them a command to paste — nido offers them its Land button. If the collapsed
+top PR carries no `:github` ref, the verb refuses it and adding the ref is
+refused while the grant stands: escalate that.
 
 Run by a person in their own turn, the verb needs no grant.
 

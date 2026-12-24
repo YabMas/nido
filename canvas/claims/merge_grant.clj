@@ -71,8 +71,8 @@
   {:evidence "test" :owner entry-add* :reads [entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-landing-closed-set
-  "What may be granted is one closed set in the report vocabulary, which both the option and the answer schema enumerate."
-  {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
+  "What may be granted is one closed set in the report vocabulary, which both the option and the answer schema enumerate; what answering a question may hand over is that set without :merge. The write contract refuses a blocker or a conductor's escalation with an option whose :grants holds :merge, and a :blocker-answered whose own does; one written before that rule still reads."
+  {:evidence "test" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim grants-from-the-persons-words
   "core-domain admits a grant into a workstream's state only from a :give-grant core command naming a kind that workstream does not already hold; it reads no ledger entry and no text for a grant. Who may send that command is not the domain's to check: the commit gate refuses the verbs that send it in a turn the core runs, and nido's own passes send it only as [autonomous-pass-grants-cleared-landings] and, for a landing that failed, [failed-landing-renewed-to-a-cap] (canvas.claims.drain-autonomy) say."

@@ -315,7 +315,8 @@
   (let [i (:instructions (#'side-chat/conversation "c-1"))]
     (is (str/includes? i "nido:workstream:tell :project <p> :ws-id <id>"))
     (is (str/includes? i ":images <digest>"))
-    (is (str/includes? i ":grants merge"))
+    (is (not (str/includes? i ":grants merge")) "no word in a chat grants the landing")
+    (is (str/includes? i "tell them to press Land"))
     (is (str/includes? i "chat · …"))))
 
 (deftest the-operator-reports-a-nido-defect-only-on-the-persons-ask

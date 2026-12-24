@@ -367,8 +367,8 @@
         (add! :pr-opened {:format :pr-opened :url "https://example.test/pr/1"
                           :title "t"})
         (is (= :published (:at (p/of :brian id))))
-        (is (= {:stage :land :mode :human} (:next (p/of :brian id)))
-            "the opened draft PR owes a person its landing")))))
+        (is (= {:stage :review-implementation :mode :mechanical} (:next (p/of :brian id)))
+            "the opened draft PR owes its implementation review before a person is offered its landing")))))
 
 (deftest a-ledger-of-unreadable-kinds-refuses-rather-than-defaulting-to-intake
   ;; The failure this guards: an empty ledger and a ledger full of pre-vocabulary
@@ -966,6 +966,8 @@
             (is (= :premise-retracted (:at r)))
             (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode])))))))))
 
+(declare a-review)
+
 (deftest the-position-names-the-stage-the-work-is-in
   (with-tmp
     (fn [_]
@@ -999,11 +1001,15 @@
                 a (p/arc (:entries (ws/read-ws :brian id)) {:at (:stage r)})]
             (is (= :design (:stage r)))
             (is (= [:done :current :stale :ahead] (mapv :state (:stages a)))))))
-      (testing "a published unit is past the spine"
+      (testing "a published unit is in its implementation until its review passes, then past the spine"
         (let [[id add!] (ledger)
               [_ d] (cleared-and-implemented! add!)]
           (add! :pr-opened {:format :pr-opened :url "u" :title "t" :design {:seq d}})
-          (is (nil? (:stage (p/of :brian id)))))))))
+          (is (= :implementation (:stage (p/of :brian id))))
+          (add! :review (assoc (a-review :converged) :design {:seq d}))
+          (let [r (p/of :brian id)]
+            (is (= :release-candidate (:at r)))
+            (is (nil? (:stage r)))))))))
 
 (deftest redoing-the-work-lets-the-position-climb-again
   ;; The clamp must not be a one-way door. Reported by walking the arc: a
@@ -1585,7 +1591,9 @@
     (is (= :release-candidate (#'p/place {:ks #{:intent :review :pr-opened} :review-passed? true :lands-pr? true}))))
   (testing "a review that did not pass makes no candidate"
     (is (= :published (#'p/place {:ks #{:intent :review} :review-passed? false :lands-pr? false}))
-        "but where no PR is landed it is landable as it stands: the person's Land, not a draft PR")
+        "but where no PR is landed it owes no draft PR: its review again")
+    (is (= :review-implementation (:stage (p/next-action :published :pickup)))
+        "which owes the review, never a Land")
     (is (= :reviewed (#'p/place {:ks #{:intent :review} :review-passed? false :lands-pr? true})))
     (is (= :published (#'p/place {:ks #{:intent :review :pr-opened} :review-passed? false :lands-pr? true}))))
   (testing "a granted landing outranks the candidate"

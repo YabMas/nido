@@ -691,6 +691,8 @@
                                  "dismissed. Assert its gate to open the next one.")
     :nothing-to-land        (str "Nothing to land — this workstream no longer owes a landing. "
                                  "It may have merged already.")
+    :review-not-passed      (str "Not granted — its implementation review has not passed. "
+                                 "Land is offered once it has.")
     :land-stale             (str "Not granted — the ledger moved on since this page rendered. "
                                  "Re-read the gate.")
     :not-landable           (str "Not granted — only an activated workstream at a published PR "

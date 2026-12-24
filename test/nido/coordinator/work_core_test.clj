@@ -193,6 +193,11 @@
       (testing "land grants nothing where nothing is landable as it stands"
         (is (= {:decision :nothing-to-land} (work/resolve-gate! :brian ws-id :land nil)))
         (is (not (contains? (:grants (core-state c ws-id)) :merge))))
+      (testing "land grants nothing while the implementation review has not passed"
+        (doseq [pos [{:at :published} {:at :landing-refused :refusal {:review-passed? false}}]]
+          (with-redefs [pipeline/of (constantly pos)]
+            (is (= {:decision :review-not-passed} (work/resolve-gate! :brian ws-id :land nil))))
+          (is (not (contains? (:grants (core-state c ws-id)) :merge)))))
       (testing "land grants the landing of a release candidate"
         (with-redefs [pipeline/of (constantly {:at :release-candidate})]
           (is (= {:decision :granted} (work/resolve-gate! :brian ws-id :land nil))))
@@ -253,8 +258,10 @@
              (work/person-says! :brian ws-id "how is it going?" [])))
       (is (= ["how is it going?"] (map :text (:chat (core-state c ws-id)))))
       (fake-core/seed! c :brian ws-id (rest fake-core/asking))
-      (is (= {:answered "a1" :posted false :granted [:merge] :refused []}
-             (work/person-says! :brian ws-id "yes" [:merge]))))))
+      (is (= {:answered "a1" :posted false :granted [:intent] :refused ["land-takes-the-button"]}
+             (work/person-says! :brian ws-id "yes" [:intent :merge])))
+      (is (= #{:intent} (set (keys (:grants (core-state c ws-id)))))
+          "words give every grant but the landing"))))
 
 (deftest activation-opens-a-unit-whose-session-the-core-provisions
   (with-ws
@@ -605,20 +612,24 @@
           "a second click on an ask already answered is refused, never redirected")
       (is (= {:decision :option-stale} (work/resolve-gate! :brian ws-id :reply {:ask "gone" :text "hi"}))))))
 
-(deftest a-several-question-answer-hands-on-the-grants-it-chose
+(deftest a-several-question-answer-hands-on-the-grants-it-chose-and-no-landing
   (with-ws
     (fn [c ws-id]
       (workstream/append-entry! :brian ws-id {:kind :blocker}
                                 (pr-str {:format :blocker :summary "stuck" :after "it resumes"
-                                         :questions [{:id "q1" :question "Land it?"
-                                                      :options [{:label "Land" :summary "now" :grants [:merge]}
+                                         :questions [{:id "q1" :question "Amend the goal?"
+                                                      :options [{:label "Amend" :summary "now" :grants [:intent]}
                                                                 {:label "Hold" :summary "later"}]}
                                                      {:id "q2" :question "Anything else?"}]}))
-      (let [n (pipeline/owed-blocker :brian ws-id)]
-        (is (= {:decision :answered-unresumed}
-               (work/resolve-gate! :brian ws-id :answer-questions
-                                   {:seq n :answers [{:letter (first nido.coordinator.report/option-letters)} {}]})))
-        (is (contains? (:grants (core-state c ws-id)) :merge) "the option chosen on the card grants what it offered")))))
+      (let [n       (pipeline/owed-blocker :brian ws-id)
+            stored  @#'work/chosen-options]
+        ;; As a question written while an option could grant the landing still reads.
+        (with-redefs [work/chosen-options (fn [& args] (map #(update % :grants conj :merge) (apply stored args)))]
+          (is (= {:decision :answered-unresumed}
+                 (work/resolve-gate! :brian ws-id :answer-questions
+                                     {:seq n :answers [{:letter (first nido.coordinator.report/option-letters)} {}]}))))
+        (is (contains? (:grants (core-state c ws-id)) :intent) "the option chosen on the card grants what it offered")
+        (is (not (contains? (:grants (core-state c ws-id)) :merge)) "but answering lands nothing")))))
 
 (deftest a-drain-s-owed-moves-are-carded-with-their-acts
   (with-ws

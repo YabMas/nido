@@ -423,7 +423,7 @@
      workstream's side chat — as their commands to the core: words answer the oldest question
      awaiting them, or are posted to the conductor's chat when none does — and wake a conductor
      stopped on a failure, so it hears them; images, named by digest, go with
-     the words to the conductor's chat; each grant is given. Answers {:answered :posted :granted
+     the words to the conductor's chat; each grant is given, save :merge. Answers {:answered :posted :granted
      :refused}."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:words [:maybe :string]]
                        [:grants [:maybe [:sequential :keyword]]]

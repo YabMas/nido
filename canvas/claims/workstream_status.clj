@@ -23,7 +23,7 @@
   {:evidence "round" :reads [status activity/of workstream-row] :kind "guarantee" :source "judged"})
 
 (Claim owed-by-from-mode
-  "Owed-by is read off the mode of the next move status names, the action of's answer carries as :next, and off nothing else: :person when that move runs in :human mode — :published among the positions owing one, whose next move is landing — :machine for :mechanical, :agent for :authoring or :working-copy, :nobody when the position is terminal and no move is owed."
+  "Owed-by is read off the mode of the next move status names, the action of's answer carries as :next, and off nothing else: :person when that move runs in :human mode — :awaiting-gate among the positions owing one, whose next move is asserting the gate — :machine for :mechanical, :agent for :authoring or :working-copy, :nobody when the position is terminal and no move is owed."
   {:evidence "round" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim answers-are-recorded

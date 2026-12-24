@@ -1001,7 +1001,7 @@
   nido:workstream:blocker:answer
   {:admission :light
    :requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "Record a person's answer to a blocker, in their words: :answer \"…\" [:blocker-seq <n>] (default: the newest unanswered) [:grants merge|intent] — :grants only when the person's answer hands the seats that act. Resolves the workstream from cwd, or :project with :ws-id/:ref."
+   :doc "Record a person's answer to a blocker, in their words: :answer \"…\" [:blocker-seq <n>] (default: the newest unanswered) [:grants intent] — :grants only when the person's answer hands the seats that act; no answer lands the work. Resolves the workstream from cwd, or :project with :ws-id/:ref."
    :task (apply nido-workstream/blocker-answer-cmd *command-line-args*)}
 
   nido:workstream:list
@@ -1025,7 +1025,7 @@
   nido:workstream:tell
   {:admission :light
    :requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "From a workstream's chat, pass word on to that workstream's conductor: :text \"…\" [:images <digest>,<digest>] [:grants merge|intent|[merge intent]] [:project <p> :ws-id <id>] — :images only the digests the person's message carried, :grants only when the person's word hands the seats that act. Answers the ask awaiting the person when one does. Resolves the workstream from cwd unless named."
+   :doc "From a workstream's chat, pass word on to that workstream's conductor: :text \"…\" [:images <digest>,<digest>] [:grants intent] [:project <p> :ws-id <id>] — :images only the digests the person's message carried, :grants only when the person's word hands the seats that act. Never a landing: that is the Land button's alone, and :grants merge is refused. Answers the ask awaiting the person when one does. Resolves the workstream from cwd unless named."
    :task (apply nido-workstream/tell-cmd *command-line-args*)}
 
   nido:workstream:bindings

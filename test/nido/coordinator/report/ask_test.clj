@@ -59,10 +59,10 @@
            (:consequence b))
         "and after the cost where it names one")))
 
-(deftest an-option-that-hands-over-the-landing-says-so
+(deftest an-option-an-older-blocker-says-lands-promises-no-landing
   (let [[a] (:options (q1 (ask/ask :answer-blocker {:report (assoc-in blocker [:options 0 :grants] [:merge])
                                                    :actions option-actions})))]
-    (is (= "Choosing this, the seat lands the workstream itself, once, through nido:workstream:pr:land, by the procedure its project declares." (:consequence a)))))
+    (is (nil? (:consequence a)) "choosing it lands nothing, so the card does not say it does")))
 
 (deftest an-option-an-older-blocker-says-approves-a-design-says-nothing-of-it
   ;; Picking an option approves nothing, so the card must not claim it does.
@@ -100,20 +100,20 @@
     (is (= [] (:context (q1 a))))))
 
 (deftest the-owed-record-is-the-newest-of-its-kind
-  (let [a (ask/ask :land
-                   {:report {:format :review-findings :reason "a later review"}
-                    :entries [{:format :pr-opened :title "Old PR" :seq 3}
-                              {:format :review-findings :reason "x" :seq 4}
-                              {:format :pr-opened :title "Fix login loop" :seq 5}]
-                    :actions [{:id :land :label "Land" :kind :mutation}]})]
-    (is (= "Land “Fix login loop”?" (:question a))
+  (let [triage (fn [title] {:format :triage-report :title title :determination :bug :summary "s" :questions []})
+        a      (ask/ask :accept-triage
+                        {:report  {:format :review-findings :reason "a later review"}
+                         :entries [(assoc (triage "Old loop") :seq 3)
+                                   {:format :review-findings :reason "x" :seq 4}
+                                   (assoc (triage "Login loops") :seq 5)]
+                         :actions [{:id :reply :label "Reply" :kind :resume}]})]
+    (is (str/includes? (:question a) "Login loops")
         "the record owed is read even when a later record is the gate's report")))
 
 (deftest every-kind-yields-a-question
   (doseq [[kind record] {:assert-gate {:criterion "p95 under 200ms for a week" :claim "the cache serves reads"}
                          :accept-triage {:format :triage-report :title "Login loops" :determination :bug
                                          :summary "Cookie is dropped." :questions []}
-                         :land {:format :pr-opened :title "Fix login loop" :url "https://x/1"}
                          :something-new {:title "An unregistered kind"}}]
     (testing (name kind)
       (let [a (ask/ask kind {:report record :entries [record]
@@ -202,7 +202,7 @@
     (is (str/includes? (does {:id :reply :label "Reply" :kind :resume}) "parked session"))))
 
 (deftest a-note-rides-on-the-ask
-  (is (= "The conductor adds: approve it." (:note (ask/ask :land {:report nil :entries [{:format :pr-opened :title "Go"}] :actions []
+  (is (= "The conductor adds: approve it." (:note (ask/ask :answer-blocker {:report blocker :actions []
                                                                :note "The conductor adds: approve it."})))))
 
 (deftest guidance-is-generic-plus-the-kinds-addendum
@@ -212,15 +212,14 @@
   (is (str/includes? (ask/guidance :escalation) "When you escalate"))
   (is (not= (ask/guidance :design-question) (str/trim (ask/guidance :generic)))
       "a design round's question is briefed with its own addendum")
-  (is (= (ask/guidance :land) (str/trim (ask/guidance :generic)))
+  (is (= (ask/guidance :assert-gate) (str/trim (ask/guidance :generic)))
       "a kind with no addendum is briefed with the generic guidance alone"))
 
 (deftest no-kind-says-what-waits-on-its-answer
   (doseq [[kind record] {:answer-blocker blocker
                          :assert-gate {:criterion "p95 under 200ms for a week"}
                          :accept-triage {:format :triage-report :title "Login loops" :determination :bug
-                                         :summary "s" :questions []}
-                         :land {:format :pr-opened :title "Fix login loop"}}]
+                                         :summary "s" :questions []}}]
     (testing (name kind)
       (let [a (ask/ask kind {:report record :entries [record]
                              :actions [{:id :reply :label "Reply" :kind :resume}

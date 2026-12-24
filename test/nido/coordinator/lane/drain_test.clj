@@ -15,6 +15,7 @@
    [nido.coordinator.record.establish :as establish]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work :as work]
    [nido.core.client :as client]
    [nido.platform.core :as core]
    [nido.test.reviews :as reviews]
@@ -1007,6 +1008,25 @@
           (lane/set-mode! p d :supervised)
           (lane/advance! p *core*)
           (is (:under-way? (grants-of d s))))))))
+
+;; [landing-granted-in-two-places]: through the core's own doors, not this suite's stand-in for them.
+(deftest a-drains-standing-permission-lands-its-slices-with-no-press-of-land
+  (with-tmp
+    (fn []
+      (let [door  @#'work/drain-core
+            [d c] (coordinated-drain)
+            s1    (cleared-slice d c)
+            s2    (cleared-slice d c)
+            held  (fn [s] (select-keys (grants-of d s) [:granted? :grant-by :under-way?]))]
+        (lane/advance! p door)
+        (is (not-any? #(:granted? (held %)) [s1 s2]) "supervised, each slice waits for the person's Land")
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p door)
+        (doseq [s [s1 s2]]
+          (is (= {:granted? true :grant-by "nido" :under-way? true} (held s))))
+        (lane/advance! p door)
+        (is (= [1 1] (map #(count (:requests (grants-of d %))) [s1 s2])) "each asked once")
+        (is (empty? @(:landed *core*)) "and the person pressed nothing")))))
 
 (deftest nido-grants-a-cleared-admitted-slice-once-and-renews-a-failed-landing-to-a-cap
   ;; [autonomous-pass-grants-cleared-landings] [failed-landing-renewed-to-a-cap]

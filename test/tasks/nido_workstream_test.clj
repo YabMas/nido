@@ -58,14 +58,30 @@
           (fn [c]
             (fake-core/seed! c :brian (:id w) fake-core/asking)
             (with-redefs [tasks.nido-workstream/here (fn [_] [:brian (:id w)])]
-              (task/blocker-answer* {:answer "Yes, ship it" :grants "merge"}))
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Land button"
+                                    (task/blocker-answer* {:answer "Yes, ship it" :grants "merge"}))
+                  "an answer never lands the work")
+              (is (empty? (:grants (get @(:states c) (str "brian/" (:id w))))) "and a refused one does nothing")
+              (is (= :open (get-in @(:states c) [(str "brian/" (:id w)) :operator-asks "a1" :status])))
+              (task/blocker-answer* {:answer "Yes, ship it" :grants "intent"}))
             (let [st (get @(:states c) (str "brian/" (:id w)))]
               (is (= :answered (get-in st [:operator-asks "a1" :status])))
               (is (= {:answered "Yes, ship it"} (get-in st [:jobs "c1" :resolution])))
-              (is (contains? (:grants st) :merge)))
+              (is (= #{:intent} (set (keys (:grants st))))))
             (is (every? :input? @(:sent c)) "every act is sent as the person's input")
             (is (empty? (ws/entries-of :brian (:id w) :blocker-answered))
                 "an ask is the core's: no ledger entry answers it")))))))
+
+(deftest tell-never-lands-the-work
+  (with-tmp
+    (fn [_]
+      (let [w (ws/create! :brian {:external-refs []})]
+        (fake-core/with-fake-core
+          (fn [c]
+            (with-redefs [tasks.nido-workstream/here (fn [_] [:brian (:id w)])]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Land button"
+                                    (task/tell* {:text "Land it" :grants "merge"}))))
+            (is (empty? @(:sent c)) "and nothing is passed on")))))))
 
 (deftest tell-posts-the-persons-word-to-the-conductor
   (with-tmp

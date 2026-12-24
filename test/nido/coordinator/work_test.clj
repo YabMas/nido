@@ -2749,11 +2749,8 @@
       "a landing owed is one button carrying the record it was owed over — not a bare question")
   (is (work/position-carrying-action? :land)
       "so the click comes back with the record it answers, and a stale page is refused")
-  (is (= "Land" (-> (ask/ask :land {:report  nil
-                                    :entries [{:format :pr-opened :seq 37 :url "https://x/pull/1" :title "t"}]
-                                    :actions [{:id :land :label "Land"}]})
-                    :answer-does first :label))
-      "and the card says what the button does beside it"))
+  (is (not (some #{:land} (ask/kinds)))
+      "and landing is no kind of question"))
 
 (deftest reply-still-needs-an-agent-to-resume
   (is (= [:land]
@@ -3524,12 +3521,12 @@
   (is (= [:reply] (mapv :id (work/gate-actions :shipping true nil {:report-format :pr-opened :seq 7
                                                                     :awaiting :land})))
       "though a parked agent can still be replied to")
-  (is (= ["Land" "B" "Answer"]
+  (is (= ["A" "B" "Answer"]
          (mapv :label (work/gate-actions :in-progress false nil
                                          {:report-format :blocker :seq 9 :awaiting :answer-blocker
                                           :options [{:label "Land it now" :grants [:merge]}
                                                     {:label "Hold"}]})))
-      "a question's landing option is the same Land, whatever it was called"))
+      "a question offers no Land, even over an option an older one wrote to grant it"))
 
 
 (deftest a-drain-s-keyed-close-and-notice-are-decided-again-once-the-core-state-moves

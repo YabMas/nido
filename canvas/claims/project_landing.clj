@@ -7,11 +7,11 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.landing :refer [land! names-pr?]]
-            [canvas.coordinator.work :refer [coordinator-work core-resolve!]]
+            [canvas.coordinator.work :refer [coordinator-work core-resolve! person-says!]]
             [canvas.core.api :refer [core-api]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.platform.project :refer [platform-project landing]]
-            [canvas.tasks.nido-workstream :refer [pr-land*]]))
+            [canvas.tasks.nido-workstream :refer [blocker-answer* pr-land* tell*]]))
 
 (Claim landing-declared-per-project
   "landing answers the procedure a project's registry entry declares under :landing — :pr-auto, :pr-squash or :push-main — and :pr-auto for an entry that declares none; any other value it answers as {:error :undeclared-landing :value v}, never as the default."
@@ -38,9 +38,21 @@
   {:evidence "test" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim land-gate-grants-never-ships
-  "The gate's own Land control — the one a :landing card offers, apart from any ask — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate or :published, or at a refused landing no Land of the person's is held for, and never at :slice-cleared, whose slice lands by its drain. It sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]; at a refused landing it first appends one ledger entry, a :landing :renewed that renews it, as Try again does, and it appends no other. It lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. An open ask's Land is that ask's option, not this control [land-answers-the-escalation]."
+  "The gate's own Land control — the one a :landing card offers — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate, or at a refused landing no Land of the person's is held for and whose implementation review passed, never at :published, whose review has not passed, and never at :slice-cleared, whose slice lands by its drain. It sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]; at a refused landing it first appends one ledger entry, a :landing :renewed that renews it, as Try again does, and it appends no other. It lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. No question offers a Land beside it [answering-never-grants-the-landing]."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work core-resolve!] :kind "guarantee" :source "judged"})
 
-(Claim land-answers-the-escalation
-  "On a workstream whose core state holds an open unit, an open operator ask that asks one question offers its option carrying :grants [:merge] as a Land action of the ask's own, labelled Land whatever the project and apart from the gate's own Land control [land-gate-grants-never-ships], and choosing it answers that ask by that option in one core command, so the one click grants the landing and answers the ask; an ask that asks several questions offers no Land and is answered whole by one core command carrying the grants of the options picked."
-  {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gate-actions core-resolve!] :kind "guarantee" :source "judged"})
+(Claim answering-never-grants-the-landing
+  "Answering a question on a gate gives no :merge grant, whatever :grants the option chosen carries: gate-actions offers a question's options as answers, none of them labelled Land, and core-resolve! resolving an option, several answers or a reply sends the core no :give-grant of :merge. The gate's Land controls are where a gate grants a landing [land-gate-grants-never-ships]."
+  {:evidence "test" :owner coordinator-work :reads [canvas.coordinator.work/gate-actions core-resolve!] :kind "guarantee" :source "judged"})
+
+(Claim answering-never-grants-the-landing-blocker-answer
+  "blocker-answer* refuses a :grants that names :merge, saying the landing is given with the Land button, and then records no answer and sends the core nothing."
+  {:evidence "test" :owner blocker-answer* :reads [blocker-answer*] :kind "guarantee" :source "judged"})
+
+(Claim words-never-grant-the-landing
+  "tell*, which passes on what the person said in a chat, refuses a :grants that names :merge, saying the landing is given with the Land button, and then passes nothing on."
+  {:evidence "test" :owner tell* :reads [tell*] :kind "guarantee" :source "judged"})
+
+(Claim landing-granted-in-two-places
+  "coordinator-work sends the core a :give-grant of :merge in two places only. One is core-resolve!'s Land, the person's press of the button, given only once the implementation review passed [land-gate-grants-never-ships]. The other is the grant lane-drain asks for to land a drain's slice, given by the person's Land slice or by nido on a drain the person made autonomous, at the slice's own positions and whatever the first is offered over. person-says! gives every other grant it is handed and never :merge, which it answers among :refused."
+  {:evidence "test" :owner coordinator-work :reads [coordinator-work core-resolve! person-says!] :kind "guarantee" :source "judged"})

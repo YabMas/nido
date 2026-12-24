@@ -502,7 +502,7 @@
         ;; Landable as it stands: a PR-landing project lands its open PR, any other its working
         ;; copy — so there a review standing in the trail is the whole of it, passed or not, and
         ;; the arc never asks for a draft PR the landing does not take. Whether the review passed
-        ;; only decides which landing position it is.
+        ;; decides whether Land is offered (:release-candidate) or the review is owed (:published).
         landable?      (or (contains? trail-ks :pr-opened)
                            (and (false? lands-pr?) (contains? trail-ks :review)))
         design-stands? (not (and (= :design (:stage re-entry))
@@ -735,9 +735,10 @@
    ;; run observes production, so the stage is theirs.
    :awaiting-gate     {:stage :assert-gate           :mode :human}
    :blocked           {:stage :answer-blocker        :mode :human}
-   ;; The arc's last move is a person's: landing a published draft is their gesture, and a
-   ;; board that called it nobody's showed a ready PR as finished.
-   :published         {:stage :land                  :mode :human}
+   ;; Landable but for a review that passed: the review is owed, and no Land is offered until it
+   ;; passes and the change is a release candidate. A Land the core already holds goes on from
+   ;; here, which the brief and the row say, since only they see it.
+   :published         {:stage :review-implementation :mode :mechanical}
    ;; Refused: a unit clears the refusal — rebases, resolves, re-checks — and lands again. From the
    ;; third refusal in a row the move is the person's instead (`refusal-next`).
    :landing-refused   {:stage :clear-refusal         :mode :working-copy}
@@ -1088,7 +1089,9 @@
         layers (assoc :layers layers)
 
         ;; The refusal that placed it, read once, so the brief and the row quote the same words.
-        (= :landing-refused pos) (assoc :refusal (:refusal facts))
+        ;; Whether the review passed rides on it: with no Land held, Land is offered only then.
+        (= :landing-refused pos) (assoc :refusal (assoc (:refusal facts) :review-passed?
+                                                        (boolean (:review-passed? facts))))
 
         ;; Which settlement placed it, so a surface can tell a ticket Notion settled from one
         ;; nido closed without reading the entry a second time.

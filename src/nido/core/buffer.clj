@@ -963,14 +963,17 @@
    are quoted verbatim, and the workstream is never called a release candidate nor owed nothing.
    With the grant held and the pipeline owing :clear-refusal (fewer than three in a row) a unit is
    directed to rebase, resolve, re-check and land again, asking the person only when it can name
-   what clearing the refusal would break; otherwise the move is the person's, and no unit is
-   directed. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), `left`
-   names the units directed nothing now (`left-alone`), and `core` those whose rebase is the core's
-   (`core-rebased`): the rebase is no step of what they are directed to."
+   what clearing the refusal would break. With no grant held and the implementation review not
+   passed, the review is owed before Land is offered, and a unit is directed to it. Otherwise the
+   move is the person's, and no unit is directed. `pr-owed?` says the landing owes a pull request
+   first (`landing-owes-pr?`), `left` names the units directed nothing now (`left-alone`), and
+   `core` those whose rebase is the core's (`core-rebased`): the rebase is no step of what they are
+   directed to."
   [{:keys [stage refusal]} granted? pr-owed? left core]
   (let [{:keys [words in-a-row row]} refusal
         n (or in-a-row 0)]
-    (if (and granted? (= :clear-refusal stage))
+    (cond
+      (and granted? (= :clear-refusal stage))
       (str "  Owed now: clear the refused landing — at landing-refused. The landing the person granted with Land was "
            "refused (" n " in a row; at three the person is asked), in these words:\n" (quoted words) "\n"
            "  Their Land still stands: never ask them whether to land, and it is not offered to them again. "
@@ -990,6 +993,18 @@
                   (when pr-owed? pr-first)
                   (except-core-rebased core)
                   (except-left-alone left))))
+
+      (and (not granted?) (false? (:review-passed? refusal)))
+      (str "  Owed now: the implementation review — at landing-refused. The landing was refused, and no Land of the "
+           "person's is held for it, in these words:\n" (quoted words) "\n"
+           "  Its implementation review has not passed, and Land is offered only once it has. "
+           (if (:all? left)
+             (waits-for-left-alone left)
+             (str "Direct the unit holding the change to run `" nido-verb " nido:review:loop` in its working copy and "
+                  "to report the status it ends at." (except-left-alone left)))
+           " Direct no landing.")
+
+      :else
       (str "  Owed: the person — at landing-refused, and it is the person's to decide. "
            (if granted?
              (str "The landing the person granted was refused " n " times in a row, in these words:\n"
@@ -1012,7 +1027,7 @@
    is named and directed to nobody."
   [{:keys [at stage mode person held-by project ws-id]} granted? pr-owed? pushes? left]
   (let [at   (some-> at name)
-        landing? (boolean (and granted? (= :land stage) (#{"release-candidate" "published" "land-granted"} at)))
+        landing? (boolean (and granted? (#{"release-candidate" "published" "land-granted"} at)))
         directs? (boolean (and stage (or landing? (not (or person (= :release mode))))))
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it. To act once it lets go, set a watch {kind: review-claim-free} and end your job."))]

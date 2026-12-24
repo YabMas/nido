@@ -1892,6 +1892,11 @@
    design and recording a landing are not here, and so stay the person's own."
   #{:intent :merge})
 
+(def ^{:malli/schema [:set :keyword]} answer-grants
+  "The acts answering a question may hand to a seat: `grantable-kinds` without :merge. Landing is
+   an act of its own, never a branch of a question."
+  (disj grantable-kinds :merge))
+
 (def ^:private names-goal-pattern
   "The words a goal and its criteria go by, each a whole word."
   (re-pattern (str "(?i)(?<![a-z])(?:"
@@ -1927,7 +1932,9 @@
    'amend the goal to …' grants :intent, so the seat writes the amendment the person chose instead
    of handing it back as a command to run. The card says so beside the option, the answer
    records it, and the commit gate lets the seat append one entry of each kind granted
-   (conductor/granted?). Only `grantable-kinds`: closing stays the person's own.
+   (conductor/granted?). Only `answer-grants` may be written (`refuse-landing-answer`): no
+   question offers the landing. The schema keeps :merge because questions written while an option
+   could carry it still read; choosing such an option answers and lands nothing.
 
    No option approves a design: a design is built when its decision round proceeds, and an
    option picked over a design question is an answer the next round reads. Blockers written
@@ -5779,6 +5786,27 @@
                      q))
                  questions)))))
 
+(declare blocker-questions)
+
+(defn- refuse-landing-answer
+  "Refuse a `kind` record in which answering a question grants the landing: a blocker or a
+   conductor's :escalate with an option whose :grants holds :merge, or a :blocker-answered that
+   hands it over. The person lands with the Land button, which is offered
+   when the work is ready. Write-contract only: records written before this read as they were."
+  [kind report]
+  (let [options (case kind
+                  :blocker          (mapcat :options (blocker-questions report))
+                  :conduct-decision (let [[verb body] (:decision report)]
+                                      (when (= :escalate verb) (mapcat :options (blocker-questions body))))
+                  :blocker-answered [report]
+                  nil)]
+    (when (some #{:merge} (mapcat :grants options))
+      (throw (ex-info (str "Answering a question never lands the work: leave :merge out of :grants. "
+                           "Ask only what must be decided. Once the review and QA pass, nido offers "
+                           "the person its Land button.")
+                      {:kind kind :report report})))
+    report))
+
 (defn- refuse-partless-blocker
   "Refuse a blocker whose only fault under the schema is a part left out or a question misnumbered
    with the instruction its parts carry (`enforce-blocker-parts`). Asked before the schema, which
@@ -5799,7 +5827,7 @@
    the emitting skill can fix + retry). Throws for an unregistered kind.
 
    Some kinds carry a rule the schema cannot express — see
-   enforce-blocker-options and enforce-blocker-parts. Those run AFTER the schema, on the write path
+   enforce-blocker-options, enforce-blocker-parts and refuse-landing-answer. Those run AFTER the schema, on the write path
    only — but for a blocker with a part left out (refuse-partless-blocker)."
   [kind report]
   (when (= :blocker kind) (refuse-partless-blocker report))
@@ -5817,7 +5845,7 @@
                            ". Declare :roles [{:id :kind :needs}] — the project's name for each role and the "
                            "state its account must be in — and give every step the :role it is performed as.")
                       {:kind :qa-plan :report report :problems (vec problems)}))))
-  (cond-> (validate-against (schema-for :write kind) kind report)
+  (cond-> (refuse-landing-answer kind (validate-against (schema-for :write kind) kind report))
     (= :blocker kind)          (-> enforce-blocker-options enforce-blocker-parts)
     (= :conduct-decision kind) enforce-escalation-parts))
 

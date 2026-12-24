@@ -32,8 +32,8 @@
      :at         the position it sits at. :establish-proposed owes the person its confirmation
                  whether or not the recipe runs on it: an Establish workstream closed by its own
                  landing is not activated, and still waits on them.
-     :landing?   the move the position owes is the :land stage — a release candidate's landing, or
-                 a published draft's — so a person's need of it is said as a landing, not a
+     :landing?   the move the position owes is the :land stage — a release candidate's landing
+                 — so a person's need of it is said as a landing, not a
                  question.
      :failure    a failure in the core only the person clears, or nil: :conductor-stopped (the
                  conductor failed until the core stopped it and asked the person), or

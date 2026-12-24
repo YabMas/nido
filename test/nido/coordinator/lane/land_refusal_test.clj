@@ -388,6 +388,50 @@
           (is (not (:needs-you (row id))))
           (is (not (contains? (offers id) :land))))))))
 
+(defn- build-again!
+  "A build recorded after candidate `id`'s review, so that review no longer passes."
+  [id]
+  (let [d (last (filter #(= :design (:kind %)) (:entries (ws/read-ws :brian id))))]
+    (ws/append-entry! :brian id {:kind :implementation-completed}
+                      (pr-str {:format :implementation-completed :summary "again" :artifacts []
+                               :design {:seq (:seq d)}}))))
+
+(deftest no-land-is-offered-before-the-review-passes
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (is (= #{:land} (offers id)) "a candidate offers Land")
+        (build-again! id)
+        (testing "a change built since its review owes the review, and offers no Land"
+          (let [r (row id)]
+            (is (= :published (get-in r [:position :at])))
+            (is (= :review-implementation (get-in r [:position :next :stage])))
+            (is (not= :landing (:needs r)))
+            (is (not (contains? (offers id) :land)))
+            (is (= :review-not-passed (:decision (work/resolve-gate! :brian id :land nil))))
+            (is (not (contains? (:grants (wcore/state :brian id)) :merge)))))
+        (testing "a landing refused there with no Land held owes the review too"
+          (ws/activate! :brian id nil)
+          (refuse! id eight-files)
+          (is (= :review-implementation (get-in (row id) [:position :next :stage])))
+          (is (not (contains? (offers id) :land)))
+          (is (= :review-not-passed (:decision (work/resolve-gate! :brian id :land nil))))
+          (let [b (brief-of id)]
+            (is (re-find #"Owed now: the implementation review — at landing-refused" b))
+            (is (re-find #"nido:review:loop" b))
+            (is (not (re-find #"nido:workstream:pr:land" b)))))))))
+
+(deftest a-land-already-given-stands-through-a-fix-made-while-landing
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (is (= :granted (:decision (work/resolve-gate! :brian id :land nil))))
+        (build-again! id)
+        (let [r (row id)]
+          (is (= :land-granted (get-in r [:position :at])))
+          (is (nil? (get-in r [:position :stage])) "past the spine, as any landing")
+          (is (= :working-copy (get-in r [:position :next :mode])) "the seat's, never the person's again"))))))
+
 (deftest a-land-at-the-third-refusal-starts-the-row-again
   ;; Three refusals of landings the person ran themselves: their Land renews the landing as Try
   ;; again does, so the grant meets a row that starts again and a unit clears it.

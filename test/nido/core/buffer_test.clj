@@ -717,7 +717,7 @@
                                          :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k})
                                                                    (into [:activated :design :design-cleared :review] kinds)))}
                              [{:kind :job-ended :unit "u1" :job "u1-a" :outcome :failed}] owed))]
-        (doseq [owed [{:at :published :stage :land :mode :human :person :person :project :brian :ws-id "ws"}
+        (doseq [owed [{:at :published :stage :review-implementation :mode :mechanical :project :brian :ws-id "ws"}
                       {:at :landing-refused :stage :clear-refusal :mode :working-copy :project :brian :ws-id "ws"
                        :refusal {:words "no pull request" :in-a-row 1 :row []}}]]
           (is (opens? (later owed)) (str (:at owed) " with no PR recorded"))
@@ -731,14 +731,14 @@
         held  (assoc state :grants {:merge {:by "person" :occurrence 1}})
         ended [{:kind :job-ended :unit "u1" :job "u1-a" :outcome :failed}]]
     (doseq [owed [{:at :release-candidate :stage :land :mode :release :project :nido :ws-id "ws-1"}
-                  {:at :published :stage :land :mode :human :person :person :project :nido :ws-id "ws-1"}]]
+                  {:at :published :stage :review-implementation :mode :mechanical :project :nido :ws-id "ws-1"}]]
       (testing (str (:at owed) " under a held Land, hearing only that a job ended")
         (let [b (b/brief "nido/ws-1" held ended owed)]
           (is (str/includes? b "Owed now: the landing the person granted with Land"))
           (is (str/includes? b "nido:workstream:pr:land"))
           (is (not (str/includes? b "the person lands it with Land")))
           (is (not (str/includes? b "Direct no unit to do it")))))
-      (testing (str (:at owed) " with no Land held stays the person's")
+      (testing (str (:at owed) " with no Land held directs no landing")
         (is (not (str/includes? (b/brief "nido/ws-1" state ended owed) "nido:workstream:pr:land")))))
     (testing "a Land held directs no landing where something else is owed first"
       (is (not (str/includes? (b/brief "nido/ws-1" held ended {:at :qa-owed :stage :walk-qa :mode :working-copy
@@ -990,6 +990,19 @@
           (let [t (b/brief "nido/ws" (cleared) items o)]
             (is (re-find directs t))
             (is (not (re-find excepts t)))))))
+    (testing "with no Land held, the review a refused landing owes waits for that unit too"
+      (let [refused {:at :landing-refused :stage :review-implementation :mode :mechanical
+                     :refusal {:words "red" :in-a-row 1 :row [{:words "red"}] :review-passed? false}}
+            told    (fn [& more] (b/brief "nido/ws" (dissoc (apply cleared more) :grants) [] refused))
+            review  #"Direct the unit holding the change to run `[^`]*nido:review:loop`"]
+        (is (re-find review (told)))
+        (is (not (re-find review (told busy))))
+        (is (re-find #"not to be directed now: unit u1 has a job active" (told busy)))
+        (is (re-find review (told busy other)))
+        (is (re-find excepts (told busy other)))
+        (doseq [t [(told) (told busy) (told busy other)]]
+          (is (re-find #"Direct no landing" t))
+          (is (not (re-find #"nido:workstream:pr:land" t))))))
     (testing "unread, or with the design not cleared, the recipe's lines except it too"
       (doseq [s [(cleared busy) (reduce add (rebasing-ws busy) [:activated])]
               line (str/split-lines (b/brief "nido/ws" s []))

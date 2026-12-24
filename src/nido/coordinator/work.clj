@@ -193,14 +193,10 @@
         (take (count ids) branches))))
 
 (defn- option-actions
-  "One button per branch of a blocker's :options, lettered. A branch carrying :grants [:merge]
-   reads Land instead, as the gate's Land does at :published: picking it is the same act, the
-   person's grant to land, whatever the project and whatever the branch was called."
+  "One button per branch of a blocker's :options, lettered. None is a Land: choosing a branch
+   answers the question, and landing is the gate's own Land."
   [entry-seq options]
-  (mapv (fn [action opt]
-          (cond-> action (some #{:merge} (:grants opt)) (assoc :label "Land")))
-        (lettered-actions option-action-ids entry-seq options (fn [_ opt] (:label opt)))
-        options))
+  (lettered-actions option-action-ids entry-seq options (fn [_ opt] (:label opt))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :boolean [:? :any] [:? :map]] :any]}
   gate-actions
@@ -318,7 +314,7 @@
 
            ;; Landing is a person's gesture, given as one button: it grants the landing, and the
            ;; seat lands by the procedure its project declares. Offered only where a grant has
-           ;; someone to act on it (`landable?`: activated, at :published); a drain's slice lands
+           ;; someone to act on it (`landable?`: activated, its review passed); a drain's slice lands
            ;; by its drain, and a workstream not activated by its own session.
            (= :land awaiting)
            (cond-> (if landable?
@@ -582,10 +578,9 @@
 ;; this is the band that reaches every source it takes (records and the core).
 
 (def ^:private landing-positions
-  "The positions the person's Land lands: a release candidate, or a change landable as it stands
-   whose review did not pass (:published — a draft PR, or the working copy where the landing names
-   no PR). What the observation's :landing?, the landing card and Land's resolver
-   all read."
+  "The positions a Land the core already holds lands from: a release candidate, or a change
+   landable but for a review that passed (:published), as a fix made while landing leaves it. The
+   grant stands there and the landing goes on. Where Land is offered is `person-lands?`'s."
   #{:release-candidate :published})
 
 (def ^:private slice-landing-positions
@@ -595,18 +590,15 @@
    landing passes."
   #{:slice-reviewed :slice-cleared})
 
-(defn- landing-position?
-  "Whether position `at` is one the person's Land lands: a change's (`landing-positions`) or a
-   slice's (`slice-landing-positions`)."
-  [at]
-  (boolean (or (landing-positions at) (slice-landing-positions at))))
-
 (defn- person-lands?
-  "Whether the person's Land lands `position`: a landing position, or a refused landing no Land of
-   theirs is held for — which `with-status` places with :land next. While the core holds their Land
-   a refused landing is nido's to clear, and Land is not offered."
+  "Whether the person's Land lands `position`, so it is offered: a release candidate, whose
+   implementation review passed; a slice its drain lands (`slice-landing-positions`); or a refused
+   landing no Land of theirs is held for and whose review passed — which `with-status` places with
+   :land next. A :published change is not: its review did not pass, and it owes that first. While
+   the core holds their Land a refused landing is nido's to clear, and Land is not offered."
   [position]
-  (or (landing-position? (:at position))
+  (or (= :release-candidate (:at position))
+      (contains? slice-landing-positions (:at position))
       (and (= :landing-refused (:at position)) (= :land (get-in position [:next :stage])))))
 
 (def ^:private intake-bands
@@ -665,10 +657,10 @@
      ;; it, under a Land the person may have pressed after taking the recipe off.
      :activated? (boolean (or (:activated? facts) (= :landing-refused (get-in facts [:position :at]))))
      :at         (get-in facts [:position :at])
-     ;; A Land the person makes — a candidate's, or a landable change's whose review did not
-     ;; pass. A Land the core already holds as a grant (placed :land-granted) is the seat's move, owed by an agent: no landing.
-     ;; Read off the declared landing positions, never the move's mode: a cleared slice's :land
-     ;; is its drain's to make.
+     ;; A Land the person makes. A Land the core already holds as a grant (placed :land-granted) is
+     ;; no landing: it is the landing queue's move where the project pushes main, else the seat's.
+     ;; Read off `person-lands?`, never the move's mode: a cleared slice's :land is its drain's
+     ;; to make.
      :landing?   (person-lands? (:position facts))
      :failure    (wcore/failure cw)
      :paused?    (boolean (or (:paused facts) (wcore/held-units? cw)))
@@ -845,13 +837,19 @@
              ;; The one position the row is placed at: the observation's owed-by and landing
              ;; are read off it, never off the unplaced status.
              placed   (cond-> (or core-at pos)
-                        landing? (assoc :at :land-granted
+                        ;; Past the spine, as a landing is: a :published change's own stage is the
+                        ;; review it owes, which the standing Land goes on from.
+                        landing? (assoc :at :land-granted :stage nil
                                         :next {:stage :land :mode :working-copy})
                         ;; A refused landing nobody's Land is held for — one the person ran
-                        ;; themselves — is theirs to land again, with Land. Held, it is nido's to
+                        ;; themselves — is theirs to land again, with Land, once its review
+                        ;; passed; until then it owes the review. Held, it is nido's to
                         ;; clear, or theirs from the third refusal in a row: the pipeline's next.
                         (and (= :landing-refused (:at pos)) (not granted?))
-                        (assoc :next {:stage :land :mode :release}))
+                        (merge (if (get-in pos [:refusal :review-passed?])
+                                 {:next {:stage :land :mode :release}}
+                                 {:next  {:stage :review-implementation :mode :mechanical}
+                                  :stage :implementation})))
              facts    (assoc st :position placed :owed-by (pipeline/owed-by placed))]
          (cond-> (merge (assoc spine
                                :stage      band
@@ -1789,9 +1787,9 @@
 
 (def ^:private ask-kinds
   "The ledger kinds a person's question can live in beside the gate's report — a triage verdict
-   or a Slack proposal, a published PR — and the intent the question is judged against. Which of
+   or a Slack proposal — and the intent the question is judged against. Which of
    them a question reads is the ask registry's to say; this only fetches them."
-  #{:triage :proposed-ticket :proposed-tickets :pr-opened :intent})
+  #{:triage :proposed-ticket :proposed-tickets :intent})
 
 (defn- ask-inputs
   "What `ask/ask` reads for a gate: a hydrated record of each of `ask-kinds`, oldest first — for
@@ -2135,10 +2133,10 @@
              :ask (ask/ask owed (ask-inputs project ws-id report (:position row) actions))))))
 
 (defn- landing-gate
-  "The :landing card of spine row `row`, landable as it stands — a release candidate, or a draft
-   published before candidates were read: Land, and nothing asked. It is no question and raises
+  "The :landing card of spine row `row`, one the person's Land lands (`person-lands?`): Land, and
+   nothing asked. It is no question and raises
    none — the person lands when they choose — so it offers the one gesture the pane does, which
-   `core-resolve!` grants over exactly these positions, and records nothing until it is given. A
+   `core-resolve!` grants, and records nothing until it is given. A
    drain slice ready to land offers Land slice instead, which lands it through its drain."
   [project row]
   (let [at (get-in row [:position :at])]
@@ -4594,20 +4592,22 @@
                        :withdrawn)
         {:decision :core-refused :because "nothing is asked"})
 
-      ;; Land is the person's grant, and only over a change that is landable as it stands: a
-      ;; release candidate, or one whose review did not pass (:published). A grant given
-      ;; anywhere else would be spent on whatever the arc reaches next. At a refused landing it
-      ;; first renews it, as Try again does (`renew-refused-landing!`) — unless a Land is held
-      ;; already, which the core refuses to give twice: starting that landing again is Try again's.
+      ;; Land is the person's grant, and only over a change whose implementation review passed: a
+      ;; release candidate, or a refused landing of one. A grant given anywhere else would be
+      ;; spent on whatever the arc reaches next. At a refused landing it first renews it, as Try
+      ;; again does (`renew-refused-landing!`) — unless a Land is held already, which the core
+      ;; refuses to give twice: starting that landing again is Try again's.
       (= :land action-id)
-      (let [at (:at (pipeline/of project ws-id))]
+      (let [{:keys [at refusal]} (pipeline/of project ws-id)]
         (cond
-          (landing-positions at)
+          (= :release-candidate at)
           (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
 
-          (= :landing-refused at)
+          (and (= :landing-refused at) (:review-passed? refusal))
           (do (when-not (contains? (:grants w) :merge) (renew-refused-landing! project ws-id))
               (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted))
+
+          (or (= :published at) (= :landing-refused at)) {:decision :review-not-passed}
 
           :else {:decision :nothing-to-land}))
 
@@ -4666,7 +4666,8 @@
   "What a person said to workstream `ws-id` outside a gate — from a bb verb, or passed on by the
    workstream's chat — as their commands to the core: `words` answer the oldest question awaiting
    them, or, when none does, are posted to the conductor's chat — and wake a conductor that
-   stopped on a failure, so it hears them; each of `grants` is given. `images`
+   stopped on a failure, so it hears them; each of `grants` is given, save :merge, which words
+   never give and only the Land button does: it is answered among :refused. `images`
    (digests, kept in the core's image store) go with the words to the conductor's chat — with an
    answer, on a chat message carrying the answer's words and saying which ask they answered. Answers
    {:answered ask-id-or-nil :posted bool :granted [kind] :refused [reason]}."
@@ -4693,15 +4694,16 @@
          woken  (when (and stop (= :posted (first said)) (wcore/admitted? (second said)))
                   (wcore/act! project ws-id {:command :answer-operator-ask :ask (:id stop)
                                              :answer "Wake it" :by :person}))
-         gs     (for [g grants] [g (wcore/act! project ws-id {:command :give-grant :grant g :by "person"})])
+         gs     (for [g (filter report/answer-grants grants)] [g (wcore/act! project ws-id {:command :give-grant :grant g :by "person"})])
          outs   (cond-> (vec (map second gs)) said (conj (second said)) shown (conj shown)
                   woken (conj woken))]
      {:answered (when (and (= :answered (first said)) (wcore/admitted? (second said))) (:id ask))
       :posted   (boolean (or (and (= :posted (first said)) (wcore/admitted? (second said)))
                              (and shown (wcore/admitted? shown))))
       :granted  (vec (for [[g o] gs :when (wcore/admitted? o)] g))
-      :refused  (vec (for [o outs :when (not (wcore/admitted? o))]
-                       (or (some-> (get-in o [:refused :reason]) name) (str (:error o)))))})))
+      :refused  (into (if (some #{:merge} grants) ["land-takes-the-button"] [])
+                      (for [o outs :when (not (wcore/admitted? o))]
+                        (or (some-> (get-in o [:refused :reason]) name) (str (:error o)))))})))
 
 (declare drain-act! drain-land!)
 
@@ -4743,7 +4745,8 @@
    stop blocker (:design-ask) the question with the label, since the next design round reads the
    words alone. A lettered or several-question click must name that blocker's :seq, else it is stale. Every
    branch the answer chooses (`chosen-options`) hands the core the :grants it carries, as the
-   person's. Answers {:decision :answered-unresumed}."
+   person's — those answering may hand over (`report/answer-grants`), so a :merge on a branch
+   written before landing left the questions grants nothing. Answers {:decision :answered-unresumed}."
   [project ws-id action-id payload]
   (let [p      (keyword (name project))
         n      (pipeline/owed-blocker p ws-id)
@@ -4777,7 +4780,7 @@
                                        (pr-str (cond-> {:format :blocker-answered :blocker-seq n :summary answer}
                                                  label (assoc :letter (nth report/option-letters (option-index action-id))
                                                               :label label)))))))
-        (do (doseq [g (distinct (mapcat :grants chosen))]
+        (do (doseq [g (filter report/answer-grants (distinct (mapcat :grants chosen)))]
               (wcore/act! p ws-id {:command :give-grant :grant g :by "person"}))
             {:decision :answered-unresumed})
         {:decision :option-stale}))))
@@ -5597,8 +5600,7 @@
                                       {:reason :core-refused})))
                     r))
    ;; A slice's :merge grant, given here by the person or by nido: a slice lands by its drain,
-   ;; never through the gate's Land, which grants only at a release candidate or a published
-   ;; draft. Keyed when nido requests it, so the request asked again is answered, not repeated.
+   ;; never through the gate's Land, which grants only once a change's review passed. Keyed when nido requests it, so the request asked again is answered, not repeated.
    ;; A command the core committed nothing for is thrown, so the pass asks the same key again.
    :grant!      (fn [project slice-id by k]
                   (cond-> (wcore/act! project slice-id {:command :give-grant :grant :merge :by by}
