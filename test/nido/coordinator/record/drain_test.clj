@@ -182,6 +182,29 @@
                   (drain/answer-misfit! p d older {:as :disputed :rebuttal "r-2"})
                   (is (= {"g@c" "r-2"} (drain/rulings (ws/read-ws p d) s))))))))))))
 
+(deftest a-ruling-reads-as-what-the-rebuttal-it-cites-says
+  ;; [a-ruling-is-weighed-never-obeyed]
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            a (drain/plan-slice! p d {:instances ["g@a" "g@b" "g@c"] :rests-on [] :census census})
+            s (drain/start-slice! p d a :nido)
+            rb (fn [id text] {:id id :aim "g@a" :against :truth :by "coordinator" :at (java.util.Date. 1) :text text})
+            dispute! (fn [instance said]
+                       (drain/answer-misfit! p d (drain/record-misfit! p d {:slice s :instance instance :note "n"})
+                                             {:as :disputed :rebuttal said}))]
+        (rf/write-records! p d [(rb "r-1" "regions.edn lists a under Domain.")])
+        (rf/write-project-records! p "a-run" [(rb "r-9" "home.edn says so.")])
+        (dispute! "g@a" "r-1")
+        (dispute! "g@b" "Not in the claim (r-9).")
+        (dispute! "g@c" "bands.clj places it elsewhere.")
+        (is (= {"g@a" "regions.edn lists a under Domain."
+                "g@b" "Not in the claim (r-9).\n    r-9 reads: home.edn says so."
+                "g@c" "bands.clj places it elsewhere."}
+               (drain/rulings (ws/read-ws p d) s))
+            "an id reads as its record's text; the coordinator's own words stand, what they cite after them")))))
+
 (defn- escalatable
   "A drain with an open misfit at g@a: [drain misfit-seq slice]."
   []

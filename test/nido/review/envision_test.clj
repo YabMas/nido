@@ -190,6 +190,13 @@
     (is (str/includes? flat "It writes the log, line 4.") "a point the newest answer leaves out is still shown")
     (is (str/includes? flat "a judge's own earlier answers, newest first — no outside objections"))
     (is (str/includes? flat "The claim holds only when none of those points still shows it false"))
+    (testing "how to take them is the rule's to say, so other handling is another rule"
+      ;; [a-judgement-stands-only-under-the-rule-it-read]
+      (let [rule (str/replace ev/raised-rule #"\s+" " ")]
+        (is (str/includes? rule "Check afresh each point any of them makes"))
+        (is (str/includes? rule "a judge's own earlier answers, newest first — no outside objections"))
+        (is (not (str/includes? (str/replace (str/replace prompt ev/raised-rule "") #"\s+" " ") "Check afresh"))
+            "nothing outside the rule says it")))
     (testing "a hold answers every one of them, and each was shown"
       (let [rd   (update rd :digests merge {"rb-2" "d7" "rb-3" "d8" "rb-4" "d9"})
             held (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds" :reason "ok"}]

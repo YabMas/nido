@@ -186,21 +186,38 @@
   [w]
   (filterv (complement :answer) (misfits w)))
 
+(defn- rebuttal-text
+  "What the :rebuttal `s` of a :disputed answer says. It names a rebuttal in a fabric ledger, or is
+   the coordinator's own words, or words citing one: an id alone reads as that record's text, and
+   words citing ids are followed by the text of each. `texts` is `{rebuttal-id text}`; an id it
+   does not hold stays as written."
+  [texts s]
+  (or (texts (str/trim s))
+      (str/join "\n    " (cons s (for [id (distinct (map #(str/replace % #"[.:]+$" "") (re-seq #"[^\s,;()`'\"]+" s)))
+                                      :let [t (texts id)] :when t]
+                                  (str id " reads: " t))))))
+
 (defn ^{:malli/schema [:=> [:cat :any :any] [:map-of :string :string]]}
   rulings
   "What the coordinator ruled on the instances slice `slice-ws-id` met misfits at, `{instance
-   text}`: the :rebuttal of the newest answer to a misfit of that slice at the instance, where that
+   text}`: what the :rebuttal of the newest answer to a misfit of that slice at the instance says
+   (`rebuttal-text`, over the drain's, the slice's and the project's fabric ledgers), where that
    answer disputes it (`:disputed`). A later answer of another kind ends it; a misfit still open
    answers nothing."
   [w slice-ws-id]
-  (into {} (keep (fn [[instance {:keys [as rebuttal]}]] (when (= :disputed as) [instance rebuttal])))
-        ;; In the order the answers were given: misfits may be answered in another order than they
-        ;; were met.
-        (let [instance-of (into {} (comp (filter #(= slice-ws-id (:slice %))) (map (juxt :seq :instance)))
-                                (entries-in w :misfit))]
-          (reduce (fn [m {:keys [misfit answer]}]
-                    (if-let [instance (instance-of misfit)] (assoc m instance answer) m))
-                  {} (entries-in w :misfit-answered)))))
+  (let [texts (delay (into {} (keep (fn [{:keys [id aim text]}] (when (and aim text) [id text])))
+                           (concat (rf/read-project-records (:project w))
+                                   (rf/read-records (:project w) slice-ws-id)
+                                   (rf/read-records (:project w) (:id w)))))]
+    (into {} (keep (fn [[instance {:keys [as rebuttal]}]]
+                     (when (= :disputed as) [instance (rebuttal-text @texts rebuttal)])))
+          ;; In the order the answers were given: misfits may be answered in another order than they
+          ;; were met.
+          (let [instance-of (into {} (comp (filter #(= slice-ws-id (:slice %))) (map (juxt :seq :instance)))
+                                  (entries-in w :misfit))]
+            (reduce (fn [m {:keys [misfit answer]}]
+                      (if-let [instance (instance-of misfit)] (assoc m instance answer) m))
+                    {} (entries-in w :misfit-answered))))))
 
 (defn- clearances
   "Every :slice-cleared on the drain, oldest first."

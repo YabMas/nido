@@ -171,17 +171,29 @@
                  {:sort :fukan.fabric.realizes/Realizes :id (str standing-id ":" h)
                   :slots {:lower h :upper standing-id}})))))
 
+(def ^:private own-answers-label
+  "What the judge's own earlier answers are shown under. `raised-rule` says how to take them by this
+   name, so the label reworded rewords the rule."
+  "a judge's own earlier answers, newest first — no outside objections")
+
 (def raised-rule
   "What the judge is told about a claim something was raised against: a finding counts against it
    only while it shows the claim, as it now reads, false — one raised against an earlier wording, an
    earlier judge's own reason among them, may be true of the code and still agree with the claim,
-   and counting it would fail the claim on every run. A judgement of such a claim reads these words
+   and counting it would fail the claim on every run — and how to take its own earlier answers
+   (`own-answers-label`). Everything that tells the judge how to weigh what was raised belongs here,
+   not in the prompt beside the claim, where no digest would hold it. A judgement of such a claim reads these words
    as surely as it reads the code, so it is traced at them (`rule-id`): reworded, they no longer
    answer for it, and it is asked again."
   (str "A claim something was raised against holds only if nothing raised still shows the claim,\n"
        "as it now reads, false of the code as it is now. A point that is true but agrees with the\n"
        "claim's current wording, or that was raised against an earlier wording the claim no longer\n"
-       "makes, does not count against it. Say which in your reason.\n"))
+       "makes, does not count against it. Say which in your reason.\n"
+       "What is listed as \"" own-answers-label "\"\n"
+       "is what a judge said when it failed the claim before: that one was given before, or often,\n"
+       "shows nothing. Check afresh each point any of them makes, an older one the newest leaves out\n"
+       "included, reading for yourself the project's files it rests on. The claim holds only when none\n"
+       "of those points still shows it false; say in your reason why each does not.\n"))
 
 (def rule-id
   "The node every reading carries the judge's `raised-rule` as (`rule-facts`), whose digest a
@@ -1124,12 +1136,8 @@
                                   (when (seq fp) (str "\n    reads: " (reads-line fp)))
                                   (apply str (for [t (get open id)]
                                                (if-let [own (:own t)]
-                                                 (str "\n    a judge's own earlier answers, newest first — no outside objections, and that one was\n"
-                                                      "    given before, or often, shows nothing:"
-                                                      (apply str (map #(str "\n      - " %) own))
-                                                      "\n    Check afresh each point any of them makes, an older one the newest leaves out included,\n"
-                                                      "    reading for yourself the project's files it rests on. The claim holds only when none of\n"
-                                                      "    those points still shows it false; say in your reason why each does not.")
+                                                 (str "\n    " own-answers-label ":"
+                                                      (apply str (map #(str "\n      - " %) own)))
                                                  (str "\n    raised against it: " (str/trim (str t))))))
                                   (when-let [d (get disputes id)]
                                     (str "\n    the fixer disputes what was raised, reading the code as it is now: "
