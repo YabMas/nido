@@ -600,8 +600,10 @@
 (defn- end-moved-chat!
   "End the chat the session in `project-dir`, on no runtime, was left running by a move whose
    start failed: a down is committed on the Session it was left to (`state/chat-runtime`), unless
-   that runtime runs, for other sessions. Throws, that Session still noted, where the down is not
-   committed, so the next stop finds the chat still. Answers the down, if it made one."
+   that runtime runs, for other sessions. The ports still held under that runtime's own name, which
+   a restart that could not name its chat kept for it, are let go of with it: the failed start left
+   no registry entry a later stop would find them by. Throws, that Session still noted, where the
+   down is not committed, so the next stop finds the chat still. Answers the down, if it made one."
   [project-dir]
   (when-let [{:keys [runtime session]} (state/chat-runtime project-dir)]
     (let [down (when-not (state/read-session runtime)
@@ -609,6 +611,7 @@
                    (service-job/commit-down! project runtime (session-chat-dirs project project-dir session))))]
       (when-not (or (nil? down) (= :committed (:answer down)) (no-session? down))
         (throw (not-committed runtime down "the session's chat, left running there, was not ended")))
+      (when down (let-go-of-ports! runtime (:held down)))
       (state/forget-chat-runtime! project-dir)
       down)))
 
@@ -1461,8 +1464,7 @@
             down     (stop (when keep? :kept))
             chats    (:chats down)
             dropped? (and keep? own? (not (fs/exists? data)))]
-        (when dropped?
-          (let-go-of-ports! instance-id (:held (end-moved-chat! project-dir))))
+        (when dropped? (end-moved-chat! project-dir))
         (when (and (seq chats) (or dropped? (not keep?))) (println chat-ended-note))
         (when (and keep? (not dropped?)) (kept-chat down))))))
 

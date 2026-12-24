@@ -294,8 +294,8 @@
   (doseq [starts? [true false]]
     (run-in :shared
       (fn [{:keys [wt-a chat! reap! row]}]
-        (chat! "p--ws-1")
-        (let [port   (hold-port! "p--ws-1" 4100)
+        (let [chat   (chat! "p--ws-1")
+              port   (hold-port! "p--ws-1" 4100)
               start! service/start-service!]
           (with-redefs [client/state (fn [_] {:unavailable {:message "no core"}})
                         service/start-service! (if starts? start! (fn [& _] (throw (ex-info "no JVM" {}))))]
@@ -304,7 +304,10 @@
               (is (thrown? clojure.lang.ExceptionInfo (restart! wt-a "ws-1")))))
           (is (nil? (:down-at (row "p--ws-1"))) "no down is committed over an unread state")
           (is (= "p--ws-1" (proc/port-holder port)) "nobody else is handed the port")
-          (is (empty? (reap!)) "and the chat runs on"))))))
+          (is (empty? (reap!)) "and the chat runs on")
+          (with-out-str (engine/stop-session! wt-a))
+          (is (= [chat] (reap!)) "until the session's next down, which can be read, ends it")
+          (is (nil? (proc/port-holder port)) "and lets go of the port"))))))
 
 (deftest a-move-beside-others-waits-until-its-chat-is-recorded-where-it-goes
   ;; b keeps the runtime up, so no down leaves a's chat to the other: its record there does
