@@ -189,7 +189,7 @@
     {:signature [:=> [:catn [:state :map]] [:maybe :int]]})
   (Operation session-chat-enclosure
     "The Enclosure the Session whose stream state it is runs its chat in now — the latest recorded
-     since a down last ended its chat or left it to another Session — or nil [session-enclosure]."
+     since a down last ended its chat or left it to another Session — or nil."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
   (Operation session-chat-enclosures
     "Every Enclosure the Session whose stream state it is holds a chat in now: its own, and any
@@ -202,7 +202,7 @@
   (Operation session-chat-windows
     "What the next down of the Session whose stream state it is meters its chat from: which
      conversations, in which directories, from when — its own chat's from its latest down, and each
-     chat's that came from another Session from when that one accounted for it [session-row]."
+     chat's that came from another Session from when that one accounted for it."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation session-chat-to-carry
     "What the Session `to` names records of the chat it takes over from the one whose stream state
@@ -211,7 +211,7 @@
   (Operation without-unreceived-leavings
     "A Session's stream state without each record of a chat leaving it that the Session it names,
      read in the states given, never received: such a move was never made, so the chat is on this
-     one's row [session-row]."
+     one's row."
     {:signature [:=> [:catn [:state :map] [:others [:map-of :string [:maybe :map]]]] :map]})
   (Operation uncarried-chats
     "The commands that record each chat a Session's down left to another on that one, where nobody
@@ -224,7 +224,7 @@
     {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]})
   (Operation session-chat-conversations
     "The conversations the Session whose stream state it is recorded its chat running since a
-     down last ended its chat or left it to another Session: those its next down's AccountingRow carries [session-row]."
+     down last ended its chat or left it to another Session: those its next down's AccountingRow carries."
     {:signature [:=> [:catn [:state :map]] [:set :string]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."

@@ -103,13 +103,13 @@
   (Operation commit-session-down!
     "Commit a Session's down on its :session Owner, without ending that Owner, for the
      composition-root program bringing it down, which stops none of the Session's service
-     processes before this answers :committed [service-launch-unawaited]; answered as a value. In
+     processes before this answers :committed; answered as a value. In
      the same commit it says what becomes of the Session's chat: ended, kept through a restart, or
-     left to another Session, which it records first [session-enclosure]."
+     left to another Session, which it records first."
     {:signature [:=> [:catn [:opts :map]] DownCommitted]})
   (Operation carry-chat!
     "Record on a Session the chat it takes over from another: its Enclosures, its conversations and
-     up to when the other accounted for it [session-row]. Answered as a value."
+     up to when the other accounted for it. Answered as a value."
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation open-chat-enclosure!
     "The Enclosure a Session's chat runs in until its next down [session-enclosure]: the one
