@@ -73,7 +73,7 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
-  "Every command core-reconcile has run outside the daemon — git, gh, ps, systemctl — is a platform-launch bounded call: it carries a deadline, and one still running when its launcher first looks at it past that deadline is ended and its answer read as unavailable, never as success or empty, while one that exited before that look, its output drained, is answered with its exit. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
+  "Every command core-reconcile has run outside the daemon — git, gh, ps, systemctl — is a platform-launch bounded call: it carries a deadline, which its launcher checks between waits for its exit. One whose exit no wait has seen when a check finds the deadline passed is ended and its answer read as unavailable, never as success or empty, whatever the process does while it is being ended. One whose exit a wait sees first, even past the deadline, is answered with that exit, unless its output is drained neither by the deadline nor by the time its exit is seen, which is read as unavailable too. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold
