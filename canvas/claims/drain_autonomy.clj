@@ -42,6 +42,10 @@
   "approve-claim! of a held claim folds its delta into the held design and stands each holder its generics name, in the same act, so the Pattern stays wanted after the drain exits; a claim cited by canvas commit stands nothing, the canvas on main keeping it wanted."
   {:evidence "round" :owner approve-claim! :reads [approve-claim!] :kind "guarantee" :source "judged"})
 
+(Claim a-landed-claims-commit-is-found
+  "In a canvas project, approve-claim! given no commit cites the one commit on main that can have landed the claim: canvas-only, naming the drain, writing or changing a Generic held by an element the claim's :design establishes by its id — one the canvas after the commit holds and the canvas before it does not, or states otherwise, wherever it is written — committed no earlier than the claim was written and cited by no approval or graduation of the drain. With none or several it refuses, saying which, and records nothing."
+  {:evidence "test" :owner approve-claim! :reads [approve-claim!] :kind "guarantee" :source "judged"})
+
 (Claim the-claim-places-the-drain
   "drain-standing reads a drain whose envisioned claim waits on the person as :claim-proposed, and one no claim was ever approved for as :claim-owed, before any recipe standing; drain-position answers either whatever recipe proposal is pending."
   {:evidence "round" :owner drain-standing :reads [drain-standing] :kind "guarantee" :source "judged"})

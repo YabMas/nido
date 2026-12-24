@@ -43,7 +43,7 @@
     "The person approving a recipe proposal. Answers the new version."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any]] :any]})
   (Operation approve-claim!
-    "The person approving the drain's claim as design, by where the project declares its design: folded into the held design where it has no canvas; in a canvas project, the canvas-only commit on main naming the drain that landed it, checked first."
+    "The person approving the drain's claim as design, by where the project declares its design: folded into the held design where it has no canvas; in a canvas project, the canvas-only commit on main naming the drain that landed it, checked first — found on main when the approval names none, and refused unless exactly one can be it."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:approval :map]] :any]})
   (Operation canvas-landing-problem
     "Why a commit is not the canvas-only landing of a drain's claim — it changes nothing, changes beyond the spec dirs, or its message does not name the drain — or nil when it is."

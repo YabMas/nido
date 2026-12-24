@@ -1462,15 +1462,15 @@
   (testing "a path merely starting like a spec dir is not under it"
     (is (re-find #"more than the canvas" (lane/canvas-landing-problem ["canvas-old/x.clj"] ["canvas"] "ws-d" "ws-d")))))
 
-(defn- held-claim! [d]
+(defn- held-claim! [d & [holder]]
   (ws/append-entry! p d {:kind :intent}
                     (pr-str {:format :intent :goal "Every renderer is pure." :done-when ["Every renderer is pure."]}))
   (ws/append-entry! p d {:kind :design}
                     (pr-str {:format :design :envisioned true :intent {:seq (count (:entries (ws/read-ws p d)))}
                              :summary "Every renderer is pure." :scope ["app.render"]
-                             :serves {} :argue [] :establishes {"rule" [1]}
-                             :design {:elements {"rule" {:doc "The rule."}}
-                                      :generics {"pure" {:doc "Pure." :owner "rule" :select '[(plays ?r ?n)]}}}}))
+                             :serves {} :argue [] :establishes {(or holder "rule") [1]}
+                             :design {:elements {(or holder "rule") {:doc "The rule."}}
+                                      :generics {"pure" {:doc "Pure." :owner (or holder "rule") :select '[(plays ?r ?n)]}}}}))
   (count (:entries (ws/read-ws p d))))
 
 (deftest a-claim-is-approved-by-where-the-project-declares-its-design
@@ -1666,6 +1666,76 @@
            (done!)
            (is (not (fs/exists? at)) "and gone once done")))
       (finally (fs/delete-tree dir)))))
+
+(deftest the-approve-claim-button-finds-the-commit-that-landed-the-claim
+  ;; the button names no commit; in a canvas project the approval cites one
+  (doseq [jj? [false true]]
+    (testing (if jj? "in a jj repository" "in a git repository")
+      (with-tmp
+        (fn []
+          (let [dir    (str (fs/create-temp-dir {:prefix "nido-claim-landing"}))
+                run    (fn [& args] (let [r (#'lane/sh dir args)] (assert (zero? (:exit r)) (:err r)) (str/trim (:out r))))
+                git    (fn [& args] (apply run "git" "-c" "user.name=t" "-c" "user.email=t@t" args))
+                commit (fn [file text message]
+                         (fs/create-dirs (fs/parent (fs/path dir file)))
+                         (spit (str (fs/path dir file)) text)
+                         (git "add" ".")
+                         (git "commit" "-qm" message)
+                         (git "rev-parse" "HEAD"))
+                land   (fn [] (git "update-ref" "refs/remotes/origin/main" "HEAD")
+                         (when jj? (if (fs/exists? (fs/path dir ".jj")) (run "jj" "git" "import") (run "jj" "git" "init" "--colocate"))))
+                pure   #(str "(ns canvas.a (:require [canvas.strata :as strata]))\n(Module other \"o\")\n(Generic pure \"" % "\" {:owner strata/rule :select '[(plays ?r ?n)]})\n")
+                press  (fn [d n] (work/resolve-gate! p d :approve-claim (str n)))]
+            (try
+              (git "init" "-q")
+              (with-redefs [project/list-projects (fn [] {"brian" {:directory dir}})]
+                (let [d    (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "every renderer pure"})
+                      at   (fn [] (drain/claim-approval (assoc (ws/read-ws p d) :project p)))
+                      n    (held-claim! d "canvas.strata/rule")]
+                  (commit "canvas/a.clj" "(ns canvas.a)\n" "The canvas")
+                  (commit "src/a.clj" (pure "In code.") (str "Code naming " d))
+                  (land)
+                  (let [c (commit "canvas/a.clj" (pure "A rule is pure.") (str "State the claim\n\nDrain: " d))]
+                    (is (re-find #"main holds none" (str (:because (press d n)))) "one not on main yet landed nothing")
+                    (is (nil? (at)))
+                    (land)
+                    (is (= {:decision :done} (press d n)))
+                    (is (= [n c] ((juxt :design :commit) (at))))
+                    (testing "a restated claim waits for a landing of its own"
+                      (let [m (count (:entries (do (ws/append-entry! p d {:kind :design}
+                                                                     (pr-str (dissoc (ws/entry-at-seq p d n) :seq :at)))
+                                                   (ws/read-ws p d))))]
+                        (is (re-find #"main holds none" (str (:because (press d m)))) "the first claim's commit is spent")
+                        (doseq [[file text] [["canvas/b.clj" "(ns canvas.b)\n(Claim rule-kept \"Kept.\" {:owner strata/rule})\n"]
+                                             ["canvas/c.clj" "(ns canvas.c (:require [canvas.strata :as strata]))\n(Generic tidy \"Tidy.\" {:owner strata/shelf})\n"]
+                                             ;; an element of the same name in another namespace
+                                             ["canvas/f.clj" "(ns canvas.f (:require [canvas.shelf :as strata]))\n(Generic pure \"Of a shelf.\" {:owner strata/rule})\n"]
+                                             ["canvas/g.clj" "(ns canvas.g)\n(Pattern rule \"Its own.\" (Generic pure \"Of another.\" {}))\n"]
+                                             ["canvas/a.clj" (str (pure "A rule is pure.") "(Claim more \"More.\" {:owner strata/rule})\n")]
+                                             ["canvas/d.clj" "(ns canvas.d)\n(Generic pure \"Cut off"]]]
+                          (commit file text (str "A slice's canvas for " d))
+                          (land)
+                          (is (re-find #"main holds none" (str (:because (press d m))))
+                              "a slice's own canvas commit naming the drain is not the claim's landing"))
+                        (fs/delete (fs/path dir "canvas" "d.clj"))
+                        (commit "canvas/b.clj" "(ns canvas.b)\n" (str "Take the broken file out for " d))
+                        (testing "nor is one that only moves the Generic"
+                          (let [moved (str/replace (pure "A rule is pure.") "canvas.a " "canvas.moved ")]
+                            (fs/delete (fs/path dir "canvas" "a.clj"))
+                            (commit "canvas/moved.clj" moved (str "Rename its file for " d))
+                            (spit (str (fs/path dir "canvas" "moved.clj")) "(ns canvas.moved)\n")
+                            (commit "canvas/b.clj" (str "(ns canvas.b (:require [canvas.strata :as s]))\n"
+                                                        "(Generic pure \"A rule is pure.\" {:owner s/rule :select '[(plays ?r ?n)]})\n")
+                                    (str "Move it to another file for " d))
+                            (land)
+                            (is (re-find #"main holds none" (str (:because (press d m))))))
+                          (commit "canvas/b.clj" "(ns canvas.b)\n" (str "Take it out for " d)))
+                        (commit "canvas/a.clj" (pure "A rule reads nothing.") (str "Restate it for " d))
+                        (commit "canvas/e.clj" "(ns canvas.strata)\n(Pattern rule \"The rule.\" (Generic tight \"Tight.\" {}))\n" (str "And more for " d))
+                        (land)
+                        (is (re-find #"main holds several" (str (:because (press d m)))) "and two are the person's to tell apart")
+                        (is (= n (:design (at)))))))))
+              (finally (fs/delete-tree dir)))))))))
 
 (deftest a-drain-owing-none-is-given-no-graduation
   (with-tmp

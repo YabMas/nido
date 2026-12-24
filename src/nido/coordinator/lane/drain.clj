@@ -59,6 +59,8 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [clojure.walk :as walk]
+   [edamame.core :as e]
    [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
@@ -599,8 +601,6 @@
     (when-let [why (canvas-landing-problem paths (spec-dirs project) message drain-id)]
       (refuse! (str "Commit " commit " is not " what ": " why) reason {:commit commit}))))
 
-;; ── the graduation's commit ─────────────────────────────────────────────────
-
 (defn- materialize-canvas!
   "A fresh directory holding the project's spec dirs as they stood at `rev`, beside a link to
    everything else the project's checkout holds, so fukan runs there as it does in the checkout —
@@ -616,6 +616,90 @@
             r (sh repo ["git" "worktree" "add" "--detach" d (str rev)])]
         (when (zero? (:exit r))
           {:dir d :done! #(sh repo ["git" "worktree" "remove" "--force" d])})))))
+
+(defn- generics-in
+  "The Generics canvas source `text` writes, at any depth, as {[owner name] statement}: `owner` the id of
+   the element that holds it — the :owner it states, or the element whose form it is written in — and
+   `statement` its form without its name, each symbol of either as its full id through the file's
+   requires, so neither where it is written nor by what alias changes it. Read as forms, since fukan
+   is not asked here. Throws when the text does not read."
+  [text]
+  (let [tops     (e/parse-string-all text {:all true :read-cond :allow :features #{:clj} :auto-resolve name
+                                           :readers (constantly identity)})
+        element? #(and (seq? %) (symbol? (first %)) (re-find #"^[A-Z]" (name (first %))) (symbol? (second %)))
+        ns-form  (first (filter #(and (seq? %) (= 'ns (first %))) tops))
+        libs     (for [clause ns-form :when (and (seq? clause) (= :require (first clause)))
+                       [lib & {:as opts}] (filter vector? (rest clause))]
+                   [(str lib) opts])
+        aliases  (into {} (for [[lib opts] libs, a (keep opts [:as :as-alias])] [(str a) lib]))
+        full     (merge (into {} (for [[lib {:keys [refer]}] libs :when (sequential? refer), n refer] [n (symbol lib (name n))]))
+                        (into {} (for [x (filter element? (tree-seq coll? seq tops))]
+                                   [(second x) (symbol (str (second ns-form)) (name (second x)))])))
+        id       (fn [x] (if-let [q (namespace x)] (symbol (get aliases q q) (name x)) (get full x x)))
+        within   (fn within [form holder]
+                   (when (coll? form)
+                     (let [inner (mapcat #(within % (if (element? form) (str (id (second form))) holder)) form)]
+                       (if (and (element? form) (= "Generic" (name (first form))))
+                         (let [stated (some #(when (map? %) (:owner %)) form)]
+                           (cons [[(if (symbol? stated) (str (id stated)) holder) (name (second form))]
+                                  (walk/postwalk #(if (symbol? %) (id %) %) (cons (first form) (nnext form)))]
+                                 inner))
+                         inner))))]
+    (into {} (within tops nil))))
+
+(defn- canvas-generics
+  "The Generics the project's whole canvas writes at `rev` (`generics-in`), or nil when the revision or
+   a file of it does not read, which says nothing of what it writes."
+  [project rev]
+  (try
+    (when-let [{:keys [dir done!]} (materialize-canvas! project rev)]
+      (try (into {} (for [spec (spec-dirs project), path (sort (fs/glob (fs/path dir spec) "**.clj"))
+                          generic (generics-in (slurp (str path)))]
+                      generic))
+           (finally (done!))))
+    (catch Exception _ nil)))
+
+(defn- states-claim?
+  "Whether commit `id` writes or changes a Generic held by one of the elements `holders` names by id:
+   one its canvas holds, whole, and its parent's does not, or states otherwise. That is the change
+   that lands a drain's claim, as against any other canvas change naming the drain — another
+   element's Generic, or one that is only moved. A canvas that does not read, before or after,
+   states nothing."
+  [project id holders]
+  (let [held   (fn [rev] (some->> (canvas-generics project rev) (filter (fn [[[owner]]] (holders owner))) (into {})))
+        after  (held id)
+        before (when (seq after) (held (if (jj-repo? (project-dir project)) (str "latest(" id "-)") (str id "^"))))]
+    (boolean (when before (some (fn [[k statement]] (not= statement (get before k))) after)))))
+
+(defn- claim-landings
+  "The commits on main that can have landed the claim drain `drain-id` holds at :design seq `design`,
+   newest first: canvas-only, naming the drain (`canvas-landing-problem`), writing or changing a
+   generic held by an element that :design establishes (`states-claim?`), committed no earlier than
+   it was written, and cited by no approval or graduation of the drain already."
+  [project drain-id design]
+  (let [dir   (project-dir project)
+        w     (assoc (ws/read-ws project drain-id) :project project)
+        d     (ws/entry-at-seq project drain-id design)
+        holds (into #{} (map str) (keys (:establishes d)))
+        since (some-> (:at d) str java.time.Instant/parse .getEpochSecond)
+        cited (keep :commit (mapcat #(ws/entries-of project drain-id %) [:claim-approved :graduated]))
+        r     (when since
+                (sh dir (if (jj-repo? dir)
+                          ["jj" "--ignore-working-copy" "log" "--no-graph"
+                           "-r" (str "::main@origin & description(substring:" (pr-str (:id w)) ")")
+                           "-T" "commit_id ++ \" \" ++ committer.timestamp().format(\"%s\") ++ \"\\n\""]
+                          ["git" "log" "--fixed-strings" (str "--grep=" (:id w)) "--format=%H %ct" "origin/main"])))]
+    (vec (when (and r (zero? (:exit r)))
+           (for [l     (str/split-lines (:out r))
+                 :let  [[id at] (str/split (str/trim l) #" ")
+                        at      (some-> at parse-long)]
+                 :when (and at (<= since at) (not-any? #(str/starts-with? id (str %)) cited)
+                            (let [{:keys [paths message]} (commit-facts project id)]
+                              (and (nil? (canvas-landing-problem paths (spec-dirs project) message drain-id))
+                                   (states-claim? project id holds))))]
+             id)))))
+
+;; ── the graduation's commit ─────────────────────────────────────────────────
 
 (defn- canvas-elements
   "The elements the project's canvas declares at `rev`, as fukan's element reading lists them —
@@ -693,13 +777,20 @@
    as design, before any recipe (D6, D8). A project whose design nido holds folds the entry's delta
    into the held design now. A canvas project's claim has landed on main as its own canvas-only
    commit naming the drain, given as `:commit`, which is checked: on main, changing only the spec
-   dirs, its message naming the drain. Answers the :claim-approved seq."
+   dirs, its message naming the drain. With none given, as the dashboard's button gives none, it is
+   the one commit on main that can have landed it (`claim-landings`), and refused when there is none
+   or more than one. Answers the :claim-approved seq."
   [project drain-id {:keys [design commit]}]
   (if (canvas-project? project)
-    (do
+    (let [found  (when-not commit (claim-landings project drain-id design))
+          commit (or commit (when (= 1 (count found)) (first found)))]
       (when-not commit
         (refuse! (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
-                      drain-id ", which the approval names as :commit")
+                      drain-id ", which the approval names as :commit — "
+                      (if (seq found)
+                        (str "and main holds several since the claim was written: " (str/join ", " (map #(subs % 0 12) found)))
+                        (str "and main holds none since the claim was written that writes or changes "
+                             "the claim itself, the Generic its holder owns")))
                  :no-commit {:ws-id drain-id}))
       (canvas-landing! project drain-id commit "the drain's claim landing" :not-a-claim-landing)
       (drain/approve-claim! project drain-id {:design design :commit (str commit)}))
