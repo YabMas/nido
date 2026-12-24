@@ -811,15 +811,15 @@
   "The images an `:images` option names — digests, comma-separated — copied from the side chat's
    image store into the core's, answered as the digests a chat message names them by; nil when
    none is given. A digest the side chat does not keep is refused, naming it, before anything is
-   sent: a relay passes on only images the person attached."
+   copied or sent: a relay passes on only images the person attached, all it names or none."
   [v]
   (when-let [ds (seq (remove str/blank? (map str/trim (str/split (str v) #","))))]
-    (let [kept (map (juxt identity wcore/relay-image!) (distinct ds))]
-      (when-let [gone (seq (keep (fn [[d i]] (when-not i d)) kept))]
+    (let [ds (vec (distinct ds))]
+      (when-let [gone (seq (:gone (wcore/relay-images! ds)))]
         (throw (ex-info (str "No image is kept by digest " (str/join ", " gone)
                              " — name only the digests the person's message carried")
                         {:images (vec gone)})))
-      (mapv second kept))))
+      ds)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   tell*

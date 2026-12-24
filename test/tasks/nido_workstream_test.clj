@@ -538,6 +538,32 @@
             (is (not (contains? (first steps) :pr)) "of no PR, since there is none")
             (is (re-find #"records no pull request" (:words (first steps))))))))))
 
+(deftest a-relay-naming-an-image-not-kept-copies-none
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs []})
+            home  (str (babashka.fs/create-temp-dir))
+            store (str home "/core/images")
+            image (fn [s] (let [bs (.getBytes ^String s)]
+                            {:mime "image/png" :data (.encodeToString (java.util.Base64/getEncoder) bs)
+                             :digest (apply str (map #(format "%02x" %)
+                                                     (.digest (java.security.MessageDigest/getInstance "SHA-256") bs)))}))
+            a (image "one") b (image "two")
+            gone (apply str (repeat 64 "0"))
+            files #(set (map (comp str babashka.fs/file-name) (when (babashka.fs/exists? store) (babashka.fs/list-dir store))))]
+        (fake-core/with-fake-core
+          (fn [c]
+            (with-redefs [tasks.nido-workstream/here (fn [_] [:brian (:id w)])
+                          nido.platform.core/nido-home (constantly home)
+                          nido.core.release/paths (fn [& _] {:images store})]
+              (doseq [i [a b]] (nido.coordinator.work.core/keep-chat-image! i))
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern gone)
+                                    (task/tell* {:text "see" :images (str (:digest a) "," gone)})))
+              (is (= #{} (files)) "the one that is kept is not copied either")
+              (is (empty? (:chat (get @(:states c) (str "brian/" (:id w))))) "and nothing is sent")
+              (is (:posted (task/tell* {:text "see" :images (str (:digest a) "," (:digest b))})))
+              (is (every? (files) [(:digest a) (:digest b)]) "all of them when all are kept"))))))))
+
 (deftest pr-land-runs-the-declared-procedure
   (with-tmp
     (fn [_]

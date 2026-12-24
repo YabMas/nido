@@ -24,13 +24,24 @@
     (io/copy bs tmp)
     (Files/move (.toPath tmp) (.toPath f) (into-array [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))))
 
+(defn- bytes-of
+  "The bytes of an image whose `:data` hashes to its `:digest`, else nil."
+  ^bytes [{:keys [data digest]}]
+  (let [bs (try (.decode (Base64/getDecoder) (str data)) (catch IllegalArgumentException _ nil))]
+    (when (and bs (digest? digest) (= digest (digest-of bs))) bs)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} whole?
+  "Whether `image`'s bytes hash to its digest, so `put!` would keep it."
+  [image]
+  (some? (bytes-of image)))
+
 (defn ^{:malli/schema [:=> [:cat :string :map] [:or :string [:map [:refused :keyword] [:digest :any]]]]} put!
   "Keep `image` — {:mime :data :digest}, `:data` its bytes in base64 — under `root`, and answer its
    digest, how an event names it. Bytes that do not hash to `:digest` are not kept: the answer is
    then {:refused :digest-mismatch :digest}."
-  [root {:keys [mime data digest]}]
-  (let [bs (try (.decode (Base64/getDecoder) (str data)) (catch IllegalArgumentException _ nil))]
-    (if-not (and bs (digest? digest) (= digest (digest-of bs)))
+  [root {:keys [mime digest] :as image}]
+  (let [bs (bytes-of image)]
+    (if-not bs
       {:refused :digest-mismatch :digest digest}
       (let [f (io/file root digest)]
         (when-not (.exists f)

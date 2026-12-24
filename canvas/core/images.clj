@@ -16,6 +16,9 @@
     "Keep an image under a root and answer its digest; bytes that do not hash to it are not kept,
      and the answer is {:refused :digest-mismatch :digest}."
     {:signature [:=> [:catn [:root :string] [:image :map]] [:or :string [:map [:refused :keyword] [:digest :any]]]]})
+  (Operation whole?
+    "Whether an image's bytes hash to its digest, so put! would keep it."
+    {:signature [:=> [:catn [:image :map]] :boolean]})
   (Operation fetch
     "The image kept under a root by its digest, with its media type, or nil."
     {:signature [:=> [:catn [:root :string] [:digest :string]] [:maybe :map]]}))

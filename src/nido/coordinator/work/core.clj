@@ -16,7 +16,7 @@
 
    IMAGES. A chat message names its images by digest. The side chat keeps what a person attached
    in a store of its own (`keep-chat-image!`); a relay copies the images it names into the core's
-   (`relay-image!`) before the message naming them is sent."
+   (`relay-images!`) before the message naming them is sent."
   (:require [nido.coordinator.record.workstream :as cws]
             [nido.core.api :as api]
             [nido.core.client :as client]
@@ -246,11 +246,16 @@
   [image]
   (images/put! (chat-images-root) image))
 
-(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} relay-image!
-  "Copy the image the side chat keeps by `digest` into the core's image store, for a message to the
-   conductor to name; answer the digest, or nil when the side chat keeps no image by it."
-  [digest]
-  (when-let [img (images/fetch (chat-images-root) digest)]
-    (let [kept (images/put! (:images (release/paths)) img)]
-      (when (string? kept) kept))))
+(defn ^{:malli/schema [:=> [:cat [:sequential :string]] [:map [:gone [:vector :string]]]]} relay-images!
+  "Copy the images the side chat keeps by `digests` into the core's image store, for one message to
+   the conductor to name — all of them or none: answers {:gone [digest …]}, the ones the side chat
+   does not keep whole, and copies nothing while there is one. The core's store so never comes to
+   hold an image of a relay that was refused for another."
+  [digests]
+  (let [root (chat-images-root)
+        read (mapv (juxt identity #(images/fetch root %)) digests)
+        gone (into [] (keep (fn [[d img]] (when-not (and img (images/whole? img)) d))) read)]
+    (when (empty? gone)
+      (doseq [[_ img] read] (images/put! (:images (release/paths)) img)))
+    {:gone gone}))
 

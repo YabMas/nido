@@ -9,7 +9,7 @@
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.executor-claude :refer [executor-claude]]
-            [canvas.core.images :refer [core-images]]
+            [canvas.core.images]
             [canvas.core.turn :refer [core-turn]]
             [canvas.tasks.nido-workstream :refer [tell*]]))
 
@@ -26,8 +26,8 @@
   {:evidence "round" :owner canvas.core.images/put! :reads [canvas.core.images/put!] :kind "guarantee" :source "judged"})
 
 (Claim a-relay-carries-images-by-digest-store-relay-only
-  "The core's image store holds only images a relay passed on."
-  {:evidence "round" :owner core-images :reads [canvas.core.images/put! core-images] :kind "guarantee" :source "judged"})
+  "tell is what copies a side chat's images into the core's image store, and it copies none of a relay's unless the side chat keeps every image the relay names, whole."
+  {:evidence "test" :owner tell* :reads [tell*] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images
   "A conductor run whose spec carries image digests is first prompted with the brief followed by one image block per image — or, for one the store no longer keeps, a line of text saying so in its place — read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; a run whose spec carries none is prompted with the brief alone, as an argument, or by the same file when it is too long for one."
