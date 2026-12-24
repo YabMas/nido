@@ -952,7 +952,8 @@
    seen it so (`nido-envision/review-first!`), and a review that does not end clear lands nothing. A
    :push-main landing takes no :pr, runs in the session's worktree, and is reviewed first here too:
    land! opens its Job itself, in which bb nido:land reviews nothing.
-   A directory in no session's workstream is refused.
+   A directory in no session's workstream is refused, and so, in a turn the core runs, is one that
+   is not a session of the turn's own workstream: the working copy landed is always the workstream's.
 
    A PR an earlier landing handed to GitHub, still on its way there or merged, is not landed again:
    landing/on-its-way answers it ({:status :ok :already …}), or that it is not known to be, or
@@ -972,6 +973,15 @@
         [p id] (or (rcwd/project+ws-from-cwd cwd)
                    (throw (ex-info "No workstream here — run from a session's worktree or session home"
                                    {:reason :no-workstream :cwd cwd})))
+        ;; A turn's workstream comes from its environment, whatever directory it moved to, while
+        ;; what lands is the directory's: the two must be one workstream's, or nothing is touched.
+        _      (when (ws/turn-ws)
+                 (let [there (rcwd/session-ws cwd)]
+                   (when (not= there [p id])
+                     (throw (ex-info (str "This turn works on " id ", and this directory is "
+                                          (if there (str "a session of " (second there)) "no session of an open workstream")
+                                          " — run it from the workstream's own working copy")
+                                     {:reason :other-working-copy :ws-id id :cwd cwd})))))
         needs  (landing/names-pr? p id)
         reviewed! (fn []
                     (when-let [{:keys [refused way-out]} (nido-envision/review-first! (str (worktree-of cwd)))]

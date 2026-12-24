@@ -538,6 +538,30 @@
             (is (not (contains? (first steps) :pr)) "of no PR, since there is none")
             (is (re-find #"records no pull request" (:words (first steps))))))))))
 
+(deftest a-turn-lands-only-from-its-own-workstreams-session
+  (with-tmp
+    (fn [_]
+      (let [mine  (ws/create! :nido {})
+            other (ws/create! :nido {})
+            calls (atom [])
+            land  (fn [there]
+                    (reset! calls [])
+                    (with-redefs [ws/turn-ws (fn [& _] [:nido (:id mine)])
+                                  nido.session.lifecycle/session-from-cwd (fn [_] (when there {:project "nido" :session there}))
+                                  ws/of-session (fn [_ s] (get {"mine" (:id mine) "other" (:id other)} s))
+                                  nido.coordinator.lane.landing/names-pr? (constantly false)
+                                  tasks.nido-envision/review-first! (constantly nil)
+                                  nido.coordinator.lane.landing/land! (fn [_ id _] (swap! calls conj id)
+                                                                        {:status :ok :via :push})]
+                      (task/pr-land* {})))]
+        (is (= :ok (:status (land "mine"))))
+        (is (= [(:id mine)] @calls))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"a session of " (land "other")))
+        (is (= [] @calls) "another workstream's working copy never lands under this one's name")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no session of an open workstream" (land "a-persons")))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no session of an open workstream" (land nil)))
+        (is (= [] @calls))))))
+
 (deftest a-relay-naming-an-image-not-kept-copies-none
   (with-tmp
     (fn [_]

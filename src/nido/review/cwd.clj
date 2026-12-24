@@ -4,16 +4,23 @@
             [nido.session.lifecycle :as lifecycle]))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
+  session-ws
+  "The open workstream a unit of which has the session `cwd` is in, as [project ws-id], or nil:
+   what the directory alone says, whatever turn the process runs in. Throws when that could not be
+   read, the core being out of reach."
+  [cwd]
+  (when-let [{:keys [project session]} (lifecycle/session-from-cwd cwd)]
+    (when-let [ws-id (ws/of-session (keyword project) session)]
+      [(keyword project) ws-id])))
+
+(defn ^{:malli/schema [:=> [:cat :Path] :any]}
   owner
   "The workstream a verb run at `cwd` works on, as [project ws-id], or nil when none owns it: the
    core turn's it runs in (`ws/turn-ws`), else the open one a unit of which has the session `cwd` is
-   the worktree of (`ws/of-session`). A person's own session is no workstream's, so a verb run there
+   the worktree of (`session-ws`). A person's own session is no workstream's, so a verb run there
    names its workstream itself. Throws when that could not be read, the core being out of reach."
   [cwd]
-  (or (ws/turn-ws)
-      (when-let [{:keys [project session]} (lifecycle/session-from-cwd cwd)]
-        (when-let [ws-id (ws/of-session (keyword project) session)]
-          [(keyword project) ws-id]))))
+  (or (ws/turn-ws) (session-ws cwd)))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   project+ws-from-cwd

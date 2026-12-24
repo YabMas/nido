@@ -125,7 +125,8 @@
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [work/person-says!]})
   (Operation pr-land*
-    "Land the change of the workstream of the session this runs in by its project's procedure,
+    "Land the change of the workstream of the session this runs in by its project's procedure — in a
+     turn the core runs, only from a session of the turn's own workstream —
      through lane-landing — where that landing names a PR (landing/names-pr?), land! is handed the
      workstream's own :github refs as :prs and settles which one lands, or the ref :pr names, which
      is refused, landing nothing, when the workstream has no such ref. Either way the
