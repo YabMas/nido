@@ -16,7 +16,7 @@
   {:key key :ws ws :command {:command :open-unit :unit unit :project "p" :goal "g"}})
 
 (defn- next-within [conn]
-  (deref (future (api/next-message conn)) 10000 ::no-message))
+  (deref (future (api/next-message conn)) 60000 ::no-message))
 
 (defmacro with-core
   "A writer over a fresh store, its commands on `core-sock` and its reads on `read-sock`, as the
@@ -74,9 +74,9 @@
             (is (:events (api/request c (assoc (open-unit "ws" "k1" "u") :op :command))) "a command is answered meanwhile")
             (api/disconnect c))
           (.countDown release)
-          (is (= {:workstreams []} (deref slow 10000 ::none))
+          (is (= {:workstreams []} (deref slow 60000 ::none))
               "the slow read answers from the one snapshot it began with, before the command")
-          (is (map? (:state (deref waiting 10000 ::none)))))))))
+          (is (map? (:state (deref waiting 60000 ::none)))))))))
 
 (deftest a-core-from-before-position-still-reads-as-serving
   ;; a rollback's restore asks the core it put back whether it serves: one from before `:position`

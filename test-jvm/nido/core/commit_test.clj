@@ -26,23 +26,23 @@
      (try ~@body
           (finally (writer/stop! ~w) (store/close ~s)))))
 
-(defn- answer [p] (deref p 10000 ::no-answer))
+(defn- answer [p] (deref p 60000 ::no-answer))
 
 (defn- within
-  "Whether `pred` holds within ten seconds, polled: for what a test sees only some time after the
+  "Whether `pred` holds within a minute, polled: for what a test sees only some time after the
    call that caused it."
   [pred]
-  (let [deadline (+ (System/currentTimeMillis) 10000)]
+  (let [deadline (+ (System/currentTimeMillis) 60000)]
     (loop []
       (cond (pred) true
             (> (System/currentTimeMillis) deadline) false
             :else (do (Thread/sleep 10) (recur))))))
 
 (defn- next-within
-  "The next message on `conn`, or ::no-message when none comes within ten seconds — so a stream
+  "The next message on `conn`, or ::no-message when none comes within a minute — so a stream
    that ends short fails its test instead of hanging the suite."
   [conn]
-  (deref (future (api/next-message conn)) 10000 ::no-message))
+  (deref (future (api/next-message conn)) 60000 ::no-message))
 
 (deftest a-command-is-answered-with-what-committed-and-a-repeat-with-the-same
   (with-writer [w s db {}]

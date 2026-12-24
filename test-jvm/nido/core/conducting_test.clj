@@ -64,7 +64,7 @@
     (try
       (with-redefs-fn {#'pcore/nido-root (constantly dir)
                        #'launch/cgroup-pid-refusals (or (:refusals runner-opts) (constantly nil))}
-        #(body-fn {:s s :cmd! (fn [c] (deref (writer/submit! w {:key (str "person-" (swap! n inc)) :ws "ws" :command c}) 10000 nil))}))
+        #(body-fn {:s s :cmd! (fn [c] (deref (writer/submit! w {:key (str "person-" (swap! n inc)) :ws "ws" :command c}) 60000 nil))}))
       (finally (buffer/stop! b) (turn/stop! r) (api/close! srv) (writer/stop! w) (store/close s))))))
 
 (defn- up!
@@ -96,13 +96,13 @@
      (open-up! cmd! "u" "pick a database"
                {:executor :fake :instructions "echo '{:outcome :asked :call {:id \"c\" :question \"which db?\"}}'"
                 :on-resume "echo \"{:outcome :completed :detail {:summary \\\"done\\\"}}\""})
-     (is (await-until #(= :completed (get-in (store/state s "ws") [:jobs "u first" :status])) 30000)
+     (is (await-until #(= :completed (get-in (store/state s "ws") [:jobs "u first" :status])) 60000)
          "the unit job asked, the conductor answered, the rules resumed it, and it finished")
      (is (= {:answered "use Postgres"} (get-in (store/state s "ws") [:jobs "u first" :resolution])))
      (is (await-until #(and (empty? (:inbox (store/state s "ws")))
                             (every? (comp #{:completed} :status) (conductor-turns s))
                             (= 2 (count (conductor-turns s))))
-                      30000)
+                      60000)
          "the conductor heard the ask, then the finish, each once")
      (is (empty? (d-awaiting s)) "nothing was put to the person"))))
 
@@ -112,11 +112,11 @@
      "echo '{:outcome :asked :call {:id \"c\" :question \"open unit b?\" :explored \"x\" :options [{:option \"yes\" :consequence \"That is what happens.\"} {:option \"no\" :consequence \"That is what happens.\"}] :recommendation \"yes\"}}'")
    (fn [{:keys [s cmd!]}]
      (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
-     (is (await-until #(seq (d-awaiting s)) 30000) "the rules raised the conductor's ask to the person")
+     (is (await-until #(seq (d-awaiting s)) 60000) "the rules raised the conductor's ask to the person")
      (let [[a] (d-awaiting s)]
        (is (= "open unit b?" (get-in a [:content :question])))
        (cmd! {:command :answer-operator-ask :ask (:id a) :answer "yes"}))
-     (is (await-until #(every? (comp #{:completed} :status) (conductor-turns s)) 30000)
+     (is (await-until #(every? (comp #{:completed} :status) (conductor-turns s)) 60000)
          "the person's answer resumed the conductor job, which finished"))))
 
 (deftest a-conductor-that-keeps-failing-stops-being-woken
@@ -124,7 +124,7 @@
    (fn [& _] "echo 'not an outcome'")
    (fn [{:keys [s cmd!]}]
      (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
-     (is (await-until #(= 3 (:conductor-failures (store/state s "ws"))) 30000))
+     (is (await-until #(= 3 (:conductor-failures (store/state s "ws"))) 60000))
      (Thread/sleep 1000)
      (is (= 3 (count (conductor-turns s))) "no fourth wake")
      (is (seq (:inbox (store/state s "ws"))) "and nothing it was told is lost"))))
@@ -139,7 +139,7 @@
        (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
        (up! cmd! "u" "/tmp")
        (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
-       (is (await-until #(= 1 (:conductor-exhaustions (store/state s "ws"))) 30000))
+       (is (await-until #(= 1 (:conductor-exhaustions (store/state s "ws"))) 60000))
        (Thread/sleep 1500)
        (let [st (store/state s "ws")
              [k] (conductor-turns s)]
@@ -158,7 +158,7 @@
      (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
      (up! cmd! "u" "/nonexistent/nido-test")
      (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "true"}})
-     (is (await-until #(= :failed (get-in (store/state s "ws") [:jobs "t" :status])) 30000)
+     (is (await-until #(= :failed (get-in (store/state s "ws") [:jobs "t" :status])) 60000)
          "a launch that throws ends the job rather than leaving it running")
      (is (= :launch-failed (get-in (store/state s "ws") [:jobs "t" :detail :reason])))
      (is (re-find #"No such file or directory" (str (get-in (store/state s "ws") [:jobs "t" :detail :message])))
@@ -236,10 +236,10 @@
      (is (await-until #(and (empty? (:inbox (store/state s "ws")))
                             (seq (conductor-turns s))
                             (every? (comp #{:completed} :status) (conductor-turns s)))
-                      30000))
+                      60000))
      (is (:events (cmd! {:command :set-watch :on {:kind :time :at (+ (System/currentTimeMillis) 1500)}
                          :why "a moment passes" :by :person})))
-     (is (await-until #(contains? (heard-kinds s) :watch-fired) 30000)
+     (is (await-until #(contains? (heard-kinds s) :watch-fired) 60000)
          "the buffer woke at the moment, fired it, and the conductor heard it"))))
 
 (deftest a-conductor-that-retried-a-session-is-woken-when-it-comes-up

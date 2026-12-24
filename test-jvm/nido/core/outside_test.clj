@@ -41,6 +41,13 @@
                :env  {"RESOLUTION" (pr-str resolution)}})
    :outcome (fn [{:keys [stdout]}] (last-map stdout))})
 
+(def patience-ms
+  "How long a test waits for something that does come: a loaded machine is slow to start the
+   processes an Attempt's start and end each take, so this is far past what they need. What a test
+   starts to be ended by nido runs for longer than every wait it is in, so none passes because the
+   process ended by itself."
+  60000)
+
 (defn- await-until [f ms]
   (let [end (+ (System/currentTimeMillis) ms)]
     (loop [] (or (f) (when (< (System/currentTimeMillis) end) (Thread/sleep 25) (recur))))))
@@ -72,7 +79,7 @@
          n# (atom 0)
          ~binding {:s s# :w w# :runner runner# :root root#
                    :cmd! (fn [ws# c#] (deref (writer/submit! w# {:key (str "test-" (swap! n# inc)) :ws ws# :command c#})
-                                             10000 nil))}]
+                                             patience-ms nil))}]
      (try ~@body
           (finally (turn/stop! runner#) (writer/stop! w#) (store/close s#)))))
 
@@ -114,7 +121,7 @@
   (with-core [{:keys [s cmd!]} {}]
     (open! cmd!)
     (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'")})
-    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
     (let [{[ended :as events] :events} (store/command-outcome s "outcome/ws/t/1")
           ;; the store keeps what the command decided; the AccountingRow is folded from it
@@ -142,7 +149,7 @@
     (open! cmd!)
     (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec {:instructions "echo '{:outcome :completed :detail {:summary \"default\"}}'"}})
-    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= {:summary "default"} (:detail (turn-of s "ws" "t"))))))
 
 (deftest an-attempt-waits-for-its-admission
@@ -154,14 +161,14 @@
         runner (reset! runner-ref (turn/start {:root (str dir "/turns") :executors {:fake fake}
                                                :submit #(writer/submit! w %)}))
         n (atom 0)
-        cmd! (fn [ws c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws ws :command c}) 10000 nil))]
+        cmd! (fn [ws c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws ws :command c}) patience-ms nil))]
     (try
       (open! cmd!)
       (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
       (Thread/sleep 500)
       (is (nil? (:started-ms (launch/kept-record "ws/t" 1))) "no Attempt starts before the dispatcher admits it")
       (cmd! "ws" {:command :admit-job :job "t"})
-      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000) "and it starts once admitted")
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms) "and it starts once admitted")
       (finally (turn/stop! runner) (writer/stop! w) (store/close s))))))
 
 (deftest an-attempt-acts-for-the-clutch-of-the-core-that-starts-it
@@ -173,7 +180,7 @@
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec "echo \"{:outcome :completed :detail {:home \\\"$NIDO_HOME\\\" :machine \\\"$NIDO_MACHINE\\\" :job \\\"$NIDO_CORE_JOB\\\" :ws \\\"$NIDO_CORE_WS\\\"}}\""
                               :cwd "/tmp")})
-      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
       (is (= {:home "/nowhere-m" :machine "/nowhere" :job "t" :ws "ws"} (:detail (turn-of s "ws" "t")))))))
 
 (deftest an-asked-job-ends-and-resumes-with-its-resolution
@@ -182,21 +189,21 @@
     (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec (spec "echo '{:outcome :asked :call {:id \"c1\" :question \"which?\"}}'"
                             :on-resume "echo \"{:outcome :completed :detail {:resumed-with $RESOLUTION}}\"")})
-    (is (await-until #(= :asked (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :asked (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= "which?" (get-in (turn-of s "ws" "t") [:call :question])))
     (cmd! "ws" {:command :answer-call :job "t" :answer "this"})
     (Thread/sleep 300)
     (is (nil? (:started-ms (launch/kept-record "ws/t" 2)))
         "a resolution alone starts nothing: no Attempt runs the Job until it is resumed")
     (cmd! "ws" {:command :resume-job :job "t"})
-    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= {:resumed-with {:answered "this"}} (:detail (turn-of s "ws" "t"))))))
 
 (deftest output-that-is-no-outcome-fails-the-job-and-leaves-its-actions-unknown
   (with-core [{:keys [s cmd!]} {}]
     (open! cmd!)
     (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo 'I did some things'")})
-    (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= #{(d/attempt-unknown-key "t" 1)} (get-in (store/state s "ws") [:units "u" :unknowns])))
     (testing "and a report that is not one of the four outcomes is failed"
       (is (= :failed (:outcome (turn/parse-outcome {:outcome :finished}))))
@@ -208,7 +215,7 @@
     (open! cmd!)
     (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec (spec "echo 'starting' >&2; echo 'oh no: Bun has crashed.' >&2; exit 134")})
-    (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
+    (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= {:reason :ended-without-outcome :stderr "starting\noh no: Bun has crashed."}
            (:detail (turn-of s "ws" "t")))
         "the last it wrote to stderr is kept beside the reason"))
@@ -220,8 +227,8 @@
 (deftest an-attempt-past-its-deadline-is-cancelled
   (with-core [{:keys [s cmd!]} {}]
     (open! cmd!)
-    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 30" :deadline-ms 300)})
-    (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 10000))
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 300" :deadline-ms 300)})
+    (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) patience-ms))
     (is (= {:reason :deadline} (:detail (turn-of s "ws" "t"))))))
 
 (deftest an-attempt-is-told-when-its-deadline-ends-it
@@ -231,7 +238,7 @@
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec "echo \"{:outcome :completed :detail {:deadline $NIDO_CORE_DEADLINE}}\""
                               :deadline-ms 60000)})
-      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))
       (is (<= (+ before 60000) (:deadline (:detail (turn-of s "ws" "t"))) (+ (System/currentTimeMillis) 60000))
           "the epoch millisecond its deadline falls at: its launch plus the spec's :deadline-ms"))))
 
@@ -239,12 +246,12 @@
   (with-core [{:keys [s cmd!]} {}]
     (let [pid-f (io/file (temp-dir) "pid")]
       (open! cmd!)
-      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str "echo $$ > " pid-f "; sleep 30"))})
-      (is (await-until #(pid-in pid-f) 10000))
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str "echo $$ > " pid-f "; sleep 300"))})
+      (is (await-until #(pid-in pid-f) patience-ms))
       (let [pid (pid-in pid-f)]
         (is (alive? pid))
         (cmd! "ws" {:command :hold-unit :unit "u"})
-        (is (await-until #(not (alive? pid)) 10000) "the Attempt is ended through the launcher")
+        (is (await-until #(not (alive? pid)) patience-ms) "the Attempt is ended through the launcher")
         (Thread/sleep 300)
         (is (= {:status :cancelled :ended-by :takeover}
                (select-keys (turn-of s "ws" "t") [:status :ended-by]))
@@ -262,13 +269,13 @@
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "sleep 300 & echo $! > " child-f "; "
                                    "echo '{:outcome :completed :detail {:summary \"done\"}}'; wait"))})
-      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000)
+      (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms)
           "the executor ends it through the launcher and records the outcome its output carries")
       (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
       (is (= {:kind :deciding} (d/activity (store/state s "ws")))
           "and the conductor is owed the Job's end")
       (let [child (pid-in child-f)]
-        (is (await-until #(not (alive? child)) 5000) "the watcher it left is ended with its tree")))))
+        (is (await-until #(not (alive? child)) patience-ms) "the watcher it left is ended with its tree")))))
 
 (def answer-fake
   "`fake` whose outcome is the last line of stdout that is an EDN map, whatever follows it, and
@@ -280,30 +287,37 @@
     (assoc fake :outcome outcome :settled? (comp some? outcome))))
 
 (deftest an-attempt-ends-at-its-final-answer-while-what-it-left-keeps-writing
-  ;; A window run from the output's last change would stay open for as long as the writer writes: two
-  ;; minutes and more, twice what is waited here. Ending an Attempt reads its Enclosure through
+  ;; A window run from the output's last change would stay open for as long as the writer writes: five
+  ;; minutes and more, far past what is waited here. Ending an Attempt reads its Enclosure through
   ;; processes started one after another, which a loaded machine is slow to start.
   (with-core [{:keys [s cmd!]} {:executors {:fake answer-fake} :settle-ms 300 :check-ms 50}]
     (let [child-f (io/file (temp-dir) "child")]
       (open! cmd!)
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
-                  :spec (spec (str "(for i in $(seq 1 2400); do echo tick; sleep 0.05; done) & echo $! > " child-f "; "
+                  :spec (spec (str "(for i in $(seq 1 6000); do echo tick; sleep 0.05; done) & echo $! > " child-f "; "
                                    "echo '{:outcome :completed :detail {:summary \"done\"}}'; wait"))})
       (try
-        (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 60000)
+        (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms)
             "the window runs from the answer, not from the output's last change")
         (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
-        (is (await-until #(not (alive? (pid-in child-f))) 5000) "and the writer it left is ended with it")
+        (is (await-until #(not (alive? (pid-in child-f))) patience-ms) "and the writer it left is ended with it")
         (finally
           (some-> (pid-in child-f) ProcessHandle/of (.orElse nil) .destroyForcibly))))))
 
 (deftest an-attempt-still-working-is-not-ended
   (with-core [{:keys [s cmd!]} {:executors {:fake settling-fake} :settle-ms 200 :check-ms 50}]
     (open! cmd!)
-    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo working; sleep 1; echo '{:outcome :completed}'")})
-    (Thread/sleep 600)
-    (is (= :running (:status (turn-of s "ws" "t"))) "output that is no final answer is not settled")
-    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))))
+    (let [dir (temp-dir) at-work (io/file dir "pid") go (io/file dir "go")]
+      ;; it works until the test lets it answer, for two minutes at most
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
+                  :spec (spec (str "echo working; echo $$ > " at-work "; "
+                                   "for i in $(seq 1 2400); do [ -e " go " ] && break; sleep 0.05; done; "
+                                   "echo '{:outcome :completed}'"))})
+      (is (await-until #(pid-in at-work) patience-ms))
+      (Thread/sleep 600)
+      (is (= :running (:status (turn-of s "ws" "t"))) "output that is no final answer is not settled")
+      (spit go ""))
+    (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) patience-ms))))
 
 ;; ── the reaper ───────────────────────────────────────────────────────────────
 
@@ -312,8 +326,8 @@
     (let [pid-f (io/file (temp-dir) "pid")
           submitted (atom [])]
       (open! cmd!)
-      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str "echo $$ > " pid-f "; sleep 60"))})
-      (is (await-until #(and (pid-in pid-f) (d/attempt-recorded? (turn-of s "ws" "t"))) 10000))
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str "echo $$ > " pid-f "; sleep 300"))})
+      (is (await-until #(and (pid-in pid-f) (d/attempt-recorded? (turn-of s "ws" "t"))) patience-ms))
       (let [pid (pid-in pid-f)]
         ;; Read as a core whose Launcher is gone: its Job is failed, then its Enclosure ended.
         (rec/reap! {:states (fn [] {"ws" (store/state s "ws")})
@@ -327,8 +341,8 @@
                              ((juxt :command :job :outcome :detail) c)))
                   @submitted)
             "the reaper fails the Job, saying its Launcher is gone")
-        (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
-        (is (await-until #(not (alive? pid)) 10000)
+        (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) patience-ms))
+        (is (await-until #(not (alive? pid)) patience-ms)
             "its Enclosure, whose owner has ended, is ended by the same pass")))))
 
 (deftest a-reap-pass-ends-only-once-the-port-has-answered
@@ -374,7 +388,7 @@
       ;; …and its pid, naming a process group long gone: only one shown gone is recorded failed
       (spit (io/file legacy "pid") "99999999")
       (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
-      (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
+      (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) patience-ms))
       (is (= {:reason :launcher-gone :legacy true} (:detail (turn-of s "ws" "t"))))
       (is (nil? (:started-ms (launch/kept-record "ws/t" 1))) "and nothing is started in its place"))))
 
@@ -395,7 +409,7 @@
                                          {:exit 1 :out "" :err "kill: -4242: Operation not permitted"})
                                      (call! argv opts)))]
         (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
-        (is (await-until #(seq @kills) 10000) "its group was probed")
+        (is (await-until #(seq @kills) patience-ms) "its group was probed")
         (Thread/sleep 500)
         (is (not= :failed (:status (turn-of s "ws" "t")))
             "an unanswered probe leaves the Attempt running, for the next pass")
@@ -536,7 +550,7 @@
       (reap)
       (is (= :running (:status (turn-of s session-k "pg"))) "running while its process runs")
       (spit go "")
-      (is (await-until #(= {:exit 7} (launch/exit-of (str "attempt:1:" session-k "/pg"))) 10000))
+      (is (await-until #(= {:exit 7} (launch/exit-of (str "attempt:1:" session-k "/pg"))) patience-ms))
       (reap)
       (is (= :failed (get-in (turn-of s session-k "pg") [:machine :state])))
       (is (= {:code 7} (get-in (turn-of s session-k "pg") [:machine :attempts 0 :exit]))

@@ -197,7 +197,7 @@
             holder (future (locking (:lock s) (deliver held true) @release))]
         @held
         (try
-          (is (= ["j1"] (map :job (deref (future (rows s)) 5000 ::waited)))
+          (is (= ["j1"] (map :job (deref (future (rows s)) 60000 ::waited)))
               "read while a commit holds the store's lock")
           (finally (deliver release true) @holder)))
       (testing "a prefix is read by the database: another stream's rows are never decoded"

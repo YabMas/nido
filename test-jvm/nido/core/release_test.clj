@@ -47,7 +47,7 @@
     (reset! parts {:b b :p p})
     (try
       @(submit {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "brian" :goal "g"}})
-      (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
+      (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 60000))
       (is (= "/wt/u1" (get-in (store/state s "ws") [:units "u1" :session :cwd])))
       (is (= "u1" (get-in (store/state s "ws") [:units "u1" :session :name]))
           "the unit records the session its :up ran under")
@@ -87,7 +87,7 @@
                               :run-verb (fake-verb calls)})]
       (try
         (provision/changed! p (store/changed-since s 0))
-        (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
+        (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 60000))
         (is (= 1 (count @calls)))
         (finally (writer/stop! w) (store/close s))))))
 
@@ -98,7 +98,7 @@
     (try
       @(writer/submit! w {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "p" :goal "g"}})
       (provision/changed! p (store/changed-since s 0))
-      (is (await-until #(= :failed (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
+      (is (await-until #(= :failed (get-in (store/state s "ws") [:units "u1" :session :status])) 60000))
       (is (= [{:kind :session-failed :unit "u1" :want :up :detail "no such project"}]
              (map #(dissoc % :id) (vals (:inbox (store/state s "ws"))))))
       (is (nil? (store/attempt s "ws" "u1")) "a failed up keeps nothing in control: the conductor retries it")

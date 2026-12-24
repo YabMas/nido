@@ -254,7 +254,7 @@
             (is (empty? @reads) "and reads nothing meanwhile")
             (is (= 2 (get-in (engine/value e) [:state :pos])) "the step it took is not held up")
             (.release builds)
-            (is (:ok (deref published 10000 nil)))))
+            (is (:ok (deref published 60000 nil)))))
         (is (= [0] @reads) "one build for the two, holding the slot")
         (doseq [[view sub] (map vector v0 subs)
                 :let [snap (serve/take! sub 0)]]
