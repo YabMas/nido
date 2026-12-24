@@ -77,7 +77,7 @@
   "The newest decision round naming design `design-seq`, stamped, when it lets the design proceed
    (`proceeding?`); nil when it does not or no round named it."
   [project ws-id design-seq]
-  (reading/proceeding-decision (whole-ledger-of project ws-id nil :proceeding-decision) design-seq))
+  (reading/proceeding-decision (entry/ledger-of project ws-id (ws/read-ws project ws-id)) design-seq))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] :boolean]}
   proceeding?

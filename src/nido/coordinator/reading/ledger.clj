@@ -98,6 +98,18 @@
   (when-let [row (->> (:entries ledger) (filter #(= kind (:kind %))) (sort-by :seq) last)]
     (entry-at ledger kind (:seq row))))
 
+(defn ^{:malli/schema [:=> [:cat :Ledger :keyword :any] [:maybe :map]]}
+  newest-where
+  "The newest entry of `kind` that reads and satisfies `pred`, or nil when none does: what the last
+   of `of-kind`'s entries satisfying it would be, an entry that does not read passed over there as
+   here. Entries are read newest first and none past the one answered, so a reading wanting one
+   entry of a kind that holds many does not read them all. Throws as `of-kind` does."
+  [ledger kind pred]
+  (if-let [read (when-not (get (:parsed ledger) kind) (:read ledger))]
+    (some (fn [{n :seq}] (when-let [e (read n)] (when (pred e) e)))
+          (->> (:entries ledger) (filter #(= kind (:kind %))) (sort-by :seq) reverse))
+    (last (filter pred (of-kind ledger kind)))))
+
 (def status-kinds
   "Entry kinds that record a decision about a workstream's status — settled, reopened, put at a
    stage, findings resolved, born a one-off, the pipeline activated, a Notion status seen, a

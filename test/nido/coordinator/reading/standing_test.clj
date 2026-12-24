@@ -168,3 +168,46 @@
            (select-keys (try (ledger/of-kind l :intent) (catch clojure.lang.ExceptionInfo e (ex-data e)))
                         [:reason :kind])))
     (is (thrown? clojure.lang.ExceptionInfo (reading/of-intent l {:seq 1})))))
+
+;; ── the newest decision naming a design ──────────────────────────────────────
+
+(defn- decisions
+  "`n` rows drawn from `rng`, most of them decision rounds naming one of designs 1 to 3 — each
+   {:row :entry}, :entry nil for one that does not read."
+  [^java.util.Random rng n]
+  (vec (for [i (range 1 (inc n))
+             :let [kind (if (< (.nextDouble rng) 0.7) :design-decision :design)
+                   entry (cond-> {:seq i :at (str "t" i)}
+                           (= :design-decision kind)
+                           (assoc :design-seq (inc (.nextInt rng 3))
+                                  :recommend (if (.nextBoolean rng) :proceed :revise) :checks [] :findings []))]]
+         {:row {:seq i :kind kind :at (str "t" i)} :entry (when (< (.nextDouble rng) 0.75) entry)})))
+
+(deftest the-newest-decision-is-found-reading-no-older-one
+  (let [met (atom #{})]
+    (doseq [seed (range 400)
+            :let [rng   (java.util.Random. seed)
+                  es    (decisions rng (.nextInt rng 14))
+                  entry (into {} (map (juxt (comp :seq :row) :entry)) es)
+                  ;; the rows in any order: a ledger is read by seq
+                  rows  (vec (shuffle (map :row es)))
+                  ds    (filter #(= :design-decision (:kind (:row %))) es)]
+            design [1 2 3 4]]
+      (let [naming (filter #(= design (:design-seq (:entry %))) ds)
+            ;; the reading as it was: every round read, the last that names the design judged
+            newest (:entry (last naming))
+            want   (when (some-> newest report/proceeds?) newest)
+            asked  (atom [])
+            l      (ledger/read-by :brian "ws-1" rows (fn [n] (swap! asked conj n) (entry n)))
+            by-kind (ledger/handed :brian "ws-1" rows {:design-decision (into [] (keep :entry) ds)})
+            needed (->> (map (comp :seq :row) ds) reverse
+                        (take-while #(>= % (:seq newest 0))))]
+        (is (= want (reading/proceeding-decision l design)) (str "seed " seed " design " design))
+        (is (= needed @asked) (str "seed " seed " design " design ": what was read"))
+        (is (= want (reading/proceeding-decision by-kind design)) (str "seed " seed " design " design ", by kind"))
+        (swap! met into (cond-> #{(cond want :proceeds newest :sent-back :else :none-names-it)}
+                          (next naming) (conj :several-name-it)
+                          (some nil? (map entry needed)) (conj :a-newer-one-does-not-read)
+                          (< (count needed) (count ds)) (conj :older-left-unread)))))
+    (is (= #{:proceeds :sent-back :none-names-it :several-name-it :a-newer-one-does-not-read :older-left-unread} @met)
+        "the ledgers reach every case")))

@@ -43,7 +43,7 @@
     "The newest decision round naming a design, when it lets the design proceed — the record a
      person owes the grant over; nil when it does not or none named it."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:design-seq :int]] [:maybe :map]]
-     :delegates [reading/proceeding-decision workstream/entries-of]})
+     :delegates [reading/proceeding-decision workstream/read-ws entry/ledger-of]})
   (Operation proceeding?
     "Whether the newest decision round naming a design lets it proceed — the round's answer as
      it stands now, so a later sendback retracts an earlier proceed."

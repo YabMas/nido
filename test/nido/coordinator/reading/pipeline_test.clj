@@ -350,6 +350,23 @@
                              (catch clojure.lang.ExceptionInfo e (ex-data e)))
                         [:reason :design])))))
 
+(deftest of-the-decisions-only-the-newest-naming-its-design-is-read
+  (let [entries {1  {:kind :intent} 2 {:kind :baseline :intent {:seq 1}}
+                 3  (assoc a-design :kind :design :baseline {:seq 2} :intent {:seq 1})
+                 4  {:kind :design-decision :design-seq 3 :recommend :recut}
+                 5  {:kind :design-decision :design-seq 3 :recommend :proceed}
+                 6  {:kind :intent :supersedes {:seq 1}} 7 {:kind :baseline :intent {:seq 6} :supersedes {:seq 2}}
+                 8  (assoc a-design :kind :design :baseline {:seq 7} :intent {:seq 6})
+                 9  {:kind :design-decision :design-seq 8 :recommend :recut}
+                 10 {:kind :design-decision :design-seq 8 :recommend :proceed}}
+        asked   (atom [])
+        l       (ledger/read-by :brian "ws" (vec (for [[n e] (sort-by key entries)] {:seq n :kind (:kind e)}))
+                                (fn [n] (swap! asked conj n) (assoc (dissoc (entries n) :kind) :seq n)))
+        placed  (reading/of l {:binding {:qa nil :landing :push-main} :standings {8 {:decidable? true}}})]
+    (is (keyword? (:at placed)))
+    (is (= [] (reading/amendment-owed l 6)) "the goal's amendment was decided, which is asked of the decisions too")
+    (is (= #{10} (set (filter #(= :design-decision (:kind (entries %))) @asked))))))
+
 ;; [one-rendering-of-an-owed-amendment]
 (deftest what-an-amendment-owes-rides-beside-its-first-stage-unless-a-retraction-chose-it
   (let [amended [:intent {:format :intent :goal "g2" :done-when ["d"] :supersedes {:seq 1 :why "moved"}}]

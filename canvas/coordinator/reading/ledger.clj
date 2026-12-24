@@ -65,6 +65,11 @@
      older one in its place."
     {:signature [:=> [:catn [:ledger Ledger] [:kind :keyword]] [:maybe :map]]
      :delegates [entry-at]})
+  (Operation newest-where
+    "The newest entry of a kind that reads and satisfies a predicate, or nil: read newest first, and
+     none past the one answered."
+    {:signature [:=> [:catn [:ledger Ledger] [:kind :keyword] [:pred :any]] [:maybe :map]]
+     :delegates [of-kind]})
   (Operation newest-record
     "The index row of the newest entry that records the work rather than a status decision, or nil."
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]})

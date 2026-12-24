@@ -76,7 +76,7 @@
     "The newest decision round naming a design, when it lets the design proceed — the record a
      person owes the grant over; nil when it does not or none named it."
     {:signature [:=> [:catn [:ledger Ledger] [:design-seq :int]] [:maybe :map]]
-     :delegates [ledger/of-kind]})
+     :delegates [ledger/newest-where]})
   (Operation of-baseline
     "Whether a stamped baseline still stands — scoped for a goal nothing has replaced since, and not
      retracted — and whether a review found it sufficient at its own number, which nothing on the

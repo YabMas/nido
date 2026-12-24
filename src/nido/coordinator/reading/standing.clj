@@ -620,12 +620,11 @@
 (defn ^{:malli/schema [:=> [:cat :Ledger :int] [:maybe :map]]}
   proceeding-decision
   "The newest decision round naming design `design-seq`, stamped, when it lets the design proceed
-   (`report/proceeds?`); nil when it does not or no round named it."
+   (`report/proceeds?`); nil when it does not or no round named it. A round that does not read names
+   nothing, so the newest that reads answers."
   [ledger design-seq]
-  (some->> (ledger/of-kind ledger :design-decision)
-           (filter #(= design-seq (:design-seq %)))
-           last
-           (#(when (report/proceeds? %) %))))
+  (when-let [round (ledger/newest-where ledger :design-decision #(= design-seq (:design-seq %)))]
+    (when (report/proceeds? round) round)))
 
 (defn ^{:malli/schema [:=> [:cat :Ledger :map] :map]}
   of-baseline

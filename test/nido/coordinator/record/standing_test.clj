@@ -6,6 +6,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.history :as history]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
@@ -686,8 +687,8 @@
 
 (deftest proceeding-is-the-newest-decision-naming-the-design
   (let [decisions (atom [])]
-    (with-redefs [ws/entries-of (fn [_ _ kind]
-                                  (when (= :design-decision kind) @decisions))]
+    (with-redefs [ws/read-ws   (fn [_ id] {:id id :entries (vec (map-indexed (fn [i _] {:seq (inc i) :kind :design-decision}) @decisions))})
+                  entry/parsed (fn [_ n] (some-> (get @decisions (dec n)) (assoc :seq n)))]
       (is (false? (standing/proceeding? :brian "ws-1" 5)) "no round named it")
       (reset! decisions [{:design-seq 5 :recommend :proceed}])
       (is (true? (standing/proceeding? :brian "ws-1" 5)))
