@@ -545,12 +545,19 @@
 
 (defn- carry-chat!
   "Record the chat the session in `project-dir` ran on runtime `from` on `to`'s Session, which it
-   has moved to. What it could not record is said, never thrown: the chat runs on either way, and
-   only what it spends from here is missing from `to`'s row. Answers the Enclosures it runs in."
-  [project-name from to project-dir session-name]
+   moves to. After a down that left it to `to` (`stays?` false), what it could not record is said,
+   never thrown: the chat runs on either way, and only what it spends from here is missing from
+   `to`'s row. Where `from` stays up for others, its record on `to` is all that keeps the chat when
+   `from` goes down later, so this throws, before the session has left, unless it was recorded.
+   Answers the Enclosures it runs in."
+  [project-name from to project-dir session-name stays?]
   (let [a (service-job/carry-chat! project-name from to
                                    (session-chat-dirs project-name project-dir session-name))]
     (when-not (contains? #{nil :recorded} (:answer a))
+      (when stays?
+        (throw (ex-info (str "The session's chat was not recorded on " to ", so the session stays on "
+                             from ": " (or (some-> (:reason a) name) (:cause a) (pr-str a)))
+                        {:reason :chat-not-carried :from from :to to :answer a})))
       (println (str "warning: the session's chat was not recorded on " to ", so its tokens are not"
                     " metered there: " (or (some-> (:reason a) name) (:cause a) (pr-str a)))))
     (:chats a)))
@@ -568,6 +575,21 @@
   (ex-info (str "Runtime " instance-id "'s down was not committed, so " why ": "
                 (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
            {:reason :down-not-committed :instance-id instance-id :down down}))
+
+(defn- uncommitted?
+  "Whether down answer `down` left a chat of the runtime's Session as it was, unnamed: it was not
+   committed, and does not show there is no such Session."
+  [down]
+  (not (or (= :committed (:answer down)) (no-session? down))))
+
+(defn- kept-chat
+  "What a restart whose down answered `down` hands the start that follows of the chat it kept: the
+   Enclosures it runs in, or, where the down could not name them, that the runtime's ports stay
+   held, since a chat that may run on may still name them."
+  [down]
+  (cond-> {}
+    (seq (:chats down))             (assoc :chats (:chats down))
+    (and down (uncommitted? down))  (assoc :hold-ports? true)))
 
 (defn- let-go-of-ports!
   "Release the ports held for runtime `instance-id`, which has stopped, but for those a chat that
@@ -685,7 +707,10 @@
            (catch Exception e
              (println (str "warning: error releasing " instance-id "'s shared-cluster claim: "
                            (ex-message e)))))
-      (try (when-not (and (= :kept chat) (seq runs-on))
+      ;; A down not committed ended no chat, and named none: the ports stay the runtime's, since a
+      ;; chat that may run on may still name them.
+      (try (when-not (or (and (= :kept chat) (seq runs-on))
+                         (uncommitted? down))
              (let-go-of-ports! instance-id runs-on))
            (catch Exception e
              (println (str "warning: error releasing " instance-id "'s ports: " (ex-message e))))))
@@ -949,7 +974,7 @@
         (some-> @started roll-back!)
         (when-let [chats (seq (:chats opts))]
           (proc/keep-ports-for-chat! instance-id chats #{}))
-        (proc/release-ports! instance-id))
+        (when-not (:hold-ports? opts) (proc/release-ports! instance-id)))
       (throw e)))))))
 
 (defn- session-alive?
@@ -1278,7 +1303,7 @@
                  down  (stop-services! existing (:instance-id existing) (when keep? :kept))]
              (when (and (not keep?) (seq (:chats down))) (println chat-ended-note))
              (start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
-                              (cond-> opts keep? (assoc :chats (:chats down)))
+                              (cond-> opts keep? (merge (kept-chat down)))
                               others (:project-dir existing) prepared)))
         nil))
       (let [join    #(assoc % :members (assoc (state/members %) (str project-dir) session-name))
@@ -1322,10 +1347,13 @@
         ;; down must reach to end its chat, should the start that follows fail.
         _        (when runs-on?
                    (state/note-chat-runtime! project-dir instance-id session-name))
+        carry!   #(carry-chat! project-name on instance-id project-dir session-name stays?)
+        ;; With no down to leave the chat to the other runtime, it is recorded there first.
+        carried  (when stays? (carry!))
         down     (stop! (when runs-on? {:to instance-id}))
-        chats    (if runs-on?
-                   (carry-chat! project-name on instance-id project-dir session-name)
-                   (:chats down))]
+        chats    (cond stays? carried
+                       keep?  (carry!)
+                       :else  (:chats down))]
     (cond
       (or keep? (empty? chats)) nil
       (not stays?)              (println chat-ended-note)
@@ -1413,8 +1441,8 @@
 (defn- restart-stop!
   "Run `stop!`, a restart's stop of the session in `project-dir`, on runtime `on` and coming up on
    `instance-id`, with its down saying what becomes of the chat: that it runs on where `keep?`, on
-   the runtime it moves to where that is another. Answers the Enclosures of a chat that runs on
-   through a restart of its own runtime, whose ports the start keeps for it."
+   the runtime it moves to where that is another. Answers what the start is handed of a chat that
+   runs on through a restart of its own runtime (`kept-chat`), whose ports it keeps for it."
   [project-dir project-name on instance-id session-name keep? stop!]
   (let [stop (fn [chat]
                (let [down (atom nil)]
@@ -1431,12 +1459,13 @@
                           (fs/exists? data))
             ;; As a move's: what a later down ends the chat by, should the start fail.
             _        (when keep? (state/note-chat-runtime! project-dir instance-id session-name))
-            chats    (:chats (stop (when keep? :kept)))
+            down     (stop (when keep? :kept))
+            chats    (:chats down)
             dropped? (and keep? own? (not (fs/exists? data)))]
         (when dropped?
           (let-go-of-ports! instance-id (:held (end-moved-chat! project-dir))))
         (when (and (seq chats) (or dropped? (not keep?))) (println chat-ended-note))
-        (when (and keep? (not dropped?)) chats)))))
+        (when (and keep? (not dropped?)) (kept-chat down))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map :any [:maybe :any]] :any]}
   restart-session!
@@ -1475,13 +1504,14 @@
                  (when refused! (refused!))
                  (throw e))))]
     (let [on    (resolve-instance-id project-dir)
-          chats (restart-stop! project-dir project-name on instance-id (:session-name opts)
+          {:keys [chats] :as kept}
+          (restart-stop! project-dir project-name on instance-id (:session-name opts)
                                (boolean (when on (keeps-database? on instance-id existing join? dest)))
                                stop!)]
       (try
         (start-session! project-dir (cond-> opts
-                                      candidate   (assoc :candidate candidate :main main)
-                                      (seq chats) (assoc :chats chats)))
+                                      candidate (assoc :candidate candidate :main main)
+                                      kept      (merge kept)))
         (catch Throwable e
           ;; A start that failed before it reached its services left the ports the chat knows held
           ;; for a runtime that is not up.
@@ -1565,7 +1595,7 @@
                                          (cond-> {:session-name member
                                                   :profile      profile
                                                   :runtime-key  (:runtime-key session)}
-                                           keep? (assoc :chats (:chats down)))
+                                           keep? (merge (kept-chat down)))
                                          (dissoc others dir) dir)]
           ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
           (when (and (:checkout session) (not (:checkout restarted)))

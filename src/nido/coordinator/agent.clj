@@ -941,7 +941,8 @@
    `(:dirs opts)`: its `:enclosures`, its `:conversations` and `:since`, the time that one accounted
    for it up to, which are what the chat is metered from here [session-row]. `:from` names the
    Session it leaves where that one stays up for others: the leaving is recorded there first, so its
-   next row carries none of the chat, and nothing is recorded here unless it was. Answers, a value and
+   next row carries none of the chat, and nothing is recorded here unless it was. Where it then could
+   not be recorded here, that Session is told the chat is its own still. Answers, a value and
    never thrown, :recorded — a chat already recorded there, or none to take over, read as
    recorded — the core's refusal, or that it was not reached."
   [{:keys [from to dirs enclosures conversations since]}]
@@ -951,13 +952,17 @@
           (not-reached (client/command! from (str "chat-left/" from "/" (random-uuid))
                                         {:command :open-chat-enclosure :enclosure enc
                                          :moved {:to k :dirs (vec dirs)}})))
-        (some (fn [enc]
-                (let [o (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" (random-uuid)) ; one may come back
+        (let [record! (fn [k enc]
+                        (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" (random-uuid)) ; one may come back
                                          {:command :open-chat-enclosure :enclosure enc
-                                          :moved {:since since :conversations conversations :dirs (vec dirs)}})]
-                  (when-not (= :chat-enclosure-open (get-in o [:refused :reason]))
-                    (not-reached o))))
-              enclosures)
+                                          :moved {:since since :conversations conversations :dirs (vec dirs)}}))]
+          (when-let [failed (some (fn [enc]
+                                    (let [o (record! k enc)]
+                                      (when-not (= :chat-enclosure-open (get-in o [:refused :reason]))
+                                        (not-reached o))))
+                                  enclosures)]
+            (when from (record! from (peek (vec enclosures))))
+            failed))
         {:answer :recorded})))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────

@@ -287,6 +287,58 @@
             (with-out-str (engine/stop-session! wt-a))
             (is (= [chat] (reap!)) "until the session goes down")))))))
 
+(deftest a-chat-whose-session-could-not-be-read-keeps-its-ports-through-a-restart
+  ;; the core answers no state, though it would have taken the down; no service runs as a Job, so
+  ;; the runtime stops all the same
+  (doseq [starts? [true false]]
+    (run-in :shared
+      (fn [{:keys [wt-a chat! reap! row]}]
+        (chat! "p--ws-1")
+        (let [port   (hold-port! "p--ws-1" 4100)
+              start! service/start-service!]
+          (with-redefs [client/state (fn [_] {:unavailable {:message "no core"}})
+                        service/start-service! (if starts? start! (fn [& _] (throw (ex-info "no JVM" {}))))]
+            (if starts?
+              (restart! wt-a "ws-1")
+              (is (thrown? clojure.lang.ExceptionInfo (restart! wt-a "ws-1")))))
+          (is (nil? (:down-at (row "p--ws-1"))) "no down is committed over an unread state")
+          (is (= "p--ws-1" (proc/port-holder port)) "nobody else is handed the port")
+          (is (empty? (reap!)) "and the chat runs on"))))))
+
+(deftest a-move-beside-others-waits-until-its-chat-is-recorded-where-it-goes
+  ;; b keeps the runtime up, so no down leaves a's chat to the other: its record there does
+  (doseq [fails [:chat-left :arrival :read]]
+    (testing fails
+      (run-in :shared
+        (fn [{:keys [wt-a wt-b chat! reap! row]}]
+          (let [chat (chat! "p--ws-1") command! client/command! state client/state
+                from (client/session-key "p" "p--ws-1") to (client/session-key "p" "p--ws-2")
+                none {:unavailable {:message "no core"}}
+                both {wt-a "a" wt-b "b"}]
+            (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+            (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                                   :project-dir (str wt-a "-checkout") :members both))
+            (with-redefs [client/command! (fn [k key c]
+                                            (if (and (= :open-chat-enclosure (:command c))
+                                                     (or (and (= :chat-left fails) (= k from))
+                                                         (and (= :arrival fails) (= k to))))
+                                              none
+                                              (command! k key c)))
+                          client/state (fn [k] (if (and (= :read fails) (= k from)) none (state k)))]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"chat was not recorded" (move! wt-a))))
+            (is (= "p--ws-1" (engine/resolve-instance-id wt-a)) "the session stays where it was")
+            (is (= both (:members (state/read-session "p--ws-1"))))
+            (is (some #(and (or (nil? (:dirs %)) (some #{wt-a} (:dirs %)))
+                            (not (contains? (:but-dirs %) wt-a)))
+                      (d/session-chat-windows (row "p--ws-1")))
+                "and its chat is metered there still")
+            (testing "and made again it moves, its chat outliving the runtime it left"
+              (move! wt-a)
+              (with-out-str (engine/stop-session! wt-b))
+              (is (empty? (reap!)))
+              (with-out-str (engine/stop-session! wt-a))
+              (is (= [chat] (reap!))))))))))
+
 (deftest a-chat-outlives-the-dashboards-restart
   ;; whose stop is `lifecycle/down!`, a verb of its own that names no chat
   (run-in :shared

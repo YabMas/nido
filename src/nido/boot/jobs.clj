@@ -56,6 +56,14 @@
                  (into held (map :id) (domain/session-chat-enclosures other)))))
       (filterv held ids))))
 
+(defn- unread
+  "The answer that the core was not reached, where `read`, its answer to a state read, is none; nil
+   where it read one."
+  [read]
+  (when (client/unavailable? read)
+    {:answer :unreachable
+     :cause  (str (get-in read [:unavailable :message] "the core did not answer"))}))
+
 (declare command-runner)
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
@@ -69,12 +77,16 @@
                   (client/command! session (str "outcome/" session "/" job "/1")
                                    {:command :record-outcome :job job :attempt 1 :outcome :failed
                                     :detail {:reason :not-started :because (str why)}}))
+   ;; no down is committed over a state that could not be read: which chat it would keep or end is
+   ;; unknown, and that is never answered as none
    :down        (fn [{:keys [session dirs chat]}]
-                  (let [st    (:state (client/state session))
+                  (let [read  (client/state session)
+                        st    (:state read)
                         chats (mapv :id (some-> st domain/session-chat-enclosures))
-                        a (agent/commit-session-down!
-                           {:session session :chat chat
-                            :measured {:conversations (chat-conversations session dirs)}})]
+                        a (or (unread read)
+                              (agent/commit-session-down!
+                               {:session session :chat chat
+                                :measured {:conversations (chat-conversations session dirs)}}))]
                     ;; which Enclosures the chat it kept, or ended, ran in, and which of them a
                     ;; down that ended it leaves running, held by another Session
                     (cond-> a
@@ -86,13 +98,15 @@
    ;; read after the down that left the chat to `to`, or while `from` stays up for others, which
    ;; then holds the chat's Enclosure still and is told the chat run in `dirs` is no longer its own
    :carry-chat  (fn [{:keys [from to dirs]}]
-                  (let [st   (:state (client/state from))
+                  (let [read (client/state from)
+                        st   (:state read)
                         chat (some-> st (domain/session-chat-to-carry (:session to)))
                         came (some #(when (some (set dirs) (:dirs %)) (:since %)) (:came chat))]
-                    (cond-> (agent/carry-chat!
-                             (cond-> (merge {:to to :dirs dirs} (dissoc chat :came))
-                               came (assoc :since came)
-                               (some-> st domain/session-chat-enclosures seq) (assoc :from from)))
+                    (cond-> (or (unread read)
+                                (agent/carry-chat!
+                                 (cond-> (merge {:to to :dirs dirs} (dissoc chat :came))
+                                   came (assoc :since came)
+                                   (some-> st domain/session-chat-enclosures seq) (assoc :from from))))
                       chat (assoc :chats (mapv :id (:enclosures chat))))))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!
