@@ -448,7 +448,9 @@
       (doseq [waiting ["r" "n first"]]
         (is (= :unit-is-rebasing (refusal s (admit waiting 51))) waiting))
       (testing "once it is made, the two that waited run one at a time"
-        (let [s (-> (ended s job 60 {:outcome :rebased :onto "c3" :from "c1"}) (steps (admit "r" 61)))]
+        (let [s (-> (ended s job 60 {:outcome :rebased :onto "c3" :from "c1"}))
+              _ (is (= :unit-has-active-job (refusal s (admit "n first" 61))) "the agent's rebase goes first")
+              s (steps s (admit "r" 61))]
           (is (= :unit-has-active-job (refusal s (admit "n first" 62))))
           (is (nil? (refusal (steps s {:command :record-outcome :job "r" :outcome :completed :now 63})
                              (admit "n first" 64))))))

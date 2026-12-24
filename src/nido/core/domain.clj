@@ -648,8 +648,17 @@
   [state unit-id job-id]
   (boolean (and (get-in state [:units unit-id :first-job]) (= job-id (str unit-id " first")))))
 
+(defn- waiting-first-job
+  "The id of unit `unit-id`'s automatic first Job while it waits for its first admission, or nil. It
+   waits for the rebase the unit owes, so it does not keep the rebase from starting."
+  [state unit-id]
+  (let [t (get-in state [:jobs (str unit-id " first")])]
+    (when (and t (first-job? state unit-id (:id t)) (active-statuses (:status t)) (never-admitted? t))
+      (:id t))))
+
 (defn- admission-bar
-  "Why unit Job `t` may not be admitted at `now`, or nil: the unit's other Job runs; the core is
+  "Why unit Job `t` may not be admitted at `now`, or nil: the unit has another active Job, admitted
+   or waiting, save its first Job, which waits for the rebase its agent makes; the core is
    rebasing its unit, or will before anything else starts in it
    [units-turn-waits-for-the-core-rebase]; it was never admitted, and the landing queue is moving
    its unit's change while the unit is not on the newest noted main
@@ -664,7 +673,9 @@
         :unit-is-rebasing
         (and (never-admitted? t) (landing-queued? state unit) (behind-main? state unit)) :queued-unit-is-behind-main
         (and (first-job? state unit id) (owes-rebase? state unit)) :unit-owes-a-rebase
-        (some #(active-statuses (:status %)) others)               :unit-has-active-job))))
+        ;; the ids that may stay beside it: a Job admitted beside any other is a second (`active-together?`)
+        (seq (remove (comp (set [id (waiting-first-job state unit)]) :id) (session-jobs state unit)))
+        :unit-has-active-job))))
 
 ;; ── the fold ─────────────────────────────────────────────────────────────────
 
@@ -2541,14 +2552,6 @@
     (let [{:keys [requests] :as o} (job-opening state e)]
       (cond-> [(merge e o {:at now})]
         (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
-
-(defn- waiting-first-job
-  "The id of unit `unit-id`'s automatic first Job while it waits for its first admission, or nil. It
-   waits for the rebase the unit owes, so it does not keep the rebase from starting."
-  [state unit-id]
-  (let [t (get-in state [:jobs (str unit-id " first")])]
-    (when (and t (first-job? state unit-id (:id t)) (active-statuses (:status t)) (never-admitted? t))
-      (:id t))))
 
 (defmethod decide :start-job [state {:keys [job unit spec hears rebase? now job-recorded?]}]
   (cond
