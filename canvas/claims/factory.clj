@@ -230,7 +230,7 @@
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity-store-uniqueness
-  "One active Job per UnitOfWork — save that one Job never admitted may wait beside a rebase of its unit: any such Job beside the core's rebase Job, the unit's first beside the Job started as the rebase it owes — and one running Dispose Job per workstream are core-store's uniqueness constraints on one aggregate's own Jobs, not capacity gates, so a second is refused at commit, never Starved."
+  "One active Job per UnitOfWork — save that Jobs never admitted may wait beside a rebase of their unit: the unit's first beside the Job started as the rebase the unit owes, and beside the core's rebase Job any one such Job, or that first Job and that rebase Job together while neither was admitted — and one running Dispose Job per workstream are core-store's uniqueness constraints on one aggregate's own Jobs, not capacity gates, so a second is refused at commit, never Starved."
   {:evidence "round" :owner store/core-store :reads [store/core-store store/commit!] :kind "guarantee" :source "judged"})
 
 (Claim legacy-names-upcast

@@ -79,6 +79,10 @@
   "The core's rebase Job of a unit that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended once a newer main is noted for the unit's project, the unit is recorded as holding the main it rebases onto, a failed rebase of the unit onto that main is recorded or the unit ends, and from then on bars neither a rebase onto a newer main nor any Job of the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
+(Claim waiting-jobs-bar-no-newer-rebase
+  "While a unit's automatic first Job and the agent Job started as its rebase both wait, neither ever admitted, a newer main noted for the unit's project leaves the core able to open and admit its own rebase Job of the unit."
+  {:evidence "round" :owner domain/core-domain :reads [domain/decide domain/evolve domain/violations domain/core-rebases-due] :kind "guarantee" :source "judged"})
+
 (Claim agent-share-printed-over-all-owed
   "The rebase figures print the owed rebases an agent was needed for as a fraction and a percentage of the same rebases: every one owed in the window."
   {:evidence "round" :owner tasks/figures-cmd :reads [tasks/figures-cmd] :kind "guarantee" :source "judged"})

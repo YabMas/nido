@@ -2120,4 +2120,10 @@
     (is (not (two? core-rb (waiting "t"))) "a job never admitted waits beside the core's rebase")
     (is (two? core-rb (running "t")) "a job admitted beside the core's rebase is a second")
     (is (two? (waiting "u first") (running "t")) "beside no rebase the waiting first job counts")
-    (is (two? core-rb (waiting "t") (waiting "t2")) "one waits beside it, not two")))
+    (is (two? core-rb (waiting "t") (waiting "t2")) "one waits beside it, not two")
+    (let [agent-rb #(assoc-in % [:spec :rebase-onto] "c1")]
+      (is (not (two? core-rb (agent-rb (waiting "r")) (waiting "u first")))
+          "save the agent's rebase and the unit's first job, neither admitted")
+      (is (two? core-rb (agent-rb (running "r")) (waiting "u first")) "the agent's rebase admitted is a second")
+      (is (two? core-rb (agent-rb (waiting "r")) (waiting "t")) "any job but the first is one too many")
+      (is (two? core-rb (agent-rb (waiting "r")) (waiting "u first") (waiting "t"))))))

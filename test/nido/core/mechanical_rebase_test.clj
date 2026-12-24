@@ -420,6 +420,43 @@
     (let [[s _] (started s 200 2)]
       (is (= 2 (count (filter d/core-rebase? (vals (:jobs s)))))))))
 
+(deftest a-rebase-overtaken-before-it-is-given-back-bars-nothing
+  ;; [obsolete-waiting-rebase-bars-nothing]: main moves while it is admitted, then its admission returns
+  (let [[s job] (started (moved) 100)
+        s       (steps s (note "c2" 101))]
+    (is (= :running (get-in s [:jobs job :status])) "admitted, it is left to end by itself")
+    (let [s (steps s {:command :unadmit-job :job job :now 102})]
+      (is (= :cancelled (get-in s [:jobs job :status])))
+      (is (= ["c2"] (map :onto (d/core-rebases-due s 200))))
+      (is (empty? (items s)) "and nobody is told")
+      (let [s (tried s 200 {:outcome :rebased :onto "c2" :from "c0"} 2)]
+        (is (nil? (refusal (turn-started s "t" 300) {:command :admit-job :job "t" :now 301})))))))
+
+(deftest a-newer-main-is-rebased-onto-beside-both-jobs-that-wait
+  ;; [waiting-jobs-bar-no-newer-rebase]: the agent's rebase and the unit's first Job, neither admitted
+  (let [admit  (fn [job now] {:command :admit-job :job job :now now})
+        s (-> (steps (ws) {:command :open-unit :unit "n" :project "p" :goal "g" :first-job {:spec agent-spec}}
+                     (note "c1" 10 "u")
+                     {:command :record-provision-outcome :unit "n" :attempt "a" :want :up :outcome :done :cwd "/n"})
+              (tried 20 {:outcome :rebased :onto "c1" :from "c0"})
+              (steps {:command :start-job :job "n first" :unit "n" :spec agent-spec :now 30} (note "c2" 31 "u"))
+              (tried 32 {:outcome :conflicted :onto "c2" :paths ["a"]} 2)
+              (steps {:command :start-job :job "r" :unit "n" :rebase? true :spec agent-spec :now 41}
+                     (note "c3" 42 "u")))]
+    (is (= ["c3"] (map :onto (d/core-rebases-due s 50))))
+    (let [[s job] (started s 50 3)]
+      (doseq [waiting ["r" "n first"]]
+        (is (= :unit-is-rebasing (refusal s (admit waiting 51))) waiting))
+      (testing "once it is made, the two that waited run one at a time"
+        (let [s (-> (ended s job 60 {:outcome :rebased :onto "c3" :from "c1"}) (steps (admit "r" 61)))]
+          (is (= :unit-has-active-job (refusal s (admit "n first" 62))))
+          (is (nil? (refusal (steps s {:command :record-outcome :job "r" :outcome :completed :now 63})
+                             (admit "n first" 64))))))
+      (testing "a conflict onto it is the waiting agent rebase's to resolve"
+        (let [s (ended s job 60 {:outcome :conflicted :onto "c3" :paths ["a"]})]
+          (is (= :unit-owes-a-rebase (refusal s (admit "n first" 61))))
+          (is (nil? (refusal s (admit "r" 61)))))))))
+
 ;; A rebase given back whose rebase is settled some other way while it waits: no newer main ends it.
 (deftest a-rebase-given-back-that-nobody-owes-any-more-bars-nothing
   (let [[s job] (started (moved) 100)

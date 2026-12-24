@@ -1287,9 +1287,11 @@
   ;; Attempt, never begun, is withdrawn, and the Job is Starved again — its admission closed, so
   ;; its budget does not run while it waits [waiting-spends-no-wall-clock-turn] — for the
   ;; dispatcher to ask the gate for it again in the gate's order [order-is-class-then-arrival].
-  (cond-> (move-in state job {:event :unadmitted :at at})
-    (and at (nil? (get-in state [:jobs job :starved-since])))
-    (assoc-in [:jobs job :starved-since] at)))
+  ;; A rebase of the core's no longer owed by then could never be admitted again: it ends here.
+  (without-obsolete-rebases
+   (cond-> (move-in state job {:event :unadmitted :at at})
+     (and at (nil? (get-in state [:jobs job :starved-since])))
+     (assoc-in [:jobs job :starved-since] at))))
 
 (declare rebase-tried)
 
@@ -3764,15 +3766,25 @@
 
 ;; ── the invariants, as data ──────────────────────────────────────────────────
 
-(defn- waits-beside-rebase?
-  "Whether active Job `waiting`, never admitted, may wait beside active Job `rebase` of its unit:
-   any such Job beside the core's rebase, and the unit's first beside the Job started as the
-   rebase its unit owes (`:rebase-onto`)."
+(defn- first-waits-beside-rebase?
+  "Whether active Job `waiting` is its unit's first, never admitted, and `rebase` the Job started as
+   the rebase the unit owes (`:rebase-onto`), beside which it may wait."
   [state rebase waiting]
   (and (never-admitted? waiting)
-       (or (core-rebase? rebase)
-           (and (some? (get-in rebase [:spec :rebase-onto]))
-                (first-job? state (:unit waiting) (:id waiting))))))
+       (some? (get-in rebase [:spec :rebase-onto]))
+       (first-job? state (:unit waiting) (:id waiting))))
+
+(defn- active-together?
+  "Whether `ts`, active Jobs of one unit, may all be active at once: one Job; the unit's first,
+   never admitted, beside the rebase its agent makes; or either of these beside the core's rebase,
+   while none of them was ever admitted — a newer main can be noted while both still wait
+   [waiting-jobs-bar-no-newer-rebase]."
+  [state ts]
+  (let [core          (first (filter core-rebase? ts))
+        [a b & more]  (remove #(identical? core %) ts)]
+    (and (or (nil? core) (every? never-admitted? (remove #(identical? core %) ts)))
+         (empty? more)
+         (or (nil? b) (first-waits-beside-rebase? state a b) (first-waits-beside-rebase? state b a)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} violations
   "Every invariant `state` breaks, as data; empty when the state is legal. These are the rules the
@@ -3793,15 +3805,11 @@
                                    (terminal-machine? t)))]
        {:violation :status-disagrees-with-machine :job (:id t)
         :status (:status t) :machine (get-in t [:machine :state])})
-     ;; One active Job per unit. The one exception is a pair: a rebase of it, and one Job never
-     ;; admitted that waits beside it — any such Job beside the core's rebase, the unit's first
-     ;; beside the rebase its agent makes. Beside no rebase a waiting Job counts like any other,
-     ;; and a Job admitted beside the rebase is a second [exclusive-not-capacity-store-uniqueness].
+     ;; One active Job per unit, save Jobs never admitted that wait beside a rebase of it
+     ;; (`active-together?`). Beside no rebase a waiting Job counts like any other, and a Job
+     ;; admitted beside the core's rebase is a second [exclusive-not-capacity-store-uniqueness].
      (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) jobs))
-           :when (and u (> (count ts) 1)
-                      (not (and (= 2 (count ts))
-                                (let [[a b] ts]
-                                  (or (waits-beside-rebase? state a b) (waits-beside-rebase? state b a))))))]
+           :when (and u (not (active-together? state ts)))]
        {:violation :unit-has-two-active-jobs :unit u})
      (when (> (count (filter #(and (conductor-job? %) (= :running (:status %))) jobs)) 1)
        [{:violation :conductor-has-two-running-jobs}])
