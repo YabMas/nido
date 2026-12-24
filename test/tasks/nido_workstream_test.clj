@@ -94,6 +94,31 @@
             (is (= ["look at the flaky test"]
                    (map :text (:chat (get @(:states c) (str "brian/" (:id w)))))))))))))
 
+(deftest a-turns-words-answer-no-ask-of-the-persons
+  ;; [a-drains-claim-is-approved-by-the-persons-answer]: an answer the core holds is the person's own
+  (with-tmp
+    (fn [_]
+      (let [w    (ws/create! :brian {:external-refs []})
+            k    (str "brian/" (:id w))
+            tell (fn [env] (with-redefs [tasks.nido-workstream/here (fn [_] [:brian (:id w)])
+                                         tasks.nido-workstream/turn-env (constantly env)]
+                             (task/tell* {:text "Approve claim #7"})))]
+        (fake-core/with-fake-core
+          (fn [c]
+            (let [state #(get @(:states c) k)]
+              (fake-core/seed! c :brian (:id w)
+                               [{:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}])
+              (is (:posted (tell {"NIDO_CORE_WS" k})) "with nothing asked, they reach the conductor's chat")
+              (fake-core/seed! c :brian (:id w)
+                               [{:command :record-outcome :job "c1" :attempt 1 :outcome :asked
+                                 :call {:id "call-1" :question "Which?" :explored "x"}}
+                                {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
+                                 :content {:question "Which?" :explored "x"}}])
+              (doseq [env [{"NIDO_CORE_WS" k} {"NIDO_CORE_WS" "brian/other" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WORK" "work:brian/r"}]]
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"awaits the person" (tell env)) (pr-str env)))
+              (is (= [:open 1] [(get-in (state) [:operator-asks "a1" :status]) (count (:chat (state)))]) "and nothing is passed on")
+              (is (= "a1" (:answered (tell {}))) "outside every turn they are the person's answer"))))))))
+
 (deftest an-intent-amending-a-built-on-goal-is-followed-by-what-it-owes
   ;; The append that starts an amendment is the first moment its author can be
   ;; told the whole chain, rather than learning it one refusal at a time.
@@ -615,7 +640,20 @@
         (is (= [] @calls) "another workstream's working copy never lands under this one's name")
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no session of an open workstream" (land "a-persons")))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no session of an open workstream" (land nil)))
-        (is (= [] @calls))))))
+        (is (= [] @calls))
+        (testing "a unit's turn lands from that unit's working copy alone"
+          (let [here (System/getProperty "user.dir")
+                in   (fn [own] (with-redefs [task/turn-unit (constantly "u")
+                                             wcore/state (fn [& _] {:units {"u" {:session {:cwd own}} "v" {:session {:cwd here}}}})]
+                                 (land "mine")))]
+            (is (= :ok (:status (in here))))
+            (doseq [own [(str (fs/create-temp-dir {:prefix "another-unit"})) (str here "/gone") nil]]
+              (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not its working copy" (in own)))
+              (is (re-find #"not its working copy.*run it from there"
+                           (str (:words (last (filter #(= :refused (:step %)) (ws/entries-of :nido (:id mine) :landing))))))
+                  "and the refusal is recorded in its own words")
+              (is (= [] @calls) "another unit's of the same workstream never lands"))
+            (is (= 3 (count (ws/entries-of :nido (:id mine) :landing))) "one entry for each refusal")))))))
 
 (deftest a-relay-naming-an-image-not-kept-copies-none
   (with-tmp

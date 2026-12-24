@@ -42,6 +42,10 @@
   "In a unit's or the conductor's turn, refusal admits nido:workstream:entry:add of an :intent that names the turn's own workstream, with no grant and without asking the core. One naming another workstream or none, one whose kind, workstream or project the gate cannot read, and an :intent through any other generic append are refused, whatever is granted."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
+(Claim a-drains-claim-is-approved-by-the-persons-answer
+  "In a turn the core runs, whatever is granted, `bb nido:drain:claim` or `bb --config <path> nido:drain:claim` with its options, written out as a command of its own, is refused by refusal, but for this one case: the turn is the conductor's of the drain that :project and :drain name, :design is the claim that waits on the person there, and an ask the person answered on that drain has as its whole answer, or as the choice of one of its questions, `Approve claim #<that claim's seq>`. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
 (Claim a-background-run-lands-nothing
   "In a background run's turn, which no person's Land can reach, refusal refuses every landing it reads in the command: nido:workstream:pr:land, nido:land, nido:ship and a gh merge."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})

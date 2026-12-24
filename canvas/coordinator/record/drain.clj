@@ -36,6 +36,9 @@
   (Operation stated-generics
     "The generics a :design entry's own delta states, or nil when it states none: what approving a claim a held design takes needs."
     {:signature [:=> [:catn [:d [:maybe :map]]] [:maybe [:sequential :any]]]})
+  (Operation approves-claim?
+    "Whether the person's `answer` to an ask of `questions` approves the claim at :design seq `n`: the whole of it is `Approve claim #n`, or it answers those questions one by one and that is the choice of one."
+    {:signature [:=> [:catn [:questions [:sequential :string]] [:answer [:maybe :string]] [:n :int]] :boolean]})
   (Operation claim-design
     "The :design entry the drain's newest claim approval cites — what the drain establishes — or nil while no claim is approved."
     {:signature [:=> [:catn [:w :any]] :any]})

@@ -549,7 +549,7 @@ enqueue.
 #### Merge and watch — one PR
 
 ```bash
-bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:pr:land :pr "$SLUG#<top-pr-number>"
+bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:pr:land :pr "<owner/repo>#<top-pr-number>"
 ```
 
 **Land through nido, not through `gh`.** The verb lands only a PR the workstream

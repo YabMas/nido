@@ -289,6 +289,12 @@
               " — a drain owing a graduation closes on it, recorded or given as :graduated <commit>."))
        " Approving or rejecting a recipe is always the person's, and what you escalate reaches the person."))
 
+(def ^:private lever-verb
+  "How the brief prints a lever: with the config of the release the clutch installed, since the
+   coordinator's turn runs in the core's workstream directory, which holds no bb.edn of its own,
+   and a nido checkout elsewhere on the machine may be stale (`nido.core.domain/nido-cli`)."
+  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
+
 (defn- claim-text
   "What the brief says of the drain's claim — the claim comes first (D6): approved, waiting on the
    person, or owed, with what owing it asks of the coordinator — and, on a canvas drain whose claim
@@ -302,19 +308,17 @@
            :else (str "owed — before any recipe, envision what the drain establishes in its Design stage (/design): "
                       "a :design entry whose :establishes names the holders and whose design states the generic "
                       "the drain makes hold of every player"))
-         (when p (str "; #" (:seq p) " waits on the person's approval as design"))
+         (when p (str "; #" (:seq p) " waits on the person's approval as design. Ask them, one option reading exactly "
+                      "`Approve claim #" (:seq p) "`; once they choose it, run `" lever-verb " nido:drain:claim :project "
+                      (name (:project w)) " :drain " (:id w) " :design "
+                      (:seq p) "`, with `:commit <sha>` where the project declares its design in a canvas — the "
+                      "canvas-only commit naming this drain that landed the claim on main. No other answer approves it"))
          (when-let [owed (seq (drain/graduation-owed w))]
            (str "\nGraduation owed at exit (D9): " (str/join ", " owed) " — computed, so each becomes a law "
                 "by a canvas-only commit on main naming the drain, which you plan as the drain's last "
                 "slice and record once it lands; the drain does not close until it is"))
          (when-let [g (drain/graduation w)]
            (str "\nGraduated to laws in " (:commit g) ": " (str/join ", " (:generics g)))))))
-
-(def ^:private lever-verb
-  "How the brief prints a lever: with the config of the release the clutch installed, since the
-   coordinator's turn runs in the core's workstream directory, which holds no bb.edn of its own,
-   and a nido checkout elsewhere on the machine may be stale (`nido.core.domain/nido-cli`)."
-  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   coordinator-brief

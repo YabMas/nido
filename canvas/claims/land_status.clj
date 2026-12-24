@@ -39,7 +39,7 @@
   {:evidence "round" :owner lane-github-merge :reads [canvas.coordinator.lane.github/on-queue-step! canvas.coordinator.lane.github/landing-prs] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-pr-land
-  "For a landing that names a PR, pr-land* answers ok only having recorded one :submitted step, with :via and the PR; when land! answered ok and that step could not be recorded, it throws, in place of the answer, that the PR was handed over and that this stands."
+  "For a landing that names a PR, pr-land* answers ok only having recorded one :submitted step, with :via and the PR, save where a landing of it is already under way, which it answers without recording anything [a-landing-under-way-is-not-made-again]; when land! answered ok and that step could not be recorded, it throws, in place of the answer, that the PR was handed over and that this stands."
   {:evidence "round" :owner canvas.tasks.nido-workstream/pr-land* :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim queued-landing-records-no-submitted

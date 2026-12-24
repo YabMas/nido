@@ -17,8 +17,10 @@
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work.core :as wcore]
+   [nido.platform.clutch :as clutch]
    [nido.platform.task-args :as task-args]
    [nido.session.commit-gate :as gate]))
 
@@ -57,6 +59,9 @@
     "nido:findings:resolve" "nido:status:backfill" "nido:workstream:fork"
     "nido:drain:start" "nido:drain:approve" "nido:drain:reject" "nido:drain:land" "nido:drain:close"
     "nido:drain:mode"
+    ;; approving a drain's claim — its coordinator's turn only on the person's answer that says so
+    ;; (`answered-claim?`)
+    "nido:drain:claim"
     "nido:establish:start" "nido:establish:confirm" "nido:establish:reject"
     ;; sending a landing back for rework: the conductor does it through its send_back tool, which
     ;; runs the verb itself, never as a command of its turn
@@ -94,7 +99,8 @@
                      (= :unread task) "a nido task that may be one only the person runs"
                      (and (generic-appends task) (appends-kind? person-kinds args)) (str task " of a person's kind")
                      (and (= "nido:workstream:tell" task)
-                          (some #(or (not (string? %)) (re-matches #"(?i):?grants" %)) args))
+                          (or (some #(or (not (string? %)) (re-matches #"(?i):?grants" %)) args)
+                              (contains? (second (try (task-args/split-args args #{:text :images}) (catch Exception _ nil))) :grants)))
                      "nido:workstream:tell with a grant")
     nil))
 
@@ -136,19 +142,20 @@
   [{:keys [kind task args] :as act}]
   (or (landing-act? act)
       (= :unread task)
-      (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
+      (#{"nido:drain:mode" "nido:drain:claim" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
         "nido:workstream:send-back" "nido:workstream:pr:land" "nido:establish:confirm"} task)
       (and (generic-appends task) (appends-kind? never-a-runs-kinds args))))
 
 (defn- under?
   "Whether `dir` is `root` or a directory inside it both as written and where it really is: a path
    written under `root` may lead by a link into another working copy, and one written elsewhere is
-   refused though a link leads it here. False when either cannot be resolved."
+   refused though a link leads it here. `..` drops the name before it, as the shell's `cd` reads it,
+   before any link is followed. False when either cannot be resolved."
   [dir root]
   (boolean
    (when (and dir root)
-     (try (and (fs/starts-with? (str dir) (str root))
-               (fs/starts-with? (fs/real-path dir) (fs/real-path root)))
+     (try (let [dir (fs/normalize dir) root (fs/normalize root)]
+            (and (fs/starts-with? dir root) (fs/starts-with? (fs/real-path dir) (fs/real-path root))))
           (catch Exception _ nil)))))
 
 (defn- read-args
@@ -178,22 +185,90 @@
             (= ws-id (said :ws-id))
             (contains? #{nil (name project)} (said :project)))))))
 
+(def ^:private plain-landing-form
+  "The one line a landing is read in, a grammar over the words it may hold, one blank between two:
+   a `cd` to a directory written in full, NIDO_HOME and NIDO_MACHINE as nido's briefings set them,
+   `bb`, `--config` with a path (or the one variable nido's own words write it by), the verb and its
+   options, and last what keeps its output — a file, `tail`, `tee`, an `echo` of its exit code. No
+   character stands in it but those these words are made of: a line holding any other, a newline
+   too, is no landing the gate can read."
+  (let [text   "[\\w./:=-][\\w./:=#-]*" ; a `#` that opens a word opens a comment
+        spaced "[\\w./:=#~ -]*"
+        path   (str "(?:~?/[\\w./-]*|\"/[\\w./ -]*\"|'/[\\w./ -]*')")
+        file   "~?[\\w/][\\w./-]*"
+        word   (str "(?:" text "|\"" spaced "\"|'" spaced "')")
+        code   "(?:\\w+=\\$\\?|\"[\\w:= ]*\\$\\?\")"]
+    (re-pattern (str "(?:cd (" path ") && )?"
+                     "((?:NIDO_(?:HOME|MACHINE)=" path " )*)"
+                     "bb (?:--config (?:" path "|\"\\$\\{NIDO_HOME:-\\$HOME/\\.nido\\}/core/current/bb\\.edn\") )?"
+                     "nido:workstream:pr:land((?: " word ")*)"
+                     "(?: >>? ?" file ")?(?: 2>&1)?"
+                     "(?: \\| tee " file ")?(?: \\| tail -\\d+)?"
+                     "(?:; ?echo " code "(?: >> ?" file ")?)?"
+                     "(?:; ?(?:cat|tail -\\d+) " file ")?"))))
+
+(defn- plain-landing
+  "The landing `command`, run in `cwd`, is, as {:dir :args} — the directory it lands from and its
+   options as written — or nil unless the whole command is one landing written plainly
+   (`plain-landing-form`), setting no home but that of the clutch the gate runs for
+   (`clutch/child-env`), where the grant is. The gate admits only what it can tell: of a landing
+   written any other way it cannot tell where it runs or what it is given."
+  [command cwd]
+  (when-let [[_ dir sets args] (re-matches plain-landing-form command)]
+    (let [bare #(str/replace % #"^([\"'])(.*)\1$" "$2")
+          own? (fn [[_ n v]] (= (bare v) (get (clutch/child-env) n)))]
+      (when (every? own? (re-seq #"(NIDO_\w+)=('[^']*'|\"[^\"]*\"|\S+)" sets))
+        {:dir  (if dir (str/replace (bare dir) #"^~" (System/getProperty "user.home")) cwd)
+         :args (mapv bare (re-seq #"\"[^\"]*\"|'[^']*'|\S+" args))}))))
+
 (defn- granted?
-  "Whether `act` is one the person granted to unit turn `turn` ({:ws :unit :state}) by a :merge
-   grant unspent in its workstream's core state: `nido:workstream:pr:land` naming no PR or
-   one the workstream records as its own (`ws/own-pr`), run in the unit's working copy, which it
+  "Whether `act` is one the person granted to unit turn `turn` ({:ws :unit :state :landing}) by a
+   :merge grant unspent in its workstream's core state: `nido:workstream:pr:land`, the command's one
+   landing and written plainly (`:landing`, `plain-landing`), naming no PR or one the workstream
+   records as its own (`ws/own-pr`), run in the unit's working copy, which it
    lands. Arguments the gate cannot read are granted nothing, a raw merge never is, and the
    conductor's turn is granted nothing: a grant is the person's to a unit. Who gave it is not
    asked: nido gives one to a drain's slice under the autonomy the person gave the drain."
-  [{:keys [project ws-id unit state]} {:keys [kind task args dir]}]
+  [{:keys [project ws-id unit state] {:keys [dir args] :as landing} :landing} {:keys [kind task]}]
   (boolean
-   (when (and (= :nido-task kind) unit (= "nido:workstream:pr:land" task) (contains? (:grants state) :merge))
+   (when (and (= :nido-task kind) unit (= "nido:workstream:pr:land" task) landing (contains? (:grants state) :merge))
      (when-let [opts (read-args args)]
        (and (or (nil? (:ws-id opts)) (= ws-id (str (:ws-id opts))))
             (or (nil? (:pr opts))
                 (some-> (try (ws/read-ws project ws-id) (catch Exception _ nil))
                         (ws/own-pr (:pr opts))))
             (under? dir (get-in state [:units unit :session :cwd])))))))
+
+(defn- persons-answers
+  "What the person answered the operator asks of a workstream with, whose core state is `state`, as
+   [[questions answer] …], the questions as the ask put them: the answers its conductor was told of,
+   waiting in its inbox or heard by one of its jobs. Only an ask
+   the person answered is told so: a turn's own `nido:workstream:blocker:answer` is refused, and its
+   `nido:workstream:tell` answers no ask (`nido-workstream/tell*`). Never read from a job's resolution, which a later call of the job
+   replaces and which may be the conductor's own answer to a unit."
+  [state]
+  (for [{:keys [kind ask answer]} (concat (vals (:inbox state)) (mapcat (comp vals :hears) (vals (:jobs state))))
+        :when (and (= :ask-answered kind) answer)
+        :let  [content (get-in state [:operator-asks ask :content])]]
+    [(mapv (comp str :question) (or (seq (:questions content)) [content])) answer]))
+
+(defn- answered-claim?
+  "Whether `act` carries out the person's own approval of a drain's claim in the turn of that drain's
+   coordinator, `turn`: `nido:drain:claim` naming that drain, since one left out is read from the
+   command's own directory or environment, and the claim that waits on them
+   (`drain/pending-claim`), which an answer of theirs to an ask on this drain
+   (`persons-answers`) says they approve (`drain/approves-claim?`). A withdrawn ask, an answer to
+   another claim and any other words approve nothing."
+  [{:keys [project ws-id unit state]} {:keys [kind task args]}]
+  (boolean
+   (when (and (= :nido-task kind) (nil? unit) (= "nido:drain:claim" task))
+     (when-let [{:keys [design] :as opts} (read-args args)]
+       (let [n (parse-long (str design))]
+         (and n
+              (= ws-id (some-> (:drain opts) str))
+              (= (name project) (some-> (:project opts) name))
+              (= n (:seq (drain/pending-claim (assoc (ws/read-ws project ws-id) :project project))))
+              (some (fn [[questions answer]] (drain/approves-claim? questions answer n)) (persons-answers state))))))))
 
 (defn- unreadable
   "Why a command is refused for `act`, read as `phrase`, which the gate could not read: what of the
@@ -235,6 +310,7 @@
   "Why a Bash command must not run, or nil: a person's act — an answer, a landing, a PR
    merge or a close — run in a turn the core runs, judged over what the commit gate reads the
    command to do, unless an unspent grant in that workstream's core state admits it (`granted?`).
+   A drain's coordinator carries out the person's answer approving its claim (`answered-claim?`).
    The goal of the turn's own workstream is its agent's to write (`own-goal?`); another's is not.
    In a background run's turn, which has no workstream, only what `never-a-runs?` names is refused.
    An agent whose environment names a stream that is no workstream is refused every person's act.
@@ -250,20 +326,34 @@
        (let [acts  (mapcat acts-named (gate/acts (:command tool_input) cwd))
              ask   (fn [act] (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Ask the "
                                   "person instead, with nido's ask tool: say what they need to do and why."))
-             [p ws-id] (when k (wcore/split-key k))]
+             [p ws-id] (when k (wcore/split-key k))
+             ;; what the person's grant covers, where it stands unspent
+             theirs (fn [state otherwise]
+                      (if (contains? (:grants state) :merge)
+                        (str "no grant covers it: theirs lands this workstream through `bb --config "
+                             "<nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
+                        otherwise))]
          (if ws-id
            (let [end   (+ (System/currentTimeMillis) core-wait-ms)
                  state (delay (in-time end #(wcore/state p ws-id)))
-                 turn  (delay {:project p :ws-id ws-id :unit (get env "NIDO_CORE_UNIT") :state @state})]
-             (when-let [[a act] (some #(when-let [phrase (persons-act %)]
-                                         (when-not (or (own-goal? p ws-id %)
-                                                       (and (not (goal-entry? %)) @state
-                                                            (in-time end (fn [] (granted? @turn %)))))
-                                           [% phrase]))
-                                      acts)]
+                 turn  (delay {:project p :ws-id ws-id :unit (get env "NIDO_CORE_UNIT") :state @state
+                               :landing (plain-landing (:command tool_input) cwd)})]
+             (when-let [[a act] (when-let [refused (some #(when-let [phrase (persons-act %)]
+                                                            (when-not (or (own-goal? p ws-id %)
+                                                                          (and (not (goal-entry? %)) @state
+                                                                               (in-time end (fn [] (or (granted? @turn %) (answered-claim? @turn %))))))
+                                                              [% phrase]))
+                                                         acts)]
+                                  ;; under a :merge grant the refusal is a landing's wherever in the command one
+                                  ;; stands: it alone says which verb the grant lands by
+                                  (or (when-let [landing (some #(when (landing-act? %)
+                                                                  (when-let [phrase (persons-act %)] [% phrase]))
+                                                               acts)]
+                                        (when (contains? (:grants @state) :merge) landing))
+                                      refused))]
                (cond
                  (:in-text? a)
-                 (in-text act "ask them, or end the turn and say so where it is a landing.")
+                 (in-text act (theirs @state "ask them, or end the turn and say so where it is a landing."))
 
                  (goal-entry? a)
                  (str "Blocked: a turn nido runs writes the goal of its own workstream only, and the gate cannot tell "
@@ -271,10 +361,7 @@
                       ":project " (name p) " :ws-id " ws-id " :kind intent :file <edn>`.")
 
                  (unread? a)
-                 (unreadable a act (if (and (contains? (:grants @state) :merge) (landing-act? a))
-                                     (str "no grant covers it: theirs lands this workstream through `bb --config "
-                                          "<nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
-                                     "ask them."))
+                 (unreadable a act (theirs @state "ask them."))
 
                  (nil? @state)
                  (str "Blocked: " act " is the person's to do, and nido's core did not answer whether they "
@@ -289,14 +376,16 @@
                  (and (contains? (:grants @state) :merge) (= "nido:workstream:pr:land" (:task a))
                       (get env "NIDO_CORE_UNIT"))
                  (str "Blocked: the person granted this landing, but the gate cannot tell that this command "
-                      "is it: " (cond (nil? (:dir a))             "it cannot tell which directory the landing runs in"
-                                      (nil? (read-args (:args a))) "it cannot read one of its arguments"
-                                      :else                        "it names another workstream, pull request or directory")
-                      ". Do not ask them again. Run `bb --config <nido>/bb.edn nido:workstream:pr:land` "
-                      "from the unit's working copy, "
+                      "is it: " (if-let [{:keys [args]} (:landing @turn)]
+                                  (if (read-args args)
+                                    "it names another workstream, pull request or directory"
+                                    "it cannot read one of its arguments")
+                                  "a landing is read only where it is written plainly")
+                      ". Do not ask them again. Write it so, on one line, with nothing before it but the `cd`, in "
+                      "no other program, branch, function or variable, every argument written out: `cd "
                       (get-in @state [:units (get env "NIDO_CORE_UNIT") :session :cwd])
-                      ", by a `cd` that opens the command and stands in no branch, loop or function, with "
-                      "any argument written out rather than in a variable.")
+                      " && bb --config <nido>/bb.edn nido:workstream:pr:land`. After its options only this may "
+                      "follow, any of it left out: ` > <file> 2>&1 | tail -40; echo \"EXIT=$?\"`.")
 
                  (or (landing-act? a) (= "nido:workstream:pr:land" (:task a)))
                  (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Do not ask them "
@@ -305,6 +394,13 @@
                       "drain. Only then does nido start a turn to land in, with `bb --config <nido>/bb.edn "
                       "nido:workstream:pr:land`. Say that the work is ready to land, or what is still "
                       "missing, and end the turn.")
+
+                 (= "nido:drain:claim" (:task a))
+                 (str "Blocked: " act " is the person's approval, and none of their answers here gives it for the claim "
+                      "that waits. Ask them with nido's ask tool, one option reading exactly `Approve claim #<seq>`, the "
+                      "claim's :design seq; once they choose it, run this again with every argument written out, "
+                      ":project and :drain among them. They "
+                      "can also approve it on the drain's card in the dashboard.")
 
                  :else (ask act))))
            (some #(when (or k (never-a-runs? %))

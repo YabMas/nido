@@ -48,7 +48,7 @@
   {:evidence "round" :owner core-buffer :reads [brief conductor-spec-fn canvas.core.buffer/drain-brief-reader] :kind "guarantee" :source "judged"})
 
 (Claim brief-states-runnable-levers
-  "The coordinator brief prints each lever as `bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:…` — the config of the release the clutch installed — which resolves from the core's workstream directory; it says that what is the person's to decide is asked of the person, leaving how an ask is made to the Rules its turn is told beside it, and says nothing about which tools the turn may act through; it states a failed landing among its wakes."
+  "The coordinator brief prints each lever as `bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:…` — the config of the release the clutch installed — which resolves from the core's workstream directory; it says that what is the person's to decide is asked of the person, leaving how an ask is made to the Rules its turn is told beside it, but for the exact words of the one answer the lever that approves the claim takes; it says nothing about which tools the turn may act through; it states a failed landing among its wakes."
   {:evidence "round" :owner coordinator-brief :reads [coordinator-brief] :kind "guarantee" :source "judged"})
 
 (Claim escalations-read-through-record-drain

@@ -1473,6 +1473,16 @@
                                       :generics {"pure" {:doc "Pure." :owner (or holder "rule") :select '[(plays ?r ?n)]}}}}))
   (count (:entries (ws/read-ws p d))))
 
+(deftest the-brief-of-a-pending-claim-says-the-answer-its-lever-takes
+  (with-tmp
+    (fn []
+      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            n (held-claim! d)
+            b (lane/coordinator-brief p d)]
+        (is (str/includes? b (str "#" n " waits on the person's approval as design")))
+        (is (str/includes? b (str "nido:drain:claim :project brian :drain " d " :design " n)) "the lever that records their approval, naming the drain")
+        (is (str/includes? b (str "one option reading exactly `Approve claim #" n "`")) "the one answer the lever takes")))))
+
 (deftest a-claim-is-approved-by-where-the-project-declares-its-design
   (with-tmp
     (fn []

@@ -686,6 +686,15 @@
         (is (refused? #(drain/approve-claim! p d {:design dsn :commit "abcdef1234"})) "one approved already")
         (is (= dsn (:design (drain/claim-approval (ws/read-ws p d)))))))))
 
+(deftest approval-is-the-whole-answer-or-a-questions-choice
+  (doseq [[questions answer] [[["Approve it?"] "Approve claim #7"] [["Approve it?"] " approve claim #7.\n"]
+                              [["Which — mode?" "Approve it?"] "1. Which — mode? — One\n2. Approve it? — Approve claim #7\n   The person's comment on question 2:\n     Go."]]]
+    (is (drain/approves-claim? questions answer 7) answer))
+  (doseq [[questions answer] [[["Approve it?"] nil] [["Approve it?"] "Approve claim #70"] [["Approve it?"] "Do not approve claim #7"]
+                              [["Approve it?"] "Not yet:\nApprove claim #7"] [["Which?"] "1. Which? — Not yet — approve claim #7"]
+                              [["Approve it?"] "1. Approve it? — no option chosen\n   The person's comment on question 1:\n     Approve claim #7"]]]
+    (is (not (drain/approves-claim? questions answer 7)) answer)))
+
 (deftest a-claim-waiting-on-the-person-places-the-drain
   (with-tmp
     (fn [_]

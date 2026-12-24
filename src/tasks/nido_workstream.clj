@@ -909,17 +909,33 @@
                         {:images (vec gone)})))
       ds)))
 
+(defn- no-answer-from-a-turn!
+  "Refuse words that would answer an ask awaiting the person on workstream `ws-id`, where `env` names a
+   turn the core runs: an agent's words would be recorded as the person's answer, which may approve
+   what only they may."
+  [project ws-id env]
+  (when (some #(not-empty (get env %)) ["NIDO_CORE_WS" "NIDO_CORE_WORK"])
+    (when-let [ask (some #(when (and (= :open (:status %)) (not (d/machine-ask? %))) (:id %))
+                         (vals (:operator-asks (wcore/state project ws-id))))]
+      (throw (ex-info (str "A question on " ws-id " awaits the person, and these words would be recorded as their "
+                           "answer. This is a turn nido runs, so they are not: leave the question to the person, "
+                           "and say in your own answer what you would have passed on.")
+                      {:reason :awaits-the-person :ws-id ws-id :ask ask})))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   tell*
   "Pass :text on to the conductor of the workstream this runs in, as the person's chat message —
    or their answer, when an ask awaits them — and print where it went. :grants names the acts the
    person's word hands the conductor (`grants-opt`), each given as the person's grant — never the
    landing, which only the Land button gives: naming :merge is refused and passes nothing on; :images
-   the person's images that go with it, by digest (`images-opt`)."
+   the person's images that go with it, by digest (`images-opt`). In a turn the core runs the words
+   are an agent's, never the person's answer: while an ask awaits the person there they are refused,
+   and nothing is passed on."
   [{:keys [text grants images] :as opts}]
   (when (and images (str/blank? (str text)))
     (throw (ex-info "Images go with the person's words — pass :text \"…\" with :images" {:images images})))
   (let [[p id] (here opts)
+        _      (when-not (str/blank? (str text)) (no-answer-from-a-turn! p id (turn-env)))
         m      (work/person-says! p id (str text) (vec (grants-opt grants)) (images-opt images))]
     (println (cond (:posted m)   (str "posted to " id "'s conductor")
                    (:answered m) (str "answered " (:answered m) " on " id)
@@ -1042,6 +1058,22 @@
                      (ex-message e) e)))
     (record-refusal! project ws-id pr r)))
 
+(defn- turn-unit
+  "The unit whose core turn this process runs in, or nil."
+  []
+  (when (ws/turn-ws) (not-empty (System/getenv "NIDO_CORE_UNIT"))))
+
+(defn- in-own-copy!
+  "Refuse, in a unit's turn on workstream `id` of `p`, a landing from `cwd` unless that is the unit's own
+   working copy or inside it: the person's grant is to that unit, and what lands is the directory's."
+  [p id cwd]
+  (when-let [unit (turn-unit)]
+    (let [own (get-in (wcore/state p id) [:units unit :session :cwd])]
+      (when-not (and own (fs/exists? own) (fs/starts-with? (fs/real-path (worktree-of cwd)) (fs/real-path own)))
+        (throw (ex-info (str "This turn works on unit " unit " of " id ", and this directory is not its working copy"
+                             (when own (str ", " own)) " — run it from there")
+                        {:reason :other-working-copy :ws-id id :unit unit :cwd cwd}))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   pr-land*
   "Land the change of the workstream of the session this runs in, by its project's declared
@@ -1057,7 +1089,7 @@
    :push-main landing takes no :pr and is reviewed first here too: then the change of the unit in
    this worktree is put in the landing queue, where nido lands it.
    A directory in no session's workstream is refused, and so, in a turn the core runs, is one that
-   is not a session of the turn's own workstream: the working copy landed is always the workstream's.
+   is not a session of the turn's own workstream, or in a unit's turn not that unit's own working copy.
 
    A PR an earlier landing handed to GitHub, still on its way there or merged, is not landed again:
    landing/on-its-way answers it ({:status :ok :already …}), or that it is not known to be, or
@@ -1065,8 +1097,9 @@
 
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
    landing names a PR (the core records how a queued landing's every attempt ended), and every
-   refusal — land!'s by any procedure, and this verb's own once the workstream is resolved: a
-   landing declaration it cannot read, a workstream bound to no recipe (`ws/unbound-why`), a PR
+   refusal — land!'s by any procedure, and this verb's own once the workstream is resolved and the
+   directory is one of its sessions': a directory not the unit's own working copy, a landing
+   declaration it cannot read, a workstream bound to no recipe (`ws/unbound-why`), a PR
    that is not the workstream's, anything thrown as a refusal — as one :refused step in the words
    it is answered in, which leaves the person's :merge grant held. The step is recorded against
    the PR land! answered for, else against the refs it considered, else — a workstream with no PR
@@ -1094,6 +1127,7 @@
     ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
     ;; so it is recorded in the words it is answered in before it leaves.
     (try
+      (in-own-copy! p id cwd)
       (let [needs (landing/names-pr? p id)]
         ;; Bound to no recipe, it is not known to take QA or to land a PR: it lands by no default.
         (when (= :unbound (:error needs))

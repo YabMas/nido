@@ -504,6 +504,21 @@
                 :when (seq (:establishes d))]
             d))))
 
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string] :int] :boolean]}
+  approves-claim?
+  "Whether `answer`, the person's answer to an ask of `questions`, approves the claim at :design seq
+   `n`: the whole of it is `Approve claim #n`, or it answers those questions one by one, each on its
+   numbered line with any comment indented under it, and that is the choice of one. Words of the
+   person's own that only quote it approve nothing."
+  [questions answer n]
+  (let [approval (str "(?i:approve claim #" n ")\\.?\\s*")
+        ;; a question's line up to its choice, that choice, and the comment under it
+        rows     (map-indexed (fn [i q] (str (java.util.regex.Pattern/quote (str (inc i) ". " (str/trim q) " — "))
+                                             "([^\n]*)(?:\n   [^\n]*)*"))
+                              questions)
+        choices  (rest (re-matches (re-pattern (str (str/join "\n" rows) "()")) (str answer)))]
+    (boolean (some #(re-matches (re-pattern approval) %) (cons (str/triml (str answer)) choices)))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   claim-design
   "The :design entry the drain's newest claim approval cites — what the drain establishes — or nil
