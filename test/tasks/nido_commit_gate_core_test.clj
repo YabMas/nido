@@ -82,7 +82,7 @@
 (deftest a-background-runs-turn-merges-nothing-and-sets-no-mode
   (let [env {"NIDO_CORE_WORK" "work:brian/run-1"}]
     (doseq [cmd ["gh pr merge 12 --squash" "gh pr \"$V\" 12" "gh api -X PUT repos/o/r/pulls/1/merge"
-                 "bb nido:drain:mode :drain ws-d :mode autonomous" "bb nido:drain:land :slice ws-s"
+                 "bb nido:drain:mode :drain ws-d :mode autonomous" "bb nido:drain:land :slice ws-s" "bb nido:establish:confirm :ws-id ws-e"
                  "bb nido:workstream:blocker:answer :answer yes :grants merge"
                  "bb nido:workstream:tell :words go :grants merge"
                  "bb nido:workstream:entry:add :ws ws-d :kind autonomy-granted :content x"]]

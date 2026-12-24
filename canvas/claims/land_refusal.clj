@@ -22,7 +22,7 @@
             [canvas.tasks.nido-workstream :refer [pr-land* send-back*]]))
 
 (Claim refusal-recorded-for-every-procedure
-  "Every refusal pr-land* answers for the workstream it resolved — land!'s refusal by any procedure, :push-main included, and its own refusal of a PR that is not the workstream's own — is appended as one :landing :refused entry whose :words are the words that refusal was answered in."
+  "Every refusal pr-land* answers for the workstream it resolved, from a directory of that workstream — land!'s refusal by any procedure, :push-main included, and its own refusal of a PR that is not the workstream's own — is appended as one :landing :refused entry whose :words are the words that refusal was answered in."
   {:evidence "round" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim push-main-refusal-carried

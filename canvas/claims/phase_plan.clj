@@ -43,7 +43,7 @@
   {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase-only-opener
-  "Nothing in nido but advance! calls record-workstream's open-phase!, so a phase is opened through advance! alone."
+  "Of nido's own code, only advance! calls record-workstream's open-phase!."
   {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance! canvas.coordinator.lane.work/lane-phase] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase-restore-refuses

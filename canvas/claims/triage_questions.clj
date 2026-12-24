@@ -31,7 +31,7 @@
   {:evidence "test" :owner report-ask :reads [Ask ask] :kind "guarantee" :source "judged"})
 
 (Claim answer-is-its-button
-  "On an Ask's card (nido.ui.components.ask/card) that is not pending, each Ask option carrying an :action is the one button that gives it, labelled as the option, beside its summary and consequence; when the Ask has no :submit the recommended option is the primary button; every other action the gate offers is a row of its control beside the Ask's :does for it, so the reply says whom it reaches and the evidence what it opens; no option action is rendered as a button anywhere else; and a pending card renders no control for any action, showing its options without buttons and the working message in place of every other row."
+  "On an Ask's card (nido.ui.components.ask/card) that is not pending, each Ask option carrying an :action is the one button that gives it, labelled as the option, beside its summary and consequence; when the Ask has no :submit the recommended option is the primary button; every other button the gate offers is a row of that button beside the Ask's :does for it; the reply and the evidence form come last, under the Ask's :does for each, so the card says whom a reply reaches and what evidence opens; no option action is rendered as a button anywhere else; and a pending card renders no control for any action, showing its options without buttons and the working message in place of every other row."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim option-does-said-once

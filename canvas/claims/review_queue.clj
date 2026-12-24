@@ -47,7 +47,7 @@
   {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly poll-once! due-day] :kind "guarantee" :source "judged"})
 
 (Claim nightly-plan-applied-in-full-once
-  "For each plan run the nightly source fired whose plan is written and whose apply fire is not recorded, a later poll records every undecided item :approved, freezes the decisions as decided by :nightly unless they are already frozen, and queues the apply under the key the work plane's begin-review-apply! uses for that plan run, whether or not any item is :approved, so the plan is applied once whether the source or the page queues it; an item a person already decided keeps that decision, and the poll that queued a plan run queues no apply."
+  "For each plan run that records an envelope of the nightly source as what fired it — every one this source fires; one from before runs recorded that is left as it is — whose plan is written and whose apply fire is not recorded, a later poll records every undecided item :approved, freezes the decisions as decided by :nightly unless they are already frozen, and queues the apply under the key the work plane's begin-review-apply! uses for that plan run, whether or not any item is :approved, so the plan is applied once whether the source or the page queues it; an item a person already decided keeps that decision, and the poll that queued a plan run queues no apply."
   {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim person-groomings-stay-human
@@ -55,7 +55,7 @@
   {:evidence "round" :owner poll-once! :reads [poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim person-groomings-stay-human-page-levers
-  "A plan run the review-queue nightly source did not fire is decided and applied only through the review-queue page's levers."
+  "The review-queue nightly source queues an apply only for a plan run it fired itself."
   {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [poll-once! canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly] :kind "guarantee" :source "judged"})
 
 (Claim groomings-logged-with-decider

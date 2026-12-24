@@ -369,8 +369,8 @@
         (let [bare (ws/create! :brian {})]
           (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id bare)])
                         tasks.nido-envision/review-first!   (fn [_] (swap! did conj :review) nil)
-                        nido.session.change/arc-tip         (constantly nil)]
-            (is (not= :ok (:status (task/pr-land* {}))))
+                        nido.session.change/arc-tip         (fn [_] (throw (ex-info "side by side" {:reason :tips-side-by-side})))]
+            (is (not= :ok (:status (task/pr-land* {}))) "land! says so, though the working copy names no one finished commit")
             (is (= [] @did) "with no PR there is nothing to land, so nothing is reviewed")))))))
 
 (deftest a-push-main-change-is-reviewed-before-its-landing-job-opens

@@ -1014,7 +1014,7 @@
                 ;; before the finished commit is read: the review's fixer may add to it. With no PR there
                 ;; is nothing to land, which is land!'s to say
                 (when (seq prs) (reviewed!))
-                (let [tip (change/arc-tip (worktree-of cwd))
+                (let [tip (when (seq prs) (change/arc-tip (worktree-of cwd)))
                       r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
                       on (or (:pr r) (some->> prs seq (str/join ", ")))]
                   (record-landing-step! p id on r)
