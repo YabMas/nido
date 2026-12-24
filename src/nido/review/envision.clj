@@ -1067,22 +1067,34 @@
       (seq (distinct (concat (mapcat :by (filter #(= :rebutted (:because %)) (:why r)))
                              (get (:unruled reading) id)))))))
 
+(def ^:private judge-name
+  "Who the judge's records are written by."
+  "judge")
+
 (defn- open-findings
-  "`{claim-id [text …]}`: what stands open against each claim routed for its truth — the findings
-   `raised-on` names, with the texts `records` (the workstream's fabric ledger) carry."
+  "`{claim-id [finding …]}`: what stands open against each claim routed for its truth — the findings
+   `raised-on` names, as `records` (the workstream's fabric ledger) carry them. Each is the text of
+   what another raised, or, last, `{:own [text …]}`: every failing answer of the judge's own that
+   stands open, newest first, the same words once. A verdict that the claim holds clears them all,
+   so the judge is shown them all; but it raises one each time it fails a claim, and shown them as
+   outside objections it would find its own first answer confirmed by its repeats."
   [reading routed records]
-  (let [text (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)]
+  (let [finding (into {} (keep (fn [r] (when (and (:aim r) (:text r)) [(:id r) r]))) records)]
     (into {}
           (for [id (:judge-truth routed)
-                :let [ts (vec (keep text (raised-on reading id)))]
-                :when (seq ts)]
-            [id ts]))))
+                :let [{own true others false} (group-by #(= judge-name (:by %)) (keep finding (raised-on reading id)))
+                      texts  (into [] (comp (map (comp str/trim str :text)) (distinct))
+                                   (reverse (sort-by (juxt at-ms (comp str :id)) own)))
+                      shown  (cond-> (mapv :text others) (seq texts) (conj {:own texts}))]
+                :when (seq shown)]
+            [id shown]))))
 
-(defn ^{:malli/schema [:=> [:cat :map :map [:? [:map-of :string [:vector :string]]]] :string]}
+(defn ^{:malli/schema [:=> [:cat :map :map [:? [:map-of :string [:vector [:or :string [:map [:own [:vector :string]]]]]]]] :string]}
   judge-prompt
   "What the judge is asked about the items `routed` names, at `reading` — and, for a claim a
-   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`), under the
-   judge's `raised-rule` — and, for one the fixer disputed, why it did (`disputes`, `{claim-id why}`),
+   finding stands open against, what the finding says (`open`, as `open-findings` answers it: what
+   another raised, and the judge's own earlier answers named as that), under the judge's
+   `raised-rule` — and, for one the fixer disputed, why it did (`disputes`, `{claim-id why}`),
    so the judge weighs both against the code as it is now."
   ([reading routed] (judge-prompt reading routed {}))
   ([reading routed open] (judge-prompt reading routed open {}))
@@ -1108,7 +1120,14 @@
                              (str (line id)
                                   (when (seq fp) (str "\n    reads: " (reads-line fp)))
                                   (apply str (for [t (get open id)]
-                                               (str "\n    raised against it: " (str/trim (str t)))))
+                                               (if-let [own (:own t)]
+                                                 (str "\n    a judge's own earlier answers, newest first — no outside objections, and that one was\n"
+                                                      "    given before, or often, shows nothing:"
+                                                      (apply str (map #(str "\n      - " %) own))
+                                                      "\n    Check afresh each point any of them makes, an older one the newest leaves out included,\n"
+                                                      "    reading for yourself the project's files it rests on. The claim holds only when none of\n"
+                                                      "    those points still shows it false; say in your reason why each does not.")
+                                                 (str "\n    raised against it: " (str/trim (str t))))))
                                   (when-let [d (get disputes id)]
                                     (str "\n    the fixer disputes what was raised, reading the code as it is now: "
                                          (str/trim (str d))

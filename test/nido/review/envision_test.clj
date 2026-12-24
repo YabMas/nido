@@ -170,6 +170,32 @@
         (is (re-find #"A point that is true but agrees with the claim's current wording, or that was raised against an earlier wording the claim no longer makes, does not count against it\." rule))
         (is (not (re-find #"is not true of the code" rule)))))))
 
+(deftest the-judge-is-shown-every-earlier-answer-of-its-own-and-as-its-own
+  ;; [a-judge-is-shown-its-own-answers-as-its-own]
+  (let [rd     (reading (assoc claim :why [{:because :rebutted :by ["rb-1" "rb-2" "rb-3" "rb-4"]}]))
+        routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
+        rb     (fn [id by at text] {:id id :aim "design:board-lists" :against :truth :by by
+                                    :at (java.util.Date. (long at)) :text text})
+        records [(rb "rb-3" "judge" 30 "It still calls the store, line 9.")
+                 (rb "rb-1" "judge" 10 "It writes the log, line 4.")
+                 (rb "rb-2" "reviewer" 20 "Skips archived runs.")
+                 (rb "rb-4" "judge" 25 "It still calls the store, line 9.")]
+        open   (#'ev/open-findings rd routed records)
+        prompt (ev/judge-prompt rd routed open)
+        flat   (str/replace prompt #"\s+" " ")]
+    (is (= {"design:board-lists" ["Skips archived runs." {:own ["It still calls the store, line 9." "It writes the log, line 4."]}]} open)
+        "another's finding as it stands; every one of the judge's own, newest first, the same words once")
+    (is (= 1 (count (re-seq #"raised against it" prompt))) "only another's is raised against the claim")
+    (is (= 1 (count (re-seq #"calls the store" prompt))))
+    (is (str/includes? flat "It writes the log, line 4.") "a point the newest answer leaves out is still shown")
+    (is (str/includes? flat "a judge's own earlier answers, newest first — no outside objections"))
+    (is (str/includes? flat "The claim holds only when none of those points still shows it false"))
+    (testing "a hold answers every one of them, and each was shown"
+      (let [rd   (update rd :digests merge {"rb-2" "d7" "rb-3" "d8" "rb-4" "d9"})
+            held (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds" :reason "ok"}]
+                             (java.util.Date. 100) "judge")]
+        (is (= #{"rb-1" "rb-2" "rb-3" "rb-4"} (set (map :subject (filter #(= :fails (:verdict %)) held)))))))))
+
 (deftest a-hold-clears-what-an-earlier-judge-raised-from-its-own-failure
   (let [routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
         failed (ev/records (reading claim) routed
@@ -183,8 +209,8 @@
         held   (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds"
                                        :reason "The raised point agrees with the claim's current wording."}]
                            (java.util.Date. 2000) "judge")]
-    (is (= {"design:board-lists" ["QA comes from the binding."]} open)
-        "the earlier judge's reason is shown as raised against the claim")
+    (is (= {"design:board-lists" [{:own ["QA comes from the binding."]}]} open)
+        "the earlier judge's reason is shown, as the judge's own")
     (is (some #(and (= (:id rb) (:subject %)) (= :fails (:verdict %)) (= [[(:id rb) "d7"] [ev/rule-id "r1"]] (:trace %))) held)
         "holding the claim fails the earlier judge's rebuttal, so it rides forward no further")
     (is (not-any? :aim held) "a hold raises nothing new")))

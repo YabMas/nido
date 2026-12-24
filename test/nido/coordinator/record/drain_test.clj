@@ -166,7 +166,14 @@
           (let [m2 (drain/record-misfit! p d {:slice s :instance "g@c" :note "again"})]
             (is (refused? #(drain/answer-misfit! p d m2 {:as :design-change :design 1})) "entry 1 is the charter")
             (drain/answer-misfit! p d m2 {:as :disputed :rebuttal "r-1"})
-            (is (= {:as :disputed :rebuttal "r-1"} (:answer (last (drain/misfits (ws/read-ws p d))))))))))))
+            (is (= {:as :disputed :rebuttal "r-1"} (:answer (last (drain/misfits (ws/read-ws p d))))))
+            (testing "the ruling on a slice's instance is the newest answer to its misfits, while that disputes it"
+              (is (= {"g@c" "r-1"} (drain/rulings (ws/read-ws p d) s)))
+              (is (= {} (drain/rulings (ws/read-ws p d) "ws-other")) "never another slice's")
+              (let [m3 (drain/record-misfit! p d {:slice s :instance "g@c" :note "once more"})]
+                (is (= {"g@c" "r-1"} (drain/rulings (ws/read-ws p d) s)) "an open misfit answers nothing yet")
+                (drain/answer-misfit! p d m3 {:as :escalated :asks "Is g@c in the claim?"})
+                (is (= {} (drain/rulings (ws/read-ws p d) s)) "a later answer that disputes nothing ends it")))))))))
 
 (defn- escalatable
   "A drain with an open misfit at g@a: [drain misfit-seq slice]."
