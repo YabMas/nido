@@ -1154,21 +1154,27 @@
 
 (defn- start-slice!
   "Start a slice from drain `drain-id`'s plan `plan-seq`: refused first, naming which, when the
-   drain is closed, by the core or on its ledger, and the plan has made no slice (:drain-closed);
-   then when it holds no recipe or no census under it (:not-startable); then while the coordinator
+   drain is closed, by the core or on its ledger (:drain-closed) — a slice the plan made whose unit
+   never opened is closed as dropped with it, since nothing will open it; then when it holds no recipe or no census under it (:not-startable); then while the coordinator
    has not heard its newest wake (:wake-pending), when an :on-top plan rests on an unlanded slice with no
    session (:rests-unseated) or its work cannot be read or merged (:base-failed), and as
    record-drain refuses a start (no recipe, no census under it, the plan not open) — then the slice
    workstream is made and its unit opened, briefed from the recipe. Every refusal of the plan comes
    before the slice is made; a unit that fails to open after it is refused :seat-failed. A plan
    that already started its slice — a start cut off or refused :seat-failed after the slice was
-   made, dispatched again — opens that slice's unit, keyed by the slice, rather than another
-   slice. Answers {:slice :session}."
+   made, dispatched again while the drain is open — opens that slice's unit, keyed by the slice,
+   rather than another slice. Answers {:slice :session}."
   [core project drain-id plan-seq & [cap]]
   ;; The core closes a drain before its ledger says so, and a fire may have been waiting since before.
   (let [dw (ws/read-ws project drain-id)]
-    (when (and (or (ws/closure dw) (not (core-open? core project drain-id)))
-               (not-any? #(= plan-seq (:plan %)) (drain/slices dw)))
+    (when (or (ws/closure dw) (not (core-open? core project drain-id)))
+      ;; A slice an earlier try made without opening its unit would, were the drain reopened, hold
+      ;; its cap and its batch with nobody working it. Closed before the refusal retires the fire.
+      (doseq [{:keys [ws-id plan]} (drain/slices dw)
+              :when (and (= plan-seq plan)
+                         (nil? (slice-session project ws-id))
+                         (not (ws/shut? project ws-id)))]
+        (ws/close! project ws-id :dropped nil :nido))
       (refuse! (str "No slice starts: " drain-id " is closed") :drain-closed {:ws-id drain-id :plan plan-seq})))
   ;; A drain that cannot start any slice says what it is missing before anything else is asked of
   ;; it [no-slice-without-recipe-and-census].

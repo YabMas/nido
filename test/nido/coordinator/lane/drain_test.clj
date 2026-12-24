@@ -251,6 +251,43 @@
         (is (empty? (drain/slices (ws/read-ws p d))))
         (is (empty? @(:opened *core*)))))))
 
+(deftest a-start-cut-off-before-its-unit-opened-is-refused-once-its-drain-closed
+  ;; the slice was made and its unit was not: replayed after the drain closed, the start opens
+  ;; nothing, and the slice is closed rather than left holding the drain's cap
+  (doseq [[how close!] {"by the core"    (fn [d] (swap! (:states *core*) assoc-in [d :closed?] true))
+                        "on its ledger"  (fn [d] (ws/close! p d :dropped))}]
+    (testing how
+      (with-tmp
+        (fn []
+          (let [[d c] (coordinated-drain)
+                census (:seq (drain/newest-census (ws/read-ws p d)))
+                plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+                fire   {:kind "start-slice" :adapter :drain :id (str d "/start/" plan)
+                        :project "brian" :drain d :plan plan}]
+            (deliver-wakes! d)
+            (binding [*core* (assoc *core* :open-slice! (fn [& _] (throw (ex-info "core down" {}))))]
+              (is (= :seat-failed (refused #(lane/handle-fire! *core* fire)))))
+            (close! d)
+            (is (= :drain-closed (refused #(start-slice! d plan))))
+            (is (nil? (lane/handle-fire! *core* fire)) "an answer: the fire is not dispatched again")
+            (is (empty? @(:opened *core*)))
+            (let [[s :as slices] (drain/slices (ws/read-ws p d))]
+              (is (= 1 (count slices)))
+              (is (= {:outcome :dropped :by :nido}
+                     (select-keys (ws/closure (ws/read-ws p (:ws-id s))) [:outcome :by]))))))))))
+
+(deftest a-replayed-start-leaves-a-slice-whose-unit-opened-alone
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            _      (deliver-wakes! d)
+            {:keys [slice]} (start-slice! d plan)]
+        (swap! (:states *core*) assoc-in [d :closed?] true)
+        (is (= :drain-closed (refused #(start-slice! d plan))))
+        (is (nil? (ws/closure (ws/read-ws p slice))))))))
+
 (deftest a-closed-drain-owes-no-start-while-a-new-recipe-waits-for-its-census
   ;; an open plan's start waits for the census, but a closed drain gets none: owed, it would be
   ;; dispatched on every pass for good
