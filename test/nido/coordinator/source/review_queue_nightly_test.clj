@@ -152,6 +152,23 @@
         (is (= {:decisions {}} (rq/read-decisions id)))
         (is (empty? (queue/drain!)))))))
 
+(deftest a-decision-made-while-the-night-applies-is-kept
+  ;; The person's skip lands after the source has read the plan and before it freezes.
+  (with-root
+    (fn []
+      (poll-at after-midnight)
+      (queue/drain!)
+      (let [id    (plan-run! {:id "nightly-2026-10-19" :nightly "true"} :done plan)
+            read! rq/read-decisions
+            first? (atom true)]
+        (with-redefs [rq/read-decisions (fn [run]
+                                          (let [d (read! run)]
+                                            (when (compare-and-set! first? true false)
+                                              (rq/decide! id 3 :skipped))
+                                            d))]
+          (is (= {id :begun} (:applied (poll-at after-midnight)))))
+        (is (= {1 :approved 2 :approved 3 :skipped} (:decisions (rq/read-decisions id))))))))
+
 (deftest an-unapplied-earlier-plan-is-applied-but-not-by-the-poll-that-queues-today
   (with-root
     (fn []

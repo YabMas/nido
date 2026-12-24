@@ -15,8 +15,8 @@
 
    IT DECIDES ONLY WHAT IT FIRED. A plan run carries `:nightly \"true\"` in its
    payload exactly when this source queued it; a grooming a person started from
-   the page has none and is never touched here. An item a person decided on a
-   nightly plan before this source reached it keeps that decision.
+   the page has none and is never touched here. An item a person decided
+   on a nightly plan before its decisions are frozen keeps that decision.
 
    Every nightly plan that is written and whose apply is not recorded is carried
    out, not only the newest: a plan left unapplied because the daemon was down is
@@ -68,10 +68,6 @@
   (let [plan (rq/read-plan id)
         d    (rq/read-decisions id)]
     (when (and plan (not (get-in d [:applying :fired-at])))
-      (when-not (:applying d)
-        (doseq [{:keys [n]} (:items plan)
-                :when (not (contains? (:decisions d) n))]
-          (rq/decide! id n :approved)))
       (rq/apply! id
                  #(queue/enqueue-keyed! (rq/apply-key id)
                                         {:target  {:project project :trigger rq/apply-trigger}

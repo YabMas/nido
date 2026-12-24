@@ -110,11 +110,13 @@
   apply!
   "Freeze plan `run-id`'s decisions and call `fire` to queue its apply, all under the plan's
    lock. `by` is who decided — :person (the default) or :nightly — and is kept under
-   `:applying :by` with the freeze. A :nightly freeze with nothing approved still fires: a
-   nightly grooming always ends applied, so the log never shows one waiting on nobody. Returns `{:decision :begun :approved [n ..]}`, or refuses
+   `:applying :by` with the freeze. A :nightly freeze first approves every item that holds no
+   decision, under the same lock, so a decision a person made up to that moment stands; and it
+   fires with nothing approved too: a nightly grooming always ends applied, so the log never shows
+   one waiting on nobody. Returns `{:decision :begun :approved [n ..]}`, or refuses
    without firing:
-   `:undecided` (with `:items`) while any item holds no decision, `:nothing-approved` (never for
-   :nightly), or
+   `:undecided` (with `:items`) while any item holds no decision, `:nothing-approved` (neither
+   for a :nightly freeze), or
    `:already-applying` once a fire is recorded.
 
    The fire is recorded only after `fire` returns. A `fire` that throws leaves the plan frozen
@@ -128,9 +130,12 @@
      (io/with-file-lock
        (io/lock-path-for path)
        (fn []
-         (let [d         (read-decisions run-id)
+         (let [items     (map :n (:items (read-plan run-id)))
+               kept      (read-decisions run-id)
+               d         (cond-> kept
+                           (and (= :nightly by) (not (:applying kept)))
+                           (update :decisions #(merge (zipmap items (repeat :approved)) %)))
                ds        (:decisions d)
-               items     (map :n (:items (read-plan run-id)))
                undecided (vec (remove #(contains? ds %) items))
                approved  (->> ds (filter (comp #{:approved} val)) (map key) sort vec)]
            (cond
