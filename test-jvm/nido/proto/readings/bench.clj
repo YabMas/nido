@@ -1446,6 +1446,13 @@
                          (when out (spit-private! out (with-out-str (pprint/pprint r))))
                          (shutdown-agents)
                          (System/exit (if (:ok r) 0 1)))
+      "close-props" (let [{:keys [seeds n out]} (parse-args (rest args))
+                          r ((requiring-resolve 'nido.proto.readings.close-props/run)
+                             (cond-> {} seeds (assoc :seeds (parse-long seeds)) n (assoc :n (parse-long n))))]
+                      (pprint/pprint r)
+                      (when out (spit-private! out (with-out-str (pprint/pprint r))))
+                      (shutdown-agents)
+                      (System/exit (if (:ok r) 0 1)))
       "holds" (let [{:keys [home out]} (parse-args (rest args))
                     home (use-home! home)
                     scenario (requiring-resolve 'nido.proto.readings.holds/scenario)
@@ -1471,6 +1478,7 @@
           (println "       measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
           (println "       l2a :home <copy> [:mode memory|check] [:idle-days 7] [:sweep 1000] [:budget-mb 64] [:out <file>]")
           (println "       props [:seeds 20] [:n 400] [:out <file>]")
+          (println "       close-props [:seeds 8] [:n 40] [:out <file>]")
           (println "       repl [port] [:home <copy>]")
           (System/exit 2)))
     (catch clojure.lang.ExceptionInfo e

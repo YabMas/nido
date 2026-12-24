@@ -113,12 +113,13 @@
   "The families whose facts move nothing `core-view` reads — no unit, grant, Job, ask, inbox item,
    watch, claim, main or closure: `d/evolve` folds them into nothing it holds (a record, a loop's
    end, a session going down, a chat's enclosure or conversation, a member, an operator's day), or,
-   for a ledger entry of any kind but `unit-entry-kinds`, into the ledger alone."
+   for a ledger entry of any kind but `unit-entry-kinds` and `closure-entry-kinds`, into the ledger
+   alone."
   #{:record :loop-ended :session-down :chat-enclosure :chat-conversation :session-member
     :operator-day :ledger-entry})
 
 (def ^:private unit-entry-kinds
-  "The ledger entries whose folding moves units, not the ledger alone: a rebase and a failed rebase
+  "The ledger entries whose folding moves units, and so :sessions as well as :core: a rebase and a failed rebase
    (folded as their own events, which set a unit's :base or :rebase-failed), and a :landing step —
    `d/evolve :entry-appended` marks every open unit :landing-refused-under the :merge grant held and
    adds to its :landing-refusals when the step was refused or ejected while the grant is held
@@ -126,23 +127,32 @@
    position (`nido.proto.readings.bench`'s exhaustive touches check)."
   #{:rebased :rebase-failed :landing})
 
+(def ^:private closure-entry-kinds
+  "The ledger entries whose folding says what the workstream was closed for (`d/evolve
+   :entry-appended`): a :closed sets :closed-as to the outcome it names, and one that dismisses a
+   workstream the core holds closed marks every item of its inbox :quiet?; a :reopened and a
+   :phase-gate take :closed-as away. They move :core alone: no unit, and so no session."
+  #{:closed :reopened :phase-gate})
+
 (defn ws-touches
   "The aspects a fact can move, by its family (`:f`), read off what `d/evolve` does with it: the
    :head always (it names the newest transaction); :record, and the aspects gated on it (:sessions,
    :core), on a fact of `record-families`; :asks on one of `ask-families`; :sessions on one of
    `unit-families`; and :core on every fact but one of `coreless-families` — a ledger entry moving
-   :sessions and :core only when it is of `unit-entry-kinds`. R2 touched every aspect with every
+   :sessions and :core when it is of `unit-entry-kinds`, :core alone when it is of
+   `closure-entry-kinds`, and neither otherwise. R2 touched every aspect with every
    fact. The bench checks the narrowing at every position: after each step, every aspect a fact of
    that transaction did not name is extracted again and compared with what the engine holds."
   [r]
   (let [f (:f r) ws (:ws r)
         unit-entry? (and (= :ledger-entry f) (unit-entry-kinds (:kind r)))
+        closure-entry? (and (= :ledger-entry f) (closure-entry-kinds (:kind r)))
         rec? (record-families f)]
     (cond-> [[ws :head]]
       rec? (conj [ws :record])
       (ask-families f) (conj [ws :asks])
       (or rec? unit-entry? (unit-families f)) (conj [ws :sessions])
-      (or unit-entry? (not (coreless-families f))) (conj [ws :core]))))
+      (or unit-entry? closure-entry? (not (coreless-families f))) (conj [ws :core]))))
 
 (def aspects
   "Every aspect `ws-extract` answers."
@@ -174,10 +184,11 @@
 
 (def core-keys
   "What the R2 readings read of a workstream's state besides its identity, ledger and Jobs, as the
-   code they call reads it (`ws/units`, `ws/sessions`, `d/activity` and its `first-jobs-owed`,
+   code they call reads it (`ws/units`, `ws/sessions`, `d/activity`, its `first-jobs-owed` and its
+   `asks-the-person?`, which reads what a closed workstream was closed for (:closed-as),
    `wcore/failure`, `with-status`'s watches and grants, `act/observe`'s claim) — read off the
    code, and checked only by the bench's agreement with today's functions over the whole state."
-  [:units :grants :closed? :operator-asks :inbox :conductor-stopped? :watches :review-claim :mains])
+  [:units :grants :closed? :closed-as :operator-asks :inbox :conductor-stopped? :watches :review-claim :mains])
 
 (defn- job-view
   "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `wcore/position` and

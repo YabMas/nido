@@ -40,7 +40,8 @@
    (`nido.proto.readings.l2a`), and `props` the host's property checks on generated logs
    (`nido.proto.readings.bounded-props`). `standing-props` checks standing's relations, stepped
    over generated ledgers, against `of-design` over each whole ledger
-   (`nido.proto.readings.standing-props`).
+   (`nido.proto.readings.standing-props`), and `close-props` what a workstream was closed for
+   against the core's own state, over small stores of its own (`nido.proto.readings.close-props`).
 
    Examples:
      bb nido:bench:readings copy :clutch mothership
@@ -278,6 +279,7 @@
     "l2b" (run-bench! "l2b" (rest args))
     "props" (run-bench! "props" (rest args))
     "standing-props" (run-bench! "standing-props" (rest args))
+    "close-props" (run-bench! "close-props" (rest args))
     "guard" (run-guard! "nido.proto.readings.guard" (rest args))
     "guard-lib" (run-guard! "nido.proto.readings.l2b-guard" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
