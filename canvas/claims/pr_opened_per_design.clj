@@ -14,7 +14,7 @@
   {:evidence "round" :owner add-ref! :reads [add-ref!] :kind "guarantee" :source "judged"})
 
 (Claim rebuild-reads-published
-  "On a workstream whose earlier design's PR is still outstanding, redesigned and rebuilt, add-ref! stamps the rebuild's first :github ref carrying a :url and :title as published under the new design."
+  "On a workstream whose earlier design's PR is still outstanding, redesigned and rebuilt, add-ref! stamps the rebuild's first :github ref carrying a :url and :title as published under the new design, when its caller names that design or an :implementation-completed made under it lists the PR among its :artifacts; with neither, it keeps the ref and records no publication."
   {:evidence "round" :owner add-ref! :reads [add-ref!] :kind "guarantee" :source "judged"})
 
 (Claim rebuild-reads-published-trail-reads-current

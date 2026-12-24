@@ -43,8 +43,12 @@
   {:evidence "round" :owner record-establish :reads [canvas.coordinator.record.establish/establish? canvas.coordinator.record.establish/birth] :kind "guarantee" :source "judged"})
 
 (Claim outcome-proposed-then-confirmed
-  "An Establish workstream's outcome is invalidated or established, never both: its session proposes one with an :establish-proposed before it lands anything — invalidated carrying a counterexample, established carrying the pattern, at least one edge case, what it leverages (its own landing, further commits, or nothing new) and a census counter — and only the person's confirm writes the :establish-concluded citing it, which the commit gate refuses from every turn; a rejection records the person's reason, and an open workstream's conductor is told it once."
+  "An Establish workstream's outcome is invalidated or established, never both: its session proposes one with an :establish-proposed — invalidated carrying a counterexample, established carrying the pattern, at least one edge case, what it leverages (its own landing, further commits, or nothing new) and a census counter — and only the person's confirm writes the :establish-concluded citing it, which the commit gate refuses from every turn; a rejection records the person's reason, and an open workstream's conductor is told it once."
   {:evidence "round" :owner record-establish :reads [canvas.coordinator.record.establish/propose-outcome! canvas.coordinator.record.establish/conclude! canvas.coordinator.record.establish/reject-proposal!] :kind "guarantee" :source "judged"})
+
+(Claim outcome-proposed-then-confirmed-proposal-first
+  "The guideline an Establish session is started with tells it to propose its outcome before it lands anything."
+  {:evidence "test" :owner canvas.coordinator.lane.establish/session-brief :reads [canvas.coordinator.lane.establish/session-brief] :kind "guarantee" :source "judged"})
 
 (Claim established-needs-leverage-on-main
   "Confirming an established proposal is refused, naming what is missing, while something it says it leverages is not on main: its workstream's own landing, when it says it leverages that landing, until that ledger records it merged, and each further commit it names until the project's main holds it. A proposal that leverages nothing new is confirmable without either. Confirming either outcome closes the workstream in the core and on its ledger where it is still open."
