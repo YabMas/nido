@@ -253,6 +253,101 @@
     (is (not (fs/starts-with? (cold-starts/log-path "p") (state/state-dir)))
         "kept outside every instance's state, so a destroy keeps it"))))
 
+(deftest a-cold-start-append-tried-again-leaves-one-whole-record
+  (let [entry {:project "p" :session "s" :instance-id "p--s" :port :repl
+               :requested-at "2026-11-27T10:00:00Z" :ended-at "2026-11-27T10:00:01Z"
+               :outcome :ready}
+        later (assoc entry :requested-at "2026-11-27T11:00:00Z" :ended-at "2026-11-27T11:00:01Z")]
+    (with-redefs [core/nido-home (constantly (str (fs/create-temp-dir)))]
+      (testing "an append that failed after its line was written"
+        (cold-starts/record! entry)
+        (cold-starts/record! entry)
+        (is (= [entry] (cold-starts/starts "p" nil))))
+      (testing "an append that failed part of the way through its line"
+        (spit (cold-starts/log-path "p") "{:ended-at \"2026-11-27T11:0" :append true)
+        (cold-starts/record! later)
+        (is (= [entry later] (cold-starts/starts "p" nil)))))))
+
+(deftest a-start-whose-record-fails-is-recorded-on-a-later-tick
+  (let [{:keys [cfg log redefs dir front] :as fx} (fixture {})
+        failing? (atom true)
+        tried    (atom 0)
+        cfg-f    (str (fs/path dir "front.edn"))]
+    (spit cfg-f "{}")
+    (try
+      (with-redefs-fn (assoc redefs
+                             #'front/tick-ms 20
+                             #'state/front-config-file (constantly cfg-f)
+                             #'cold-starts/record! (fn [e]
+                                                     (swap! tried inc)
+                                                     (when @failing? (throw (java.io.IOException. "disk full")))
+                                                     (swap! log conj [:record e]) e))
+        (fn []
+          (let [watcher (future (#'front/watch! front (:instance-id cfg) :repl))]
+            (try
+              (is (= "x" (call (:nrepl-port cfg) "x" 3000)) "a start whose record fails still serves its client")
+              (is (wait-until #(pos? @tried)))
+              (is (nil? (logged-record log)) "nothing was written")
+              (reset! failing? false)
+              (is (wait-until #(logged-record log)) "the next tick writes it")
+              (is (= [:ready "proj"] ((juxt :outcome :project) (second (logged-record log)))))
+              (let [n @tried]
+                (Thread/sleep 200)
+                (is (= n @tried) "and once written it is written no more"))
+              (finally (future-cancel watcher))))))
+      (finally (cleanup fx)))))
+
+(deftest a-stopping-front-writes-the-starts-it-has-yet-to-record
+  (let [{:keys [cfg log redefs front] :as fx} (fixture {})
+        failing? (atom true)]
+    (try
+      (with-redefs-fn (assoc redefs #'cold-starts/record! (fn [e]
+                                                            (when @failing? (throw (java.io.IOException. "disk full")))
+                                                            (swap! log conj [:record e]) e))
+        (fn []
+          (call (:nrepl-port cfg) "x" 3000)
+          (is (wait-until #(seq (:unrecorded @front))))
+          (reset! failing? false)
+          (#'front/wind-up! front)
+          (is (= :ready (:outcome (second (logged-record log)))))
+          (is (empty? (:unrecorded @front)))))
+      (finally (cleanup fx)))))
+
+(deftest a-stopping-front-writes-its-starts-though-its-port-file-cannot-be-removed
+  (let [dir     (str (fs/create-temp-dir))
+        entry   {:project "p" :session "s" :outcome :ready}
+        front   (atom {:cfg {:project-dir dir :port-file ".nrepl-port" :nrepl-port 4321}
+                       :unrecorded [entry]})
+        written (atom [])]
+    (try
+      (spit (str (fs/path dir ".nrepl-port")) "4321")
+      (with-redefs [fs/delete-if-exists  (fn [& _] (throw (java.io.IOException. "permission denied")))
+                    cold-starts/record!  (fn [e] (swap! written conj e) e)
+                    core/log-step        (fn [_])]
+        (#'front/wind-up! front))
+      (is (= [entry] @written))
+      (finally (fs/delete-tree dir)))))
+
+(deftest a-failed-append-logs-its-own-entry-in-full-once
+  (let [entry    {:project "p" :session "s" :outcome :ready}
+        front    (atom {:cfg {} :unrecorded [entry]})
+        failing? (atom true)
+        lines    (atom [])]
+    (with-redefs [cold-starts/record! (fn [e] (when @failing? (throw (java.io.IOException. "disk full"))) e)
+                  core/log-step       (fn [l]
+                                        (is (= [entry] (:unrecorded @front))
+                                            "logged before another call can write and drop it")
+                                        (is (Thread/holdsLock @#'front/writing-records))
+                                        (swap! lines conj l))]
+      (is (= [entry] (#'front/write-records! front)))
+      (is (= [entry] (#'front/write-records! front)))
+      (is (= 1 (count @lines)) "a retry that fails again says nothing new")
+      (is (str/includes? (first @lines) (pr-str entry)))
+      (is (str/includes? (first @lines) "disk full"))
+      (reset! failing? false)
+      (is (= [] (#'front/write-records! front)))
+      (is (empty? (:unrecorded @front))))))
+
 (defn- hold-file-lock!
   "Another process holding `lock-path`'s file lock for `ms`; returns once it holds it."
   [lock-path ms]

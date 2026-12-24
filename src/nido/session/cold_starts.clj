@@ -37,20 +37,27 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   record!
-  "Append cold start `entry` to its project's log and return it. Throws on an entry that is not
-   one: no :project, an instant missing, an outcome it does not know, or a failed start with no
-   cause — a record that says less than a start did is worse than none."
+  "Append cold start `entry` to its project's log and return it; one the log already holds is not
+   appended again, so a caller whose append failed — whatever of it was written — tries again with
+   the same entry. Throws on an entry that is not one: no :project, an instant missing, an outcome
+   it does not know, or a failed start with no cause — a record that says less than a start did is
+   worse than none."
   [{:keys [project requested-at ended-at outcome cause] :as entry}]
   (when-not (and (string? project) (string? requested-at) (string? ended-at)
                  (contains? outcomes outcome)
                  (or (not= :failed outcome) (string? cause)))
     (throw (ex-info "Not a cold start record" {:entry entry})))
-  (let [path (log-path project)]
+  (let [path (log-path project)
+        line (pr-str (into (sorted-map) entry))]
     (fs/create-dirs (fs/parent path))
     ;; Every front of the project appends here, each its own process: under the file's lock, so
     ;; each record's append is whole across them as across this process's threads.
     (io/with-file-lock (io/lock-path-for path)
-      #(spit path (str (pr-str (into (sorted-map) entry)) "\n") :append true))
+      #(let [held (if (fs/exists? path) (slurp path) "")]
+         (when-not (some #{line} (str/split-lines held))
+           ;; An append cut short left part of a line: this one starts on a line of its own.
+           (spit path (str (when-not (or (= "" held) (str/ends-with? held "\n")) "\n") line "\n")
+                 :append true))))
     entry))
 
 (defn ^{:malli/schema [:=> [:cat :string [:maybe :string]] [:vector :map]]}

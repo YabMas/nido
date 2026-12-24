@@ -17,8 +17,9 @@
    nothing else: the runtime, its ports and every other service stay, and the next byte starts
    the JVM again.
 
-   Every start is recorded in the project's cold-start log (`nido.session.cold-starts`), and one
-   that fails is kept under ~/.nido/failures/ as a failed session start, the connections it held
+   Every start is recorded in the project's cold-start log (`nido.session.cold-starts`) — one whose
+   record could not be written is tried again until it is (`write-records!`) — and one that fails
+   is kept under ~/.nido/failures/ as a failed session start, the connections it held
    closed.
 
    The front lives with its runtime: it exits when the service's stop removes its config file,
@@ -102,33 +103,62 @@
 
 (defn- now-ms [] (System/currentTimeMillis))
 
+(def ^:private writing-records
+  "Held while the front appends to the cold-start log, so an ended start and a tick never append
+   the same record side by side. Not the front itself: a connection takes that to ask for its
+   target, and would wait out the append."
+  (Object.))
+
+(defn- write-records!
+  "Append to the project's cold-start log every start of this front that ended and is not in it
+   yet (`:unrecorded`). One whose append fails stays, for the next call: each tick makes one, and
+   so does the front's stop. The first time an entry's append fails, whichever call made it, the
+   entry is logged in full here, from the entry itself: by the time a caller read `:unrecorded`,
+   another call could have written it and dropped it. Returns the entries whose append failed;
+   never throws, so it cannot take the front down."
+  [front]
+  (locking writing-records
+    (reduce (fn [failed entry]
+              (try (cold-starts/record! entry)
+                   (swap! front #(-> %
+                                     (update :unrecorded (fn [es] (vec (remove #{entry} es))))
+                                     (update :logged disj entry)))
+                   failed
+                   (catch Throwable e
+                     (when-not (contains? (:logged @front) entry)
+                       (core/log-step (str "warning: could not record a cold start, trying again on every tick: "
+                                           (or (ex-message e) (str (class e))) " — " (pr-str entry)))
+                       (swap! front update :logged (fnil conj #{}) entry))
+                     (conj failed entry))))
+            [] (:unrecorded @front))))
+
 (defn- record-start!
-  "Append the start that ended at `ended-at` — the instant its triggering port was ready, or the
-   instant it failed — to the project's cold-start log, and mark it recorded, so a start is
-   recorded once. Called at that instant, so every field reads as it was then. A failure to write
-   it is logged, never thrown, so it cannot take the front down."
+  "Record the start that ended at `ended-at` — the instant its triggering port was ready, or the
+   instant it failed — once: mark it `:recorded?`, so nothing records it again, and hand its entry
+   to `write-records!`, which keeps it until the log holds it. Called at that instant, so every
+   field reads as it was then."
   [front outcome cause ended-at]
-  (swap! front assoc-in [:start :recorded?] true)
   (let [{:keys [cfg start]} @front
-        session (state/read-session (:instance-id cfg))]
-    (try
-      (cold-starts/record!
-       (cond-> {:project      (:project-name cfg)
-                :session      (session-name cfg session)
-                :instance-id  (:instance-id cfg)
-                :port         (:port start)
-                :requested-at (:requested-at start)
-                :ended-at     ended-at
-                ;; Read from the connection that triggered the start, however long the start
-                ;; waited to begin: its own record of having ended is the one source of it.
-                :outcome      (if (and (= :ready outcome) @(get-in start [:first :gave-up?]))
-                                :ready-after-give-up
-                                outcome)
-                ;; No start through the front is admitted against the fleet's memory budget.
-                :admission    :bypassed}
-         cause (assoc :cause cause)))
-      (catch Exception e
-        (core/log-step (str "warning: could not record the cold start: " (ex-message e)))))))
+        session (try (state/read-session (:instance-id cfg)) (catch Exception _ nil))
+        entry   (cond-> {:project      (:project-name cfg)
+                         :session      (session-name cfg session)
+                         :instance-id  (:instance-id cfg)
+                         :port         (:port start)
+                         :requested-at (:requested-at start)
+                         :ended-at     ended-at
+                         ;; Read from the connection that triggered the start, however long the
+                         ;; start waited to begin: its own record of having ended is the one
+                         ;; source of it.
+                         :outcome      (if (and (= :ready outcome) @(get-in start [:first :gave-up?]))
+                                         :ready-after-give-up
+                                         outcome)
+                         ;; No start through the front is admitted against the fleet's memory budget.
+                         :admission    :bypassed}
+                  cause (assoc :cause cause))]
+    (swap! front #(-> %
+                      (assoc-in [:start :recorded?] true)
+                      (update :unrecorded (fnil conj []) entry)))
+    (write-records! front)))
 
 (defn- keep-failure!
   "Keep failed start `e` under ~/.nido/failures/, as a failed session start whose origin is the
@@ -587,9 +617,24 @@
            (stop!))))
   (System/exit 0))
 
+(defn- wind-up!
+  "What the front does as its process ends, by its own exit or by the service's stop: remove the
+   `.nrepl-port` that names it, and write the starts it has yet to record — whether or not the
+   file could be removed."
+  [front]
+  (try
+    (let [{:keys [cfg]} @front]
+      (when-let [f (port-file cfg)]
+        (when (= (str (:nrepl-port cfg)) (try (str/trim (slurp f)) (catch Exception _ nil)))
+          (fs/delete-if-exists f))))
+    (catch Throwable e
+      (core/log-step (str "warning: could not remove .nrepl-port: " (or (ex-message e) (str (class e)))))))
+  (when-let [failed (seq (write-records! front))]
+    (core/log-step (str "warning: stopping with cold starts unrecorded: " (pr-str (vec failed))))))
+
 (defn- watch!
-  "Every tick: exit when the front's runtime is gone, keep `.nrepl-port` naming the front, and
-   stop the group when it has gone idle."
+  "Every tick: exit when the front's runtime is gone, keep `.nrepl-port` naming the front, write
+   the starts whose record failed, and stop the group when it has gone idle."
   [front instance-id svc-name]
   (let [own   (.pid (java.lang.ProcessHandle/current))
         born  (now-ms)
@@ -607,7 +652,8 @@
                (> (- (now-ms) born) unowned-limit-ms)) (exit! front "its runtime never recorded it")
           :else
           (do (assert-port-file! (:cfg @front))
-              (try (forget-dead-jvm! front)
+              (try (write-records! front)
+                   (forget-dead-jvm! front)
                    (stop-idle! front)
                    (catch Throwable e (core/log-step (str "warning: " (ex-message e)))))
               (recur (or owned? mine?))))))))
@@ -628,11 +674,7 @@
                         (str/join ", " (map (fn [[l _]] (str (name (:kind l)) " " (:port l))) servers))))
     (assert-port-file! cfg)
     (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. (fn []
-                                 (when-let [f (port-file cfg)]
-                                   (when (= (str (:nrepl-port cfg))
-                                            (try (str/trim (slurp f)) (catch Exception _ nil)))
-                                     (fs/delete-if-exists f))))))
+                      (Thread. #(wind-up! front)))
     (doseq [[l ^ServerSocket ss] servers]
       (future
         (loop []
