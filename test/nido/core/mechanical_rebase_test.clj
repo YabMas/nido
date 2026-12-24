@@ -58,6 +58,10 @@
 (defn- turn-started [state job now]
   (steps state {:command :start-job :job job :unit "u" :spec agent-spec :now now}))
 (defn- turn-admitted [state job now] (steps state {:command :admit-job :job job :now now}))
+(defn- process-started
+  "`state` with the record of `job`'s first Attempt committed, so a process of it may live."
+  [state job now]
+  (steps state {:command :record-attempt :job job :attempt 1 :enclosure (str "e-" job) :bound {:session "s"} :now now}))
 (defn- turning "Main moved while turn t runs." []
   (-> (ws) (turn-started "t" 5) (turn-admitted "t" 6) (steps (note "c1" 10))))
 (defn- items [state] (map #(dissoc % :id) (vals (:inbox state))))
@@ -296,7 +300,7 @@
     (testing "one that ran out of its budget, whose process then exits"
       (let [[s job] (started (moved) 100)
             late (+ 100 (policy/of [:rebase :budget-ms]) 1)
-            s (steps s {:command :expire-job :job job :clock :budget :now late})]
+            s (steps (process-started s job 101) {:command :expire-job :job job :clock :budget :now late})]
         (is (= 1 (get-in s [:units "u" :rebase :failures])))
         (is (empty? (items s)))
         (is (not (due? s (* 1000 minute))) "nothing starts while its process lives")
@@ -328,11 +332,15 @@
           "and the rebase goes before the unit's next turn")))
   (testing "released while the turn the hold cancelled is still being ended, the next turn waits for the rebase"
     (let [s (-> (turning)
+                (process-started "t" 21)
                 (steps {:command :hold-unit :unit "u" :now 22} {:command :release-unit :unit "u"})
                 (turn-started "t2" 23))]
       (is (empty? (rebases s 24)))
       (is (= :unit-is-rebasing (refusal s {:command :admit-job :job "t2" :now 24})))
-      (is (due? (steps s {:command :record-outcome :job "t" :attempt 1 :outcome :cancelled :now 25}) 26)))))
+      (is (due? (steps s {:command :record-outcome :job "t" :attempt 1 :outcome :cancelled :now 25}) 26))))
+  (testing "a turn cancelled before its Attempt was recorded has no process to wait for"
+    (let [s (steps (turning) {:command :hold-unit :unit "u" :now 22} {:command :release-unit :unit "u"})]
+      (is (due? s 24)))))
 
 (deftest an-ask-about-the-unit-leaves-the-rebase-running
   (let [[s job] (started (steps (moved) {:command :start-job :job "k" :unit nil :hears [] :spec agent-spec}) 100)
