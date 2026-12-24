@@ -160,13 +160,13 @@
    :closed         ["closed"         :muted   "closed without landing — given up on"]})
 
 (def ^:private site-state-word
-  "Each drain instance status -> its words, its hue and what hovering it reads. Exempt (an open
-   rebuttal disputes it) and unbatched (residue: due, in no started batch) never share either."
+  "Each drain instance status -> its words, its hue and what hovering it reads. Exempt (the
+   design does not ask the claim of it) and unbatched (residue: due, in no started batch) never share either."
   {:unbatched ["residue"    :warn    "due, and no started batch holds it"]
    :planned   ["planned"    :plan    "an open plan's batch names it"]
    :in-slice  ["in a slice" :working "a slice in flight holds it"]
    :live      ["live"       :ok      "the reading of main no longer reads it due"]
-   :exempt    ["exempt"     :exempt  "an open rebuttal disputes it"]})
+   :exempt    ["exempt"     :exempt  "the design does not ask the claim of it"]})
 
 (def ^:private owner-word
   "Who owes a drain's next move -> its words and hue."
@@ -239,7 +239,7 @@
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   site-state-tag
   "A drain instance's status — residue, planned, in a slice, live, exempt — as a chip in its own
-   hue, the same one Coverage colours the instance in; exempt (an open rebuttal disputes it) and
+   hue, the same one Coverage colours the instance in; exempt (the design does not ask the claim of it) and
    residue (due, in no started batch) never share a word or a hue."
   [status]
   (state-tag site-state-word status))

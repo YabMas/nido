@@ -515,11 +515,6 @@
   [w]
   (vec (sort (map str (keys (:establishes (claim-design w)))))))
 
-(defn- rebutted
-  "The rebuttals a due reading row is disputed by, or nil."
-  [row]
-  (seq (mapcat :by (filter #(= :rebutted (:because %)) (:why row)))))
-
 (defn- census-laws
   "What a census keeps of a reading's fabric laws (`:laws`): `{:laws {:broken n :undecided m :rows
    [{:structure :law :key? :offenders count} | {:structure :law :key? :undecided how}]}}`, names
@@ -540,8 +535,10 @@
   "Drain reading `reading` — the fabric's liveness reading of main — as a census over `holders`:
    the drain's generics are those `reading` lists whose holder is one of them (whether the claim
    is held by nido or declared in a canvas), its instances the claim rows of those generics.
-   `:bound` counts them; an instance due, or unread, and disputed by an open rebuttal is exempt
-   (D7), each with why; one due otherwise is `:due`, and `:remaining` counts those. `:unbound`
+   `:bound` counts them; one due, or unread, is `:due`, and `:remaining` counts those, whatever was
+   raised against it: a rebuttal a due row names says the claim does not hold there, which is what
+   the drain is to repair. An instance the reading reads `:moot` is exempt (D7), each with why: the
+   design does not ask the claim of it, as when a rebuttal at demand disputes that it should. `:unbound`
    names the instances of those generics the reading flags as having left their role while
    holding — counted in no other figure — of the CURRENT claim only: an instance counts only when
    its held verdict (`:held-at`) is known and newer than `approved-at`, the instant (ms) of the
@@ -564,8 +561,8 @@
         gid  (set (map (comp str :generic) gens))
         inst (filter #(and (= :claim (:kind %)) (gid (str (:instance-of %)))) (:nodes reading))
         due? #(#{:due :unread} (:status %))
-        ex   (filter #(and (due? %) (rebutted %)) inst)
-        due  (sort (map (comp str :node) (filter #(and (due? %) (not (rebutted %))) inst)))
+        ex   (filter #(= :moot (:status %)) inst)
+        due  (sort (map (comp str :node) (filter due? inst)))
         computed (into (sorted-set)
                        (concat (keep #(when (= "computed" (some-> (:source %) name)) (str (:generic %))) gens)
                                (keep #(when (:computed %) (str (:instance-of %))) inst)))]
@@ -574,8 +571,7 @@
      :remaining (count due)
      :due       (vec due)
      :exempt    (vec (sort-by :instance (for [r ex] {:instance (str (:node r))
-                                                     :why (str "disputed by an open rebuttal: "
-                                                               (str/join ", " (rebutted r)))})))
+                                                     :why "the design does not ask the claim of it"})))
      :unbound   (vec (sort (for [u (get-in reading [:flags :unbound])
                                  :when (and (gid (str (:generic u)))
                                             (some? (:held-at u))
@@ -938,8 +934,9 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
   "The coordinator's answer to an open misfit, by D7: `{:as :design-change :design n}` — the
-   claim changed, citing the drain's newer :design entry; `{:as :disputed :rebuttal id}` — an open
-   rebuttal disputes the instance, which the census then reads exempt; `{:as :moved :move n}` —
+   claim changed, citing the drain's newer :design entry; `{:as :disputed :rebuttal why}` — what
+   disputes the misfit, which takes nothing off the census: the instance stays due while the reading
+   reads it so; `{:as :moved :move n}` —
    the :moved entry that took the misfit's instance off its batch, which stays due; or
    `{:as :escalated :asks s}` — the person's to answer: it first appends, under the same lock, a
    :blocker on the drain asking s about the misfit (`misfit-blocker`), which the answer cites as

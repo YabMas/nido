@@ -8,7 +8,7 @@
 (Kind Reading
   "One census reading — the drain's reading on main, as record-drain's census-of answers it: the
    instances of the drain's generics bound, those due (their ids, and how many remain), those
-   exempt — due but disputed by an open rebuttal — each with why, and each generic's statement."
+   exempt — the design does not ask the claim of them — each with why, and each generic's statement."
   [:map
    [:bound nat-int?]
    [:remaining nat-int?]

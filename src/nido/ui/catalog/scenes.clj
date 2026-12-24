@@ -566,7 +566,7 @@
      :start {:seq 4 :at "2026-12-02T10:00:00Z" :remaining 8}
      :census {:seq 9 :remaining 3 :bound 5 :at "2026-12-08T10:00:00Z"
               :due ["pure@invoice" "pure@ledger" "pure@report"]
-              :exempt [{:instance "pure@schema" :why "disputed by an open rebuttal: r-12"}]
+              :exempt [{:instance "pure@schema" :why "the design does not ask the claim of it"}]
               :generics {"pure" "The handler opens no connection of its own."}
               :laws {:broken 1 :undecided 1
                      :rows [{:structure "fukan.fabric.claim/Claim" :law "a claim's owner is an element" :key "owner-element" :offenders 2}
@@ -580,7 +580,7 @@
                  {:instance "pure@report" :generic "pure" :element "report" :status :unbatched
                   :by {:plans [] :slices []}}
                  {:instance "pure@schema" :generic "pure" :element "schema" :status :exempt
-                  :by {:plans [] :slices []} :why "disputed by an open rebuttal: r-12"}]
+                  :by {:plans [] :slices []} :why "the design does not ask the claim of it"}]
      :slices [{:ws-id ledger :column :awaiting-land :position :slice-cleared :version 3 :plan 6
                :instances ["pure@ledger"] :started-at "2026-12-06T11:00:00Z" :doing nil
                :landing? false :misfits 0 :checks cleared :cleared? true :unlandable nil

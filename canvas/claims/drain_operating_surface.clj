@@ -116,7 +116,7 @@
   {:evidence "round" :owner ui-views :reads [drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area
-  "view-drains' :instances holds every instance the drain knows — the newest reading's due and exempt instances and every plan's — each once, with its generic and element, and one status, the first that holds of: exempt (an open rebuttal disputes it; it carries why), live (the newest reading no longer reads it due), in a slice (a slice in flight holds it), planned (an open plan's batch names it), unbatched — residue, wherever a move sent it; a closed slice holds no instance. Its :tally counts the instances by status, each once, with the total."
+  "view-drains' :instances holds every instance the drain knows — the newest reading's due and exempt instances and every plan's — each once, with its generic and element, and one status, the first that holds of: exempt (the design does not ask the claim of it; it carries why), live (the newest reading no longer reads it due), in a slice (a slice in flight holds it), planned (an open plan's batch names it), unbatched — residue, wherever a move sent it; a closed slice holds no instance. Its :tally counts the instances by status, each once, with the total."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area-on-page
@@ -156,12 +156,12 @@
   {:evidence "round" :owner ui-views :reads [structure-page drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
 
-(Claim census-exempts-the-disputed
-  "census-of reads an instance as exempt exactly when it is due, or unread, and an open rebuttal disputes it — each with why, naming the rebuttals — and never counts it among :due or :remaining; an instance due otherwise is :due. take-census! compares a fresh reading with the newest on :bound, :remaining, :due and :exempt."
+(Claim census-exempts-only-what-the-design-does-not-ask
+  "census-of reads an instance as exempt exactly when the reading reads it moot — the design does not ask the claim of it — each with why, and never counts it among :due or :remaining. Every instance the reading reads due, or unread, is :due, also while an open rebuttal says the claim does not hold there. take-census! compares a fresh reading with the newest on :bound, :remaining, :due and :exempt."
   {:evidence "round" :owner canvas.coordinator.record.drain/census-of :reads [canvas.coordinator.record.drain/census-of] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list
-  "A :census entry carries the reading's :exempt — the instances an open rebuttal disputes, each with why — and record-census! writes it with every reading; an entry from before claims carries a counter's site exemptions, or none, and is read as it was written."
+  "A :census entry carries the reading's :exempt — the instances the design does not ask the claim of, each with why — and record-census! writes it with every reading; an entry from before claims carries a counter's site exemptions, or none, and is read as it was written."
   {:evidence "round" :owner canvas.coordinator.record.drain/record-drain :reads [record-census! canvas.coordinator.record.drain/censuses] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list-in-readings
@@ -173,7 +173,7 @@
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue
-  "view-drains reads an exemption — an instance an open rebuttal disputes — only off the newest reading's exempt list, and residue — a due instance no started batch holds — only off the drain's batches and the reading's due instances; neither is derived from the other, so an exempt instance is never residue."
+  "view-drains reads an exemption — an instance the design does not ask the claim of — only off the newest reading's exempt list, and residue — a due instance no started batch holds — only off the drain's batches and the reading's due instances; neither is derived from the other, so an exempt instance is never residue."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue-labelled

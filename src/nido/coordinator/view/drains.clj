@@ -243,7 +243,7 @@
 (defn- instances
   "Every instance the drain knows — the newest reading's due and exempt ones and every one of
    `planned`, what each plan was written over, wherever a move sent it since — each once, with its generic and element, the first status that holds, and what names it: :exempt
-   (an open rebuttal disputes it), :live (the reading no longer reads it due), :in-slice (a slice
+   (the design does not ask the claim of it), :live (the reading no longer reads it due), :in-slice (a slice
    in flight holds it), :planned (an open plan names it), else :unbatched — residue, wherever a move
    sent it. A closed slice holds no instance."
   [census plans planned slices moved]
@@ -387,7 +387,7 @@
       (seq moved-out)
       {:owner :coordinator
        :why (str "moved out of every batch and still due: " (str/join ", " moved-out)
-                 " — the drain cannot exit while they are; the coordinator plans them, or a rebuttal disputes them")}
+                 " — the drain cannot exit while they are; the coordinator plans them, or the claim stops asking it of them")}
 
       :else
       {:owner :coordinator :why "no plan would start: the coordinator plans the next slice"})))

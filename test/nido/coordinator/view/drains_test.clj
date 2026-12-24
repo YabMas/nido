@@ -105,7 +105,7 @@
                  pr)
               "untouched counts a.x once, though a slice and a plan both hold it"))
         (drain/record-census! p d {:recipe v :remaining 4 :due ["g@a.x" "g@a.y" "g@a.z" "g@a.w"]
-                                   :exempt [{:instance "g@q" :why "disputed by an open rebuttal: r"}]})
+                                   :exempt [{:instance "g@q" :why "the design does not ask the claim of it"}]})
         (let [r (view/drain p d)]
           (is (= 0 (get-in r [:progress :drained])) "never negative")
           (is (= 1 (get-in r [:progress :rise])))
@@ -118,7 +118,7 @@
   (with-tmp
     (fn []
       (let [{:keys [d c]} (drain-with ["a.x" "a.y" "b.w" "c.r"]
-                                      [{:instance "g@gen.q" :why "disputed by an open rebuttal: r"}])
+                                      [{:instance "g@gen.q" :why "the design does not ask the claim of it"}])
             s  (slice! d c ["a.x"])
             pl (drain/plan-slice! p d {:instances ["g@a.y" "g@c.r"] :rests-on [] :census c})
             _  (drain/move-instance! p d {:instance "g@c.r" :from pl :to :out})
@@ -126,7 +126,7 @@
             by (into {} (map (juxt :instance identity)) (:instances r))]
         (is (= 5 (count (:instances r))) "each instance once")
         (is (= :exempt (:status (by "g@gen.q"))))
-        (is (= "disputed by an open rebuttal: r" (:why (by "g@gen.q"))))
+        (is (= "the design does not ask the claim of it" (:why (by "g@gen.q"))))
         (is (= :in-slice (:status (by "g@a.x"))))
         (is (= :planned (:status (by "g@a.y"))))
         (is (= :unbatched (:status (by "g@b.w"))) "residue: due, in no batch")

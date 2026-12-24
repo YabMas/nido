@@ -4987,7 +4987,7 @@
 (def Census
   "One reading of the drain, taken by nido on main under the recipe it cites: the instances of the
    drain's generics the fabric's reading binds (`:bound`), those still due (`:due`, their ids;
-   `:remaining` their count), those exempt — due, but disputed by an open rebuttal (D7), each
+   `:remaining` their count), those exempt — the design does not ask the claim of them (D7), each
    with why — each generic's statement (`:generics`), the fabric laws main's model breaks
    (`:laws`, when any), and which generics are computed (`:computed`), each owing a graduation to
    a law at a canvas drain's exit. A reading from before claims was a
@@ -5088,7 +5088,7 @@
 
 (def MisfitAnswered
   "The coordinator's answer to one misfit, by D7: the claim changed (`:design-change`, citing the
-   drain's newer :design), an open rebuttal disputing the instance (`:disputed`, naming it), the
+   drain's newer :design), what disputes the misfit (`:disputed`; the instance stays due), the
    instance moved off its batch (`:moved`, citing the :moved entry; it stays due), or a question
    escalated to the person (`:escalated`, citing as :blocker the :blocker it raised on the drain —
    absent on one written before escalations raised one). `:proposed` and `:carved` are answers

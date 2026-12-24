@@ -317,12 +317,12 @@
   (with-tmp
     (fn [_]
       (let [d  (with-recipe)
-            ex [{:instance "g@x" :why "disputed by an open rebuttal: r1"}]
+            ex [{:instance "g@x" :why "the design does not ask the claim of it"}]
             r1 (sd/take-census! p d (counting 1))
             r2 (sd/take-census! p d (fn [_ _] (assoc (census 1) :bound 2 :exempt ex)))
             r3 (sd/take-census! p d (fn [_ _] (assoc (census 1) :bound 2 :exempt ex)))]
         (is (:census r1))
-        (is (:census r2) "an instance now disputed is a change")
+        (is (:census r2) "an instance now exempt is a change")
         (is (:unchanged r3))
         (is (= ex (:exempt (drain/newest-census (ws/read-ws p d)))))))))
 

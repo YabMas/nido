@@ -400,7 +400,7 @@
         (is (not (drain/exit-holds? (ws/read-ws p d))))
         (is (refused? #(drain/observe-exit! p d :person)) "census still reads instances due")
         (drain/record-census! p d {:recipe version :remaining 0 :bound 3 :due []
-                                   :exempt [{:instance "g@q" :why "disputed by an open rebuttal: r-1"}]})
+                                   :exempt [{:instance "g@q" :why "the design does not ask the claim of it"}]})
         (is (drain/exit-holds? (ws/read-ws p d)) "an exempt instance does not hold the drain open")
         (drain/observe-exit! p d :person)
         (is (= :person (:by (drain/exit-observed (ws/read-ws p d)))))))))
@@ -688,16 +688,17 @@
                             {:node "pure@c" :kind :claim :status :due :instance-of "pure"
                              :why [{:because :rebutted :by ["r-9"]}]}
                             {:node "pure@d" :kind :claim :status :unread :instance-of "pure"}
+                            {:node "pure@e" :kind :claim :status :moot :instance-of "pure"}
                             {:node "other@a" :kind :claim :status :due :instance-of "other"}
                             {:node "plain" :kind :claim :status :due}]}]
-    (is (= {:bound     4
-            :remaining 2
-            :due       ["pure@b" "pure@d"]
-            :exempt    [{:instance "pure@c" :why "disputed by an open rebuttal: r-9"}]
+    (is (= {:bound     5
+            :remaining 3
+            :due       ["pure@b" "pure@c" "pure@d"]
+            :exempt    [{:instance "pure@e" :why "the design does not ask the claim of it"}]
             :unbound   []
             :generics  {"pure" "Every renderer is pure."}}
            (drain/census-of reading ["rule"]))
-        "only the generics the claim's holders hold; a disputed instance is exempt, never due")
+        "only the generics the claim's holders hold; one a review found failing stays due, and only one the design does not ask for is exempt")
     (is (= 0 (:bound (drain/census-of reading []))) "no holder, no instance")
     (testing "an instance the reading flags unbound — it left its role while holding — is named, and
               only of the drain's own generics"
