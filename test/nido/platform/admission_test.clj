@@ -35,6 +35,15 @@
   "The reading as nido takes it, kept before any test stubs it."
   @#'admission/*read-host*)
 
+(def ^:private host-root
+  "The host's gate directory for the protocol this code declares."
+  @#'admission/host-root)
+
+(def ^:private unversioned-root
+  "The gate directory of code from before protocol versions were declared — written out, since that
+   code is what holds it to this path."
+  "/tmp/nido-admission")
+
 (def ^:private root (atom nil))
 
 (def ^:private ^:dynamic *elsewhere?*
@@ -921,11 +930,23 @@
 (deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
   ;; A root keyed by NIDO_HOME would be a gate of that home's alone, admitting without the leases
   ;; of every process under another. Only NIDO_ADMISSION_ROOT moves it.
-  (is (= "/tmp/nido-admission" (#'admission/root-for nil true)))
-  (is (= "/tmp/nido-admission" (#'admission/root-for "" true)))
+  (is (= host-root (#'admission/root-for nil true)))
+  (is (= host-root (#'admission/root-for "" true)))
   (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own" true)))
-  (is (= "/tmp/nido-admission" (#'admission/root-for "/tmp/gate-of-its-own" false))
+  (is (= host-root (#'admission/root-for "/tmp/gate-of-its-own" false))
       "outside a test run the variable moves nothing: every start decides under the host's lock"))
+
+(deftest each-gate-protocol-has-a-directory-of-its-own-and-none-the-unversioned-one
+  (let [dirs (map #'admission/gate-dir (range 1 100))]
+    (is (= host-root (#'admission/gate-dir @#'admission/gate-protocol)) "the host's gate is the declared version's")
+    (is (apply distinct? dirs))
+    (is (not-any? #{unversioned-root} dirs))
+    (is (not-any? #(str/starts-with? % (str unversioned-root "/")) dirs) "nor one inside it")))
+
+(deftest every-gate-the-host-has-had-is-read-as-the-host-s
+  (is (#'admission/host-gate? host-root))
+  (is (#'admission/host-gate? unversioned-root) "code from before versions may still decide there")
+  (is (not (#'admission/host-gate? "/tmp/gate-of-its-own"))))
 
 (deftest only-a-running-test-run-may-name-a-gate-of-its-own
   (let [machine (fs/create-temp-dir {:prefix "admission-run-"})
@@ -965,11 +986,13 @@
            (select-keys (#'admission/declared-reading "/tmp/gate-of-its-own"
                                                       (pr-str {:available-bytes 1 :pressure 0 :load 3.5 :cores 4}))
                         [:load :cores])))
-    (is (nil? (#'admission/declared-reading "/tmp/nido-admission" declared))
+    (is (nil? (#'admission/declared-reading host-root declared))
         "the machine-wide gate always reads the host: a variable never admits what it would hold")
-    (is (nil? (#'admission/declared-reading "/tmp/../tmp/nido-admission" declared))
+    (is (nil? (#'admission/declared-reading unversioned-root declared))
+        "nor does the one code from before protocol versions uses")
+    (is (nil? (#'admission/declared-reading (str/replace host-root #"^/tmp/" "/tmp/../tmp/") declared))
         "by whatever path names it")
-    (is (nil? (#'admission/declared-reading "/tmp/NIDO-Admission/" declared))
+    (is (nil? (#'admission/declared-reading (str (str/replace host-root "nido-admission" "NIDO-Admission") "/") declared))
         "in whatever case — macOS's filesystem ignores it, even before the host's directory exists")
     (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" nil)))
     (is (nil? (#'admission/declared-reading "/tmp/gate-of-its-own" "{:available-bytes 1}"))
@@ -983,7 +1006,7 @@
     (let [taken (:available-bytes (edn/read-string declared))]
       (with-redefs-fn {#'admission/*root* (fn [] @root)}
         #(is (= taken (:available-bytes (real-read-host))) "the suite's gate takes it"))
-      (with-redefs-fn {#'admission/*root* (fn [] (io/file "/tmp/nido-admission"))}
+      (with-redefs-fn {#'admission/*root* (fn [] (io/file host-root))}
         #(is (not= taken (:available-bytes (real-read-host))) "the host's gate never does")))))
 
 (deftest the-declared-headroom-override-only-ever-raises-it

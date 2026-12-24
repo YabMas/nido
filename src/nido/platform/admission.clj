@@ -29,19 +29,21 @@
    excess is live on the machine, a nested start's excess is admitted whatever the load, so one
    always runs. Once admitted, an excess counts in what the leases reserve like any lease.
 
-   Every start writes a description of itself, one file per start, under `/tmp/nido-admission/`,
-   one directory for the host — or under the gate of its own `NIDO_ADMISSION_ROOT` names, which
-   every `bb nido:test` run gets: `<id>.edn` says what the start is, what it requests and, once it
-   has one, the container its work lives in. Whether it holds is read off the kernel at every
-   reading, never kept [held-is-read-off-the-kernel]: a waiting start while its own process lives;
-   an admitted one while its container has a process — the cgroup of a Job's allocation it was
-   placed in, the Enclosure a dispatcher's Job runs in (`contain!`), or the wrapper process that is
-   its start — and, with none named, while the process that took it lives. A description whose
-   container is gone is stale, and whoever reads it deletes it; one that does not parse is read as
-   no start and named in `status` (`read-descriptions`, the one place a description is parsed). An
-   Enclosure's lease therefore outlives the dispatcher that took it, and a start whose top process
-   is killed while a child lives on in its cgroup holds until that child exits. Every decision is
-   made under one lock, `gate.lock`, so two processes never admit against the same free memory.
+   Every start writes a description of itself, one file per start, under the host's gate
+   directory for the gate protocol this code declares (`gate-protocol`, `gate-dir`) — or under
+   the gate of its own `NIDO_ADMISSION_ROOT` names, which every `bb nido:test` run gets:
+   `<id>.edn` says what the start is, what it requests and, once it has one, the container its
+   work lives in. Whether it holds is read off the kernel at every reading, never kept
+   [held-is-read-off-the-kernel]: a waiting start while its own process lives; an admitted one
+   while its container has a process — the cgroup of a Job's allocation it was placed in, the
+   Enclosure a dispatcher's Job runs in (`contain!`), or the wrapper process that is its start —
+   and, with none named, while the process that took it lives. A description whose container is
+   gone is stale, and whoever reads it deletes it; one that does not parse is read as no start
+   and named in `status` (`read-descriptions`, the one place a description is parsed). An
+   Enclosure's lease therefore outlives the dispatcher that took it, and a start whose top
+   process is killed while a child lives on in its cgroup holds until that child exits. Every
+   decision is made under one lock, `gate.lock`, so two processes never admit against the same
+   free memory.
 
    What a start still owes is derived at every reading, never stored: its request, less what its
    container uses now — a cgroup's or Enclosure's memory, or the resident memory of a wrapper and
@@ -319,11 +321,37 @@
                      (str/split-lines out)))))
       (catch Exception _ nil))))
 
-(def ^:private host-root
-  "The machine-wide gate's directory: one for the whole host, shared by every process on it
-   whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be one gate per home, each
-   admitting without the others' leases."
+(def ^:private gate-protocol
+  "The version of the gate protocol this code speaks: the files a start writes in the gate's
+   directory and how each is read. Releases, checkouts and long-running processes of different
+   revisions run on one host at once, and a reader deletes a description it reads as stale; so a
+   change that would make this code delete or misread a live start's description another revision
+   writes, or that one do so to this code's, takes the next version, and with it a directory the
+   other never opens (`gate-dir`). `nido.platform.admission-protocol-test` pins what this version
+   means. Gates of two versions do not see each other's leases: until the older processes end, each
+   accounts for the other's work only through the host's free memory and load."
+  1)
+
+(def ^:private unversioned-root
+  "The gate directory of all code from before protocol versions were declared, which may still be
+   running: no declared version uses it."
   "/tmp/nido-admission")
+
+(defn- gate-dir
+  "The machine-wide gate's directory for gate protocol `version`."
+  [version]
+  (str unversioned-root "-v" version))
+
+(def ^:private host-root
+  "The machine-wide gate's directory: one for the whole host per gate protocol, shared by every
+   process that speaks it whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be
+   one gate per home, each admitting without the others' leases."
+  (gate-dir gate-protocol))
+
+(def ^:private host-roots
+  "Every directory that is, or was, a machine-wide gate's: this protocol's, each earlier one's and
+   the unversioned one."
+  (into [unversioned-root] (map gate-dir) (range 1 (inc gate-protocol))))
 
 (def ^:private root-env
   "The variable naming a gate of its own for the processes that see it, in place of the host's:
@@ -474,16 +502,20 @@
 (defn- canonical [f] (.getCanonicalPath (io/file (str f))))
 
 (defn- host-gate?
-  "Whether `root` may be the machine-wide gate's directory, by whatever path names it. Compared
-   without case, since macOS's filesystem ignores it — and before the host's directory exists,
-   canonicalising cannot settle a name's case — and, where both exist, as the same file. A
+  "Whether `root` may be a machine-wide gate's directory (`host-roots`), by whatever path names it.
+   Compared without case, since macOS's filesystem ignores it — and before the host's directory
+   exists, canonicalising cannot settle a name's case — and, where both exist, as the same file. A
    distinct directory whose name differs only in case is read as the host's: that errs towards
    the host's reading, never away from it."
   [root]
-  (let [r (io/file (str root)) h (io/file host-root)]
-    (or (.equalsIgnoreCase (canonical r) (canonical h))
-        (and (.exists r) (.exists h)
-             (try (Files/isSameFile (.toPath r) (.toPath h)) (catch Exception _ true))))))
+  (let [r (io/file (str root))]
+    (boolean
+     (some (fn [host]
+             (let [h (io/file host)]
+               (or (.equalsIgnoreCase (canonical r) (canonical h))
+                   (and (.exists r) (.exists h)
+                        (try (Files/isSameFile (.toPath r) (.toPath h)) (catch Exception _ true))))))
+           host-roots))))
 
 (defn- declared-reading
   "The reading `NIDO_ADMISSION_READING`'s value `declared` gives a gate at `root`, or nil: only a

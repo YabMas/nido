@@ -5,7 +5,7 @@
 
    Each launch here runs a command that looks, while it holds its lease, for that lease's lock: in
    the suite's gate, and not in the host's. A launch that dropped the variable naming the suite's
-   gate would take its lease at `/tmp/nido-admission` and say so. The proof only reads the host's
+   gate would take its lease in the host's directory and say so. The proof only reads the host's
    gate, so a real start on the host never waits behind this namespace. The stderr the tests
    compare carries no admission line either."
   (:require
@@ -15,7 +15,9 @@
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]))
 
-(def ^:private host-gate "/tmp/nido-admission")
+(def ^:private host-gates
+  "Every directory the machine-wide gate has or had: a lease in any of them is not the suite's."
+  @#'admission/host-roots)
 
 (def ^:private bound-ms
   "How long one launch may take before the test reads it as stuck. Generous: a loaded host spawns
@@ -30,7 +32,8 @@
   "sh that prints, while its lease holds, `in-suite-gate` — or where the lease is not — to fd `fd`."
   [fd]
   (str "L=\"$NIDO_ADMISSION_LEASE\"; "
-       "if [ -n \"$L\" ] && [ -e \"" (suite-gate) "/$L.edn\" ] && [ ! -e \"" host-gate "/$L.edn\" ]; "
+       "if [ -n \"$L\" ] && [ -e \"" (suite-gate) "/$L.edn\" ]"
+       (str/join (map #(str " && [ ! -e \"" % "/$L.edn\" ]") host-gates)) "; "
        "then echo '" in-suite-gate "' >&" fd "; "
        "else echo \"lease '$L' not in the suite gate\" >&" fd "; fi"))
 
