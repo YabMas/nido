@@ -53,15 +53,19 @@
         order (:landing-order state)]
     {:world {"world" {:world/id "world" :world/now now}}
      :project (keyed :project/id (for [p (distinct (map :project units))] {:project/id p}))
-     :workstream {ws-id {:workstream/id ws-id
+     :workstream {ws-id (nns {:workstream/id ws-id
                          :workstream/recorded? (some? (:identity state))
                          :workstream/discarded? (boolean (:discarded? state))
-                         :workstream/closed? (boolean (:closed? state))}}
+                         :workstream/closed? (boolean (:closed? state))
+                         :workstream/lands-by (get-in state [:binding :landing])
+                         :workstream/units-opened (count units)
+                         :workstream/unpaid-landings (not-empty (set (map :commit (:unpaid-landings state))))
+                         :workstream/failed-upgrades (not-empty (set (map :commit (filter :failed? (:unpaid-landings state)))))})}
      :unit-of-work
      (keyed :unit-of-work/id
             (for [u units]
               (nns {:unit-of-work/id (:id u) :unit-of-work/workstream ws-id :unit-of-work/project (:project u)
-                    :unit-of-work/goal (:goal u) :unit-of-work/status (:status u)
+                    :unit-of-work/goal (:goal u) :unit-of-work/opened (:opened u) :unit-of-work/status (:status u)
                     :unit-of-work/held? (boolean (:held? u)) :unit-of-work/landing? (boolean (:landing? u))
                     ;; ≠ a unit embeds its session, which the world names as the unit
                     :unit-of-work/session (:id u)
@@ -77,18 +81,31 @@
      (keyed :job/id
             (for [t jobs :let [[res reply] (first (:resolution t))]]
               (nns {:job/id (:id t) :job/unit-of-work (:unit t) :job/status (:status t) :job/attempt (:attempt t)
-                    :job/exited (:exited t) :job/cwd (get-in t [:spec :cwd]) :job/call (call-value (:call t))
+                    :job/exited (:exited t)
+                    ;; ≠ the core names a landing step's job by its JobType
+                    :job/landing ({:landing-prepare :prepare :landing :land} (get-in t [:spec :job-type])) :job/cwd (get-in t [:spec :cwd]) :job/call (call-value (:call t))
                     :job/resolution ({:answered :answered :returned :returned :refused :refused} res)
                     :job/reply (when res (if (keyword? reply) reply (str reply)))})))
      :operator-ask
      (keyed :operator-ask/id
             (for [a (vals (:operator-asks state)) :let [c (:content a)]]
-              (nns {:operator-ask/id (:id a) :operator-ask/status (:status a)
-                    :operator-ask/binds (set (:binds a)) :operator-ask/concerns (:concerns a)
-                    :operator-ask/question (:question c) :operator-ask/explored (:explored c)
-                    :operator-ask/options (set (option-names (:options c)))})))
+              (nns (merge {:operator-ask/id (:id a) :operator-ask/status (:status a) :operator-ask/kind (:kind a)
+                           :operator-ask/concerns (:concerns a)}
+                          ;; ≠ a question nido raises itself binds nothing, and its words are the core's own
+                          (when-not (:kind a)
+                            {:operator-ask/binds (set (:binds a))
+                             :operator-ask/question (:question c) :operator-ask/explored (:explored c)
+                             :operator-ask/options (set (option-names (:options c)))})))))
      ;; ≠ the core keys a grant by its kind
      :grant (keyed :grant/id (for [[k _] (:grants state)] {:grant/id (name k) :grant/kind k}))
+     ;; ≠ the queue holds one change per workstream, on its state
+     :landing
+     (if-let [q (:queued-landing state)]
+       {"landing" {:landing/id "landing" :landing/unit-of-work (:unit q) :landing/step (:step q)
+                   :landing/interruptions (:interrupted q) :landing/push-unanswered? (some? (:pushing q))
+                   ;; ≠ the core keeps which commit it was, past the change that pushed it
+                   :landing/push-taken? (and (some? (:pushing q)) (= (:pushing q) (:joined-push state)))}}
+       {})
      :watch
      (keyed :watch/id
             (for [{:keys [id on by set-at lapses-at]} (vals (:watches state))]

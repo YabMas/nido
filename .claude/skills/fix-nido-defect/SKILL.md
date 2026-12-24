@@ -46,19 +46,21 @@ review has passed and QA is settled, so do not ask whether to land, and do not l
 recovery's diagnosis, say that the origin clutch's sessions stay failed until the fix has landed
 and that clutch runs it, so the person can weigh it.
 
-Only when they have pressed Land does nido start a turn telling you to land. In that turn, run
-this from this workstream's worktree:
+Once they have pressed Land, nido lands the change itself, with no turn of yours. It starts one
+only when the landing finds the change needs work, and says what. In that turn, do that work, see it
+green and reviewed again, then put the change back in the landing queue from this workstream's
+worktree:
 
 ```bash
 bb nido:workstream:pr:land
 ```
 
-nido lands without a pull request, so the verb takes no `:pr`: it runs `nido:land` for you, as a
-command of its own. Never run `bb nido:land` yourself — the commit gate refuses it in every turn,
-granted or not.
+nido lands without a pull request, so the verb takes no `:pr`. Never run `bb nido:land` yourself —
+the commit gate refuses it in every turn, granted or not.
 
-Only the mothership lands nido, and this workstream runs in it. The landing upgrades the
-mothership's own services; the origin clutch takes the release when its own `nido:core:upgrade`
+Only the mothership lands nido, and this workstream runs in it. The landing leaves an upgrade owed,
+and the core puts the mothership's own services onto it by itself; the origin clutch takes the
+release when its own `nido:core:upgrade`
 is run — say so, naming the origin clutch, in the closing note. Do not run another clutch's
 upgrade.
 

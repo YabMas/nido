@@ -69,7 +69,7 @@
 
 (def scenario
   '{:lexicon/scenario "a claim lapses only once its lease has run out"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:review-claim/take {:w "ws" :loop "r1" :kind :diff-review :lease-ms 50}]
             [:review-claim/take {:w "ws" :loop "r2" :kind :diff-review :lease-ms 50} :refused :claim-held]
             [:review-claim/lapse {:w "ws" :loop "r1"} :refused :lease-not-passed]

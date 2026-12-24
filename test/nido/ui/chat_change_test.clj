@@ -208,6 +208,21 @@
       (is (= "release did not serve" (:failed o)))
       (is (not (contains? o :exit))))))
 
+(deftest an-interrupted-landing-keeps-its-reason
+  (let [o (#'chat-change/read-outcome ["land · fetching origin"
+                                       "land INTERRUPTED · core-unreachable · the core did not answer, so nothing was pushed"
+                                       "publish exited · 1"])]
+    (is (= [] (:blocks o)) "an interruption is no refusal block")
+    (is (= "land INTERRUPTED · core-unreachable · the core did not answer, so nothing was pushed" (:interrupted o)))
+    (is (nil? (:pushed o)))
+    (let [text (#'chat-change/outcome-text (assoc o :log "/kept/out"))]
+      (is (str/includes? text "bb nido:land exited 1.") "the exit code stands in place of the blocks")
+      (is (str/includes? text "land INTERRUPTED · core-unreachable"))
+      (is (str/includes? text "/kept/out"))))
+  (testing "within a refusal it is one of its lines"
+    (is (= [["land REFUSED · tests-red" "land INTERRUPTED · x" "more"]]
+           (:blocks (#'chat-change/read-outcome ["land REFUSED · tests-red" "land INTERRUPTED · x" "more" "publish exited · 1"]))))))
+
 (deftest a-refused-publish-says-every-block-and-where-its-output-is
   (forget! "ui-r")
   (quietly [notes]

@@ -23,17 +23,19 @@
       :effects [[:create _ :grant {:grant/kind ?k}]]
       :enacts {:command :give-grant :keys {:kind :grant} :const {:by "p"}}}
      {:name :grant/spend
-      :doc "The conductor spends a grant the workstream holds."
+      :doc "The conductor spends a grant the workstream holds; a change queued under a spent Land leaves the queue."
       :by :conductor
       :input [[:kind ?k [:schema [:enum :merge :intent]]]]
-      :requires [(grant/held ?k)]
-      :effects [[:for-each [[?g :grant/kind ?k]] [:delete ?g :grant]]]
+      :requires [(grant/held ?k) (landing/grant-not-being-pushed ?k)]
+      :effects [[:for-each [[?g :grant/kind ?k]] [:delete ?g :grant]]
+                [:for-each [[(= ?k :merge)] [?l :landing/step ?s]] [:move ?l :landing/step [?s :withdrawn]]]]
       :enacts {:command :spend-grant :keys {:kind :grant}}}]
     :lexicon/consequences
     [{:name :grant/a-merge-grant-is-heard
-      :doc "The conductor hears that the person granted a merge: nothing else tells a unit to land."
-      :when [:created ?g :grant]
-      :where [[?g :grant/kind :merge]]
+      :doc "The conductor hears that the person granted a merge, unless the Land queued the change: nothing else tells a unit to land."
+      :when [:completed :grant/give {:kind :merge}]
+      :order 2
+      :where [[?g :grant/kind :merge] (not [?l :landing/unit-of-work _])]
       :then [[:create _ :inbox-item {:inbox-item/kind :landing-granted :inbox-item/status :unheard}]]}]})
 
 (def scenario

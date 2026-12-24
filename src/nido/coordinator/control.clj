@@ -31,8 +31,8 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:map [:none :boolean]]]}
   latest-landing
-  "No landing waits on a restart: `nido:land` upgrades the core onto what it lands before it
-   returns, so a surface has nothing to show here."
+  "No surface waits on a landing's restart: the core pays the upgrade its landings owe by itself
+   (`nido.core.landing/upgrade-due`), so there is nothing to show here."
   []
   {:none true})
 

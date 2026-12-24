@@ -55,11 +55,23 @@
   {:evidence "round" :owner lane-drain :reads [advance! wakes!] :kind "guarantee" :source "judged"})
 
 (Claim failed-landing-renewed-to-a-cap
-  "On an autonomous drain, advance! renews the failed landing of a slice nido may grant, as [autonomous-pass-grants-cleared-landings] says, once no unit turn of that slice runs: a :landing-granted, then the held grant spent and given again by nido under that entry's key, which queues the slice's conductor the :landing-granted directive naming nido as its giver. nido requests one slice's landing at most three times — three :landing-granted, one the core refused among them; a slice whose three are spent is granted nothing more by nido, and once its landing is neither under way nor landed it is the person's to land."
+  "nido requests one slice's landing at most three times, one the core refused among them."
+  {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
+
+(Claim failed-landing-renewed-by-a-fresh-grant
+  "On an autonomous drain, advance! renews the failed landing of a slice nido may grant by spending the held grant and giving it again, once no unit turn of that slice runs."
+  {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
+
+(Claim spent-landing-is-the-persons
+  "A slice whose three requests are spent and whose landing is neither under way nor landed is the person's to land."
   {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
 
 (Claim failed-landing-renewed-to-a-cap-failure-read
-  "landing-grants answers a slice's landing as failed when, since its :merge grant was last given — by nido or by the person — a unit turn of it was marked as ended under that grant or its ledger recorded a :landing step refused, or ejected — its PR pulled from the merge queue without merging — and no :landing step submitted was recorded after it; a stalled auto-merge is not a failed landing."
+  "For a landing that names a PR, landing-grants answers a slice's landing as failed when, since its :merge grant was last given, a unit turn ended under that grant or its ledger recorded a :landing step refused or ejected, and no :landing step submitted was recorded after it."
+  {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
+
+(Claim queued-landing-failed-once-the-person-is-asked
+  "For a landing that pushes main, landing-grants answers a slice's landing as failed only once the person is asked about it."
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked

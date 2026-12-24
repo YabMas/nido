@@ -242,13 +242,14 @@ Each project declares how its workstreams land, as `:landing` on its entry in
 |---|---|
 | `:pr-auto` (the default, when undeclared) | `gh pr merge --auto`, or the merge queue where the repository refuses auto-merge, or a squash-merge now where the PR's repository has neither (brian's babel PRs) |
 | `:pr-squash` | marks a draft ready, then `gh pr merge --squash` now (fukan) |
-| `:push-main` | `bb nido:land` in the worktree — rebase, test, check, push main (nido) |
+| `:push-main` | the change is put in the core's landing queue, which prepares, tests and pushes it to main (nido) |
 
 Any other value is refused by name, never read as the default. The dashboard's
-**Land** is the same for every project: on an activated workstream at a
-published PR it records the person's `:merge` grant, and nido instructs the
-seat to land through its one verb, `nido:workstream:pr:land`, which runs the
-declared procedure. Land queues no merge Run. Under the grant the commit gate
+**Land** is the same for every project: on an activated workstream it records the
+person's `:merge` grant. Where the project lands pull requests, nido then instructs
+the seat to land through its one verb, `nido:workstream:pr:land`, which runs the
+declared procedure. Where it pushes main, the Land itself queues the change and nobody
+is told to land it (see *The landing queue*). Land queues no merge Run. Under the grant the commit gate
 admits that verb only — for the workstream's own PR, or with no PR where the
 project lands none; a raw `gh pr merge`, `nido:land` and `nido:ship` stay the
 person's. A merge Run whose workstream landed by another route is settled on
@@ -262,7 +263,8 @@ every session (`/stack`, `/prepare-draft-pr`, `/drive-home`) presume a PR per
 layer, because they are written for the *target* projects nido manages. **Where
 they and this section disagree, this section wins** — for this repo only.
 
-From a session worktree, the whole landing:
+**Press Land and nido lands it.** The steps below are what that does, and what to do by
+hand where the queue cannot. From a session worktree, the whole landing:
 
 ```bash
 jj git fetch                                  # main moves under you; other sessions land too
@@ -286,31 +288,66 @@ touches what they exercise (review, design, the fabric ledger: `fukan-paths` in
 `src/tasks/nido_land.clj`). Those test namespaces mark themselves `^:starts-fukan`, and a suite that
 runs them runs them all in one shard, so it never has two fukans at once.
 
-**The review comes first, and the landing verb sees to it.** `bb nido:land`, and
-`bb nido:workstream:pr:land` whichever way its project lands, first asks whether a review has searched
-the change as it is; where none has, it runs `bb nido:review:loop` before the landing takes a place
-in the merge lane, and stops where that does not end clear. Main moving under a reviewed change
-keeps its review; an edit to the change loses it. A landing given a `:rev` runs no review: the gate
-refuses it when none stands.
+**The review comes first, and every landing sees to it.** `bb nido:land`,
+`bb nido:workstream:pr:land` whichever way its project lands, and the queue's preparation of a change
+whose revision is not fixed yet, first ask whether a review has searched the change as it is; where
+none has, `bb nido:review:loop` runs before the landing takes a place in the merge lane, and the
+landing stops where that does not end clear. Main moving under a reviewed change keeps its review; an
+edit to the change loses it. `bb nido:land` lands the tip it started with, so where its review
+repaired the change, or it was edited meanwhile, it stops and is run again. A landing given a `:rev`
+runs no review: the check refuses it when none stands.
 
-`bb nido:land` runs those steps as one verb and refuses, naming the way out,
-before pushing anything it could not show green — a rebase that conflicts is
-undone, not left for you. It is what the catalog's Publish runs. It lands only from
-the **mothership** clutch (or the legacy `~/.nido` home on a machine not yet
-adopted) and refuses anywhere else — see *Clutches* below.
+`bb nido:land` runs those steps, all but the upgrade, as one verb and refuses, naming the way
+out, before pushing anything it could not show green — a rebase that conflicts is undone, not left
+for you. It lands only from the **mothership** clutch (or the legacy `~/.nido` home on a machine not
+yet adopted) and refuses anywhere else — see *Clutches* below. It is what the catalog's Publish runs.
+It runs the same two halves as the queue and waits for the same merge lane, so a landing by hand never overlaps a queued one.
+
+#### The landing queue
+
+A Land on a workstream that pushes main puts its change in the core's queue, at the place the Land
+was pressed. The core moves it on by itself, with no conductor or unit turn, as Jobs running
+`bb nido:land:step`:
+
+1. **Prepared**, outside the merge lane and up to three changes at once: a copy rebased onto main and
+   checked. Claims that only main's move left unjudged are judged again here, once, and the check
+   asks its judge again about claims a finding alone holds back.
+2. **Landed**, one change at a time under the merge lane: tested, the check read again where main or
+   a review moved, pushed, and recorded. No judge is asked in the lane: a main that moved so that the
+   check no longer clears, or a finding made since the preparation, sends the change back to be prepared, at its own place.
+
+How an attempt ended is one of three outcomes, and only the outcome decides what follows:
+
+- **landed** — main holds the commit; the unit is merged and the `:merge` grant spent.
+- **needs work** — a conflict, a refused check, a refuted claim, tests red twice. It is a `:refused`
+  entry in the landing's own words, the conductor is woken with it, and the queue goes on with the
+  changes behind it. The unit clears it and runs `nido:workstream:pr:land`, which queues it again
+  at the place it had.
+- **interrupted** — the attempt died, timed out or could not reach something, so nothing was found out
+  about the change. It is no refusal: it is tried again after a doubling delay, and after five in a
+  row the person is asked.
+
+Withdrawing or sending back takes a change out at any step until its push is admitted, and spends
+the grant. The board's row says where a change stands, what is being done with it and why it was
+put back. `bb nido:land:figures [:days 7]` prints how landings went beside the figures from before
+the queue.
 
 **Upgrade the core onto the landing.** The core daemon and the intake host run the
 installed release at `<home>/core/current`, and the dashboard the one its own link
 `<home>/core/dashboard` points at — the same release, but after a Surface-only
-landing — so a landing they are not upgraded onto changes nothing they do. `bb nido:land` rebases the checkout
-the mothership's projects registry names as the nido project's `:directory` onto
-the landing — a rebase that conflicts is undone — and then runs
-`bb nido:core:upgrade` there before it returns: a gated restart that installs the
+landing — so a landing they are not upgraded onto changes nothing they do. No landing runs the
+upgrade: it leaves one **owed**, and the core pays every landing's at once with
+`bb nido:land:upgrade`, when no change is being prepared or landed, or once the oldest has waited 45
+minutes. It takes the merge lane, so it never overlaps a landing that is testing or pushing. It
+rebases the checkout the mothership's projects registry names as the nido project's `:directory`
+onto the landing — a rebase that conflicts is undone — and then runs
+`bb nido:core:upgrade` there: a gated restart that installs the
 landing as a core release, points both links at it, keeps it only once it serves,
 and otherwise restores the release that ran; the intake host and the dashboard are
-restarted once the new release serves, so all three end on one release. The restart
+restarted once the new release serves, so all three end on one release. One that failed is
+not tried again until a newer landing. The restart
 ends every turn the core was running: the new release records each one's outcome at
-start, and its conductor decides what follows. The landing prints one `land · core …` line saying
+start, and its conductor decides what follows. It prints one `land · core …` line saying
 what was upgraded, or why the previous release still serves. It upgrades the
 mothership's services alone; any other clutch takes the release when its own
 `bb nido:core:upgrade` is run.
@@ -321,14 +358,15 @@ from the paths it changes, read against the bands `canvas/` declares
 namespace whose requires reach Surface, or a `canvas/` file whose forms declare
 only Modules realized in Surface (and the Kinds they hold) — never a resource, a
 fixture or a test helper, since who reads those cannot be told from the ns forms,
-and never a canvas file holding a Band, a Claim or anything else — the gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and after
-the push the landing rebases the root checkout and runs
+and never a canvas file holding a Band, a Claim or anything else — the gate runs exactly the test namespaces whose requires reach `nido.ui.*`, and the
+upgrade it leaves owed is the dashboard's alone, due at once, unless a landing that is not
+Surface-only is still unpaid beside it. Paying it rebases the root checkout and runs
 `bb nido:core:upgrade :only dashboard` there: it installs the landed tree as a new
 release, points the dashboard's own link `core/dashboard` at it and restarts the
 dashboard alone. The core and the intake host keep running, with their pids, on
 `core/current`, and no core upgrade runs. The dashboard keeps the new release only
 once it serves; otherwise its link goes back to the release it ran and it is
-restarted there, and the landing says the dashboard was not moved. The landing
+restarted there, and the upgrade says the dashboard was not moved. It
 prints `land · dashboard moved onto <commit> · core not upgraded`. The core's
 release then names an older commit than main; it loads no Surface namespace, and
 the next landing that is not Surface-only upgrades all three onto one release.
@@ -350,6 +388,13 @@ commit; fetch, rebase again, re-run the tests.
 **Nothing runs CI after the push.** There is no merge queue and no required check
 on this repo, so what runs before the fast-forward is the only gate there is.
 Landing red means main is red for whoever fetches next.
+
+**Never land red — and a test that passes on its rerun is not red.** A landing runs the tests that
+failed, and no others, once more on the same tree. All pass: the change lands, and each is recorded
+as **flaky** on the landing and listed on the Operations page with the landings it was seen on. One
+that fails twice, or a run that names no failing test, is red and does not land. This is the one
+exception; it is the landing's to make, never an agent's: do not push past a red test you ran
+yourself because it passed another time.
 
 **Clean up the local bookmarks.** Never push the session bookmark. Once `main`
 points at the same commit, delete the `<session>--<slug>` layer bookmarks — they
@@ -503,7 +548,7 @@ it.
 
 The **Domain** band holds nido's domain in Lexicon's words, all literal data, one namespace per
 noun under `src/nido/domain/`: World, Project, Workstream, UnitOfWork, Session, Job (with its Call),
-OperatorAsk, Grant, Watch, ReviewClaim and InboxItem. Each file holds the entity's schema (its
+OperatorAsk, Grant, Landing, Watch, ReviewClaim and InboxItem. Each file holds the entity's schema (its
 lifecycles, its references and their multiplicities) and its behaviour beside it: queries,
 requirements, actions, consequences, obligations, invariants and scenarios. `actors.clj` declares
 who acts (the person, the conductor, control, a job), what each sees (Lexicon views) and what each
@@ -519,7 +564,8 @@ invariant holds and agrees with `d/violations`; and that the state is the fold o
 Every scenario is replayed the same way. 150 cases run under bb in `bb nido:test`, and a 400-case
 run asserts what the draws reach (every action, case and edge). The draws need no weights: verdict
 looks for steps that reach what a run has not. `test-jvm/nido/domain/model_jvm_test.clj` runs 2000
-more under `clojure -M:core-test`.
+more under `clojure -M:core-test`, and draws over the landing queue's own actions alone, whose paths
+are too deep for the draws over every action to reach.
 
 A failure is a declaration bug (fix the declaration) or a core bug. Neither is fixed silently: an
 unfixed one is listed in the test's `known-findings` with its shrunk trace. Commands no action
@@ -808,7 +854,7 @@ so do not run both it and the service.
 **A service reads its release once at start**, so editing code changes nothing it
 does until it is upgraded. `bb nido:core:upgrade` installs the checkout it is run
 in as a release and restarts the current clutch's three services onto it, which is
-what `bb nido:land` does for the mothership after a landing.
+what the upgrade a landing leaves owed does for the mothership.
 
 ### Clutches
 

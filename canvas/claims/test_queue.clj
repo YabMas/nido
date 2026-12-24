@@ -64,7 +64,7 @@
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run nido-test/nido-test] :kind "guarantee" :source "judged"})
 
 (Claim test-verb-dispatch
-  "`bb nido:test` decides what it runs from its arguments and where it stands, in this order: in a suite child, that child's shard; given `--`, the argv after it, holding the slot, with hold-env's environment added to its own, answering its exit code; given :only or :namespaces, that narrowed selection of nido's own suite, without the slot; given :suite :own, nido's own full suite, holding the slot; from a session worktree or session home of any project, nido's own included, that session's project's :test-command for that session, holding the slot, with hold-env's environment handed to it; otherwise, outside every session, nido's own full suite, holding the slot. nido's own suite is the suite of the checkout nido-source-dir answers: the tree the verb was loaded from, or, loaded from a release, the checkout that release was copied from. What it cannot run it refuses, with exit 2 and running nothing: a `--` with no command, a :suite it does not know, a project that declares no :test-command or one test-command answers an error for, and a run that would take the slot where full-run-waits-for-the-design says. Whether a hold is live decides only whether the run waits, never which of these it does."
+  "`bb nido:test` decides what it runs from its arguments and where it stands, in this order: in a suite child, that child's shard; given `--`, the argv after it, holding the slot, with hold-env's environment added to its own, answering its exit code; given :only, :namespaces or :tests, that narrowed selection of nido's own suite, without the slot; given :suite :own, nido's own full suite, holding the slot; from a session worktree or session home of any project, nido's own included, that session's project's :test-command for that session, holding the slot, with hold-env's environment handed to it; otherwise, outside every session, nido's own full suite, holding the slot. nido's own suite is the suite of the checkout nido-source-dir answers: the tree the verb was loaded from, or, loaded from a release, the checkout that release was copied from. What it cannot run it refuses, with exit 2 and running nothing: a `--` with no command, a :suite it does not know, a project that declares no :test-command or one test-command answers an error for, and a run that would take the slot where full-run-waits-for-the-design says. Whether a hold is live decides only whether the run waits, never which of these it does."
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-run-waits-for-the-design
@@ -72,12 +72,20 @@
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim land-checks-before-slot
-  "gate! runs the landing check over a copy of the arc on origin's main before it queues for the slot, so a landing the check refuses neither waits for the slot nor runs a suite; holding the slot it runs the check again, before the suite, only when origin's main is no longer the commit the first was run on, and before its push it asks the workstream's ledger again whether the design stands and a slice may land, and runs the check again when, since it was last read, a review of the change ended or any review recorded, in a fabric ledger the check reads, an objection to anything but a claim or an argument which that check read and nothing it checked rests on, or which neither the tree it read nor main names; a judgement that a finding does not hold dismisses that finding and is no objection."
-  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
+  "A landing waits for the test slot only once prepare! has answered its change ready."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/prepare! nido-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim land-holds-slot
-  "gate! takes the slot once its landing check has passed and before the fetch its push is built on, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between that fetch and the landing's push."
-  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
+  "gate! holds the test slot from before the fetch its push is built on until origin has answered that push or the attempt ends."
+  {:evidence "round" :owner nido-land/gate! :reads [nido-land/gate!] :kind "guarantee" :source "judged"})
+
+(Claim land-runs-its-tests-under-its-own-hold
+  "Every test run gate! starts runs under the slot gate! holds, never waiting on it."
+  {:evidence "round" :owner nido-land/gate! :reads [nido-land/gate!] :kind "guarantee" :source "judged"})
+
+(Claim land-says-it-waits-for-the-slot
+  "While gate! waits for the test slot it prints that it is queued and behind whom."
+  {:evidence "round" :owner nido-land/gate! :reads [nido-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim briefing-names-the-verb
   "Every session's briefing, as render-context writes it, carries one line telling its agent to run a full test suite through nido's test verb — `nido test`, or `nido test -- <command>` — so it waits its turn for the machine's test slot."

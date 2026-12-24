@@ -14,7 +14,13 @@
    [:workstream/closed? {:doc "it was closed; nothing starts in it again until it is reopened"
                          :lexicon/lifecycle {:doc "closed, and reopened when later work arrives for it"
                                              :initial #{false} :edges {false #{true} true #{false}}}}
-    [:enum false true]]])
+    [:enum false true]]
+   [:workstream/lands-by {:optional true :doc "how its changes reach main: by nido pushing them, or by pull request"}
+    [:enum :push-main :pr-squash]]
+   [:workstream/units-opened {:doc "how many units were opened in it"} :int]
+   [:workstream/unpaid-landings {:optional true :doc "the commits landed from it that the services have not been upgraded onto"}
+    [:set :string]]
+   [:workstream/failed-upgrades {:optional true :doc "those of them an upgrade onto which failed"} [:set :string]]])
 
 (def behaviour
   '{:lexicon/behaviour :workstream
@@ -30,6 +36,8 @@
       :refusal :workstream-closed :holds [[?w :workstream/closed? false]]}
      {:name workstream/closed :doc "It is closed." :params [?w]
       :refusal :workstream-not-closed :holds [[?w :workstream/closed? true]]}
+     {:name workstream/pushes-main :doc "Its changes land by nido pushing main." :params [?w]
+      :refusal :landing-does-not-push-main :holds [[?w :workstream/lands-by :push-main]]}
      {:name workstream/units-over :doc "None of its units is still open." :params [?w]
       :refusal :units-not-landed
       :holds [(not [?u :unit-of-work/workstream ?w] [?u :unit-of-work/status :open])]}
@@ -44,10 +52,13 @@
     [{:name :workstream/create
       :doc "The person records a workstream for a project."
       :by :person
-      :input [[:w ?w [:ref :workstream]] [:project ?p [:schema [:enum :nido :fukan]]]]
+      :input [[:w ?w [:ref :workstream]] [:project ?p [:schema [:enum :nido :fukan]]]
+              [:lands ?lands [:schema [:enum :push-main :pr-squash]]]]
       :requires [(workstream/unrecorded ?w)]
       :moves {?w {:workstream/recorded? [false true]}}
-      :enacts {:command :create-workstream :keys {:project [:identity :project]} :const {:identity {:created-at "t"}}}}
+      :effects [[:set ?w :workstream/lands-by ?lands]]
+      :enacts {:command :create-workstream :keys {:project [:identity :project] :lands [:binding :landing]}
+               :const {:identity {:created-at "t"} :binding {:qa nil}}}}
 
      {:name :workstream/discard
       :doc "Control discards a workstream minted for work that never started: no unit of it is open and no job of it active."
@@ -70,10 +81,10 @@
       :enacts {:command :close-workstream}}
 
      {:name :workstream/dismiss
-      :doc "The person gives the work up: every job still active is cancelled, every open unit's goal retracted and every open ask withdrawn, on a workstream closed already as on an open one, which is closed with it. That it also quiets what the conductor had not heard is not declared: an inbox item here carries no mark of it."
+      :doc "The person gives the work up: every job still active is cancelled, every open unit's goal retracted and every open ask withdrawn, on a workstream closed already as on an open one, which is closed with it. Refused while main has yet to answer a push of its queued change. That it also quiets what the conductor had not heard is not declared: an inbox item here carries no mark of it."
       :by :person
       :input [[:w ?w [:ref :workstream]]]
-      :requires [(workstream/something-to-give-up ?w)]
+      :requires [(workstream/something-to-give-up ?w) (landing/grant-not-being-pushed :merge)]
       :cases [{:case "it is open: it closes, and what is under way stops"
                :where [[?w :workstream/closed? false]]
                :moves {?w {:workstream/closed? [false true]}}
@@ -107,7 +118,7 @@
 
 (def scenario
   '{:lexicon/scenario "a workstream is closed once its units are over"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:unit-of-work/open {:w "ws" :u "u1" :project "p1" :goal "go"}]
             [:workstream/close {:w "ws"} :refused :units-not-landed]
             [:unit-of-work/retract {:u "u1"}]
@@ -117,7 +128,7 @@
 
 (def dismissed
   '{:lexicon/scenario "a dismissal stops what still runs, on a workstream closed already too"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:job/start-conductor-turn {:j "k1" :w "ws"}]
             [:workstream/close {:w "ws"}]
             [:workstream/dismiss {:w "ws"}]
@@ -129,7 +140,7 @@
 
 (def reopened
   '{:lexicon/scenario "a closed workstream is reopened, and work starts in it again"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:workstream/reopen {:w "ws"} :refused :workstream-not-closed]
             [:workstream/close {:w "ws"}]
             [:workstream/reopen {:w "ws"}]
@@ -138,11 +149,11 @@
 
 (def discarded
   '{:lexicon/scenario "a workstream with work in flight is not discarded, and a discarded one is not recorded again"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:unit-of-work/open {:w "ws" :u "u1" :project "p1" :goal "go"}]
             [:workstream/discard {:w "ws"} :refused :work-in-flight]
             [:unit-of-work/retract {:u "u1"}]
             [:workstream/discard {:w "ws"}]
             [:workstream/discard {:w "ws"} :refused :no-such-workstream]
-            [:workstream/create {:w "ws" :project :nido} :refused :workstream-exists]]
+            [:workstream/create {:w "ws" :project :nido :lands :pr-squash} :refused :workstream-exists]]
     :then [[["ws" :workstream/discarded? true]]]})

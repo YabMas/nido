@@ -20,6 +20,8 @@
      - a watch whose condition the core decides — over its workstream's state, another
        workstream's or the time — is fired once it holds, and any watch once it lapses; between
        commits the rules wait no longer than the next moment one can come to fire
+     - the steps of the landing queue that are owed (`nido.core.landing/owed`) are each opened as
+       a command Job, on every commit and once the earliest landing backoff ends
    Each rule's command is keyed, so the same state seen twice issues nothing twice, and each is
    checked against the domain before it is sent, so a rule never commits a refusal.
 
@@ -41,6 +43,7 @@
             [nido.core.api :as api]
             [nido.core.domain :as d]
             [nido.core.job :as job]
+            [nido.core.landing :as landing]
             [nido.core.policy :as policy]
             [nido.core.rebase :as rebase]
             [nido.platform.clutch :as clutch]
@@ -170,14 +173,14 @@
           (recur state more out)
           (recur s more (conj out (assoc c :ws ws))))))))
 
-;; ── the core's own rebases ───────────────────────────────────────────────────
-
 (defn- checked
   "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
    commits a refusal."
   [state now envelope]
   (let [[_ _ refused] (d/step state (assoc (:command envelope) :now now))]
     (when-not refused envelope)))
+
+;; ── the core's own rebases ───────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map [:map-of :string :map]] [:sequential :map]]} rebases
   "The keyed commands opening the core's own rebases over `states` ({ws {:state :pos}}, as last
@@ -205,6 +208,43 @@
    nil when none is waited for."
   [states now]
   (some-> (rebase/next-due (update-vals states :state) now) (- now) inc))
+
+;; ── the landing queue ────────────────────────────────────────────────────────
+
+(defn- plain
+  "{ws state} of `states` ({ws {:state :pos}})."
+  [states]
+  (update-vals states :state))
+
+(defn ^{:malli/schema [:=> [:cat :map [:map-of :string :map]] [:sequential :map]]} landings
+  "The commands the landing queue owes over `states` ({ws {:state :pos}}) at `:now`: for each step
+   `landing/owed` answers, the opening of one Job on the command executor, running the argv
+   `:landing-argv` (fn [ws unit step]) names — a verb of the release the core runs, never of the
+   worktree it lands. Each is admitted by the domain against the state it was read from, and keyed
+   by that state's position, so the same state seen twice opens it once. Without `:landing-argv`
+   nothing is landed here."
+  [{:keys [now landing-argv]} states]
+  (when landing-argv
+    (for [{:keys [ws unit step]} (landing/owed (plain states) now)
+          :let [{:keys [state pos]} (states ws)
+                job (str (name step) " landing " unit " " pos)
+                c   (checked state now
+                             {:ws ws :key (str "buffer/landing/" ws "/" job)
+                              :command {:command :start-job :job job :unit unit :landing step
+                                        :spec {:executor :command
+                                               :job-type (case step :prepare :landing-prepare :land :landing)
+                                               :argv (vec (landing-argv ws unit step))
+                                               :cwd (get-in state [:units unit :session :cwd])
+                                               :deadline-ms (policy/of [:landing (case step :prepare :prepare-budget-ms
+                                                                                       :land :budget-ms)])}}})]
+          :when c]
+      c)))
+
+(defn- next-landing-in
+  "Milliseconds from `now` until the next landing backoff among `states` ends, which no commit
+   announces, or nil when none is pending."
+  [states now]
+  (some-> (landing/next-due (plain states) now) (- now) inc))
 
 ;; ── the dispatcher ───────────────────────────────────────────────────────────
 ;;
@@ -401,6 +441,20 @@
                       (or (seq (get-in state [:units (:unit t) :unknowns]))
                           (nil? (checked state now {:command {:command :admit-job :job (:id t)}}))))))))
 
+(defn- next-in-lane
+  "The waiting Job of `waiting` ([ws t] …) the merge lane goes to next, as [ws job-id], or nil: the
+   one opened first, whatever its class, so landings are admitted in the order they were opened
+   [lane-admits-in-arrival-order]: by the position of the commit that opened it, which tells apart
+   two opened in one millisecond. A Job opened before Jobs carried that position is older than
+   every one that does, and those are ordered by their clock."
+  [waiting]
+  (->> waiting
+       (filter (fn [[_ t]] (some #(= "merge-lane" (:resource %)) (get-in t [:machine :requests]))))
+       (sort-by (fn [[ws t]] (let [pos (get-in t [:machine :opened-pos])]
+                               [(if pos 1 0) (or pos 0) (get-in t [:machine :opened-at] 0) (lease-key ws t)])))
+       first
+       ((fn [[ws t]] (when t [ws (:id t)])))))
+
 (def ^:private memory-retry-ms
   "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
   (policy/of [:machine :gate-retry-ms]))
@@ -421,6 +475,9 @@
    parent waits on it. The refused Job can always fit at last: the gate clamps a request to its
    capacity and admits one whatever it reads while nothing reserves CPU.
 
+   A Job requesting the merge lane is Starved while one opened before it waits for the lane too
+   (`next-in-lane`), whatever either's class.
+
    A unit's Job its unit's rebase comes before (`d/step` refuses its admission) is passed over too:
    it takes no lease and is not Starved, and the commit that ends the rebase has it considered again.
 
@@ -430,7 +487,8 @@
    it ended in, counts what is really held."
   [states now hold! & [ended?]]
   (let [;; A barred Job waits unadmitted, holding no lease.
-        waiting (remove #(barred? states now %) (dispatch-order states))]
+        waiting (remove #(barred? states now %) (dispatch-order states))
+        lane    (next-in-lane waiting)]
     (concat
      (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]
        (if-not t
@@ -459,7 +517,8 @@
            ;; taken for a Job that would starve on a count anyway.
            (let [count-in #(reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) % reqs)
                  over?    (boolean (and ended? (ended? ws (:id t))))
-                 counted? (job/fits? reqs free)
+                 in-turn? (or (not-any? #(= "merge-lane" (:resource %)) reqs) (= lane [ws (:id t)]))
+                 counted? (and in-turn? (job/fits? reqs free))
                  leased?  (and (not over?) counted? (not behind?)
                                (or (nil? start)
                                    (hold! (lease-key ws (update-in t [:machine :admissions] conj {}))
@@ -718,6 +777,11 @@
   (cond pr-owed? pr-first
         pushes?  push-first))
 
+(defn- quoted
+  "`words` indented under the line that quotes them, verbatim."
+  [words]
+  (str/join "\n" (map #(str "      " %) (str/split-lines (str words)))))
+
 (defn- turn-under-way
   "The active job of `unit` its owed rebase waits for, or nil. Neither the core's own rebase nor
    the unit's first job, which waits for this very rebase, is one."
@@ -758,10 +822,12 @@
 (defn- describe-item
   "One line of what a conductor job has not yet heard. `refused?` says the landing stands
    refused now (`owed` at :landing-refused): a Land pressed then directs nothing of its own, since
-   whether a unit lands is the refusal direction's alone (`refusal-direction`). `pr-owed?` says the
-   landing owes a pull request first (`landing-owes-pr?`), `pushes?` that it lands one already opened
-   (`landing-pushes?`). `left` names the units directed nothing now (`left-alone`)."
-  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? pr-owed? pushes? left]
+   whether a unit lands is the refusal direction's alone (`refusal-direction`). Nor does one whose
+   change `queued?` says is nido's to land or the person's to answer about (`queued-lines`).
+   `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), `pushes?` that it
+   lands one already opened (`landing-pushes?`). `left` names the units directed nothing now
+   (`left-alone`)."
+  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? queued? pr-owed? pushes? left]
   (case kind
     :job-ended    (str "unit " unit ": job " job " ended " (name outcome)
                         (when actions-unknown? (str " — what it did is UNKNOWN; settle it (settle_unknown, key \""
@@ -769,10 +835,16 @@
                                                    "\") before anything else runs on this unit")))
     :job-asked    (str "unit " unit ": job " job " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
+    :landing-needs-work (str "unit " unit ": its change left the landing queue's path to main ("
+                             (some-> (:cause item) name) ") and needs work, in these words:\n" (quoted (:words item))
+                             "\n      What to direct is said under Recipe below")
     :landing-granted (str (if (= "nido" (:by item))
                             "nido granted the landing: the workstream is a slice its drain's coordinator cleared, on a drain the person made autonomous, and its landing is granted"
                             "the person pressed Land: the workstream's landing is granted")
                           (cond
+                            queued?
+                            (str ", and its change is in the landing queue since. Direct no unit to land: "
+                                 "where the change stands is said under Recipe below")
                             refused?
                             (str ", and the landing stands refused. "
                                  "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
@@ -839,10 +911,29 @@
 
 (def ^:private nido-verb d/nido-cli)
 
-(defn- quoted
-  "`words` indented under the line that quotes them, verbatim."
-  [words]
-  (str/join "\n" (map #(str "      " %) (str/split-lines (str words)))))
+(defn- queued-lines
+  "What the conductor is told of a change nido is landing itself — queued at a step before it needs
+   work, or waiting on the person's answer about its interruptions — or nil when none is. It takes
+   the place of every line directing a landing: the queue moves the change on, and a second
+   direction for it would race that [queued-change-directed-to-no-landing]. Where the workstream still
+   stands at :landing-refused (`owed`) — an earlier attempt's refusal, the change queued again since —
+   the refusal is quoted, and nothing says that nothing is owed."
+  [state owed]
+  (when-let [{:keys [unit step]} (:queued-landing state)]
+    (let [refused (when (= :landing-refused (:at owed))
+                    (str "\n  An earlier landing of it was refused, in these words:\n"
+                         (quoted (get-in owed [:refusal :words]))))]
+      (cond
+        (landing/underway step)
+        (str "  Landing: the person pressed Land, and nido is landing unit " unit "'s change itself — it is in the "
+             "landing queue (" (name step) "). " (if refused "Owed: its landing, which is nido's to make." "Owed: nothing of you.")
+             " Direct that unit to land, rebase, check or push "
+             "nothing, and start no job of it for the landing; you are told when the change needs work or has merged."
+             refused)
+        (= :asks-person step)
+        (str "  Landing: unit " unit "'s landing was interrupted too often, and the person is asked whether to try it "
+             "again. Nothing was found wrong with the change: direct nothing for it until they answer, save a unit's "
+             "rebase onto a moved main said under Rebase, which is directed all the same." refused)))))
 
 (defn- core-rebased
   "The open units whose rebase the core owes, which nobody is directed to make
@@ -1044,6 +1135,8 @@
    direction takes the place of every line but the first, which says where the recipe stands."
   [state owed]
   (let [l        (:ledger state)
+        queued   (queued-lines state owed)
+        refused? (= :landing-refused (:at owed))
         left     (left-alone state)
         kinds    (set (map :kind l))
         recorded (filter kinds [:intent :design :design-cleared])
@@ -1061,8 +1154,11 @@
 
           :else
           ["Recipe: running, and the design is cleared: unit jobs may change code, to build what the cleared design says."
-           (if owed
+           (cond
+             queued (str queued)
+             owed
              (owed-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state) (landing-pushes? state) left)
+             :else
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
                   ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
                   "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
@@ -1071,14 +1167,19 @@
            (str "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."
                 (except-left-alone left))])]
     (cond
-      (not= :landing-refused (:at owed)) lines
+      ;; whatever the recipe says, the queue has the change: an earlier refusal it was requeued past
+      ;; is quoted and not worked again — save where the design reopened under it, told below
+      (and queued (not (and refused? (recipe-running? state) (d/code-held state))))
+      (if (some #{queued} lines) lines (conj (vec lines) queued))
+      (not refused?) lines
       ;; The design reopened under a refused landing: every unit job is read-only on the code, so
       ;; the refusal waits on the design clearing and no unit is directed to clear or land it.
       (and (recipe-running? state) (d/code-held state))
-      (conj lines (str "  The landing was refused, in these words:\n" (quoted (get-in owed [:refusal :words])) "\n"
-                       "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
-                       "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
-                       "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
+      (conj (cond-> (vec lines) queued (conj queued))
+            (str "  The landing was refused, in these words:\n" (quoted (get-in owed [:refusal :words])) "\n"
+                 "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
+                 "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
+                 "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
       :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state)
                                                 left (core-rebased state left))])))
 
@@ -1175,10 +1276,11 @@
   (concat
    ["Since you last heard:"]
    (let [refused? (= :landing-refused (:at owed))
+         queued?  (some? (queued-lines state nil))
          pr-owed? (landing-owes-pr? state)
          pushes?  (landing-pushes? state)
          left     (left-alone state)]
-     (map #(str "- " (describe-item % refused? pr-owed? pushes? left)) items))
+     (map #(str "- " (describe-item % refused? queued? pr-owed? pushes? left)) items))
    [""
     "Units:"]
    (for [u (sort-by :id (vals (:units state)))]
@@ -1312,7 +1414,8 @@
                                                "candidate, a published draft, a granted Land or a refused landing. Appends its :sent-back, and in the same commit "
                                                "withdraws the open operator asks named in `asks` (those the rework makes moot) and spends the "
                                                "person's Land, so the workstream is work underway again. Refused, changing nothing, at any other "
-                                               "position, or when a named ask is not open. `words` are the person's.")
+                                               "position, when a named ask is not open, or when nido's open question about an interrupted "
+                                               "landing is not among `asks` — the refusal names it. `words` are the person's.")
                             :properties {:words {:type "string"} :asks {:type "array" :items {:type "string"}}}
                             :required ["words"]
                             :verb true}
@@ -1575,6 +1678,7 @@
      :wake-cap      conductor jobs hearing no person's input that may run at once
      :withheld-retry-ms  how soon wakes are decided again after one was withheld
                     (each defaulting to the policy's [:conductor …])
+     :landing-argv  (fn [ws unit step]) -> the argv of a landing step's Job (`landings`)
      :rebase-argv   (fn [ws unit onto]) -> the command line of nido's rebase step, which brings `unit`
                     onto commit `onto` (`rebases`); absent, the core makes no rebase
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
@@ -1584,9 +1688,14 @@
                     (fn [{lease-key {:kind :type :class :cpu :declared? :parent :enclosure}}]) keep
                     exactly those leases, taking any it does not hold, covering each one's
                     Enclosure members}; absent, a machine-scope Request always fits
-   Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
-   workstream not closed the same way."
-  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine rebase-argv]
+   Feed it committed changes [{:ws :pos :state} ...] with `changed!`, each batch of the writer's in
+   one message holding its every commit, marked as the writer marks them: landing steps and
+   the core's rebases are looked for after each commit another :followed?, so one owed only between
+   two commits is opened too, while watches and wakes are read once, over what the whole message
+   leaves. A start hands it, in
+   one message, every workstream not closed, and every closed one whose sessions are still to be destroyed
+   or whose landings no upgrade has paid."
+  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv rebase-argv]
     :or {max-failures      (policy/of [:conductor :max-failures])
          wake-cap          (policy/of [:conductor :wake-cap])
          withheld-retry-ms (policy/of [:conductor :withheld-retry-ms])}}]
@@ -1595,6 +1704,17 @@
         states (atom {})          ; ws -> {:state :pos}, as last committed
         owed-order (atom [])      ; workstreams owing a wake, in the order they became owed
         log! (fn [ws e] (binding [*out* *err*] (println "nido.core.buffer:" ws (.getMessage ^Throwable e))))
+        ;; Every landing step owed now; one a later commit of the backlog ends is refused by the writer.
+        open-landings! (fn [now]
+                         (doseq [envelope (try (doall (landings {:now now :landing-argv landing-argv} @states))
+                                               (catch Throwable e (log! "landings" e) nil))]
+                           (submit envelope)))
+        ;; Every rebase the core owes now [rebase-rules-run-on-every-commit]; one a later commit of
+        ;; the backlog ends is refused by the writer.
+        open-rebases! (fn [now]
+                        (doseq [envelope (try (doall (rebases {:rebase-argv rebase-argv :now now} @states))
+                                              (catch Throwable e (log! "rebases" e) nil))]
+                          (submit envelope)))
         t (doto (Thread. ^Runnable
                          (fn []
                            (loop [decided (System/currentTimeMillis) withheld? false]
@@ -1607,6 +1727,8 @@
                                                           ;; a watch's lapse, a :time condition or a
                                                           ;; lease's end, which no commit announces
                                                           (next-watch-in @states decided)
+                                                          ;; a landing's backoff
+                                                          (next-landing-in @states decided)
                                                           ;; a Job's budget running out
                                                           (next-expiry-in @states decided)
                                                           ;; the wait after a try of a rebase
@@ -1625,34 +1747,38 @@
                                    now (System/currentTimeMillis)]
                                (when-not (and stop? (empty? batches))
                                  (doseq [changes (or (seq batches) [[]])]
-                                   (doseq [{:keys [ws state pos]} changes
+                                   (doseq [{:keys [ws state pos superseded? followed?]} changes
                                            ;; Never replaced by an older snapshot: a start's seed
                                            ;; read before a publish it is handed after.
                                            :when (not (some-> (@states ws) :pos (> pos)))]
                                      (swap! states assoc ws {:state state :pos pos})
-                                     (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
+                                     ;; A commit another of its batch followed decides nothing of its
+                                     ;; own: the state that stands does.
+                                     (doseq [envelope (try (when-not superseded?
+                                                             (decisions (assoc opts :wakes? false) ws state pos))
                                                            (catch Throwable e (log! ws e) nil))]
-                                       (submit envelope)))
+                                       (submit envelope))
+                                     (when followed?
+                                       (open-rebases! now)
+                                       (open-landings! now)))
                                    ;; The wakes owed, in the order they became owed: each batch
                                    ;; is one pass of the rules, so the workstreams it leaves owing
                                    ;; that owed nothing before join the order after every earlier
                                    ;; one, those of the same pass by workstream name.
                                    (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
                                      (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
-                                   ;; Every watch that fires now, over the states as committed —
-                                   ;; on every commit, the one that set it too, so one set while
-                                   ;; its condition already holds fires at once and one whose
-                                   ;; condition a later commit of the same backlog ends still fires.
+                                   ;; Every watch that fires now, over the states each batch
+                                   ;; leaves, the one that set it too, so one set while its
+                                   ;; condition still holds at the batch's end fires at once, one
+                                   ;; whose condition a later batch ends still fires, and what
+                                   ;; came and went within one batch fires nothing.
                                    (doseq [envelope (try (fires-due @states now)
                                                          (catch Throwable e (log! "watches" e) nil))]
                                      (submit envelope))
-                                   ;; The core's own rebases, over the states as of every commit
-                                   ;; handed over [rebase-rules-run-on-every-commit], and before
-                                   ;; the dispatcher, which passes over a unit's Job its rebase
-                                   ;; comes before.
-                                   (doseq [envelope (try (doall (rebases {:rebase-argv rebase-argv :now now} @states))
-                                                         (catch Throwable e (log! "rebases" e) nil))]
-                                     (submit envelope)))
+                                   ;; Before the dispatcher, which passes over a unit's Job its
+                                   ;; rebase comes before.
+                                   (open-rebases! now)
+                                   (open-landings! now))
                                  ;; The dispatcher: admit, starve and expire over every stream.
                                  ;; The machine's leases follow the Jobs as committed first:
                                  ;; what a Hold or an end released frees memory for this pass.
@@ -1673,7 +1799,7 @@
     {:queue q :thread t}))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] :nil]} changed!
-  "Hand the rules a commit's changes. Never blocks."
+  "Hand the rules what one batch committed, as one message. Never blocks."
   [buffer changes]
   (.put ^java.util.concurrent.LinkedBlockingQueue (:queue buffer) (vec changes))
   nil)

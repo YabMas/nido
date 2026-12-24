@@ -9,6 +9,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.core.client :as core-client]
    [nido.core.domain :as d]
+   [nido.core.replica :as replica]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.view.activity :as act]
@@ -479,6 +480,48 @@
               (is (= :agent (get-in row [:status :owed-by])))
               (is (not (get-in row [:status :needs-you])))
               (is (empty? (work/gates :brian))))))))))
+
+(deftest a-change-waiting-in-the-landing-queue-is-no-stall
+  ;; The Land queued the change, and the core starts its steps by itself: with nothing running and
+  ;; nothing owed it is waiting its turn, so the board neither calls it stalled nor offers Wake.
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                        {:command :create-workstream :identity {:project :brian :created-at "t"}
+                         :binding {:qa nil :landing :push-main}}
+                        {:command :give-grant :grant :merge :by "person" :position 7}])
+      (with-redefs [pipeline/of (constantly {:at :land-granted :next {:stage :land :mode :working-copy}})
+                    nido.coordinator.reading.pipeline/activated? (constantly true)]
+        (let [row  #(first (work/list-workstreams :brian))
+              seen #(select-keys (:status (row)) [:stalled :needs-you])]
+          (is (= :waiting (get-in (core-state c ws-id) [:queued-landing :step])))
+          (is (nil? (d/activity (core-state c ws-id))) "the core does nothing on it")
+          (is (= {:stalled false :needs-you false} (seen)))
+          (is (empty? (work/gates :brian)) "no card, so no Wake")
+          (testing "one the queue cannot move on is a stall still"
+            (with-redefs [nido.core.landing/moves-on? (constantly false)]
+              (is (= {:stalled true :needs-you true} (seen)))
+              (is (= [[:system-error [:wake]]] (map (juxt :needs #(map :id (:actions %))) (work/gates :brian)))))))))))
+
+(deftest a-closed-record-s-row-carries-its-change-while-it-is-queued
+  ;; A landing closes the work record before it tells the core it ended, so for a moment, or until
+  ;; the next attempt where the core could not be told, a finished row's change is still queued.
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                        {:command :create-workstream :identity {:project :brian :created-at "t"}
+                         :binding {:qa nil :landing :push-main}}
+                        {:command :give-grant :grant :merge :by "person" :position 7}])
+      (doseq [[outcome stage] [[:done :done] [:dismissed :dismissed]]]
+        (workstream/close! :brian ws-id outcome)
+        (let [row    (with-redefs [replica/project (fn [_ _] {:states @(:states c)})]
+                       (first (work/list-workstreams :brian)))
+              queued (:queued-landing (core-state c ws-id))]
+          (is (= stage (:stage row)))
+          (is (= :waiting (:step queued)))
+          (is (= (assoc queued :position 1 :of 1) (:queued-landing row))))))))
 
 (deftest a-candidate-whose-land-the-core-holds-is-the-seat-s-move
   ;; The grant placed the candidate :land-granted; who owes it and whether it is landing are read

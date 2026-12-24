@@ -134,8 +134,8 @@
      workstream records none — and what that refuses reaches no land!. land! is told the working
      copy's finished commit (change/arc-tip), which the PR must hold; a working copy whose finished
      commit cannot be read lands no PR. What land! answered is
-     recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing's
-     :merged is bb nido:land's to record), and every refusal, by any procedure, as one :refused
+     recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing
+     is queued, and the core records how its attempts end), and every refusal, by any procedure, as one :refused
      step — :words the refusal's sentence and way out, then GitHub's words — which leaves the
      core's :merge grant held. A landing handed to GitHub before is answered as landing/on-its-way
      answers it, with nothing reviewed, landed or recorded."

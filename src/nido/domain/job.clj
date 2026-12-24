@@ -24,6 +24,7 @@
                                      :terminal #{:completed :failed :cancelled}}}
     [:enum :running :asked :resolved :completed :failed :cancelled]]
    [:job/attempt {:doc "the attempt it is on: 1, and one more each time it is resumed"} :int]
+   [:job/landing {:optional true :doc "the step of a queued landing it is, when nido started it for one"} [:enum :prepare :land]]
    [:job/exited {:optional true :doc "the last attempt whose end is recorded"} :int]
    [:job/cwd {:optional true :doc "the working copy it runs in: its session's"} :string]
    [:job/call {:optional true :doc "the question it stopped on, while it waits for the answer"} Call]

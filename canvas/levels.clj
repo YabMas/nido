@@ -77,6 +77,7 @@
             [canvas.coordinator.view.drains :as coordinator-view-drains]
             [canvas.coordinator.view.establish :as coordinator-view-establish]
             [canvas.coordinator.view.host :as coordinator-view-host]
+            [canvas.coordinator.view.landings :as coordinator-view-landings]
             [canvas.coordinator.view.machine :as coordinator-view-machine]
             [canvas.coordinator.view.rebases :as coordinator-view-rebases]
             [canvas.coordinator.view.recoveries :as coordinator-view-recoveries]
@@ -94,6 +95,11 @@
             [canvas.core.feed :as core-feed]
             [canvas.core.images :as core-images]
             [canvas.core.job :as core-job]
+            [canvas.core.facts :as core-facts]
+            [canvas.core.fold :as core-fold]
+            [canvas.core.landing :as core-landing]
+            [canvas.core.vocab :as core-vocab]
+            [canvas.domain.model :as domain-model]
             [canvas.core.provision :as core-provision]
             [canvas.core.rebase :as core-rebase]
             [canvas.core.reconcile :as core-reconcile]
@@ -259,6 +265,7 @@
             coordinator-view-drains/view-drains
             coordinator-view-establish/view-establish
             coordinator-view-host/view-host
+            coordinator-view-landings/view-landings
             coordinator-view-machine/view-machine
             coordinator-view-rebases/view-rebases
             coordinator-view-recoveries/view-recoveries
@@ -278,6 +285,11 @@
             core-feed/core-feed
             core-images/core-images
             core-job/core-job
+            core-facts/core-facts
+            core-fold/core-fold
+            core-landing/core-landing
+            core-vocab/core-vocab
+            domain-model/domain-model
             core-provision/core-provision
             core-rebase/core-rebase
             core-reconcile/core-reconcile

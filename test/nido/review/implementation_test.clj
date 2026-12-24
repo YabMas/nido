@@ -739,3 +739,33 @@
              "/wt")]
     (is (= [(assoc law :offenders [["design:y"]])] (:laws r))
         "the change's goal links are the review's scaffolding; a law left with none is no row")))
+
+(defn- rejudged
+  "What `rejudge!` answers over the reading `tip`, whose at-stake claims are `claims`, with the judge
+   answering `said` of each claim asked, and what it was asked and what was written."
+  [tip claims said]
+  (let [asked (atom []) wrote (atom [])]
+    (with-redefs [impl/change            (constantly {:base "b" :files []})
+                  impl/outcome-of        (constantly nil)
+                  impl/read-change!      (constantly {:tip tip :agenda {:claims claims :unaccounted []}})
+                  nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] (swap! wrote into rs) rs)]
+      (let [r (impl/rejudge! {:project "p" :worktree "/nowhere" :budget "1m"
+                              :judge (fn [_ _ routed]
+                                       (swap! asked into (mapcat val routed))
+                                       (keep said (:judge-truth routed)))})]
+        {:answer r :asked @asked :wrote (map :subject @wrote)}))))
+
+(deftest a-change-main-moved-under-is-judged-again-only-where-it-is-unjudged
+  (let [tip (reading {"due" "1" "due2" "1" "fine" "1"} (claim "due" :due) (claim "due2" :due) (claim "fine" :live))
+        say (fn [verdicts] (fn [id] (when-let [v (verdicts id)] {:id id :aspect "truth" :verdict v :reason "r"})))]
+    (testing "what stands judged is not asked, and every verdict is recorded"
+      (let [{:keys [answer asked wrote]} (rejudged tip ["due" "due2" "fine"] (say {"due" "holds" "due2" "holds"}))]
+        (is (= #{"due" "due2"} (set asked)))
+        (is (= #{"due" "due2"} (set wrote)))
+        (is (= {:refuted [] :unanswered [] :ran? true} (select-keys answer [:refuted :unanswered :ran?])))))
+    (testing "a claim found not to hold is refuted, one given no verdict is unanswered"
+      (is (= {:refuted ["due"] :unanswered ["due2"] :ran? true}
+             (select-keys (:answer (rejudged tip ["due" "due2"] (say {"due" "fails"}))) [:refuted :unanswered :ran?]))))
+    (testing "a judge that gave no verdict at all did not run, and refutes nothing"
+      (is (= {:refuted [] :unanswered ["due" "due2"] :ran? false}
+             (select-keys (:answer (rejudged tip ["due" "due2"] (constantly nil))) [:refuted :unanswered :ran?]))))))

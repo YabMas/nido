@@ -68,8 +68,18 @@
    Job with `:job-recorded?`, whether `ws` has an AccountingRow of a Job by its id — one settled and
    retired since — so an id is never used twice on a stream; a sender's own list, name, lease or
    word is never read."
-  [command now sources-state lease ws recorded?]
+  [command now sources-state lease ws recorded? position]
   (cond-> (assoc command :now now :stream ws)
+    ;; a Land's place in the landing queue is the position its commit is about to take
+    (= :give-grant (:command command))
+    (assoc :position position)
+    ;; a push's place in the order pushes reached main, whenever each landing is recorded
+    (= :admit-push (:command command))
+    (assoc :position position)
+    ;; a Job's place in the order Jobs were opened, which two openings in one millisecond share
+    ;; no clock to tell apart [lane-admits-in-arrival-order]
+    (#{:open-job :start-job} (:command command))
+    (assoc :position position)
     (#{:open-job :start-job} (:command command))
     (assoc :job-recorded? (boolean recorded?))
     (= :set-watch (:command command))
@@ -125,7 +135,8 @@
             lease (when (= :lapse-review-claim (:command command)) (store/lease store ws))
             recorded? (when (#{:open-job :start-job} (:command command))
                         (store/job-recorded? store ws (:job command)))
-            [st' evs refused] (decide st (stamped command (clock (d/session-command? st command)) srcs lease ws recorded?))
+            [st' evs refused] (decide st (stamped command (clock (d/session-command? st command)) srcs lease ws recorded?
+                                                  (inc (store/position store))))
             o (if refused {:refused refused} {:events (vec evs)})
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
             o (cond-> o pos (assoc :position pos))]
@@ -134,20 +145,27 @@
 
 (defn- run-batch!
   "Decide and commit each of `pendings` in turn, answering each once its commit is durable, then
-   hand what changed to `:publish`, one message per stream at its last commit, in commit order. A
+   hand what changed to `:publish`, one message per stream at its last commit, in commit order, and
+   every commit to `:committed`. A
    command whose decision or commit throws is answered {:error ...} and nothing is recorded under
    its key, so its sender may resend it; the others go on."
-  [{:keys [publish] :as w} pendings]
+  [{:keys [publish committed] :as w} pendings]
   (let [changed (into [] (keep (fn [p]
                                  (try (outcome! w p)
                                       (catch Throwable t
                                         (report! (str "command " (pr-str (get-in p [:envelope :key])) " not committed") t)
                                         (deliver (:answer p) {:error {:message (.getMessage t) :data (ex-data t)}})
                                         nil))))
-                      pendings)]
-    (when-let [cs (seq (vals (reduce (fn [m c] (assoc (dissoc m (:ws c)) (:ws c) c)) (array-map) changed)))]
-      (try (publish (vec (sort-by :pos cs)))
-           (catch Throwable t (report! "publish failed" t))))))
+                      pendings)
+        latest  (reduce (fn [m c] (assoc m (:ws c) c)) {} changed)]
+    (when (seq changed)
+      (try (publish (vec (sort-by :pos (vals latest))))
+           (catch Throwable t (report! "publish failed" t)))
+      (try (committed (mapv #(cond-> %
+                               (not= (:pos %) (:pos (latest (:ws %)))) (assoc :superseded? true)
+                               (not= (:pos %) (:pos (peek changed)))   (assoc :followed? true))
+                            changed))
+           (catch Throwable t (report! "handing on the commits failed" t))))))
 
 ;; ── the thread ───────────────────────────────────────────────────────────────
 
@@ -185,16 +203,20 @@
      :max-batch  commands per batch, at least 1 (default the policy's [:writer :max-batch])
      :publish    called on the writer thread after each durable commit with the batch's
                  changes, [{:ws :pos :state} ...] in commit order; it must not block (default no-op)
+     :committed  called after :publish with every commit of the batch, in commit order: each but
+                 the batch's last marked :followed?, and each that a later one on its own stream
+                 followed marked :superseded? too; it must not block (default no-op)
      :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)
      :clock      (fn []) -> epoch ms, stamped as :now on each command as it is decided
                  (default the system's time, as `ticking` gives it)"
-  [store {:keys [max-batch publish decide clock]
-          :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) decide d/step}}]
+  [store {:keys [max-batch publish committed decide clock]
+          :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) committed (fn [_]) decide d/step}}]
   (let [clock (if clock (fn [_] (clock)) (ticking (latest-session-time store)))
         w {:store     store
            :decide    decide
            :clock     clock
            :publish   publish
+           :committed committed
            :max-batch (max 1 max-batch)
            :queue     (PriorityBlockingQueue. 64 queue-order)
            :seq       (AtomicLong.)

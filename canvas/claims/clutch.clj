@@ -98,7 +98,7 @@
   {:evidence "round" :owner t-land/gate! :reads [t-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services
-  "What nido:land does to services after its push, it does to the mothership's alone — the legacy home's on a machine not yet adopted — from the checkout that home's projects registry names as the nido project's :directory; acting for any other clutch, restart-daemon! upgrades nothing."
+  "What the upgrade the landings owe does to services, it does to the mothership's alone — the legacy home's on a machine not yet adopted — from the checkout that home's projects registry names as the nido project's :directory; acting for any other clutch, restart-daemon! upgrades nothing."
   {:evidence "round" :owner t-land/restart-daemon! :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves

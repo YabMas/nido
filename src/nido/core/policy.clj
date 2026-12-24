@@ -58,6 +58,17 @@
                  ;; a session somebody is in is looked at again after
                  :occupied-recheck-ms (* 5 minute-ms)
                  :budget-ms (* 30 minute-ms)}      ; one try: a fetch, a rebase and, at worst, its undo
+   ;; The landing queue (`nido.core.landing`).
+   :landing     {:max-preparing     3               ; changes prepared at once, outside the lane
+                 :max-interruptions 5               ; in a row, before the person is asked
+                 :backoff           {:base-ms minute-ms :max-ms (* 30 minute-ms) :max-doublings 10}
+                 :upgrade-after-ms  (* 45 minute-ms) ; a full upgrade waits no longer for a busy queue
+                 :upgrade-check-ms  (* 20 second-ms) ; how often the reconciler asks whether one is due
+                 :upgrade-retry-ms  (* 10 minute-ms) ; before an upgrade that left its commit owed runs again
+                 :settle-after-ms   (* 2 minute-ms) ; a hand landing's push unanswered this long has main read for it
+                 :budget-ms         (* 90 minute-ms) ; one landing's time in the lane
+                 :prepare-budget-ms (* 4 hour-ms) ; one preparation, its review and its judges included
+                 :upgrade-budget-ms hour-ms}
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

@@ -4,6 +4,7 @@
   (:require [canvas.core.domain :as core-domain]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.landing :as core-landing]
             [fukan.common.typing.malli]))
 
 (Module core-buffer
@@ -97,6 +98,11 @@
      became owed. Nothing runs while idle."
     {:signature [:=> [:catn [:opts :map] [:states [:map-of :string :map]] [:owed-order [:sequential :string]]]
                  [:sequential :map]]})
+  (Operation landings
+    "The commands the landing queue owes across every workstream: the Job of each step core-landing
+     says is due, run on the command executor."
+    {:signature [:=> [:catn [:opts :map] [:states [:map-of :string :map]]] [:sequential :map]]
+     :delegates [core-landing/owed]})
   (Operation rebases
     "The commands opening the core's own rebases across every workstream: one Job on the command
      executor for each unit core-domain says is due one."

@@ -8,7 +8,7 @@
   [:map
    [:inbox-item/id :string]
    [:inbox-item/kind {:doc "what happened"}
-    [:enum :job-ended :job-asked :ask-answered :landing-granted :unit-merged :unit-released :unit-ready
+    [:enum :job-ended :job-asked :ask-answered :landing-granted :landing-needs-work :unit-merged :unit-released :unit-ready
      :session-failed :unknown :watch-fired]]
    [:inbox-item/unit {:lexicon/ref :unit-of-work :optional true :doc "the unit it is about"} :string]
    [:inbox-item/job {:lexicon/ref :job :optional true :doc "the job it is about"} :string]
@@ -42,7 +42,7 @@
 
 (def scenario
   '{:lexicon/scenario "what a failed conductor turn heard is heard again"
-    :steps [[:workstream/create {:w "ws" :project :nido}]
+    :steps [[:workstream/create {:w "ws" :project :nido :lands :pr-squash}]
             [:unit-of-work/open {:w "ws" :u "u1" :project "p1" :goal "go"}]
             [:unit-of-work/hold {:u "u1"}]
             [:unit-of-work/release {:u "u1"}]

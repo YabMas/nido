@@ -60,7 +60,7 @@
   {:evidence "round" :owner lane-drain :reads [close! wakes!] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-heard-by-slice
-  "A slice lands by a :merge grant on the slice's own workstream — the person's, or nido's on an autonomous drain — whose conductor directs the landing."
+  "A slice lands by a :merge grant on the slice's own workstream, the person's or, on an autonomous drain, nido's."
   {:evidence "round" :owner lane-drain :reads [wakes! lane-drain] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-heard-by-slice-drain-hears

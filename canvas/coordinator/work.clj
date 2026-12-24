@@ -154,6 +154,10 @@
      projects no longer registered, included — with its workstream, unit and kept path: what the
      Operations page lists for as long as it reads refused."
     {:signature [:=> [:catn] [:vector :map]]})
+  (Operation flaky-tests
+    "Every test that passed only when rerun on a landing of a registered project, with its project
+     and the landings it was seen on, the most recently seen first: what the Operations page lists."
+    {:signature [:=> [:catn] [:vector :map]]})
   (Operation shown-revivals
     "The casualties a render shows: the sweep's held copy while the process holds its rows,
      `owed-revivals` otherwise."

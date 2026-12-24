@@ -18,10 +18,11 @@
 
 (Kind SuiteReport
   "What one run of nido's own suite found, as `:report` writes it: each child's exit (nil for one
-   whose Job did not run to an exit), and every test a child reported failing or erroring — its
+   whose Job did not run to an exit, 1 for one that exited 0 before it ran all it was given), and every test a child reported failing or erroring — its
    namespace and its deftest, nil where the namespace failed as a whole (it did not load, or the
    child ended before reporting it). A child that exited non-zero names at least one failing
-   namespace, or the report says it named none."
+   namespace, or the report says it named none; one that ended before it ran all it was given is
+   marked so whatever it named."
   [:map {:closed true}
    [:exit :int]
    [:children [:vector [:map {:closed true} [:child :string] [:exit [:maybe :int]]
@@ -70,7 +71,8 @@
      was not given, then run its shard, recording each namespace's time. Once every child has
      exited, print each one's output whole, record the timings, remove-machine! each machine
      directory with what register! kept beside it, remove each home, release-ports! each band,
-     and exit with the worst child's code (`worst-exit`). With :report <file>, a run of nido's own
+     and exit with the worst child's code (`worst-exit`), a child that exited 0 before it ran all
+     it was given counting as failed. With :report <file>, a run of nido's own
      suite also writes there, before it exits, a SuiteReport: each child's exit and every test a
      child reported failing or erroring, by namespace and deftest."
     {:signature [:=> [:catn [:args [:* :any]]] :any]

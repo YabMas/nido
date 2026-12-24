@@ -1,0 +1,92 @@
+(ns canvas.core.landing
+  "Self-spec: `nido.core.landing` — the landing queue's rules, pure."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.typing.malli]))
+
+(Kind LandingOutcome
+  "How one landing attempt ended, one of three. :landed names the commit main took and the tests
+   that passed only when rerun. :needs-work says by :cause what only a change to the work can
+   settle, with the words its worker reads. :interrupted says by :cause that the attempt ended
+   with no answer about the change. :ms is what each part of the attempt took."
+  [:multi {:dispatch :outcome}
+   [:landed [:map {:closed true}
+             [:outcome [:= :landed]] [:commit :string]
+             [:flaky [:vector [:map {:closed true} [:ns :string] [:test :string]]]]
+             [:ms [:map-of :keyword :int]]]]
+   [:needs-work [:map {:closed true}
+                 [:outcome [:= :needs-work]]
+                 [:cause [:enum :conflict :check-refused :claim-refuted :claim-unjudged :tests-red
+                          :nothing-to-land :gate-failed]]
+                 [:words :string]
+                 [:ms [:map-of :keyword :int]]]]
+   [:interrupted [:map {:closed true}
+                  [:outcome [:= :interrupted]]
+                  [:cause [:enum :core-unreachable :timed-out :cancelled :unreadable :not-started :died]]
+                  [:words :string]
+                  [:ms [:map-of :keyword :int]]]]])
+
+(Kind QueuedLanding
+  "One change in the landing queue: its unit, its place — the log position of the Land that queued
+   it — and the step it is at. :onto and :tip are the main it was prepared against and the arc's
+   tip then; :interrupted counts its interruptions in a row; :retry-at is when a backoff ends;
+   :words is why it last left a step unfinished; :pushing is the commit an admitted push names."
+  [:map {:closed true}
+   [:unit :string] [:place :int]
+   [:step [:enum :waiting :preparing :ready :landing :pushing :needs-work :asks-person]]
+   [:onto {:optional true} :string] [:tip {:optional true} :string]
+   [:interrupted :int] [:retry-at {:optional true} :int]
+   [:words {:optional true} :string] [:pushing {:optional true} :string]])
+
+(Kind UpgradeOwed
+  "The one upgrade the services owe: the newest commit landed since the last one paid, when the
+   oldest unpaid landing landed, and whether the dashboard alone is owed."
+  [:map {:closed true} [:commit :string] [:since :int] [:dashboard-only :boolean]])
+
+(Module core-landing
+  "The landing queue's rules: how a queued change moves from step to step, in what order changes
+   stand, which steps are owed now, and when the upgrade the landings owe is due. Pure: core-domain
+   folds the queue and refuses what these rules refuse, core-buffer opens the Jobs they owe.
+
+   HIDES the table of steps, what each outcome does to a place in the queue, how a second
+   interruption differs from a first, and how long an upgrade may wait for the queue to empty."
+  {:child [LandingOutcome QueuedLanding UpgradeOwed]}
+  (Operation transition
+    "A queued change moved by an event to its next step, or a refusal naming why it cannot move."
+    {:signature [:=> [:catn [:queued QueuedLanding] [:event :map]]
+                 [:or QueuedLanding [:map [:refused :keyword]]]]})
+  (Operation queue
+    "Every queued change over the committed states of the workstreams, in Land order."
+    {:signature [:=> [:catn [:states [:map-of :string :map]]] [:vector :map]]})
+  (Operation owed
+    "The landing steps to start now, each a workstream, a unit and :prepare or :land."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:vector :map]]
+     :delegates [queue upgrade-due]})
+  (Operation waits-for-the-landing?
+    "Whether a Job is a unit's turn that never began and waits for the landing of its unit's change
+     to end, so that no step of the landing waits for it."
+    {:signature [:=> [:catn [:state :map] [:job :map]] :boolean]})
+  (Operation moves-on?
+    "Whether the queue moves a workstream's queued change on by itself: its step runs, or its unit may
+     start the next one."
+    {:signature [:=> [:catn [:state :map]] :boolean]})
+  (Operation join-upgrade
+    "The upgrade owed once one more landing has reached main."
+    {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:landed :map]] UpgradeOwed]})
+  (Operation upgrade-due
+    "Which upgrade is due now, or nil."
+    {:signature [:=> [:catn [:owed [:maybe UpgradeOwed]] [:queue [:sequential :map]] [:now :int]]
+                 [:maybe [:enum :full :dashboard]]]})
+  (Operation upgrade-owed
+    "The one upgrade owed over the committed states: every unpaid landing joined, or none while an
+     upgrade onto all of them failed."
+    {:signature [:=> [:catn [:states [:map-of :string :map]]] [:maybe UpgradeOwed]]
+     :delegates [join-upgrade]})
+  (Operation next-due
+    "The next moment a landing backoff ends, which no commit announces, or nil."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:maybe :int]]
+     :delegates [queue]})
+  (Operation outcome?
+    "Whether a value is a LandingOutcome, read without a schema library."
+    {:signature [:=> [:catn [:o :any]] :boolean]}))

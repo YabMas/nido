@@ -14,6 +14,9 @@
    [clojure.edn :as edn]
    [clojure.set :as set]
    [clojure.string :as str]
+   [nido.coordinator.view.landings :as landings]
+   [nido.core.landing :as landing]
+   [nido.core.policy :as policy]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -29,6 +32,7 @@
    [nido.platform.config :as config]
    [nido.platform.launch :as launch]
    [nido.platform.core :as core]
+   [nido.platform.io :as io]
    [nido.platform.project :as project]
    [nido.platform.test-slot :as test-slot]
    [nido.review.envision :as envision]
@@ -39,6 +43,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.task-args :as task-args]
+   [nido.core.client :as client]
    [nido.core.release :as release]
    [nido.platform.jj :as jj]
    [nido.coordinator.work :as work]))
@@ -187,6 +192,16 @@
                       "  whether it does."))
         1)
     0))
+
+(def ^:private ^:dynamic *found*
+  "While a check is read for its typed report (`check-report`), an atom of what it found beside its
+   exit code: :unjudged, :refuted and :owed, each the claim ids. Nil otherwise."
+  nil)
+
+(defn- found!
+  "Add `m` ({kind [id …]}) to what the check being read found."
+  [m]
+  (when *found* (swap! *found* #(merge-with into % (update-vals m vec)))))
 
 (defn- landing-design
   "The design a landing of `ws-id` is held to: its governing design, or nil when a person
@@ -499,7 +514,9 @@
           (do (println (str "land:check ok · the fabric still clears the design at entry " (:seq design)
                             " on this tree"))
               0)
-          (do (println (str "land:check REFUSED · the design at entry " (:seq design)
+          (do (found! {:unjudged (concat (:judge-truth routed) (:judge-form routed) (:judge-just routed))
+                       :owed     (map :id (:designer routed))})
+              (println (str "land:check REFUSED · the design at entry " (:seq design)
                             " no longer clears on this tree"))
               (doseq [id owed] (println (str "  " id)))
               (println "\nHow to clear it:")
@@ -581,7 +598,11 @@
                             (count (:at-stake routed)) " — " (count (:pre-existing routed)) " failing on main already)"
                             " on this tree"))
               0)
-          (do (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
+          (do (found! {:unjudged (distinct (concat (:judge routed) (:judge-just routed)
+                                                   (remove (set owed) unanswered)))
+                       :refuted  (map :id (:fixer routed))
+                       :owed     (concat (map :id (:agent routed)) (:person routed) (when unseen ["review"]))})
+              (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
                             (when unseen (str " — " unseen))))
               (doseq [id (distinct (concat owed unanswered))]
                 (println (str "  " id (when (contains? (set asked) id)
@@ -601,8 +622,14 @@
 
 (def ^:private ask-wall-clock-ms
   "How long a landing check waits for all it asks of a judge, at its own tree and at main's: one
-   judge's own budget (30m), since a landing may hold the test slot meanwhile."
+   judge's own budget (30m). No landing holds the merge lane or the test slot meanwhile: the gate
+   reads the check with `:ask false`."
   (* 30 60 1000))
+
+(defn- judged-by
+  "The agent `project`'s judges run as: its configured :reviewer, else the default."
+  [project]
+  (review-launch/reviewer-for nil (:reviewer (some-> project name project/get-project))))
 
 (defn- judge-ctx
   "What the landing check's judge runs with: the review judge itself, as the project's reviewer, its
@@ -612,7 +639,7 @@
         run   (str "land-check-" (System/currentTimeMillis) "-" token)]
     {:project project :ws-id ws-id :worktree worktree :run run :token token :judge envision/judge!
      :dir      (str (fs/path (rf/project-fabric-dir project) "review" run))
-     :reviewer (review-launch/reviewer-for nil (:reviewer (project/get-project (name project))))}))
+     :reviewer (judged-by project)}))
 
 (defn- ask-again!
   "Ask the judge again of the claims `ids`, which a finding alone holds back, at the tip's `reading`;
@@ -675,7 +702,9 @@
 
    Every check runs even when an earlier one refuses. An agent that has to
    discover its blockers one push at a time will make one trip per blocker.
-   Only what a check would ask of a judge is left unasked then (`claims-check`).
+   Only what a check would ask of a judge is left unasked then (`claims-check`), as it is with
+   `:ask false`, which is how the gate reads it: inside the merge lane no judge is waited for, and
+   a claim a finding alone holds back is reported unjudged, for the preparation to ask about.
 
    A question the core did not answer — whose worktree this is among them — refuses too: nothing it
    would have held the change to was read.
@@ -683,21 +712,47 @@
    The files checked are `:cwd`'s; the workstream they are held to is `:ws-cwd`'s, which is
    `:cwd` unless a landing names the worktree it lands for while checking the tree it pushes.
 
-   Given `:elsewhere <file>`, a check that passes writes there, as EDN, which objections to come
-   cannot turn it into a refusal (`left-by`, read by `excused?`) — none when it read no fabric."
+   `:report <file>` also writes what each question answered there as data — {:checks [{:check
+   :code :unjudged :refuted :owed}] :words <what was printed>}, and once every question passed
+   :left, which objections to come cannot turn it into a refusal (`left-by`, read by `excused?`) —
+   none when it read no fabric — which is what a landing reads: never the words. It holds each
+   question's answer before the next is asked, so a check that dies part-way leaves what it found."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
         files (or (lifecycle/worktree-from-cwd given) given)
-        ws    (if-let [w (some-> (:ws-cwd opts) str)] (or (lifecycle/worktree-from-cwd w) w) files)]
-    (binding [*elsewhere* (atom [])]
-      (let [answers (mapv #(asked % files ws) [standing-check structure-check slice-check])
-            ;; last, since it may ask a judge, which is worth nothing where another check refuses
-            answers (conj answers (asked #(claims-check %1 %2 (every? #{0} answers)) files ws))
-            code    (apply max (unasked-refusal answers) (filter int? answers))]
-        (when-let [f (and (zero? code) (some-> (:elsewhere opts) str not-empty))]
-          (spit f (pr-str (left-by @*elsewhere*))))
-        code))))
+        ws    (if-let [w (some-> (:ws-cwd opts) str)] (or (lifecycle/worktree-from-cwd w) w) files)
+        ask?  (not= "false" (str (:ask opts)))
+        others {:standing standing-check :structure structure-check :slice slice-check}]
+    (if-let [file (some-> (:report opts) str)]
+      (let [read-one (fn [[k f]]
+                       (binding [*found* (atom {})]
+                         (let [answer (volatile! nil)
+                               out    (with-out-str (vreset! answer (asked f files ws)))
+                               why    (:unasked @answer)]
+                           (print out) (flush)
+                           ;; one the core did not answer reads as every question nobody could
+                           ;; answer does: 2, never the 1 that refuses the change itself
+                           (cond-> (assoc @*found* :check k :code (if why 2 @answer) :out out)
+                             why (assoc :unasked why :out (str out "the core could not be asked — " why "\n"))))))
+            noted    (atom [])
+            ;; written whole or not at all, so a process ended here leaves the answers before it
+            keep!    (fn [rs more]
+                       (io/write-edn! file (merge {:checks (mapv #(dissoc % :out :unasked) rs)
+                                                  :words  (str/trim (str/join "\n" (map :out (filter #(pos? (:code %)) rs))))}
+                                                 more))
+                       rs)
+            ask      (fn [rs question] (keep! (conj rs (read-one question)) nil))
+            rs       (binding [*elsewhere* noted]
+                       (let [rs (reduce ask [] others)]
+                         ;; last, since it may ask a judge, which is worth nothing where another check refuses
+                         (ask rs [:claims #(claims-check %1 %2 (and ask? (every? (comp zero? :code) rs)))])))
+            code     (apply max (unasked-refusal rs) (map :code rs))]
+        (when (zero? code) (keep! rs {:left (left-by @noted)}))
+        code)
+      (let [answers (mapv #(asked % files ws) (vals others))
+            answers (conj answers (asked #(claims-check %1 %2 (and ask? (every? #{0} answers))) files ws))]
+        (apply max (unasked-refusal answers) (filter int? answers))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   cmd
@@ -746,32 +801,34 @@
     (catch Exception e
       (println (str "land:record · the core was not told of the merge (" (ex-message e) ")")))))
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
-  record
-  "Record the landing of `:commit`, else the worktree's tip, once origin's main holds it: close the
-   workstream, then append a :merged naming that commit and the design that stands. Returns an exit
-   code. `land` names the commit its gate pushed, which is a copy of the worktree's revision rather
-   than the revision itself.
+(defn- append-merged!
+  "Attempt to append `landing`, a :merged, to `ws-id`'s ledger: once per commit, however often its
+   landing is recorded. The attempt is marked on disk before it is made, so a later run — a queued
+   landing whose close failed is recorded again — never tries a failed append a second time.
+   Answers {:appended seq}, {:existing seq-or-true} when the ledger holds it, or nil, with why
+   printed. Never throws."
+  [project ws-id {:keys [commit] :as landing}]
+  (try
+    (let [mark (fs/path (core/nido-root) "landings" "recorded" (str ws-id "__" commit))
+          same? #(= commit (:commit %))]
+      (if (fs/exists? mark)
+        (if (some same? (cws/entries-of project ws-id :merged))
+          {:existing true}
+          (println "land:record · the :merged was tried once and is not on the ledger; it is not tried again"))
+        (do (fs/create-dirs (fs/parent mark))
+            (spit (str mark) "")
+            (cws/append-entry-once! project ws-id {:kind :merged} (pr-str landing) same?))))
+    (catch Exception e
+      (println (str "land:record · the :merged could not be appended (" (ex-message e) "); closing anyway")))))
 
-   The landing recipe's step after `jj git push -b main`. It records nothing it cannot see landed —
-   a tip origin's main does not hold, or a newest design that does not stand — and a re-run
-   completes what an earlier run left undone: a closed workstream is not closed again, and the
-   append goes through `append-entry-once!` keyed on the commit, so one landing is on the ledger
-   once however often this runs.
-
-   A workstream with no design is recorded, and its :merged cites none — `land:check` lets that
-   branch land, so refusing to record it would strand a landing already on main.
-
-   The :merged is appended BEFORE the close and only then: best-effort, so a failed append leaves
-   no record and the close still happens, and a re-run that finds the workstream already closed
-   writes nothing. The close is the landing's record for a phase gate, and appending first is
-   what keeps a landing's :merged ahead of the gate that opens the next phase."
-  [& args]
-  ;; an all-digit id, or one like 1e11…, reads as a number and would name another commit
-  (let [[_ opts] (task-args/split-args args #{:commit})
-        given    (or (:cwd opts) (System/getProperty "user.dir"))
-        cwd      (or (lifecycle/worktree-from-cwd given) given)
-        [project ws-id] (rcwd/project+ws-from-cwd cwd)]
+(defn- record-at
+  "Record the landing of `commit`, else the tip of the worktree `cwd`, as `record` says; its exit
+   code. `end!` (fn [design phase-outcome]) stands in for telling the core its open units merged and
+   closing the workstream, for a landing of one unit alone, and answers whether it closed it. Called
+   after the one best-effort attempt to append the :merged: a failed append is said, never retried,
+   and the close goes on over it."
+  [cwd commit end!]
+  (let [[project ws-id] (rcwd/project+ws-from-cwd cwd)]
     (if-not ws-id
       (if-let [why (owner-unread cwd)]
         (unrecorded (str "the workstream that owns " cwd " could not be read: " why)
@@ -781,7 +838,7 @@
       (let [fetched (jj/fetch-origin! cwd)
             ;; The worktree's own tip: the nearest change at or below @ that carries content, since
             ;; a push leaves an empty working copy on top of what it pushed.
-            tip    (or (:commit opts)
+            tip    (or commit
                        (change/one-commit cwd (change/tip-of "@")))
             landed (when tip (resolve-rev cwd (str tip " & ::main@origin")))
             {design :design st :standing unread :unread} (design-read project ws-id)]
@@ -827,36 +884,63 @@
                   (do (println (str "land:record ok · " ws-id " was already closed; a landing is recorded"
                                     " only before its close, so nothing was written"))
                       0)
-                  (let [result  (try (cws/append-entry-once! project ws-id {:kind :merged}
-                                                             (pr-str (cond-> landing design (assoc :design {:seq (:seq design)})))
-                                                             #(= tip (:commit %)))
-                                     (catch Exception e
-                                       (println (str "land:record · the :merged could not be appended ("
-                                                     (ex-message e) "); closing anyway"))
-                                       nil))
-                        outcome (phase/landing-outcome design (:entries (cws/read-ws project ws-id)))]
-                    ;; The core hears the merge first: the :between-phases close is what lets the
-                    ;; next phase open a unit, and the core must not take that one for this landing's.
-                    ;; A project whose design nido holds takes the landed design's delta into it,
-                    ;; for the next change to find (`nido.coordinator.record.fabric`).
-                    (when-let [delta (when (and (:envisioned design)
-                                                (= :facts (envision/home project (str cwd))))
-                                       (not-empty (envision/design-delta project ws-id design)))]
-                      (rf/fold-design! project delta)
-                      (println (str "land:record · the design nido holds for " project
-                                    " now carries this landing's")))
-                    (record-merge-in-core! project ws-id tip outcome)
-                    (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
-                    (println (str "land:record ok · " ws-id " is closed "
-                                  (name outcome) ", and its landing at "
+                  (let [outcome (phase/landing-outcome design (:entries w))
+                        ;; A project whose design nido holds takes the landed design's delta into it,
+                        ;; for the next change to find (`nido.coordinator.record.fabric`). Before the
+                        ;; append, so a fold that fails leaves nothing between it and the close.
+                        _ (when-let [delta (when (and (:envisioned design)
+                                                      (= :facts (envision/home project (str cwd))))
+                                             (not-empty (envision/design-delta project ws-id design)))]
+                            (rf/fold-design! project delta)
+                            (println (str "land:record · the design nido holds for " project
+                                          " now carries this landing's")))
+                        result (append-merged! project ws-id
+                                               (cond-> landing design (assoc :design {:seq (:seq design)})))]
+                    ;; By hand the core hears the merge first: the :between-phases close is what lets
+                    ;; the next phase open a unit, and the core must not take that one for this
+                    ;; landing's. A queued landing's `end!` tells it both at once (`end-queued!`).
+                    (let [closed? (if end!
+                                    (end! design outcome)
+                                    (do (record-merge-in-core! project ws-id tip outcome)
+                                        (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
+                                        true))]
+                      (println (str "land:record ok · " ws-id
+                                    (if closed? (str " is closed " (name outcome)) " stays open, another unit being open on it")
+                                    ", and its landing at "
                                   (subs tip 0 (min 12 (count tip))) " is "
                                   (cond (:appended result) "recorded"
                                         (:existing result) "already on the ledger"
-                                        :else              "not recorded")))
+                                        :else              "not recorded"))))
                     0)))
               (catch Exception e
                 (unrecorded (str "a write failed: " (ex-message e))
                             "repair what it names, then run this again — a re-run completes what this one left undone")))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
+  record
+  "Record the landing of `:commit`, else the worktree's tip, once origin's main holds it: append
+   a :merged naming that commit and the design that stands, then close the workstream. Returns an exit
+   code. `land` names the commit its gate pushed, which is a copy of the worktree's revision rather
+   than the revision itself.
+
+   The landing recipe's step after `jj git push -b main`. It records nothing it cannot see landed —
+   a tip origin's main does not hold, or a newest design that does not stand — and a re-run
+   closes what an earlier run left open: a closed workstream is not closed again, and the append is
+   attempted once per commit (`append-merged!`), so one landing is on the ledger at most once
+   however often this runs.
+
+   A workstream with no design is recorded, and its :merged cites none — `land:check` lets that
+   branch land, so refusing to record it would strand a landing already on main.
+
+   The :merged is appended BEFORE the close and only then: best-effort, so a failed append leaves
+   no record and the close still happens, and a re-run that finds the workstream already closed
+   writes nothing. The close is the landing's record for a phase gate, and appending first is
+   what keeps a landing's :merged ahead of the gate that opens the next phase."
+  [& args]
+  ;; an all-digit id, or one like 1e11…, reads as a number and would name another commit
+  (let [[_ opts] (task-args/split-args args #{:commit})
+        given    (str (or (:cwd opts) (System/getProperty "user.dir")))]
+    (record-at (or (lifecycle/worktree-from-cwd given) given) (some-> (:commit opts) str) nil)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   record-cmd
@@ -879,43 +963,225 @@
 (defn- lines [s] (vec (remove str/blank? (str/split-lines (or s "")))))
 
 (defn- conflicted-paths
-  "The paths conflicted in any commit of `revset`, or nil when none is — never nil when jj cannot
-   say."
+  "The paths conflicted in any commit of `revset`, or nil when none is. Throws when jj cannot say:
+   a question nobody answered is neither a conflict nor the lack of one."
   [dir revset]
   (let [out (jj-out dir "log" "--no-graph" "-r" (str "(" revset ") & conflicts()")
                    "-T" "change_id.short() ++ \"\\n\"")]
-    (if (nil? out)
-      "the arc, whose conflicts jj could not read"
-      (when-let [c (first (lines out))]
-        (or (not-empty (jj-out dir "resolve" "--list" "-r" c)) "the arc")))))
+    (when (nil? out) (throw (ex-info "jj could not read whether the change is conflicted" {})))
+    (when-let [c (first (lines out))]
+      (or (not-empty (jj-out dir "resolve" "--list" "-r" c)) "the arc"))))
 
 (def ^:private ^:dynamic *hold-env*
   "The test slot's hold-env for the hold the landing runs under (`holding-slot`), handed to its
    inner bb nido:test so that run starts under the landing's hold rather than waiting behind it."
   {})
 
+;; ── one attempt's timings and outcome ────────────────────────────────────────
+
+(def ^:private ^:dynamic *ms*
+  "While an attempt runs, an atom of how long each part of it took ({part ms}). Nil otherwise."
+  nil)
+
+(defn- timed
+  "`f`'s answer, its wall clock added under `part` of the attempt's :ms."
+  [part f]
+  (let [t0 (System/nanoTime)]
+    (try (f)
+         (finally (when *ms* (swap! *ms* update part (fnil + 0) (quot (- (System/nanoTime) t0) 1000000)))))))
+
+(defn- needs-work
+  "A :needs-work outcome by `cause`, in `words`, or the cause's own name where they say nothing."
+  [cause & words]
+  (let [said (str/trim (apply str words))]
+    {:outcome :needs-work :cause cause :words (if (str/blank? said) (name cause) said)}))
+(defn- interrupted [cause & words] {:outcome :interrupted :cause cause :words (str/trim (apply str words))})
+
+(defn- attempt
+  "Call `f` as one attempt whose whole wall clock is `part` of its :ms, on top of the timings
+   `before`; its answer carrying :ms. Whatever `f` throws is an attempt nothing was learnt from."
+  [part before f]
+  (binding [*ms* (atom (or before {}))]
+    (let [r (try (timed part f)
+                 (catch Throwable e
+                   (interrupted (if (= :unreachable (:core (ex-data e))) :core-unreachable :unreadable)
+                                "the landing failed: " (or (ex-message e) (str e)))))]
+      (assoc r :ms @*ms*))))
+
+;; ── the Jobs an attempt opens ────────────────────────────────────────────────
+
 (defn- run-job!
   "Run `argv` in `dir` with `env` added as a Job of JobType `type` — opened through the job-client
-   under the calling Job, else its clutch's operator — its output echoed as it runs; its exit code,
-   -1, saying why, when its Job did not run to an exit."
+   under the calling Job, else its clutch's operator — its output echoed as it runs: {:exit}, or
+   {:timed-out? true} / {:why words} when its Job did not run to an exit."
   [type dir env argv]
   (let [r ((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true
                                                   :timeout-ms (* 2 60 60 1000)})]
     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
-    (cond (:exit r)        (:exit r)
-          (:timed-out r)   (do (println (str (first argv) " ran out of its budget")) -1)
-          :else            (do (println (:message r)) -1))))
+    (cond (and (:exit r) (neg? (long (:exit r)))) {:why (or (not-empty (str (:err r))) "it did not run to an exit")}
+          (:exit r)      {:exit (:exit r)}
+          (:timed-out r) {:timed-out? true}
+          :else          {:why (:message r)})))
+
+(defn- reporting
+  "Call `f` with the path of a file a child may write its report to; `f`'s answer with :report, the
+   data read from it, or none when nothing readable was written."
+  [f]
+  (let [dir  (fs/create-temp-dir {:prefix "nido-land-report-"})
+        file (str (fs/path dir "report.edn"))]
+    (try (let [r (f file)
+               d (try (when (fs/exists? file) (edn/read-string (slurp file))) (catch Exception _ nil))]
+           (cond-> r d (assoc :report d)))
+         ;; a directory left behind never costs the answer
+         (finally (try (fs/delete-tree dir) (catch Exception _ nil))))))
 
 (defn- run-tests
-  "bb nido:test in `dir`, as a :test-suite Job — narrowed to the test namespaces `tests` when they
-   are named, less those that start a real fukan when it is :skip-fukan, the whole suite when nil — acting for this process's clutch (`dir` lies outside its
-   home, so it would resolve none from its cwd), under the landing's hold of the test slot; its
-   exit code."
-  [dir tests]
-  (run-job! :test-suite dir (merge (clutch/child-env) *hold-env*)
-            (into ["bb" "nido:test"]
-                  (cond (= :skip-fukan tests) [":suite" ":own" ":skip-fukan" "true"]
-                        tests                 [":namespaces" (pr-str (vec tests))]))))
+  "bb nido:test in `dir`, as a :test-suite Job, over `selection` — :all, :skip-fukan for all but the
+   tests that start a real fukan, a vector of test namespaces, or {:tests [symbol …]} for those
+   alone — acting for this process's clutch (`dir`
+   lies outside its home, so it would resolve none from its cwd), under the landing's hold of the
+   test slot: `run-job!`'s answer with the run's own :report."
+  [dir selection]
+  (reporting
+   (fn [file]
+     (run-job! :test-suite dir (merge (clutch/child-env) *hold-env*)
+               (cond-> ["bb" "nido:test" ":report" file]
+                 (= :skip-fukan selection) (into [":suite" ":own" ":skip-fukan" "true"])
+                 (vector? selection) (into [":namespaces" (pr-str selection)])
+                 (map? selection)    (into [":tests" (pr-str (:tests selection))]))))))
+
+(defn- run-check
+  "bb nido:land:check over `dir`'s files, held to `ws-cwd`'s workstream: `run-job!`'s answer with
+   what each question answered as :report. It runs the code `dir` holds, as `run-tests` does, and
+   acts for this process's clutch. Unless `ask?`, it asks no judge anything."
+  [dir ws-cwd ask?]
+  (reporting
+   (fn [file]
+     (run-job! :fukan-check dir (clutch/child-env)
+               (cond-> ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" (str ws-cwd) ":report" file]
+                 (not ask?) (into [":ask" "false"]))))))
+
+;; ── reading what a child answered ────────────────────────────────────────────
+
+(defn- left-in
+  "What a passed check's `report` says it left (`left-by`), or nil when it says nothing that can be
+   read — so every objection then has the check run again."
+  [report]
+  (let [{:keys [elsewhere known recorded] :as left} (when (map? (:left report)) (:left report))]
+    (when (and (set? elsewhere) (every? #(or (nil? %) (set? %)) [known recorded])) left)))
+
+(defn- check-answer
+  "What a run of the landing check (`run-check`) says of the copy: {:clear true}, with :left what its
+   report says no objection to come can turn (`left-in`); {:unjudged true
+   :words} when all that keeps it is claims nobody has judged on this tree; a :needs-work outcome
+   when a question refused it, even where the run then timed out or its exit went unobserved; or an
+   :interrupted one when none did and one could not be answered.
+   With :unjudged? whenever it found such claims, whatever else keeps the copy, :cut-off? when
+   the run timed out or its exit went unobserved, and :refusal, the report's words, whenever a
+   question of it refused, claims nobody has judged included, however the run then ended."
+  [{:keys [exit timed-out? why report]}]
+  (let [{:keys [checks words]} report
+        objecting? #(or (seq (:refuted %)) (seq (:owed %)))
+        ;; a question that could not be answered exits 2; what it did find still stands
+        refused?   #(or (= 1 (:code %)) (objecting? %))
+        unjudged?  #(and (seq (:unjudged %)) (not (objecting? %)))
+        refused    (filter refused? checks)
+        solid      (remove unjudged? refused)
+        unanswered (remove #(or (= 0 (:code %)) (refused? %)) checks)]
+    (cond-> (cond
+              ;; a refusal the report already holds stands, however the run then ended
+              (seq solid)      (needs-work (if (every? #(and (seq (:refuted %)) (empty? (:owed %))) solid)
+                                             :claim-refuted :check-refused)
+                                           words)
+              timed-out?       (interrupted :timed-out "the landing check ran out of its budget")
+              (or (nil? exit) (empty? checks))
+              (interrupted :unreadable "the landing check gave no answer" (when why (str ": " why)))
+              (seq unanswered) (interrupted :unreadable words)
+              (seq refused)    {:unjudged true :words words}
+              ;; its report holds the questions it got to, and none after
+              (not (zero? exit)) (interrupted :unreadable "the landing check ended before every question was answered")
+              :else            (cond-> {:clear true} (left-in report) (assoc :left (left-in report))))
+      (some (comp seq :unjudged) checks) (assoc :unjudged? true)
+      (seq refused)                      (assoc :refusal (str words))
+      (or timed-out? (nil? exit))        (assoc :cut-off? true))))
+
+(defn- as-outcome
+  "A check's `answer` as the outcome it ends the attempt with, short of what only its reader needs."
+  [answer]
+  (dissoc answer :review :left :unjudged? :cut-off? :refusal))
+
+(defn- test-name
+  "The symbol that names one failing test of a report to a rerun — the whole namespace where the
+   run never said which test."
+  [{:keys [ns test]}]
+  (if test (symbol (str ns) (str test)) (symbol (str ns))))
+
+(defn- tests-answer
+  "What a test run (`run-tests`) says: {:passed true}; how it ends the attempt where it gave no
+   report to read (:interrupted); else what its report found, each part present only where found —
+   :failing [{:ns :test}], the tests it named failing; :red, the :needs-work :tests-red of a child
+   that ran to a non-zero exit naming no test (or of a run that failed with no child doing so);
+   :unfinished, the :interrupted of children that did not run to an exit, or of the whole run where
+   it timed out or did not exit. What a run cut off had already reported failing is kept, so those
+   tests are run again like any others."
+  [{:keys [exit timed-out? why report]}]
+  (let [{:keys [children failing]} report
+        unfinished? #(or (nil? (:exit %)) (neg? (long (:exit %))))
+        unfinished  (filter unfinished? children)
+        unnamed     (filter #(and (:unnamed-failure %) (not (unfinished? %))) children)
+        cut-off     (cond timed-out?  (interrupted :timed-out "the test run ran out of its budget")
+                          (nil? exit) (interrupted :died "the test run did not finish" (when why (str ": " why))))
+        red         (fn [cs] (needs-work :tests-red "the test run failed without naming a test: "
+                                         (str/join ", " (map :child cs))))]
+    (cond
+      cut-off
+      (cond-> {:unfinished cut-off}
+        (seq failing) (assoc :failing (vec failing))
+        (seq unnamed) (assoc :red (red unnamed)))
+      (zero? (long exit)) {:passed true}
+      (empty? children)   (interrupted :unreadable "the test run ended with exit " exit
+                                       " and no report of what it ran")
+      :else
+      (cond-> {}
+        (seq failing)    (assoc :failing (vec failing))
+        (seq unnamed)    (assoc :red (red unnamed))
+        (seq unfinished) (assoc :unfinished (interrupted :died "the test run did not finish: "
+                                                         (str/join ", " (map :child unfinished))
+                                                         " ended without an answer"))
+        (and (empty? failing) (empty? unnamed) (empty? unfinished))
+        (assoc :red (red (filter #(not= 0 (:exit %)) children)))))))
+
+(defn- named-list [failing] (str/join ", " (map (comp str test-name) failing)))
+
+(defn- tests-pass
+  "Run `selection` on the copy at `dir` and, when it names failing tests, exactly those once more:
+   {:flaky [{:ns :test}]}, what passed only the second time, or how it ends the attempt. Reads what
+   to rerun off the failed run's own report, so it serves any selection. A refusal found by either
+   run ends the attempt :needs-work whatever else went unanswered, a rerun that threw included; a child that did not finish,
+   with nothing refused, ends it :interrupted."
+  [dir selection]
+  (let [first-run (timed :suite #(tests-answer (run-tests dir selection)))]
+    (cond
+      (:passed first-run) {:flaky []}
+      (:failing first-run)
+      (let [failing (:failing first-run)
+            names   (vec (distinct (map test-name failing)))
+            _       (step "running the " (count names) " failed test(s) once more: " (named-list failing))
+            again   (try (timed :rerun #(tests-answer (run-tests dir {:tests names})))
+                         ;; what the first run found red stands, however the rerun went
+                         (catch Throwable e (if (:red first-run) {} (throw e))))]
+        (cond
+          (:failing again)       (needs-work :tests-red "failed twice on this tree: " (named-list (:failing again)))
+          (:red first-run)       (:red first-run)
+          (:red again)           (:red again)
+          (:unfinished first-run) (:unfinished first-run)
+          (:unfinished again)    (:unfinished again)
+          (:passed again)        {:flaky (mapv (fn [{:keys [ns test]}] {:ns (str ns) :test (str (or test "(whole namespace)"))})
+                                               (distinct failing))}
+          :else                  again))
+      :else (or (:red first-run) (:unfinished first-run) first-run))))
+
+;; ── the copy a landing is judged on ──────────────────────────────────────────
 
 (defn- summary-paths
   "The paths one `jj diff --summary` line names: both sides of a rename or a copy."
@@ -940,43 +1206,21 @@
   #"^(src/nido/(review|design)/|src/nido/coordinator/(record/(fabric|standing)|reading/)|test/nido/review/|canvas/vocab/|(deps|bb)\.edn$)")
 
 (defn- needs-fukan?
-  "Whether the arc at `tip` in `dir` is tested with a real fukan: it changes one of `fukan-paths`,
-   or its paths cannot be listed."
-  [dir tip]
-  (let [paths (arc-paths dir tip)]
-    (or (nil? paths) (boolean (some #(re-find fukan-paths %) paths)))))
+  "Whether an arc changing `paths` is tested with a real fukan: it changes one of `fukan-paths`, or
+   its paths could not be listed (nil)."
+  [paths]
+  (or (nil? paths) (boolean (some #(re-find fukan-paths %) paths))))
 
 (defn- classify
-  "The footprint of the arc at `tip` in `dir` (`footprint/footprint`); not Surface-only when its
+  "The footprint of the arc at `tip` in `dir` (`footprint/footprint`), with whether it touches what
+   the tests that start a real fukan exercise (:fukan?, `needs-fukan?`); not Surface-only when its
    paths cannot be listed."
   [dir tip]
-  (if-let [paths (arc-paths dir tip)]
-    (footprint/footprint (str dir) paths)
-    {:surface-only? false :why "jj could not list the paths the arc changes"}))
-
-(defn- elsewhere-file
-  "Where the check of a landing's tree at `dir` leaves what `excused?` reads: beside the tree,
-   never in it, so it is no part of what is pushed."
-  [dir]
-  (str dir ".elsewhere.edn"))
-
-(defn- run-check
-  "bb nido:land:check as a process in `dir`, over `dir`'s files, held to `ws-cwd`'s workstream; its
-   exit code. It acts for this process's clutch, as `run-tests` does, and leaves which objections
-   to come cannot turn it in `elsewhere-file`."
-  [dir ws-cwd]
-  (run-job! :fukan-check dir (clutch/child-env) ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd
-                                                 ":elsewhere" (elsewhere-file dir)]))
-
-(defn- take-elsewhere!
-  "What the check of the tree at `dir` left in `elsewhere-file` (`left-by`), which is removed: nil
-   when it left nothing that can be read — so every objection then has the check run again."
-  [dir]
-  (let [f (elsewhere-file dir)]
-    (try (let [{:keys [elsewhere known recorded] :as left} (edn/read-string (slurp f))]
-           (when (and (set? elsewhere) (every? #(or (nil? %) (set? %)) [known recorded])) left))
-         (catch Exception _ nil)
-         (finally (fs/delete-if-exists f)))))
+  (let [paths (arc-paths dir tip)]
+    (assoc (if paths
+             (footprint/footprint (str dir) paths)
+             {:surface-only? false :why "jj could not list the paths the arc changes"})
+           :fukan? (needs-fukan? paths))))
 
 (defn- landing-workspace!
   "A jj workspace of `cwd`'s repository at origin's main, in a directory of its own: {:name :dir},
@@ -995,12 +1239,17 @@
   (try (fs/delete-tree (fs/parent dir)) (catch Throwable _ nil)))
 
 (defn- duplicate!
-  "Copy the arc origin's main..`rev` onto origin's main, running jj in `dir`; the change ids of the
-   copies, or nil when jj refused or the copies it names are not one for each commit of the arc."
-  [dir rev]
-  (let [arc (some-> (jj-out dir "log" "--no-graph" "-r" (str "main@origin.." rev) "-T" "change_id ++ \"\\n\"")
+  "Copy the arc `onto`..`rev` onto the commit `onto`, running jj in `dir`; the change ids of the
+   copies — none when `onto` already holds `rev`, so the arc is empty — or nil when jj refused or
+   the copies it names are not one for each commit of the arc. `onto` is a commit, never the
+   main@origin bookmark, so the copies rest on the main the caller names even when another landing
+   moves the bookmark meanwhile."
+  [dir onto rev]
+  (let [arc (some-> (jj-out dir "log" "--no-graph" "-r" (str onto ".." rev) "-T" "change_id ++ \"\\n\"")
                     lines count)
-        {:keys [exit out err]} (when arc (jj/jj! dir "duplicate" (str "main@origin.." rev) "-d" "main@origin"))
+        {:keys [exit out err]} (if (= 0 arc)
+                                 {:exit 0 :out "" :err ""}
+                                 (when arc (jj/jj! dir "duplicate" (str onto ".." rev) "-d" onto)))
         copies (when (= 0 exit)
                  (vec (keep #(second (re-find #"^Duplicated \S+ as (\S+) " %))
                             (str/split-lines (str out "\n" err)))))]
@@ -1015,12 +1264,92 @@
       (conflicted-paths cwd "main@origin..@")
       (str "jj refused the rebase, so the worktree is where it was: " (str/trim (str err))))))
 
+(defn- rejoin-worktree!
+  "Bring `cwd` onto the landed main, saying so when it is left conflicted or could not be brought
+   there. Never throws: main holds what it holds. Run again over a worktree already there, it moves
+   nothing."
+  [cwd]
+  (step "bringing the worktree onto origin's main")
+  (try
+    (when-let [paths (rejoin! cwd)]
+      (println (str "land · the worktree is not cleanly on main: " paths)))
+    (catch Throwable e (println (str "land · the worktree was not brought onto main: " (ex-message e))))))
+
+(defn- settle-copies
+  "The copies `copies` as one tree in `dir` to check, test and push: {:tip <commit>}, with each copy
+   main's content empties dropped, or how that ends the attempt. Leaves them for its caller to
+   abandon."
+  [dir copies]
+  (let [;; present(): a copy abandoned as empty no longer resolves.
+        set*      (str/join "|" (map #(str "present(" % ")") copies))
+        copy-ids  (fn [revset] (some-> (jj-out dir "log" "--no-graph" "-r" revset "-T" "change_id ++ \"\\n\"") lines))
+        kept      (copy-ids (str "(" set* ") ~ empty()"))
+        ;; A merge copy with nothing beyond its parents' merge is empty by construction, not
+        ;; emptied by main: it stays, or its parents would be left as two heads.
+        emptied   (copy-ids (str "(" set* ") & (" change/hollow ")"))
+        ;; Over every copy: a merge whose parents conflict is empty and still carries the conflict.
+        conflicts (when (seq kept) (conflicted-paths dir set*))
+        unreadable (interrupted :unreadable "jj could not read the copies of the change")]
+    (cond
+      (or (nil? kept) (nil? emptied)) unreadable
+      (empty? kept) (needs-work :nothing-to-land "origin's main already holds everything the change makes, so there is nothing to land")
+      conflicts     (needs-work :conflict "the change conflicts with origin's main: " conflicts)
+      (and (seq emptied) (not (zero? (:exit (jj/jj! dir "abandon" (str/join "|" emptied)))))) unreadable
+      :else
+      (let [tips (copy-ids (str "heads(" set* ")"))
+            tip  (change/one-commit dir (str "heads(" set* ")"))
+            l    (when (and tip (zero? (:exit (jj/jj! dir "new" tip))))
+                   (jj-out dir "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
+        (cond
+          (and (seq tips) (not= 1 (count tips)))
+          (needs-work :gate-failed "the change has " (count tips) " heads, not one, so it cannot land as one")
+          (or (nil? l) (not= l tip))
+          (interrupted :unreadable "the landing's tree could not be built from the copies")
+          :else {:tip l})))))
+
+(defn- on-a-copy
+  "Copy the arc at `target` onto origin's main in a jj workspace of its own and answer `f`'s answer
+   ({:dir :tip :onto}), or how the copying ends the attempt. The workspace is forgotten, and the
+   copies abandoned unless `f` landed them."
+  [cwd target f]
+  (if-let [ws (timed :copy #(landing-workspace! cwd))]
+    (try
+      (step "copying " (short-id target) " onto origin's main")
+      (let [dir    (:dir ws)
+            onto   (resolve-rev dir "main@origin")
+            copies (when onto (timed :copy #(duplicate! dir onto target)))]
+        (cond
+          (nil? copies)
+          (interrupted :unreadable "the change could not be copied onto origin's main")
+          (empty? copies)
+          (needs-work :nothing-to-land "origin's main already holds the change, so there is nothing to land")
+          :else
+          (let [kept? (volatile! false)]
+            (try
+              (let [{:keys [tip] :as settled} (timed :copy #(settle-copies dir copies))
+                    r (if tip (f {:dir dir :tip tip :onto onto}) settled)]
+                (vreset! kept? (= :landed (:outcome r)))
+                r)
+              (finally
+                (when-not @kept?
+                  (jj/jj! dir "abandon" (str/join "|" (map #(str "present(" % ")") copies)))))))))
+      (finally (forget-workspace! cwd ws)))
+    (interrupted :unreadable "a workspace for the landing could not be made")))
+
+;; ── what may have changed since the check was read ───────────────────────────
+
 (defn- ledger-check
   "The part of the landing check its workstream's ledger alone answers — whether the design stands
-   and a slice may land — read in this process for `cwd`'s workstream: 0, or a refusal's code."
+   and a slice may land — read in this process for `cwd`'s workstream: nil, or how it ends the
+   attempt."
   [cwd]
-  (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
-    (max (standing-check ws ws) (slice-check ws ws))))
+  (let [ws   (or (lifecycle/worktree-from-cwd cwd) cwd)
+        code (volatile! 0)
+        out  (with-out-str (vreset! code (max (standing-check ws ws) (slice-check ws ws))))]
+    (case (int @code)
+      0 nil
+      1 (needs-work :check-refused out)
+      (interrupted :unreadable out))))
 
 (defn- objections
   "The fabric `records` that object to a claim — a finding against it, or a judgement that it does
@@ -1034,19 +1363,20 @@
 
 (defn- review-seen
   "What reviews have said by now that could turn the landing check of the tree at `dir`, landed for
-   `cwd`, into a refusal: the newest `:outcome` of a review of its change, which a review writes as
-   it ends, and the `:objections` in the project's fabric ledger and the workstream's, which it
-   writes as it goes. What cannot be read is a value equal to no other, so whoever compares two of
-   them (`spoken-since?`) checks again."
+   `cwd`, into a refusal: the newest `:outcome` of a review of its change, printed, which a review
+   writes as it ends, and the `:objections` in the project's fabric ledger and the workstream's,
+   which it writes as it goes. It is kept as EDN between a landing's two steps. What cannot be read
+   is a value equal to no other, so whoever compares two of them (`spoken-since?`) checks again."
   [dir cwd]
   (try
     (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
-      (when-let [[project worktree] (coords dir ws)]
+      (if-let [[project worktree] (coords dir ws)]
         (let [[p ws-id] (owner-of ws)]
-          {:outcome    (impl/outcome-of project (str worktree) (impl/change (str worktree)))
+          {:outcome    (pr-str (impl/outcome-of project (str worktree) (impl/change (str worktree))))
            :objections (objections (concat (rf/read-project-records project)
-                                           (when ws-id (rf/read-records p ws-id))))})))
-    (catch Exception _ (Object.))))
+                                           (when ws-id (rf/read-records p ws-id))))})
+        "no-fabric"))
+    (catch Exception _ (str (random-uuid)))))
 
 (defn- spoken-since?
   "Whether reviews have said anything between the readings `before` and `now` (`review-seen`) that
@@ -1063,228 +1393,394 @@
                                                (not (excused? left about))))
                          (:objections now)))))
 
-(defn- land-copies!
-  "Check, test and push the copies `copies` of a landing's arc from workspace `ws`, abandoning them
-   on any refusal. `onto` is the commit of origin's main they were copied onto. The check runs
-   before the suite, and not at all when it passed these copies' tree already: `checked` is what an
-   earlier pass of this landing was checked on, the main it was copied `:onto`, what reviews had
-   said then, `:review` (`review-seen`), and what it left, `:elsewhere` (`take-elsewhere!`). An
-   outcome, or an objection it does not excuse (`excused?`), recorded since has the check run again
-   before the push. `check-only?` stops once the check has passed, testing and pushing nothing.
-   {:landed <commit>}, {:checked {:onto :review :elsewhere}} or {:refused :way-out}."
-  [cwd {:keys [dir]} copies onto {:keys [check-only? checked]}]
-  (let [;; present(): a copy the gate abandoned as empty no longer resolves, and a refusal after
-        ;; that abandons what is left.
-        set*      (str/join "|" (map #(str "present(" % ")") copies))
-        copy-ids  (fn [revset] (some-> (jj-out dir "log" "--no-graph" "-r" revset "-T" "change_id ++ \"\\n\"") lines))
-        kept      (copy-ids (str "(" set* ") ~ empty()"))
-        ;; A merge copy with nothing beyond its parents' merge is empty by construction, not
-        ;; emptied by main: it stays, or its parents would be left as two heads.
-        emptied   (copy-ids (str "(" set* ") & (" change/hollow ")"))
-        abandon!  (fn [] (jj/jj! dir "abandon" set*))
-        refuse    (fn [r] (abandon!) r)
-        ;; Over every copy: a merge whose parents conflict is empty and still carries the conflict.
-        conflicts (when (seq kept) (conflicted-paths dir set*))
-        unreadable {:refused "jj could not read the copies of the change"
-                    :way-out "check `jj log` in the worktree, then run it again"}]
-    (cond
-      (or (nil? kept) (nil? emptied))
-      (refuse unreadable)
+(defn- read-check
+  "The landing check read over the copy `{:dir :tip}`: `check-answer`'s answer, with :review, what
+   reviews had said when it started. `ask?` lets the check ask a judge again about claims a finding
+   alone holds back: a preparation's does, and the gate's, inside the merge lane, never."
+  [cwd {:keys [dir tip]} part ask?]
+  (let [;; read before the check runs, so what a review says while it does is newer
+        review (review-seen dir cwd)]
+    (step "running bb nido:land:check at " (short-id tip))
+    (assoc (timed part #(check-answer (run-check dir cwd ask?))) :review review)))
 
-      (empty? kept)
-      (refuse {:refused "origin's main already holds everything the revision changes — there is nothing to land"
-               :way-out "make the change first"})
+(defn- rejudge-copy!
+  "Have the claims main's move left unjudged on the copy at `dir` judged once (`impl/rejudge!`), as
+   the project's reviewer."
+  [dir cwd]
+  (let [ws              (or (lifecycle/worktree-from-cwd cwd) cwd)
+        [p ws-id]       (rcwd/project+ws-from-cwd ws)
+        [project]       (coords dir ws)
+        project         (or project p)]
+    (impl/rejudge! {:project project :ws-id ws-id :worktree (str dir)
+                    :design (when ws-id (landing-design p ws-id))
+                    :reviewer (judged-by project)
+                    :dir (str (fs/path (core/nido-root) "landings" "judged" (str (random-uuid))))
+                    :budget "30m"})))
 
-      conflicts
-      (refuse {:refused (str "the change conflicts with origin's main: " conflicts)
-               :way-out "jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again"})
-
-      (and (seq emptied) (not (zero? (:exit (jj/jj! dir "abandon" (str/join "|" emptied))))))
-      (refuse unreadable)
-
-      :else
-      (let [tips    (copy-ids (str "heads(" set* ")"))
-            tip     (change/one-commit dir (str "heads(" set* ")"))
-            l       (when (and tip (zero? (:exit (jj/jj! dir "new" tip))))
-                      (jj-out dir "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
-        (if (or (nil? l) (not= l tip))
-          (refuse {:refused (str "the landing's tree could not be built from the copies"
-                                 (when (not= 1 (count tips)) (str ": they have " (count tips) " heads, not one")))
-                   :way-out "check `jj log` in the worktree, then run it again"})
-          (let [fp         (delay (classify dir l))
-                run-suite! (fn []
-                             (let [full? (needs-fukan? dir l)]
-                               (if (:surface-only? @fp)
-                                 (step "the arc is Surface-only · running the " (count (:tests @fp))
-                                       " test namespaces that reach Surface at " (short-id l))
-                                 (step "the arc is not Surface-only (" (:why @fp) ") · running bb nido:test at " (short-id l)
-                                       (when-not full? ", less the tests that start a real fukan, which the nightly suite runs")))
-                               (run-tests dir (cond (:surface-only? @fp) (:tests @fp)
-                                                    (not full?)          :skip-fukan))))
-                apart      (atom (:elsewhere checked))
-                check!     (fn []
-                             (step "running bb nido:land:check at " (short-id l))
-                             (let [code (run-check dir cwd)]
-                               (reset! apart (take-elsewhere! dir))
-                               (zero? code)))
-                checked?   (= onto (:onto checked))
-                ;; read before the check runs, so what a review says while it does is newer
-                review     (if checked? (:review checked) (review-seen dir cwd))
-                check-refused {:refused "bb nido:land:check refused the tip" :way-out "clear what it names above, then run it again"}]
-            (cond
-              (not (or checked? (check!)))
-              (refuse check-refused)
-
-              check-only?
-              (do (abandon!) {:checked {:onto onto :review review :elsewhere @apart}})
-
-              (not (zero? (run-suite!)))
-              (refuse {:refused "bb nido:test is red at the tip" :way-out "fix what it reports; a red landing is a red main for everyone"})
-
-              ;; The check is as old as the wait for the slot and the suite. What the ledger says
-              ;; now is asked again, at little cost; the whole check only when a review has ended on
-              ;; this change since, or objected to anything the check may rest on.
-              (not (zero? (ledger-check cwd)))
-              (refuse check-refused)
-
-              (not (or (not (spoken-since? review (review-seen dir cwd) @apart)) (check!)))
-              (refuse check-refused)
-
-              :else
-              (let [_ (step "pushing main to " (short-id l))
-                    {:keys [outcome detail]} (lifecycle/advance-remote! dir "main" l)]
-                (if (#{:advanced :already-there} outcome)
-                  (do (println (str "land pushed · " l)) (flush)
-                      {:landed l :footprint @fp})
-                  (refuse {:refused (str "origin did not take the push (" (name outcome) ")" (when detail (str ": " detail)))
-                           :way-out "main probably moved: run it again, which lands onto the new main"}))))))))))
-
-(declare gate* gate-held)
-
-(defn- not-the-mothership
-  "nil when this process acts for the mothership or the legacy home, else the refusal gate! and
-   discharge answer."
+(defn- another-clutch
+  "nil when this process acts for the mothership or the legacy home, else why nido does not land
+   from here."
   []
   (let [[tag c] (clutch/current)]
     (case tag
       :legacy  nil
-      :refused {:refused (:why c)
-                :way-out "land from a session of the mothership's nido project"}
+      :refused (:why c)
       (when-not (:mothership? c)
-        {:refused (str "nido lands only from the mothership, and this is clutch " (:name c))
-         :way-out "land from a session of the mothership's nido project"}))))
+        (str "nido lands only from the mothership, and this is clutch " (:name c))))))
+
+(defn- not-the-mothership
+  "nil when this process acts for the mothership or the legacy home, else the outcome of a landing
+   tried from here."
+  []
+  (when-let [why (another-clutch)]
+    (needs-work :gate-failed why " — land from a session of the mothership's nido project")))
+
+(defn- fetch!
+  "nil once origin is fetched, else how that ends the attempt."
+  [cwd]
+  (step "fetching origin")
+  (let [{:keys [exit err]} (timed :fetch #(jj/fetch-origin! cwd))]
+    (when-not (zero? exit)
+      (interrupted :unreadable "origin could not be fetched: " (str/trim (str err))))))
+
+(defn- on-main?
+  "Whether origin's main, as last fetched, holds `commit`. Throws when jj cannot say."
+  [cwd commit]
+  (let [{:keys [exit out err]} (jj/jj! cwd "log" "-r" (str "present(" commit ") & ::main@origin")
+                                       "-T" "commit_id" "--no-graph")]
+    ;; a question jj could not answer is no "no": a landed push would be made again
+    (when-not (zero? (long exit)) (throw (ex-info (str "jj could not say what main holds: " err) {})))
+    (not (str/blank? out))))
+
+(defn- names-no-one-commit?
+  "Whether jj answers that `rev` names no commit, or several. False when jj could not answer."
+  [cwd rev]
+  (let [{:keys [exit out err]} (jj/jj! cwd "log" "--no-graph" "-r" rev "-T" "commit_id ++ \"\\n\"")]
+    (if (zero? (long exit))
+      (not= 1 (count (lines out)))
+      (str/includes? (str err) "doesn't exist"))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:? :string]] :map]}
+  prepare!
+  "Make a change ready to land, outside the merge lane: the arc up to `rev`, else up to the
+   worktree's tip read once, copied onto a freshly fetched main in a jj workspace of its own and
+   checked there (`bb nido:land:check`), the check asking its judge again about claims a finding
+   alone holds back. Claims main's move left unjudged are judged once
+   (`impl/rejudge!`), whatever else the check found, and the check read again; with none unjudged
+   no agent is started here. A refusal the first check reported ends the attempt :needs-work however the
+   judging and the second check go. Answers
+   {:ready true :onto <main> :tip <the arc's tip> :review :left :ms}, plus :named? when `rev` named it, or
+   the LandingOutcome that ended it. It takes no test slot, pushes nothing and leaves every commit
+   where it was."
+  ([cwd] (prepare! cwd nil))
+  ([cwd rev]
+   (attempt
+    :prepare nil
+    (fn []
+      (or
+       (not-the-mothership)
+       ;; The target is read before anything is waited for, so nothing written after reaches the arc.
+       (let [target (change/one-commit cwd (or rev (change/tip-of "@")))
+             about  (delay (jj-out cwd "log" "-r" target "--no-graph" "-T" "description"))]
+         (or
+          (fetch! cwd)
+          (cond
+            (nil? target)
+            (cond
+              (nil? rev)                     (interrupted :unreadable "the worktree's tip could not be read")
+              (names-no-one-commit? cwd rev) (needs-work :gate-failed "the revision to land names no one commit: " rev)
+              :else                          (interrupted :unreadable "jj could not read the revision to land: " rev))
+
+            (on-main? cwd target)
+            (needs-work :nothing-to-land "origin's main already holds the change, so there is nothing to land")
+
+            (nil? @about)
+            (interrupted :unreadable "jj could not read the change's description")
+
+            (str/blank? @about)
+            (needs-work :gate-failed "the change has no description, so it would land unnamed: "
+                        "jj describe -r <change> -m '<what it does>'")
+
+            :else
+            (on-a-copy
+             cwd target
+             (fn [{:keys [dir onto] :as copy}]
+               (let [ready  (fn [{:keys [review left]}]
+                              (cond-> {:ready true :onto onto :tip target :review review}
+                                left (assoc :left left)
+                                rev  (assoc :named? true)))
+                     answer (read-check cwd copy :checks true)]
+                 (cond
+                   (:clear answer)           (ready answer)
+                   (not (:unjudged? answer)) (as-outcome answer)
+
+                   ;; Refused already: the judging only spares the next attempt the wait, and
+                   ;; nothing that becomes of it takes the refusal back.
+                   (= :needs-work (:outcome answer))
+                   (let [_     (step "having the claims this main left unjudged judged once")
+                         again (try (timed :judging #(rejudge-copy! dir cwd))
+                                    (read-check cwd copy :checks true)
+                                    (catch Throwable e
+                                      (step "the claims left unjudged could not be judged: " (or (ex-message e) (str e)))
+                                      nil))]
+                     (as-outcome (if (= :needs-work (:outcome again)) again answer)))
+
+                   :else
+                   (let [_      (step "having the claims this main left unjudged judged once")
+                         judged (timed :judging #(rejudge-copy! dir cwd))
+                         again  (read-check cwd copy :checks true)]
+                     (cond
+                       (:clear again)          (ready again)
+                       (not (:unjudged again)) (as-outcome again)
+                       (seq (:refuted judged)) (needs-work :claim-refuted (:words again))
+                       (not (:ran? judged))    (interrupted :unreadable "the judge could not be asked: "
+                                                            (or (:error judged) (:words again)))
+                       (seq (:unanswered judged))
+                       (interrupted :unreadable "the judge gave no verdict on "
+                                    (str/join ", " (:unanswered judged)) "\n" (:words again))
+                       :else                   (needs-work :claim-unjudged (:words again))))))))))))))))
 
 (defn- holding-slot
   "Call `f` holding the machine's test slot for a landing from `cwd`, saying `land · queued for the
    test slot …`, and behind whom, while it waits, with the hold handed to the landing's inner test
-   run (`*hold-env*`). The slot is released when `f` returns or throws."
+   run (`*hold-env*`). The slot is released when `f` returns or throws.
+
+   The hold is always this process's own. Started under another process's hold (`bb nido:test --
+   bb nido:land`), a landing cannot vouch for the slot: that hold may end before the push is
+   answered, or cover a second landing beside this one. Waiting for a hold of its own would be
+   waiting for the process that waits for it. So `f` is not called and the attempt ends here."
   [cwd f]
-  (test-slot/with-slot
-    {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
-    {:on-wait (fn [{:keys [ahead place waited-ms]}]
-                (step "queued for the test slot"
-                      (when ahead
-                        (str " behind " (:command ahead) " in " (:worktree ahead)
-                             (when-let [w (:workstream ahead)] (str " (" w ")"))
-                             " since " (java.time.Instant/ofEpochMilli (:since ahead))))
-                      " · place " place " · waited " (quot waited-ms 1000) "s"))}
-    (fn [hold]
-      (step "holding the test slot")
-      (binding [*hold-env* (test-slot/hold-env hold)]
-        (f)))))
+  (let [asked (System/nanoTime)]
+    (test-slot/with-slot
+      {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree (str cwd) :command "bb nido:land"}
+      {:on-wait (fn [{:keys [ahead place waited-ms]}]
+                  (step "queued for the test slot"
+                        (when ahead
+                          (str " behind " (:command ahead) " in " (:worktree ahead)
+                               (when-let [w (:workstream ahead)] (str " (" w ")"))
+                               " since " (java.time.Instant/ofEpochMilli (:since ahead))))
+                        " · place " place " · waited " (quot waited-ms 1000) "s"))}
+      (fn [hold]
+        (if (not= (:pid hold) (.pid (java.lang.ProcessHandle/current)))
+          (interrupted :not-started "this landing was started under another run's hold of the test slot ("
+                       (:command hold) " in " (:worktree hold) ", pid " (:pid hold)
+                       "), and a landing lands only under a hold of its own: start it outside that run")
+          (do
+            (when *ms* (swap! *ms* assoc :slot (quot (- (System/nanoTime) asked) 1000000)))
+            (step "holding the test slot")
+            (binding [*hold-env* (test-slot/hold-env hold)]
+              (f))))))))
 
-(defn ^{:malli/schema [:=> [:cat :string [:? :string]] :map]}
+(defn- point-main!
+  "Point the local main bookmark at `commit` in `dir`, ready to be pushed: {:was} the commit it
+   pointed at before, nil where it named none, or how its refusal ends the attempt."
+  [dir commit]
+  (let [was (jj-out dir "--ignore-working-copy" "log" "-r" "main" "--no-graph" "-T" "commit_id")
+        {:keys [exit err]} (jj/jj! dir "--ignore-working-copy" "bookmark" "set" "main" "-r" commit "--allow-backwards")]
+    (if (zero? (long exit))
+      {:was (not-empty was)}
+      (interrupted :unreadable "main could not be pointed at " (short-id commit) ": " err))))
+
+(defn- unpoint-main!
+  "Put the local main bookmark in `dir` back where `point-main!` found it (`was`): a push the core
+   did not admit leaves no main that origin was never sent."
+  [dir was]
+  (try (if was
+         (jj/jj! dir "--ignore-working-copy" "bookmark" "set" "main" "-r" was "--allow-backwards")
+         (jj/jj! dir "--ignore-working-copy" "bookmark" "set" "main" "-r" "main@origin" "--allow-backwards"))
+       (catch Throwable _ nil)))
+
+(defn- send-push!
+  "Send the push of the local main bookmark from `dir` to origin, and nothing else: what
+   `lifecycle/classify-push` makes of the answer."
+  [dir]
+  (lifecycle/classify-push (jj/jj! dir "--ignore-working-copy" "git" "push" "-b" "main")))
+
+(defn- push!
+  "Push main, already pointed at the admitted `commit` (`point-main!`), from `dir`: {:landed? true},
+   or how the refusal ends the attempt, `unpushed!` told when origin's main is seen not to hold it."
+  [cwd dir commit unpushed!]
+  (let [{:keys [outcome detail]} (send-push! dir)]
+    (if (#{:advanced :already-there} outcome)
+      {:landed? true}
+      (let [unseen (fetch! cwd)]
+        (cond
+          ;; nobody knows: the push stays unanswered, and the next attempt reads main for it
+          unseen                 unseen
+          (on-main? cwd commit)  {:landed? true}
+          :else (do (unpushed! commit)
+                    (interrupted :unreadable "origin did not take the push (" (name outcome) ")"
+                                 (when detail (str ": " detail)))))))))
+
+(defn- admit-by-hand!
+  "Have the core admit the push of `commit` by a landing a person started from `cwd`, on its
+   workstream's stream or, for a worktree no workstream owns, its clutch's operator's: nil, or how
+   the answer ends the attempt. The admission keeps what the push lands with (`kept`, what :keep!
+   was told), so main can be read for it when nobody says how it ended (`settle-hand-pushes!`)."
+  [k commit {:keys [flaky surface-only?]}]
+  (let [a (client/command! k (str "landing/by-hand/" commit)
+                           {:command :admit-push :commit commit :by-hand? true
+                            :flaky (vec flaky) :dashboard-only? (boolean surface-only?)})]
+    (cond (client/unavailable? a) (interrupted :core-unreachable "the core did not answer, so nothing was pushed")
+          (or (:refused a) (:error a)) (interrupted :cancelled "the core did not admit the push: "
+                                                    (pr-str (or (:refused a) (:error a)))))))
+
+(defn- tell-unpushed-by-hand!
+  "Tell stream `k` that origin's main does not hold `commit`, a landing by hand's admitted push. Not
+   taken, the push stays unanswered and main is read for it again."
+  [k commit]
+  (client/command! k (str "landing/by-hand/" commit "/unpushed")
+                   {:command :record-push-refused :commit commit :by-hand? true}))
+
+(defn- tell-hand-landed!
+  "Tell stream `k` that main took the hand-started landing `outcome`, once however often and by
+   whoever it is sent; the core's answer. One it refused before is sent again as new."
+  [k outcome during dashboard-only?]
+  (let [id    (str "landing/by-hand/" (:commit outcome) "/ended")
+        send! #(client/command! k % {:command :record-hand-landing :outcome outcome :during during
+                                     :dashboard-only? (boolean dashboard-only?)})
+        a     (send! id)]
+    (if (:refused a) (send! (str id "/" (random-uuid))) a)))
+
+(defn- stream-of
+  "The core stream a landing from `cwd` is recorded on: its workstream's, else the operator's."
+  [cwd]
+  (let [[p ws-id] (rcwd/project+ws-from-cwd cwd)]
+    (if ws-id (client/ws-key p ws-id) (client/operator-key))))
+
+(def ^:private max-rechecks
+  "How many times one gate reads the check again because reviews spoke meanwhile, before it gives
+   the attempt up as unanswered."
+  5)
+
+(defn- land-copy!
+  "The gate inside the slot, over one copy of the change: checked again where main moved, tested,
+   its ledger asked again, its push admitted and made. A LandingOutcome or {:prepare-again words}."
+  [cwd {:keys [onto review left keep! admit! unpushed!]} {:keys [dir tip] :as copy}]
+  (let [moved?  (not= onto (:onto copy))
+        checked (when moved? (read-check cwd copy :checks false))
+        {:keys [review left]} (if moved? checked {:review review :left left})
+        not-clear (fn [{:keys [words refusal] :as answer}]
+                    ;; on a moved main a refusal the check reported sends the change back, however
+                    ;; that check then ended and claims nobody judged included: preparing it asks
+                    ;; the question again, outside the lane, where a refusal it finds again ends
+                    ;; the attempt :needs-work. A check that reported none gave no answer, which
+                    ;; is an interruption wherever main stands. Where main stands still, claims
+                    ;; nobody judged — a finding made since the preparation holds them back — are a
+                    ;; preparation's to ask about too, the only half that asks a judge
+                    (cond (and moved? refusal) {:prepare-again refusal}
+                          (:unjudged answer)   {:prepare-again words}
+                          :else                (as-outcome answer)))]
+    (if (and moved? (not (:clear checked)))
+      (not-clear checked)
+      (let [fp        (classify dir tip)
+            selection (footprint/landing-tests fp)
+            _         (if (keyword? selection)
+                        (step "the arc is not Surface-only (" (:why fp) ") · running bb nido:test at " (short-id tip)
+                              (when (= :skip-fukan selection)
+                                ", less the tests that start a real fukan, which the nightly suite runs"))
+                        (step "the arc is Surface-only · running the " (count selection)
+                              " test namespaces that reach Surface at " (short-id tip)))
+            {:keys [flaky] :as tested} (tests-pass dir selection)]
+        (if-not flaky
+          tested
+          (timed
+           :after-suite
+           (fn []
+             ;; The check is as old as the wait for the slot and the suite. What the ledger says now
+             ;; is asked again, at little cost; the whole check only when a review has ended on this
+             ;; change since, or objected to anything the check may rest on.
+             ;; Asked until nothing new was said since the check last read, a last time right before
+             ;; the admission: what is said while a check runs is newer than that check.
+             (loop [review review left left rechecks 0]
+               (or
+                (ledger-check cwd)
+                (if (spoken-since? review (review-seen dir cwd) left)
+                  (if (= max-rechecks rechecks)
+                    (interrupted :unreadable "what reviews say of this change kept changing, or could not be read, "
+                                 "through " max-rechecks " readings of the check")
+                    (let [again (read-check cwd copy :recheck false)]
+                      (if (:clear again)
+                        (recur (:review again) (:left again) (inc rechecks))
+                        (not-clear again))))
+                 ;; Kept before the admission, so a push cut off leaves what to look for on main
+                 ;; and what it landed with. Main is pointed at the commit before the admission,
+                 ;; and put back where the core does not admit it: the push begins with its
+                 ;; admission, nothing between.
+                 (let [_       (keep! {:pushing tip :flaky flaky :surface-only? (boolean (:surface-only? fp))})
+                       pointed (point-main! dir tip)]
+                   (cond
+                     (:outcome pointed) pointed
+                     (spoken-since? review (review-seen dir cwd) left)
+                     (do (unpoint-main! dir (:was pointed))
+                         (recur review left rechecks))
+                     :else
+                     (or (when-let [stop (try (admit! tip)
+                                              (catch Throwable e (unpoint-main! dir (:was pointed)) (throw e)))]
+                           (unpoint-main! dir (:was pointed))
+                           stop)
+                         (let [pushed (push! cwd dir tip unpushed!)]
+                           (if (:landed? pushed)
+                             (do (println (str "land pushed · " tip)) (flush)
+                                 ^{:footprint fp} {:outcome :landed :commit tip :flaky flaky})
+                             pushed)))))))))))))))
+
+(defn- cut-off-push
+  "What main says of `pushing`, the commit an earlier attempt's unanswered push named, read with
+   origin fetched: the :landed outcome, naming as flaky what that attempt kept (`flaky`) and
+   carrying as its :footprint whether that arc was Surface-only (`surface-only?`), when main holds it; how the fetch ends the attempt when it fails; else nil, `unpushed!` told."
+  [cwd {:keys [pushing flaky surface-only? unpushed!]}]
+  (or (fetch! cwd)
+      (if (on-main? cwd pushing)
+        (do (step "main already holds " (short-id pushing) ", pushed by an attempt that was cut off")
+            (println (str "land pushed · " pushing)) (flush)
+            ^{:footprint {:surface-only? (boolean surface-only?)}}
+            {:outcome :landed :commit pushing :flaky (vec flaky)})
+        (do (unpushed! pushing) nil))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] [:or :LandingOutcome [:map [:prepare-again :string]]]]}
   gate!
-  "Land one revision on origin's main, or refuse: `rev` when the caller names it, else the
-   worktree's tip, read once. Fetch, copy the arc origin's main..rev onto origin's main in a jj
-   workspace of the landing's own, drop each copy main's content empties, run bb nido:land:check and
-   then bb nido:test as processes in that workspace, push main to the copy of the tip, print
-   `land pushed · <commit>`, and forget the workspace. Returns {:landed <commit id> :footprint <its
-   classification>} or {:refused <why> :way-out <what to do>}, printing a `land · ` line as each
-   step starts.
+  "Land a change prepare! made ready, inside the merge lane: a LandingOutcome, or {:prepare-again
+   words} when main moved and the check no longer clears on it, or when a finding made since the
+   preparation leaves claims unjudged. `prepared` is prepare!'s answer —
+   its :onto and :tip at least; without its :review the check is read again before the push — plus:
+     :admit!     (fn [commit]) having the core admit a push: nil, or the outcome that stops it;
+                 a landing a person started has its own by default
+     :keep!      (fn [{:pushing :flaky :surface-only?}]) told, before the admission is asked for, the
+                 commit to be pushed, the tests that passed only when rerun and whether the arc is
+                 Surface-only
+     :unpushed!  (fn [commit]) told that origin's main does not hold an admitted commit
+     :pushing    the commit an earlier attempt's unanswered push named, :flaky and :surface-only?
+                 what it kept beside it
 
-   The classification is made once, here, over the copy of the tip: the arc's paths against
-   origin's main, read against the declared bands (`footprint/footprint`). A Surface-only arc runs
-   only the test namespaces that reach Surface; every other runs the whole suite, less the tests
-   that start a real fukan when it changes nothing they exercise (`needs-fukan?`). It is carried on
-   the result, for what follows the push.
+   An unanswered push is read off main first: where main holds it, the change landed and nothing is
+   pushed. Otherwise, holding the machine's test slot itself until origin has answered (started under
+   another process's hold, it ends :interrupted, having fetched and pushed nothing): fetch, copy the arc
+   onto main again, read the check again only where main moved since the preparation, run the tests
+   `footprint/landing-tests` answers and the ones that failed once more, ask the ledger again — and
+   the check, when a review has said since what could turn it (`spoken-since?`) — have the push
+   admitted, and push. It starts no agent.
 
-   Refuses before pushing on anything it cannot show: nothing unlanded, a tip with no description,
-   a copy that conflicts with main, copies jj cannot read or build into one tip, a red test run, a
-   refused check, or a push origin rejects. A refusal abandons the copies; the revision and every
-   commit a workspace stands on are left as they were, so an edit made in the worktree while this
-   runs is never tested and never pushed.
-
-   Only a landing whose caller named no revision moves the worktree afterwards: once origin's main
-   holds the landing it rebases the worktree's arc onto it, dropping what main's content empties,
-   so a later landing from it does not carry this one again. It records nothing: what a landing is
-   recorded on is the caller's.
-
-   Before anything else it refuses unless the clutch it runs for is the mothership — or the legacy
-   home on a machine not yet adopted — which alone holds the nido project and lands nido's main.
-   Then it goes over the arc twice. First without the machine's test slot: it copies the arc, runs
-   bb nido:land:check and abandons the copies, so a landing the check refuses neither waits for the
-   slot nor runs a suite. Then it takes the slot (`holding-slot`), waiting its turn behind any suite
-   or landing that holds it, and holds it until origin has answered its push or it refuses: it
-   fetches and copies again, checks again only when main moved since or, before its push, when a
-   review has said something new, and runs bb nido:test under that hold. No other landing
-   on the machine pushes main between that fetch and its push. What the caller does after —
-   recording the landing, putting the services onto it — runs with the slot released."
-  ([cwd] (or (not-the-mothership) (gate-held cwd nil)))
-  ([cwd rev] (or (not-the-mothership) (gate-held cwd rev))))
-
-(defn- gate-held
-  [cwd rev]
-  ;; The target is read before the first `land ·` line — a wait for the slot prints one — so
-  ;; nothing written after it reaches the arc.
-  (let [target (change/one-commit cwd (or rev (change/tip-of "@")))
-        {:keys [checked] :as early} (gate* cwd rev target {:check-only? true})]
-    (if checked
-      (holding-slot cwd #(gate* cwd rev target {:checked checked}))
-      early)))
-
-(defn- gate*
-  "One pass of the gate over `target`, from its fetch on, as `opts` narrows it (`land-copies!`)."
-  [cwd rev target opts]
-   (let [named?  (some? rev)
-         _       (step "fetching origin")
-         fetched (jj/fetch-origin! cwd)]
-     (cond
-       (not (zero? (:exit fetched)))
-       {:refused (str "origin could not be fetched: " (:err fetched)) :way-out "check the network, then run it again"}
-
-       (nil? target)
-       {:refused (str "the revision to land could not be read" (when named? (str ": " rev)))
-        :way-out "check `jj log` in the worktree"}
-
-       (resolve-rev cwd (str target " & ::main@origin"))
-       {:refused "origin's main already holds the worktree's tip — there is nothing to land"
-        :way-out "make the change first"}
-
-       (str/blank? (jj-out cwd "log" "-r" target "--no-graph" "-T" "description"))
-       {:refused "the change has no description, so it would land unnamed"
-        :way-out "describe it — jj describe -r <change> -m '<what it does>' — then run it again"}
-
-       :else
-       (if-let [ws (landing-workspace! cwd)]
-         (try
-           (step "copying " (short-id target) " onto origin's main")
-           (let [onto   (resolve-rev (:dir ws) "main@origin")
-                 copies (when onto (duplicate! (:dir ws) target))
-                 result (if (seq copies)
-                          (land-copies! cwd ws copies onto opts)
-                          {:refused "the change could not be copied onto origin's main"
-                           :way-out "check `jj log` in the worktree, then run it again"})]
-             (if (and (:landed result) (not named?))
-               (do (step "bringing the worktree onto origin's main")
-                   (if-let [paths (rejoin! cwd)]
-                     (do (println (str "land · the worktree is not cleanly on main: " paths))
-                         (assoc result :conflicted paths))
-                     result))
-               result))
-           (finally (forget-workspace! cwd ws)))
-         {:refused "a workspace for the landing could not be made"
-          :way-out "check `jj workspace list` in the worktree, then run it again"}))))
+   A landed outcome carries its footprint as :footprint metadata. Only then, and only when no
+   revision was named, the worktree is rebased onto the new main. Every other answer leaves every
+   commit where it was. Whatever is thrown inside it is :interrupted."
+  [cwd {:keys [tip pushing named? ms] :as prepared}]
+  (let [kept     (atom nil)
+        prepared (-> (merge {:admit! #(admit-by-hand! (stream-of cwd) % @kept) :keep! (constantly nil)
+                             :unpushed! #(tell-unpushed-by-hand! (stream-of cwd) %)} prepared)
+                     (update :keep! (fn [keep!] (fn [m] (reset! kept m) (keep! m)))))
+        answer   (attempt
+                  :lane ms
+                  (fn []
+                    (or (not-the-mothership)
+                        (when pushing (cut-off-push cwd prepared))
+                        (holding-slot cwd
+                                      (fn []
+                                        (or (fetch! cwd)
+                                            (on-a-copy cwd tip #(land-copy! cwd prepared %))))))))]
+    (when (and (= :landed (:outcome answer)) (not named?))
+      (rejoin-worktree! cwd))
+    answer))
 
 (defn- mothership-checkout
   "The checkout the mothership's projects registry names as the nido project's :directory — the one
@@ -1310,8 +1806,8 @@
    touches, the registry names no checkout, or the core is not installed under a supervisor."
   [checkout]
   (cond
-    (not-the-mothership)
-    {:skipped (str (:refused (not-the-mothership)) ", so nothing was upgraded")
+    (another-clutch)
+    {:skipped (str (another-clutch) ", so nothing was upgraded")
      :way-out "bb nido:core:upgrade in this clutch puts its own services onto a new release"}
 
     (nil? checkout)
@@ -1328,7 +1824,8 @@
    which process holds the lock."
   [r]
   (if (and (map? r) (contains? r :held-by) (:refused r))
-    {:failed  (str (:refused r) ", so the checkout was not rebased and nothing was upgraded")
+    {:held? true
+     :failed  (str (:refused r) ", so the checkout was not rebased and nothing was upgraded")
      :way-out (str "once it has finished: " restart-by-hand)}
     r))
 
@@ -1394,18 +1891,9 @@
                     :way-out (str "the core still serves; fix the cause, then bb nido:core:upgrade :only dashboard in "
                                   checkout)}))))))))
 
-(defn- after-push!
-  "What follows a push, by the footprint the gate carried: the dashboard's move onto a release of
-   its own for a Surface-only arc (`move-dashboard!`), the core upgrade for every other
-   (`restart-daemon!`)."
-  [landed {:keys [surface-only?]}]
-  (if surface-only?
-    (move-dashboard! landed)
-    (restart-daemon! landed)))
-
 (defn- report-restart!
-  "Print the landing's one `land · ` line about what followed the push and return the exit code it
-   adds: only a failure is one. The landing itself stands either way."
+  "Print the one `land · ` line about what an owed upgrade did and return the exit code it adds:
+   only a failure is one. The landings it stood for stand either way."
   [{:keys [dashboard-moved upgraded skipped failed way-out]}]
   (cond
     dashboard-moved (do (println (str "land · dashboard moved onto " (short-id dashboard-moved) " · core not upgraded")) 0)
@@ -1413,94 +1901,612 @@
     skipped         (do (println (str "land · core not upgraded · " skipped "\n  " way-out)) 0)
     :else           (do (println (str "land · core not upgraded · FAILED · " failed "\n  " way-out)) 1)))
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
-  land
-  "bb nido:land — land a revision on nido's main through the gate (`gate!`): `:rev` when given,
-   else the worktree's tip read once. Record the commit the gate landed on the worktree's
-   workstream (`record`), then put the services on it by what the gate classified: a Surface-only
-   arc moves the dashboard alone onto a release of its own (`move-dashboard!`), the core and the
-   intake host left running on theirs, and every other upgrades the core, which puts all three on
-   one release (`restart-daemon!`). No option skips that step: a landing nido's services are not put onto
-   changes nothing they do. A worktree no workstream owns lands unrecorded, and says so. Returns
-   an exit code: non-zero, naming the way out, whenever nothing was pushed, a pushed landing could
-   not be recorded, or the upgrade or the dashboard's move was refused. The step follows any push, recorded or not."
-  [& args]
-  ;; :rev verbatim: EDN reads a hex commit id such as 59e79580 as a number (Infinity)
-  (let [[_ opts] (task-args/split-args args #{:rev})
-        given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
-        cwd   (or (lifecycle/worktree-from-cwd given) given)
-        {:keys [landed refused way-out footprint]} (if-let [r (some-> (:rev opts) str)] (gate! cwd r) (gate! cwd))
-        restart (fn [code]
-                  ;; Even when the record failed: main holds the landing, so the services are put onto it too.
-                  (max code (report-restart! (lock-refusal (release/with-upgrade-lock
-                                                            (release/paths) #(after-push! landed footprint))))))]
-    (cond
-      refused
-      (do (println (str "land REFUSED · " refused))
-          (println (str "\nHow to clear it:\n  " way-out))
-          1)
-
-      ;; an owner that could not be read is `record`'s to refuse, not a worktree none owns
-      (and (nil? (second (rcwd/project+ws-from-cwd cwd))) (nil? (owner-unread cwd)))
-      (do (println (str "land ok · " (short-id landed) " is on origin's main · no workstream owns "
-                        cwd ", so no landing is recorded"))
-          (restart 0))
-
-      :else
-      (let [code (record ":cwd" cwd ":commit" landed)]
-        (when (zero? code) (println (str "land ok · " (short-id landed) " is on origin's main")))
-        (restart code)))))
+;; ── a landing a person starts ────────────────────────────────────────────────
 
 (defn- in-landing-job?
-  "Whether this process is already the :landing Job a landing opened (`as-landing-job` marks the
-   Job's process with NIDO_LANDING_JOB). Every process the landing starts inherits the mark — its
-   test suite included — so a test of `land-cmd` must not read it from its environment."
+  "Whether this process is the :landing Job a landing opened (`gate-as-job!` marks the Job's process
+   with NIDO_LANDING_JOB). Every process the landing starts inherits the mark — its test suite
+   included — so a test of `land` must not read it from its environment."
   []
   (some? (System/getenv "NIDO_LANDING_JOB")))
 
-(defn- as-landing-job
-  "This landing, `args`, run as the :landing Job it is when this process runs as none: bb nido:land
-   again, under this process's bb config and in its directory, as a Job opened through the
-   job-client under its clutch's operator, its output echoed as it runs [jobs-by-type] — so every
-   Job the landing opens (its test suite, its check) is opened under it. Its exit code, -1 saying
-   why when its Job did not run to an exit; nil when this process is that Job's already."
-  [args]
-  (when-not (in-landing-job?)
-    (let [cfg (System/getProperty "babashka.config")
-          r   ((jobs/command-runner :landing)
-               (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land") (into (map str) args))
-               {:dir (System/getProperty "user.dir") :env {"NIDO_LANDING_JOB" "1"} :echo? true
-                :timeout-ms (* 6 60 60 1000)})]
-      (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
-      (cond (:exit r)      (:exit r)
-            (:timed-out r) (do (println "land ran out of its budget") -1)
-            :else          (do (println (:message r)) -1)))))
+(defn- gate-here!
+  "The :landing Job's own side: run the gate over the prepared change `file` holds and keep what it
+   answered there, with the commit it is to push and its flaky tests from before the push is
+   admitted, so a Job that dies under its push leaves what to look for on main."
+  [cwd file]
+  (let [prepared (edn/read-string (slurp file))
+        say!     (fn [m] (spit file (pr-str (merge prepared m))))
+        r        (gate! cwd (assoc prepared :keep! say!))]
+    (say! {:answer r :dashboard-only? (boolean (:surface-only? (:footprint (meta r))))})
+    0))
+
+(defn- copy-code!
+  "A copy, in a directory of its own, of the nido tree this process loaded its code from: its
+   directory. A landing a person starts takes it before anything else, its review included, since
+   the worktree it was started in may be edited from then on."
+  []
+  (let [from (core/loaded-root)
+        dir  (str (fs/create-temp-dir {:prefix "nido-land-code-"}))]
+    (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries"]
+            :let [src (fs/path from part)]
+            :when (fs/exists? src)]
+      (if (fs/directory? src)
+        (fs/copy-tree src (fs/path dir part))
+        (fs/copy src (fs/path dir part))))
+    (core/mark-source! dir (core/nido-source-dir))
+    dir))
+
+(def ^:private ^:dynamic *code*
+  "The directory of the code copy (`copy-code!`) the landing under way runs its gate from."
+  nil)
+
+(def ^:private ^:dynamic *tip*
+  "The commit a landing naming no revision lands: its worktree's tip, read as it started."
+  nil)
+
+(defn- with-code-copy
+  "Call `f` with `*code*` a copy of the code this landing started with: the one already taken, else
+   one taken now and deleted when `f` ends."
+  [f]
+  (if *code*
+    (f)
+    (let [code (copy-code!)]
+      (try (binding [*code* code] (f))
+           (finally (fs/delete-tree code))))))
+
+(defn- gate-as-job!
+  "Run the gate over `prepared` as a :landing Job, which waits for the merge lane among every other
+   landing, over the code the landing started with (`*code*`): {:answer :dashboard-only?}. A Job that ended saying nothing is an interrupted attempt,
+   unless origin's main holds the commit it was admitted to push: then it landed, and the worktree
+   of a landing that named no revision is brought onto main here, as the gate would have."
+  [cwd prepared]
+  (let [dir  (fs/create-temp-dir {:prefix "nido-land-gate-"})
+        file (str (fs/path dir "prepared.edn"))
+        cfg  (if *code* (str (fs/path *code* "bb.edn")) (System/getProperty "babashka.config"))]
+    (try
+      (spit file (pr-str prepared))
+      (let [r    ((jobs/command-runner :landing)
+                  (-> ["bb"] (into (when cfg ["--config" cfg])) (into ["nido:land" ":cwd" cwd ":gate" file]))
+                  {:dir cwd :env {"NIDO_LANDING_JOB" "1"} :echo? true
+                   :timeout-ms (policy/of [:landing :budget-ms])})
+            _    (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+            said (try (edn/read-string (slurp file)) (catch Exception _ nil))]
+        (cond
+          (:answer said) (select-keys said [:answer :dashboard-only?])
+          (and (:pushing said) (nil? (fetch! cwd)) (on-main? cwd (:pushing said)))
+          (do (println (str "land pushed · " (:pushing said))) (flush)
+              (when-not (:named? prepared) (rejoin-worktree! cwd))
+              {:answer          {:outcome :landed :commit (:pushing said) :flaky (vec (:flaky said))
+                                 :ms (or (:ms prepared) {})}
+               :dashboard-only? (boolean (:surface-only? said))})
+          :else
+          {:answer (assoc (cond (:timed-out r) (interrupted :timed-out "the landing ran out of its budget")
+                                (:exit r)      (interrupted :died "the landing ended without saying how")
+                                :else          (interrupted :not-started (or (:message r) "its Job did not run")))
+                          :ms (or (:ms prepared) {}))}))
+      (finally (fs/delete-tree dir)))))
+
+(defn- keep-hand-landing!
+  "Keep how a landing a person started ended on its stream, and leave its upgrade owed when main took
+   it. Said, not thrown, when the core does not take it: main holds what it holds, and the core
+   still holds the push it admitted as unanswered, so it has main read for it and keeps the landing
+   then (`settle-hand-pushes!`)."
+  [cwd during outcome dashboard-only?]
+  (let [k       (stream-of cwd)
+        landed? (= :landed (:outcome outcome))
+        a       (if landed?
+                  (tell-hand-landed! k outcome during dashboard-only?)
+                  (client/command! k (str "landing/by-hand/" (random-uuid) "/ended")
+                                   {:command :record-hand-landing :outcome outcome :during during
+                                    :dashboard-only? false}))]
+    (when (or (client/unavailable? a) (:refused a) (:error a))
+      (println (str "land · the core did not keep how this ended: "
+                    (pr-str (or (:refused a) (:error a) :unavailable))
+                    (when landed? " · it reads main for this push and keeps the landing then"))))))
+
+(def ^:private by-hand-tries
+  "How often a landing a person started prepares its change, for a main or reviews that keep moving."
+  3)
+
+(defn- prepare-and-gate!
+  "A landing a person starts, up to how it ended: [during answer dashboard-only?]. Both halves run
+   the code the landing started with (`with-code-copy`), and every preparation is of one revision:
+   `rev`, else the tip read as the landing started (`*tip*`), else the one the first preparation read."
+  [cwd rev]
+  (with-code-copy
+   (fn []
+     (loop [left by-hand-tries, target (or rev *tip*)]
+       (let [p (if target (prepare! cwd target) (prepare! cwd))
+             ;; the tip it read itself is nobody's named revision
+             p (cond-> p (nil? rev) (dissoc :named?))]
+         (if-not (:ready p)
+           [:prepare p false]
+           (let [{:keys [answer dashboard-only?]} (gate-as-job! cwd p)]
+             (cond
+               (nil? (:prepare-again answer)) [:land answer dashboard-only?]
+               (> left 1) (do (step "the check no longer clears on what was prepared · preparing again")
+                              (recur (dec left) (:tip p)))
+               :else [:land (assoc (interrupted :unreadable "main, or what reviews say of the change, kept moving under the landing: "
+                                                (:prepare-again answer))
+                                   :ms (or (:ms answer) {})) false]))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
+  land
+  "bb nido:land — land a revision on nido's main: `:rev` when given, else the worktree's tip read
+   once, as the landing started. Prepare it (`prepare!`), then run the gate (`gate!`) in a :landing Job, so it waits for the
+   merge lane with every landing the queue starts; prepare it again when main moved and the check no
+   longer clears. Says how it ended, keeps that on the worktree's workstream — its clutch's operator
+   when no workstream owns it — and records what main took (`record`). The services' upgrade is left
+   owed: the core starts it. Returns an exit code, non-zero, naming why, whenever nothing was pushed
+   or a pushed landing could not be recorded."
+  [& args]
+  ;; :rev verbatim: EDN reads a hex commit id such as 59e79580 as a number (Infinity)
+  (let [[_ opts] (task-args/split-args args #{:rev :gate :cwd})
+        given (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))
+        cwd   (or (lifecycle/worktree-from-cwd given) given)
+        rev   (some-> (:rev opts) str)]
+    (if-let [file (some-> (:gate opts) str)]
+      (if (in-landing-job?)
+        (gate-here! cwd file)
+        (do (println "land REFUSED · :gate is the landing Job's own; run bb nido:land") 1))
+      (let [[during answer dashboard-only?] (prepare-and-gate! cwd rev)]
+        (keep-hand-landing! cwd during answer dashboard-only?)
+        (if (not= :landed (:outcome answer))
+          (do (println (str "land " (if (= :needs-work (:outcome answer)) "REFUSED" "INTERRUPTED") " · "
+                            (name (:cause answer)) " · " (:words answer)))
+              1)
+          (let [landed (:commit answer)]
+            (when (seq (:flaky answer))
+              (println (str "land · passed only when run again: " (named-list (:flaky answer)))))
+            (println "land · the services' upgrade onto it is owed; the core starts it")
+            ;; an owner that could not be read is `record`'s to refuse, not a worktree none owns
+            (if (and (nil? (second (rcwd/project+ws-from-cwd cwd))) (nil? (owner-unread cwd)))
+              (do (println (str "land ok · " (short-id landed) " is on origin's main · no workstream owns "
+                                cwd ", so no landing is recorded"))
+                  0)
+              (let [code (record ":cwd" cwd ":commit" landed)]
+                (when (zero? code) (println (str "land ok · " (short-id landed) " is on origin's main")))
+                code))))))))
 
 (defn- unreviewed
-  "Why this landing, `args`, may not start: its worktree's change has no review of it as it is, and
-   the one run for it did not end clear (`nido-envision/review-first!`). nil in the landing's own
-   Job, for a landing naming a `:rev`, which the worktree need not hold, and in a clutch that lands
-   nothing — the gate refuses those itself."
-  [args]
-  (let [[_ opts] (task-args/split-args args)]
-    (when-not (or (in-landing-job?) (:rev opts) (not-the-mothership))
-      (nido-envision/review-first! (or (some-> (:cwd opts) str) (System/getProperty "user.dir"))))))
+  "Why the landing of the worktree at `cwd`, whose tip was `tip` as it started, may not go on: its
+   change has no review of it as it is and the one run for it did not end clear
+   (`nido-envision/review-first!`), or the worktree's tip moved meanwhile — the review's own repairs,
+   or an edit. A landing lands the revision it started with, so what was added since is for a
+   landing started after it."
+  [cwd tip]
+  (or (nido-envision/review-first! cwd)
+      (let [now (change/one-commit cwd (change/tip-of "@"))]
+        (cond
+          (or (nil? tip) (nil? now))
+          {:refused "the worktree's tip could not be read"
+           :way-out (str "make `jj log` work in " cwd ", then land again")}
+          (not= tip now)
+          {:refused (str "the change moved while it was reviewed, from " (short-id tip) " to " (short-id now)
+                         ": the review repaired it, or it was edited")
+           :way-out "look at what was added, then run bb nido:land again: it lands the change as it is then"}))))
 
 (defn- landing-code
-  "The exit code of landing `args`: refused before any Job opens where `unreviewed` says why, else the
-   landing's own, run as its Job."
+  "The exit code of landing `args`. In the landing's own Job, for a landing naming a `:rev`, which the
+   worktree need not hold, and in a clutch that lands nothing, it is the landing's own (`land`): the
+   gate refuses those itself. Any other is reviewed first, its code and its revision fixed before the
+   review runs, and refused before anything is prepared or any Job opens where `unreviewed` says why."
   [args]
-  (if-let [{:keys [refused way-out]} (unreviewed args)]
-    (do (println (str "land REFUSED · " refused))
-        (println (str "\nHow to clear it:\n  " way-out))
-        1)
-    (or (as-landing-job args) (apply land args))))
+  (let [[_ opts] (task-args/split-args args #{:rev :gate :cwd})]
+    (if (or (in-landing-job?) (:rev opts) (not-the-mothership))
+      (apply land args)
+      (with-code-copy
+       (fn []
+         (let [given (or (:cwd opts) (System/getProperty "user.dir"))
+               cwd   (or (lifecycle/worktree-from-cwd given) given)
+               tip   (change/one-commit cwd (change/tip-of "@"))]
+           (if-let [{:keys [refused way-out]} (unreviewed cwd tip)]
+             (do (println (str "land REFUSED · " refused))
+                 (println (str "\nHow to clear it:\n  " way-out))
+                 1)
+             (binding [*tip* tip] (apply land args)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   land-cmd
   "bb entry point for `land`: the worktree's change is reviewed as it is first (`unreviewed`), before
-   the landing takes a place in the merge lane; then it runs as the :landing Job it is
-   (`as-landing-job`), waiting out a core restart another landing's upgrade makes under it."
+   it is prepared or takes a place in the merge lane; then the revision it started with lands,
+   waiting out a core restart an upgrade makes under it."
   [& args]
   (let [code (records/awaiting-core-restart #(landing-code args))]
     (when-not (zero? code) (System/exit code))))
+
+;; ── a landing the queue starts ───────────────────────────────────────────────
+
+(defn- prepared-file
+  "Where a queued change's preparation is kept between its two Jobs: what prepare! answered, which
+   the core keeps only the main and the tip of."
+  [ws-id unit]
+  (fs/path (core/nido-root) "landings" "prepared" (str ws-id "__" unit ".edn")))
+
+(defn- keep-prepared! [ws-id unit prepared]
+  (let [f (prepared-file ws-id unit)]
+    (fs/create-dirs (fs/parent f))
+    (spit (str f) (pr-str prepared))))
+
+(defn- pushed-file
+  "Where what a queued change's attempt was about to push is kept: apart from its preparation, which
+   the next attempt writes again."
+  [ws-id unit]
+  (fs/path (core/nido-root) "landings" "prepared" (str ws-id "__" unit ".pushed.edn")))
+
+(defn- keep-pushed! [ws-id unit pushed]
+  (let [f (pushed-file ws-id unit)]
+    (fs/create-dirs (fs/parent f))
+    (spit (str f) (pr-str pushed))))
+
+(defn- pushed-of
+  "The unanswered push of queued change `q`, when one is, as `cut-off-push` reads it: {:pushing
+   :flaky :surface-only?}, :flaky and :surface-only? what was kept beside that very commit."
+  [ws-id {:keys [unit pushing]}]
+  (when pushing
+    (let [f     (pushed-file ws-id unit)
+          kept  (try (when (fs/exists? f) (edn/read-string (slurp (str f)))) (catch Exception _ nil))
+          same? (= pushing (:pushing kept))]
+      {:pushing       pushing
+       :flaky         (if same? (vec (:flaky kept)) [])
+       :surface-only? (boolean (and same? (:surface-only? kept)))})))
+
+(defn- prepared-of
+  "The preparation queued change `q` is landed on: what was kept of it, when it is the one the core
+   recorded; else the core's word alone, which has the check read again before the push."
+  [ws-id q]
+  (let [f    (prepared-file ws-id (:unit q))
+        kept (try (when (fs/exists? f) (edn/read-string (slurp (str f)))) (catch Exception _ nil))
+        told (select-keys q [:onto :tip])]
+    (merge (if (= told (select-keys kept [:onto :tip])) kept told) (pushed-of ws-id q))))
+
+(defn- tip-file
+  "Where the tip a queued change's landing read is kept from the moment it is read: the core learns
+   it only once a preparation succeeds."
+  [ws-id unit]
+  (fs/path (core/nido-root) "landings" "prepared" (str ws-id "__" unit ".tip.edn")))
+
+(defn- asked-about
+  "How many times the person was asked about unit `unit`'s landing being interrupted too often, in
+   the workstream's core state `st`."
+  [st unit]
+  (count (filter #(and (= :landing-interrupted (:kind %)) (= unit (:concerns %)))
+                 (vals (:operator-asks st)))))
+
+(defn- kept-tip
+  "The tip an earlier attempt of queued change `q`'s landing read and was interrupted before it
+   could tell the core, or nil. `asked` is `asked-about` its unit now. It is this landing's when it
+   was kept at the place `q` holds, by a Job among the interruptions since the landing started:
+   those `q` counts, and the full count behind each question asked since, as the person's word to
+   try again counts from zero but begins no new landing. The change needing work ended the landing
+   its tip was fixed for, so no interruption before its unit's newest refusal is looked at."
+  [{:keys [project ws-id asked]} {:keys [unit place] n :interrupted}]
+  (let [f    (tip-file ws-id unit)
+        kept (when (fs/exists? f) (edn/read-string (slurp (str f))))
+        since (+ (or n 0) (* (policy/of [:landing :max-interruptions])
+                             (max 0 (- (or asked 0) (:asked kept 0)))))]
+    (when (and (:job kept) (= place (:place kept)) (pos? since)
+               (->> (cws/entries-of project ws-id :landing)
+                    (filter #(= unit (:unit %)))
+                    reverse
+                    (take-while #(not= :refused (:step %)))
+                    (filter #(and (:job %) (= :interrupted (:step %))))
+                    (take since)
+                    (some #(= (:job kept) (:job %)))))
+      (:tip kept))))
+
+(defn- forget-stopped-tip!
+  "Drop the tip kept for queued change `q` where its landing was stopped for somebody since: that
+   ended the landing the tip was fixed for, as a refusal does, but the ledger keeps no refusal of it.
+   Told by the words the core stops a landing with (`nido.core.domain/hear-later`), which stand
+   until the first attempt after it."
+  [{:keys [ws-id unit]} {:keys [words]}]
+  (when (str/starts-with? (str words) "The landing stopped: ")
+    (fs/delete-if-exists (tip-file ws-id unit))))
+
+(defn- landing-tip!
+  "The revision queued change `q`'s landing lands, fixed when it starts: the one the core or an
+   interrupted attempt of it holds, else the worktree's tip, read once and kept. Nil when that
+   could not be read."
+  [{:keys [cwd ws-id unit job asked] :as at} q]
+  (or (:tip q)
+      (kept-tip at q)
+      (when-let [tip (change/one-commit cwd (change/tip-of "@"))]
+        (let [f (tip-file ws-id unit)]
+          (fs/create-dirs (fs/parent f))
+          (spit (str f) (pr-str {:job job :tip tip :place (:place q) :asked (or asked 0)})))
+        tip)))
+
+(defn- tell-core!
+  "Submit `command` about `job`'s change on stream `k`, once however often it is sent; its answer,
+   said when the core did not take it."
+  [k job what command]
+  (let [a (client/command! k (str "landing/" job "/" what) (assoc command :job job))]
+    (when (or (client/unavailable? a) (:refused a) (:error a))
+      (println (str "land · the core did not take " what ": "
+                    (pr-str (or (:refused a) (:error a) :unavailable)))))
+    a))
+
+(defn- end-queued!
+  "Submit how queued change `unit`'s attempt ended. That main took a change is told first, so the
+   upgrade onto it is owed whatever becomes of its records. Then it is recorded — its
+   :merged entry, attempted once and best-effort, then the core's word that the unit merged, with
+   the close its work record is due: the core writes that in the same commit, and only when no other
+   unit is open on the workstream. Where the core's units could not be read, or the ledger would
+   not take that close, the core is told the attempt was interrupted, its push still unanswered: the next one reads off main that the change
+   landed and records it then, so no change leaves the queue as landed with its work record left open."
+  [{:keys [cwd k project ws-id unit job]} {:keys [outcome commit] :as answer}]
+  (let [dashboard-only? (boolean (:surface-only? (:footprint (meta answer))))
+        told (volatile! nil)
+        tell (fn [answer & [close]]
+               (or @told
+                   (vreset! told (tell-core! k job "ended" (cond-> {:command :end-landing :unit unit :outcome answer
+                                                                    :dashboard-only? dashboard-only?}
+                                                             close (assoc :close close))))))]
+    (if (not= :landed outcome)
+      (tell answer)
+      (let [t0       (System/nanoTime)
+            _        (tell-core! k job "push-taken" {:command :record-push-taken :unit unit :commit commit
+                                                     :dashboard-only? dashboard-only?})
+            recorded (fn [] (assoc-in answer [:ms :record] (quot (- (System/nanoTime) t0) 1000000)))
+            code     (record-at cwd commit
+                                (fn [design phase-outcome]
+                                  (let [close (cond-> {:outcome phase-outcome}
+                                                (= :between-phases phase-outcome) (assoc :design {:seq (:seq design)}))
+                                        units (vals (:units (client/value! (client/state k) :state)))]
+                                    ;; the ledger's own checks of a close, which the core does not make;
+                                    ;; whether one is written is the core's to decide, at its commit
+                                    (when-not (some #(and (= :open (:status %)) (not= unit (:id %))) units)
+                                      (cws/check-entry project ws-id {:kind :closed} (pr-str (assoc close :format :closed))))
+                                    (let [{:keys [events] :as a} (tell (recorded) close)]
+                                      (when-not events
+                                        (throw (ex-info "the core did not take the landing's end" {:answer a})))
+                                      (boolean (some #(= :workstream-closed (:event %)) events))))))]
+        (tell (if (zero? code)
+                (recorded)
+                (assoc (interrupted :unreadable "origin's main holds " (short-id commit)
+                                    ", but the landing could not be recorded; it is recorded on the next attempt")
+                       :ms (:ms (recorded)))))))))
+
+(defn- reviewed-first
+  "See to it that a review has searched the change queued change `q` is about to have read off its
+   worktree (`nido-envision/review-first!`), as every landing does before it starts: {:ms}, or how
+   what is missing ends the attempt — :needs-work where the review found what keeps the change from
+   landing, :interrupted where it found nothing out. Asked only while the landing has no revision
+   fixed: the review's fixer may add to the change, and a revision once fixed is the one that lands,
+   whose missing review the check refuses. A clutch that lands nothing reviews nothing."
+  [{:keys [cwd] :as at} q]
+  (when-not (or (:tip q) (kept-tip at q) (not-the-mothership))
+    (attempt :prepare nil
+             #(if-let [{:keys [refused way-out unanswered?]} (timed :review (fn [] (nido-envision/review-first! cwd)))]
+                (if unanswered?
+                  (interrupted :unreadable refused " — " way-out)
+                  (needs-work :check-refused refused " — " way-out))
+                {}))))
+
+(defn- take-step!
+  "Take step `which` of queued change `unit`, `st` being its workstream's core state. Where an earlier
+   attempt's push was never answered, either step reads main for it before anything else: a
+   preparation would otherwise find a change main took to be nothing to land."
+  [{:keys [cwd k ws-id unit job] :as at} which st]
+  (let [q         (:queued-landing st)
+        at        (assoc at :asked (asked-about st unit))
+        unpushed! (fn [commit]
+                    (tell-core! k job (str "unpushed/" commit)
+                                {:command :record-push-refused :unit unit :commit commit}))]
+    (when (= :prepare which) (forget-stopped-tip! at q))
+    (case which
+      :prepare
+      (let [cut (when (:pushing q)
+                  (attempt :prepare nil
+                           #(or (not-the-mothership)
+                                (cut-off-push cwd (assoc (pushed-of ws-id q) :unpushed! unpushed!)))))
+            ;; before the tip is read: the review's fixer may add to it
+            rev (when-not (:outcome cut) (reviewed-first at q))
+            ;; a change sent back or interrupted prepares the revision it first read, never a newer
+            ;; tip; the tip it read itself is nobody's named revision
+            tip (when-not (or (:outcome cut) (:outcome rev))
+                  (attempt :prepare nil
+                           #(if-let [t (landing-tip! at q)]
+                              {:tip t}
+                              (interrupted :unreadable "the worktree's tip could not be read"))))
+            p   (cond (:outcome cut) cut
+                      (:outcome rev) rev
+                      (:outcome tip) tip
+                      :else          (-> (prepare! cwd (:tip tip))
+                                         (dissoc :named?)
+                                         (update :ms #(merge-with + % (:ms rev)))))]
+        ;; the attempt that pushed was cut off before it could bring the worktree onto main, as
+        ;; `gate!` does for a landing nobody named a revision for
+        (when (= :landed (:outcome cut)) (rejoin-worktree! cwd))
+        (if (:ready p)
+          (do (keep-prepared! ws-id unit p)
+              (tell-core! k job "prepared" {:command :record-landing-prepared :unit unit :onto (:onto p) :tip (:tip p)}))
+          (end-queued! at p)))
+
+      :land
+      (let [r (gate! cwd (assoc (prepared-of ws-id q)
+                                :keep!     #(keep-pushed! ws-id unit %)
+                                :admit!    (fn [commit]
+                                             (let [a (client/command! k (str "landing/" job "/push/" commit)
+                                                                      {:command :admit-push :unit unit :job job :commit commit})]
+                                               (cond (client/unavailable? a)
+                                                     (interrupted :core-unreachable "the core did not answer, so nothing was pushed")
+                                                     (or (:refused a) (:error a))
+                                                     (interrupted :cancelled "the core did not admit the push: "
+                                                                  (pr-str (or (:refused a) (:error a)))))))
+                                :unpushed! unpushed!))]
+        (if-let [words (:prepare-again r)]
+          (tell-core! k job "prepare-again" {:command :prepare-landing-again :unit unit :words words :ms (:ms r)})
+          (end-queued! at r))))))
+
+(defn- run-step!
+  "One step of queued change `unit`, as the Job the core opened for it. The core's state is read
+   first, and a step that could not read it ends interrupted with nothing else done: only that state
+   says which revision this landing fixed and which push of it nobody answered for, and without it a
+   newer tip of the worktree would be taken for the landing's own."
+  [{:keys [k] :as at} which]
+  (let [read (attempt which nil
+                      #(let [r (client/state k)]
+                         (if-let [st (client/value! r :state)]
+                           {:state st}
+                           (interrupted :unreadable "the core's state of the change could not be read: " (pr-str r)))))]
+    (if (:outcome read)
+      (end-queued! at read)
+      (take-step! at which (:state read)))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  step-cmd
+  "bb entry point of a landing step the queue starts (`nido.core.buffer/landings`): `:step prepare`
+   or `:step land` for the change of `:unit` of `:project`'s workstream `:ws-id`, run in its session
+   as the Job the core opened, and how it ended submitted to the core — which alone decides what
+   follows. Waits out a core restart. Exits zero once the core was told."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:ws-id :unit :project})
+        given    (System/getProperty "user.dir")
+        job      (System/getenv "NIDO_CORE_JOB")
+        {:keys [project ws-id unit]} (update-vals (select-keys opts [:project :ws-id :unit]) str)
+        which    (keyword (str/replace (str (:step opts)) #"^:" ""))]
+    (if-not (and job project ws-id unit (#{:prepare :land} which))
+      (do (println "land:step REFUSED · it is run by the landing queue, as the Job the core opened for the step")
+          (System/exit 2))
+      (records/awaiting-core-restart
+       #(run-step! {:cwd (or (lifecycle/worktree-from-cwd given) given) :k (client/ws-key project ws-id)
+                    :project project :ws-id ws-id :unit unit :job job}
+                   which)))))
+
+;; ── the upgrade the landings owe ─────────────────────────────────────────────
+
+(defn- owing-streams
+  "{stream state} of every stream the core holds: what the core reads an upgrade due over, so what is
+   paid is what was due."
+  []
+  (client/value! (client/states "") :states))
+
+(defn- settle-hand-pushes!
+  "Read main, origin fetched, for every push a landing by hand had admitted that nobody has answered
+   for, and tell its stream what main says: that it landed, with what its admission kept of it, so
+   it joins the upgrade owed, or that main does not hold it. Run holding the merge lane, where no
+   such push can still be on its way. What could not be read or told stays unanswered and is tried
+   again. Returns an exit code."
+  []
+  (let [pushes (for [[k st] (owing-streams), [commit m] (:hand-pushes st)] [k commit m])
+        dir    (mothership-checkout)]
+    (cond
+      (empty? pushes) 0
+      (or (another-clutch) (nil? dir))
+      (do (step "main was not read for a push by hand nobody answered for: "
+                (or (another-clutch) "the registry names no checkout for the nido project")) 1)
+      :else
+      (if-let [unseen (fetch! dir)]
+        (do (step (:words unseen)) 1)
+        (reduce
+         max 0
+         (for [[k commit {:keys [flaky dashboard-only?]}] pushes]
+           (let [a (try (if (on-main? dir commit)
+                          (do (step "main holds " (short-id commit) ", a landing by hand nobody recorded")
+                              (tell-hand-landed! k {:outcome :landed :commit commit :flaky (vec flaky) :ms {}}
+                                                 :land dashboard-only?))
+                          (tell-unpushed-by-hand! k commit))
+                        (catch Exception e {:error (ex-message e)}))]
+             (if (or (client/unavailable? a) (:refused a) (:error a))
+               (do (step "the push of " (short-id commit) " stays unanswered: "
+                         (pr-str (or (:refused a) (:error a) :unavailable))) 1)
+               0))))))))
+
+(defn- pay-owed!
+  "Put the services onto what the landings owe, read now that this Job holds the merge lane, and
+   tell every owing stream whether it was paid. Nothing is told when another process held the
+   upgrade lock: it stays owed and is tried again. Returns an exit code: 0 only when no landing is
+   left without its upgrade, so a :core-upgrade Job that succeeded leaves none behind it."
+  []
+  (let [states (owing-streams)
+        owed   (landing/upgrade-owed states)
+        failed (last (sort-by #(:place % 0) (filter :failed? (mapcat :unpaid-landings (vals states)))))]
+    (cond
+      (and (nil? owed) failed)
+      (do (step "the upgrade onto " (short-id (:commit failed)) " failed, and is tried again only with a newer landing\n  "
+                restart-by-hand) 1)
+      (nil? owed)
+      (do (step "no upgrade is owed") 0)
+      :else
+      (let [{:keys [commit dashboard-only]} owed
+            _ (step "putting " (if dashboard-only "the dashboard alone" "the services") " onto " (short-id commit))
+            r (if dashboard-only (move-dashboard! commit) (restart-daemon! commit))
+            paid? (boolean (or (:upgraded r) (:dashboard-moved r)))]
+        (when-not (:held? r)
+          (doseq [[k st] states
+                  :let [commits (mapv :commit (:unpaid-landings st))]
+                  :when (seq commits)]
+            (let [a (client/command! k (str "landing-upgrade/" (random-uuid))
+                                     {:command :answer-upgrade :commits commits :paid? paid?})]
+              (when (or (client/unavailable? a) (:refused a) (:error a))
+                (println (str "land · the core did not take how the upgrade went on " k ": "
+                              (pr-str (or (:refused a) (:error a) :unavailable))))))))
+        (report-restart! r)))))
+
+(defn- upgrade-here!
+  "The Job's own side of the upgrade verb: settle the pushes by hand nobody answered for and, unless
+   `settle?`, pay what is owed. Returns the exit code of what the run is for: a push an upgrade could
+   not settle stays unanswered, and says nothing of the upgrade."
+  [settle?]
+  (let [settled (settle-hand-pushes!)]
+    (if settle? settled (pay-owed!))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  upgrade-cmd
+  "bb entry point of the upgrade the landings owe: as a :core-upgrade Job, which waits for the merge
+   lane among the landings and so runs beside none, read what is owed, put the services onto it — all
+   three (`restart-daemon!`), or the dashboard alone (`move-dashboard!`) — and tell the core how it
+   went. First it reads main for the pushes of landings by hand nobody answered for
+   (`settle-hand-pushes!`), and with `:settle true` does that alone, as a :landing-settle Job, which
+   waits for the same lane: whether an upgrade is then due is the core's to say. Exits non-zero when
+   what it was run for failed."
+  [& args]
+  (let [settle? (= "true" (str (:settle (second (task-args/split-args args #{:settle})))))
+        code (records/awaiting-core-restart
+              (fn []
+                (if (some? (System/getenv "NIDO_UPGRADE_JOB"))
+                  (upgrade-here! settle?)
+                  (let [cfg (System/getProperty "babashka.config")
+                        r   ((jobs/command-runner (if settle? :landing-settle :core-upgrade))
+                             (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land:upgrade")
+                                 (into (when settle? [":settle" "true"])))
+                             {:dir (System/getProperty "user.dir") :env {"NIDO_UPGRADE_JOB" "1"} :echo? true
+                              :timeout-ms (policy/of [:landing :upgrade-budget-ms])})]
+                    (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+                    (or (:exit r) (do (println (str "land · the upgrade did not run: "
+                                                    (or (:message r) "it ran out of its budget")))
+                                      1))))))]
+    (when-not (zero? code) (System/exit code))))
+
+(defn- figures-text
+  "`now`, a window's landing figures, as lines beside the baseline's, `was`."
+  [now was]
+  (let [side  (fn [f] (str (or (f now) "–") "\t(before the queue: " (or (f was) "–") ")"))
+        pair  (fn [m] (when m (str (:median m) " / " (:p90 m))))
+        rows  (fn [k] (distinct (concat (keys (k was)) (keys (k now)))))]
+    (str/join "\n"
+              (concat ["attempts"]
+                      (for [r (rows :attempts)] (str "  " (name r) "\t" (side #(get-in % [:attempts r]))))
+                      ["merge-lane minutes"]
+                      (for [r (rows :lane-minutes)] (str "  " (name r) "\t" (side #(get-in % [:lane-minutes r]))))
+                      [(str "share of lane minutes that landed nothing\t" (side :lane-lost))
+                       (str "share of the window the lane was held\t" (side :lane-share))
+                       "a pushed landing, minutes: median / p90"]
+                      (for [r (rows :pushed)] (str "  " (name r) "\t" (side #(pair (get-in % [:pushed r])))))
+                      [(str "landed on a test's rerun\t" (side :flaky))]
+                      (when (seq (:causes now))
+                        (cons "why attempts did not land"
+                              (for [[c n] (sort-by (comp - val) (:causes now))] (str "  " (name c) "\t" n))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  figures-cmd
+  "bb entry point printing how a project's landings went (`nido.coordinator.view.landings/figures`)
+   over the last `:days` (7), beside the figures from before the queue."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        now      (System/currentTimeMillis)
+        from     (- now (long (* (parse-double (str (or (:days opts) 7))) 24 60 60 1000)))]
+    (println (figures-text (landings/figures (str (or (:project opts) "nido")) from now) (landings/baseline)))))

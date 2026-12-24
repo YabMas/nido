@@ -52,8 +52,8 @@
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim landing-rebases-under-the-lock
-  "restart-daemon!, the landing's step after its push, and for a Surface-only landing the dashboard's move, hold the clutch's upgrade lock through core-release's with-upgrade-lock from before they rebase the mothership's checkout through the nido:core:upgrade each runs as a child (with :only dashboard for the move), which runs under the hold handed down to it; while another process holds the lock, that step rebases and upgrades nothing and says which process holds it."
-  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/land] :kind "guarantee" :source "judged"})
+  "The upgrade the landings owe, full or the dashboard's alone, rebases the mothership's checkout only while it holds the clutch's upgrade lock, which it keeps through the nido:core:upgrade it runs."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 (Claim landing-shares-the-rebase
   "restart-daemon! brings the mothership's checkout onto origin's main through platform-jj's rebase-onto-main!, the same operation nido:core:update uses."
@@ -80,12 +80,12 @@
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-only
-  "The landing's restart step brings the checkout the mothership's projects registry names for the nido project onto origin main and upgrades the mothership from it, and touches no other clutch's services: run for another clutch, it upgrades nothing. On a machine not yet adopted the legacy home stands for the mothership."
+  "The restart step of the upgrade the landings owe brings the checkout the mothership's projects registry names for the nido project onto origin main and upgrades the mothership from it, and touches no other clutch's services: run for another clutch, it upgrades nothing. On a machine not yet adopted the legacy home stands for the mothership."
   {:evidence "round" :owner nido-land/restart-daemon! :reads [nido-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-only-one-other-path-is-update
-  "Two verbs bring a nido checkout onto what its clutch follows and put services on it, each for the clutch it runs for: nido:land, after its push, for the mothership — all three of its services, or for a Surface-only landing its dashboard alone — and bb nido:core:update, for any clutch, all three [update-brings-its-own-checkout-to-main]. nido:core:upgrade moves no checkout: it installs the one it is run in as that stands."
-  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/nido-land] :kind "guarantee" :source "judged"})
+  "Two verbs bring a nido checkout onto what its clutch follows and put services on it, each for the clutch it runs for: nido:land:upgrade, which pays the upgrade the landings owe, for the mothership — all three of its services, or its dashboard alone while every landing owed is Surface-only — and bb nido:core:update, for any clutch, all three [update-brings-its-own-checkout-to-main]. nido:core:upgrade moves no checkout: it installs the one it is run in as that stands."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/upgrade-cmd nido-land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-restores-or-says-it-could-not
   "Once upgrade! has stopped the core, every failure leads to the restore — a core that does not serve in time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and each restore step runs even when one before it threw, except that the previous core is not started when converting the store back failed; it answers {:restored <previous> :why} only when the core then serves as the previous release and :restore-others! answers nil, and otherwise {:unrestored <previous> :why} naming each step that did not come back. A step it is handed tells it of a failure by throwing, :start-others! and :restore-others! also by answering why, and a core started without a throw is judged by whether it serves."

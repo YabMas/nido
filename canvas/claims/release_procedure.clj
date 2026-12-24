@@ -18,7 +18,7 @@
 ;; ── the full suite and its report ────────────────────────────────────────────
 
 (Claim own-suite-runs-everything
-  "`bb nido:test :suite :own`, given no option that asks for part of the suite — :skip-fukan, :only and :namespaces are those — runs every test namespace under test/ and the whole JVM suite under test-jvm/, narrowed by nothing."
+  "`bb nido:test :suite :own`, given no option that asks for part of the suite — :skip-fukan, :only, :namespaces and :tests are those — runs every test namespace under test/ and the whole JVM suite under test-jvm/, narrowed by nothing."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim report-always-written
@@ -32,6 +32,14 @@
 (Claim report-marks-unnamed-failures
   "A SuiteReport marks as an unnamed failure every child that exited non-zero while reporting no failing or erroring test."
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run nido-test/SuiteReport] :kind "guarantee" :source "judged"})
+
+(Claim report-marks-a-child-cut-short
+  "A SuiteReport marks as an unnamed failure every child that exited before it ran all the test namespaces it was given, whether the run itself finished or was ended early."
+  {:evidence "test" :owner nido-test/nido-test :reads [nido-test/run nido-test/SuiteReport] :kind "guarantee" :source "judged"})
+
+(Claim child-cut-short-fails-the-run
+  "A run of nido's own suite one of whose children exited before it ran all the test namespaces it was given exits non-zero, whatever that child exited with."
+  {:evidence "test" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 ;; ── the verification ─────────────────────────────────────────────────────────
 

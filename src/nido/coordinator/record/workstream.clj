@@ -112,10 +112,12 @@
   (replica/state (client/ws-key project ws-id) {:fresh? *under-lock*}))
 
 (defn- record-of
-  "The workstream record a committed core `state` holds for `ws-id`, or nil when it holds none."
-  [ws-id state]
-  (when-let [i (when-not (:discarded? state) (:identity state))]
-    (-> i (assoc :id ws-id :entries (vec (:ledger state))))))
+  "The workstream record a committed core `state` holds for `ws-id`, or nil when it holds none — a
+   discarded one is none, unless `discarded?` asks for those too."
+  ([ws-id state] (record-of ws-id state false))
+  ([ws-id state discarded?]
+   (when-let [i (when (or discarded? (not (:discarded? state))) (:identity state))]
+     (-> i (assoc :id ws-id :entries (vec (:ledger state)))))))
 
 (defn ^{:malli/schema [:=> [:cat :workstream/id :map] [:maybe :Workstream]]}
   record-of-state
@@ -206,19 +208,23 @@
    the workstream's :merge grant while the unit is unmerged, with :grant-by its giver and
    :grant-occurrence the occurrence the core numbered that giving with. While
    granted, :landing-failed? says whether that landing failed since the grant was last given: a
-   turn of the unit, or a :landing step refused, the core marked with the occurrence of the grant
-   held now — never read off the ledger's steps here. :turn-running? whether a turn of the unit is
-   active. Empty for a workstream the core holds none of."
+   turn of the unit, or a :landing step — refused, or interrupted until the person was asked — the
+   core marked with the occurrence of the grant held now; never read off the ledger's steps here.
+   :turn-running? whether a turn of the unit is active. A change in the landing queue has failed
+   only while the person is asked whether to try it again. Empty for a workstream the core holds none of."
   [project ws-id]
   (let [st (core-state project ws-id)]
     (if (or (nil? st) (:discarded? st))
       []
       (let [held  (get-in st [:grants :merge])
             n     (:occurrence held)
+            ;; nido is landing it from its queue: an attempt that was refused is worked and queued
+            ;; again, so it has failed only once the person is asked about it
+            step  (get-in st [:queued-landing :step])
             turns (vals (:jobs st))]
         (->> (vals (:units st))
              (sort-by :id)
-             (mapv (fn [{:keys [id trigger status landing? landing-refused-under]}]
+             (mapv (fn [{:keys [id trigger status landing? landing-refused-under landing-asked-under]}]
                      (let [mine     (filter #(and (= id (:unit %)) (not (core-rebase? %))) turns)
                            granted? (boolean (and held (not= :merged status)))]
                        (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)
@@ -226,10 +232,13 @@
                                 :granted? granted?
                                 :landing-failed? (boolean
                                                   (and granted? n
-                                                       (or (= n landing-refused-under)
-                                                           (some #(and (:ended-under-merge? %)
-                                                                       (= n (:merge-occurrence %)))
-                                                                 mine))))
+                                                       (case step
+                                                         :asks-person (= n landing-asked-under)
+                                                         nil (or (= n landing-refused-under)
+                                                                 (some #(and (:ended-under-merge? %)
+                                                                             (= n (:merge-occurrence %)))
+                                                                       mine))
+                                                         false)))
                                 :turn-running? (boolean (some #(contains? #{:running :asked :resolved} (:status %)) mine))}
                          granted? (assoc :grant-by (:by held) :grant-occurrence n)
                          trigger (assoc :trigger trigger))))))))))
@@ -2673,15 +2682,15 @@
 (defn- read-project
   "Every workstream of `project` the core holds, through this process's copy of the core
    (`replica/project`) with the content of each one's newest closure entry: [[ws-id state] …] in id
-   order, the discarded left out. Each closure entry is primed (`entry/prime!`), so `closure` asks
-   the core nothing more for it. `opts` may ask for the open ones only (`:open? true`, closed and
-   discarded as the core's summary says)."
+   order, the discarded left out unless `opts` says `:discarded? true`. Each closure entry is primed
+   (`entry/prime!`), so `closure` asks the core nothing more for it. `opts` may ask for the open
+   ones only (`:open? true`, closed and discarded as the core's summary says)."
   [project opts]
   (let [{:keys [states contents]} (replica/project project closure-kinds)
         sts     (cond->> states
                   (:open? opts) (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))))
         prefix  (client/ws-key project "")
-        pairs   (into [] (keep (fn [[k st]] (when (record-of k st) [(subs k (count prefix)) st])))
+        pairs   (into [] (keep (fn [[k st]] (when (record-of k st (:discarded? opts)) [(subs k (count prefix)) st])))
                       (sort-by key sts))]
     (doseq [[k c] contents
             :when (contains? sts k)
@@ -2693,11 +2702,12 @@
   project-records
   "Every workstream record of `project` the core holds — what `read-ws` answers for each — in id
    order, read in one request. `{:open? true}` keeps those the core's summary says are neither
-   closed nor discarded. Every `closure` read is fetched with it; a pass that reads each record
-   again runs in `over-project`."
+   closed nor discarded; `{:discarded? true}` adds the discarded ones, which `read-ws` answers nil
+   for, for a reader of what was recorded in the past. Every `closure` read is fetched with it; a
+   pass that reads each record again runs in `over-project`."
   ([project] (project-records project {}))
   ([project opts]
-   (mapv (fn [[id st]] (record-of id st)) (read-project project opts))))
+   (mapv (fn [[id st]] (record-of id st (:discarded? opts))) (read-project project opts))))
 
 (defn- turns-of
   "The turns committed core `state` holds — the core's own rebases are none — in id order: each its id, its unit (nil for the

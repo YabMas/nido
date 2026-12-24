@@ -22,7 +22,7 @@
   {:evidence "test" :owner platform-project :reads [landing platform-project] :kind "guarantee" :source "judged"})
 
 (Claim one-place-chooses-the-procedure
-  "land! chooses the landing procedure by the project's landing alone — :pr-auto puts the PR on auto-merge or its merge queue, or squash-merges it now where its repository has neither but allows a squash merge, :pr-squash squash-merges it after marking a draft ready, :push-main runs bb nido:land in the workstream's worktree — and names-pr? tells a caller only whether that landing names a PR."
+  "land! chooses the landing procedure by the landing the workstream's recipe is bound to alone: :pr-auto puts the PR on auto-merge or its merge queue, or squash-merges it now where its repository has neither but allows a squash merge, :pr-squash squash-merges it after marking a draft ready, :push-main puts the change in the core's landing queue."
   {:evidence "test" :owner canvas.coordinator.lane.landing/lane-landing :reads [land! names-pr?] :kind "guarantee" :source "judged"})
 
 (Claim one-place-chooses-the-procedure-pr-land

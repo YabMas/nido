@@ -10,6 +10,7 @@
             [nido.domain.grant :as grant]
             [nido.domain.inbox-item :as inbox-item]
             [nido.domain.job :as job]
+            [nido.domain.landing :as landing]
             [nido.domain.operator-ask :as operator-ask]
             [nido.domain.project :as project]
             [nido.domain.review-claim :as review-claim]
@@ -22,14 +23,14 @@
 (def vocabulary
   (lexicon/vocabulary
    [world/World project/Project workstream/Workstream unit-of-work/UnitOfWork session/Session
-    job/Call job/Job operator-ask/OperatorAsk grant/Grant watch/Watch inbox-item/InboxItem
+    job/Call job/Job operator-ask/OperatorAsk grant/Grant landing/Landing watch/Watch inbox-item/InboxItem
     review-claim/ReviewClaim]
    {:name :nido}))
 
 (def values
   "The value schemas inputs draw from. The questions include malformed ones, so the refusals for
    them are reached."
-  {:text [:enum "go" "redo" "left" "yes" "no longer"]
+  {:text [:enum "go" "redo" "left" "yes" "no longer" "Try the landing again"]
    :drawn-call [:map
                 [:call/key [:enum "c1" "c2" "c3"]]
                 [:call/question [:enum "Which way?" "Ship it now?" "Which way?" "" "ship it" "Two\nlines?"]]
@@ -45,10 +46,11 @@
   (lexicon/domain
    vocabulary
    {:behaviour [world/behaviour workstream/behaviour unit-of-work/behaviour session/behaviour job/behaviour
-                operator-ask/behaviour grant/behaviour watch/behaviour inbox-item/behaviour review-claim/behaviour]
+                operator-ask/behaviour grant/behaviour landing/behaviour watch/behaviour inbox-item/behaviour review-claim/behaviour]
     :actors actors/actors
     :scenarios [workstream/scenario workstream/discarded workstream/dismissed workstream/reopened unit-of-work/scenario
                 unit-of-work/unknowns unit-of-work/held session/scenario session/retried session/lost session/kept-for-an-answer job/scenario operator-ask/scenario grant/scenario
+                landing/landed landing/asked landing/push-unknown landing/taken landing/withdrawn landing/dismissed landing/by-hand
                 watch/scenario inbox-item/scenario review-claim/scenario]
     :views (actors/views vocabulary)
     :values values

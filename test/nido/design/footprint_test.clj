@@ -238,3 +238,11 @@
           r (fp/footprint t ["src/app/ui/style.clj" rel])]
       (is (false? (:surface-only? r)) label)
       (is (str/includes? (str (:why r)) rel) label))))
+
+(deftest one-rule-chooses-what-a-landing-tests
+  (is (= :all (fp/landing-tests {:surface-only? false :tests '[a-test]})))
+  (is (= :all (fp/landing-tests {})) "an arc nobody could read runs everything")
+  (is (= :all (fp/landing-tests {:surface-only? false :fukan? true})))
+  (is (= :skip-fukan (fp/landing-tests {:surface-only? false :fukan? false})))
+  (is (= '[a-test] (fp/landing-tests {:surface-only? true :tests '[a-test] :fukan? false})))
+  (is (= '[a-test] (fp/landing-tests {:surface-only? true :tests '[a-test]}))))

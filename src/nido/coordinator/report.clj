@@ -2238,6 +2238,10 @@
   "How a landing's PR was handed to GitHub — landing/land!'s :via for a PR procedure."
   [:enum :auto :queue :squash])
 
+(def landing-durings
+  "Which half of a landing nido runs itself an attempt ended in."
+  [:enum :prepare :land])
+
 (def Landing
   "One step of a landing, as nido observed it at a moment — written by whatever observed it,
    never by a seat's account of what it did. Between the person's grant (core state, never
@@ -2251,6 +2255,15 @@
      :renewed    the person pressed Try again at a refused landing: their Land stands, and the
                  refusals in a row start again after it
 
+   A landing nido runs itself, through its landing queue or started by hand, is kept by the core as
+   each attempt ends — :during its preparation or its landing, of which :unit, with the
+   milliseconds each part of it took in :ms:
+
+     :landed        main took :commit; :flaky names the tests that passed only when run again
+     :refused       only work on the change can settle it, for :cause, in :words
+     :interrupted   the attempt said nothing of the change, for :cause: no refusal
+     :prepare-again the check no longer clears, main or a review having moved: the queue prepares it again
+
    A queue step carries the GitHub timeline event it was read from, by id, which is what keeps
    it written once however many polls see it. Flat at rest, like Merged: the step is a field."
   [:multi {:dispatch :step}
@@ -2263,7 +2276,34 @@
                 [:format [:= :landing]]
                 [:step   [:= :refused]]
                 [:pr     {:optional true} [:string {:min 1}]]
+                [:during {:optional true} landing-durings]
+                [:unit   {:optional true} [:string {:min 1}]]
+                [:cause  {:optional true} :keyword]
+                [:ms     {:optional true} [:map-of :keyword :int]]
                 [:words  [:string {:min 1}]]]]
+   [:landed    [:map {:closed true}
+                [:format [:= :landing]]
+                [:step   [:= :landed]]
+                [:during landing-durings]
+                [:unit   {:optional true} [:string {:min 1}]]
+                [:commit [:string {:min 1}]]
+                [:flaky  [:vector [:map {:closed true} [:ns :string] [:test :string]]]]
+                [:ms     [:map-of :keyword :int]]]]
+   [:interrupted [:map {:closed true}
+                  [:format [:= :landing]]
+                  [:step   [:= :interrupted]]
+                  [:during landing-durings]
+                  [:unit   {:optional true} [:string {:min 1}]]
+                  [:cause  :keyword]
+                  [:words  [:string {:min 1}]]
+                  [:ms     [:map-of :keyword :int]]]]
+   [:prepare-again [:map {:closed true}
+                    [:format [:= :landing]]
+                    [:step   [:= :prepare-again]]
+                    [:during landing-durings]
+                    [:unit   {:optional true} [:string {:min 1}]]
+                    [:words  :string]
+                    [:ms     [:map-of :keyword :int]]]]
    [:queued    [:map {:closed true}
                 [:format   [:= :landing]]
                 [:step     [:= :queued]]
@@ -6400,8 +6440,15 @@
 
 (defn- landing-step-words
   "One landing step as a line: what was observed, of which PR."
-  [{:keys [step pr via words reason]}]
+  [{:keys [step pr via words reason commit flaky during]}]
   (case step
+    :landed    (str "Landed `" (subs commit 0 (min 12 (count commit))) "`"
+                    (when (seq flaky)
+                      (str ", these passing only when run again: "
+                           (str/join ", " (map #(str (:ns %) "/" (:test %)) flaky)))))
+    :interrupted   (str (if (= :prepare during) "Preparing the landing" "The landing")
+                        " was interrupted, with no answer about the change: " words)
+    :prepare-again (str "The check no longer cleared it, so the change is prepared again: " words)
     :submitted (str "Submitted `" pr "`" (case via :auto " for auto-merge" :queue " to its merge queue"
                                               :squash ", squash-merged" ""))
     :refused   (str "Landing" (when pr (str " `" pr "`")) " refused: " words)

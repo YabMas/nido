@@ -37,7 +37,7 @@
   {:evidence "round" :owner core-turn :reads [canvas.core.turn/start canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim asks-equal-asked-turns
-  "In every committed state the open asks are exactly the asks of turns in state asked, one per asked turn, beside the operator asks a rule raises — the :conductor-stopped ask a stopped conductor raises, which binds no call and concerns no unit; a unit of work has at most one active turn — running, asked, or resolved and not yet resumed, a Job never admitted that waits beside a rebase of its unit being none; a unit an open operator ask concerns — the unit it names, or every unit of its workstream when it names none, the :conductor-stopped ask excepted — has no running turn and admits no new one, the commit raising the ask recording each such unit's running turn as cancelled, that turn's process cancelled only after the commit [output-gate] and the outcome it reports afterwards discarded, the turn staying cancelled (a command Job's output is kept with it); and a workstream's conductor has at most one turn running, an asked or resolved conductor turn not counting against it. core-domain admits no command that commits otherwise."
+  "In every committed state the open asks are exactly the asks of turns in state asked, one per asked turn, beside the operator asks a rule raises — the :conductor-stopped ask a stopped conductor raises, which binds no call and concerns no unit, and the :landing-interrupted ask a queued landing's interruption cap raises, which binds no call and names its unit without holding it still; a unit of work has at most one active turn — running, asked, or resolved and not yet resumed, a Job never admitted that waits beside a rebase of its unit being none; a unit an open operator ask concerns — the unit it names, or every unit of its workstream when it names none, the :conductor-stopped and :landing-interrupted asks excepted — has no running turn and admits no new one, the commit raising the ask recording each such unit's running turn as cancelled, that turn's process cancelled only after the commit [output-gate] and the outcome it reports afterwards discarded, the turn staying cancelled (a command Job's output is kept with it); and a workstream's conductor has at most one turn running, an asked or resolved conductor turn not counting against it. core-domain admits no command that commits otherwise."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/violations] :kind "guarantee" :source "judged"})
 
 
@@ -74,7 +74,7 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded-by-reconcile
-  "Every command core-reconcile has run outside the daemon — git, gh, ps, systemctl — is a platform-launch bounded call: it carries a deadline, which its launcher checks between waits for its exit. One whose exit no wait has seen when a check finds the deadline passed is ended and its answer read as unavailable, never as success or empty, whatever the process does while it is being ended. One whose exit a wait sees first, even past the deadline, is answered with that exit, unless its output is drained neither by the deadline nor by the time its exit is seen, which is read as unavailable too. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
+  "Every command core-reconcile has run outside the daemon — git, gh, ps, systemctl — is a platform-launch bounded call: it carries a deadline, which its launcher checks between waits for its exit. One whose exit no wait has seen when a check finds the deadline passed is ended and its answer read as unavailable, never as success or empty, whatever the process does while it is being ended. One whose exit a wait sees first, even past the deadline, is answered with that exit, unless its output is drained neither by the deadline nor by the time its exit is seen, which is read as unavailable too. The one exception is the upgrade the landings owe, which pay-upgrade! starts to outlive the core it restarts [upgrade-outlives-the-core]. Reading nido's own files on this machine, a run directory's or the kernel's, is not such a call."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold
@@ -82,15 +82,27 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim attach-is-a-hold-cancels-after-commit
-  "core-turn ends a held unit's turn process only after the hold's commit — through platform-launch, by interrupting the thread that awaits the Attempt, which ends its process tree and its Enclosure, no provider named [turn-knows-no-provider] — and discards whatever that turn reports afterwards. A held unit's turn is never a command Job, the one kind whose output a cancellation keeps: command Jobs run only in a UnitOfWork, which admits no hold, or as the core's own rebase of a unit, which a hold leaves running [hold-leaves-a-running-core-rebase]."
+  "core-turn ends a held unit's turn process only after the hold's commit, by interrupting the thread that awaits its Attempt."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/stop!] :kind "guarantee" :source "judged"})
+
+(Claim held-job-report-is-discarded
+  "Of what a Job a hold cancelled reports after the hold's commit, decide keeps nothing but that its Attempt exited and that Attempt's meter [every-attempt-is-metered]."
+  {:evidence "round" :owner canvas.core.domain/decide :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
+
+(Claim workstream-command-job-is-a-landing-step
+  "decide starts a command Job on a workstream only as the step the workstream's queued landing is at, or as the core's own rebase of a unit."
+  {:evidence "round" :owner canvas.core.domain/decide :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
+
+(Claim unit-of-work-admits-no-hold
+  "decide refuses a hold on the unit of a UnitOfWork."
+  {:evidence "round" :owner canvas.core.domain/decide :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim workstream-composes-units
   "A workstream composes its units of work — each one goal and its argument in exactly one project, with its own turns and asks, its work records on the workstream's one ledger — and is the boundary core-domain decides every command about its units against — a stream of another kind, a UnitOfWork's, a Session's, the operator's, a journal's or a review loop's, is decided against its own state and holds none of them — so an invariant spanning units holds in the same commit that changes any unit: a unit's landing is refused while a unit it is ordered after has no recorded merge, naming that unit; the workstream closes only once every unit has merged or had its goal retracted; an operator ask binds calls from several units; a sibling's change withdraws an ask."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-every-outcome
-  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once — but a move of a project's main, which wakes nobody: the core rebases its units itself [main-move-wakes-no-conductor] — and a handed-over rebase nobody owes any more [overtaken-handover-is-unheard] — and an identical failure repeated is heard once: a conductor turn that failed or was cancelled gives back the items it heard, save such a rebase, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
+  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once, save what the landing queue settles by itself — an event about a unit whose change it is moving on [queued-change-is-silent] and the end of a landing Job [landing-job-end-wakes-only-for-work] — save a move of a project's main [main-move-wakes-no-conductor] — and save what is still unheard when the workstream closes, its last unit's merge included, since a closed workstream wakes no conductor: it stays in the inbox, to be heard if the workstream is reopened; and save a rebase handed over that no agent owes any more — a newer main was noted [overtaken-handover-is-unheard], or that rebase was made, recorded failed or is otherwise no longer owed — which leaves the inbox and is not given back. An identical failure repeated is heard once: a conductor turn that failed or was cancelled gives back every other item it heard, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background
@@ -118,11 +130,11 @@
   {:evidence "round" :owner core-ask-tool :reads [core-ask-tool canvas.core.ask-tool/respond canvas.core.ask-tool/content] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted
-  "An external effect a command core-writer decides produces is attempted only after a commit records it under that command's key, and once the migration is complete every external effect nido attempts is produced so."
+  "An external effect a command core-writer decides produces is attempted only after a commit records it under that command's key, and once the migration is complete every external effect nido attempts is produced so, save what a verb that installs, starts, stops, upgrades or moves the core, the intake host or the dashboard does to those services: it has to work while no core serves to record it first."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-unknown-on-recovery
-  "On recovery core-reconcile records a unit turn whose launcher died as failed with its actions unknown, so nothing runs on that unit until the unknown is settled; a session bring-up or stop a crash cut short, which is safe to repeat, is made again rather than recorded unknown."
+  "On recovery core-reconcile records a unit turn whose launcher died as failed with its actions unknown once its Enclosure is confirmed ended [reap-converges], the turn holding its unit until then, so nothing runs on that unit until the unknown is settled; what is safe to repeat and a crash cut short is made again rather than recorded unknown: a session bring-up or stop, and a step of a queued landing, whose next attempt first reads main for a push nobody answered [cut-off-push-read-from-main]."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile canvas.core.reconcile/reap!] :kind "guarantee" :source "judged"})
 
 (Claim effects-recorded-before-attempted-conductor-settles

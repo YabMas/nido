@@ -34,7 +34,7 @@
                         (land/land-cmd)))
            "nido:workstream:pr:land"
            (fn [work] (with-redefs [tasks.nido-workstream/pr-land*
-                                    (fn [_] (work) {:status :ok :via :push})]
+                                    (fn [_] (work) {:status :ok :via :queued})]
                         (with-out-str (workstream/pr-land-cmd))))}]
     (testing verb
       (is (= release/upgrade-timeout-ms (waits-in f))))))

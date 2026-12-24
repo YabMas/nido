@@ -53,6 +53,7 @@
             [nido.coordinator.record.activity :as activity]
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.records :as records]
+            [nido.coordinator.record.workstream :as cws]
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
@@ -1106,6 +1107,60 @@
   [refused]
   (str (count refused) " launch(es) were never run — " (:why (first refused))
        " — so nothing was judged and nothing is reported broken; review again once the core serves"))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  rejudge!
+  "Judge once the claims the copy of a change on a newer main leaves unjudged, and answer what
+   stands after it: `{:refuted [id] :unanswered [id] :ran? bool}` — the claims the judge found do
+   not hold, the ones it gave no verdict on, and whether it could be run: false where its launches
+   were refused or gave no verdict at all, so a judge that was never there refutes nothing. `:error`
+   says why nothing could be asked.
+
+   It asks only what the two readings the landing check makes of the copy route to the judge — the
+   change's own (`route`) and, for a design envisioned on the fabric, that design's
+   (`envision/route`) — and nothing that stands judged. It looks for no defect, repairs nothing and
+   writes no file of the change: the verdicts go to the fabric's ledgers alone, where the next
+   reading of the check finds them.
+
+   `ctx`: `:project`, `:worktree` (the copy), optional `:ws-id` and `:design`, the judge's `:dir` and
+   `:budget`; `:judge` stands in for `ev/judge!`."
+  [{:keys [project ws-id worktree design] :as ctx}]
+  (binding [launch/*refused* (atom [])]
+    (let [judge   (or (:judge ctx) ev/judge!)
+          token   (subs (str (random-uuid)) 0 8)
+          run     (str "rejudge-" (System/currentTimeMillis) "-" token)
+          chg     (change worktree)
+          outcome (outcome-of project worktree chg)
+          raised  (vec (:raised outcome))
+          {:keys [tip agenda error]} (read-change! (assoc ctx :raised raised :change chg))
+          routed  (when-not error (route tip agenda {:raised raised}))
+          mine    {:judge-truth (vec (:judge routed)) :judge-form [] :judge-just (vec (:judge-just routed))}
+          said    (when-not error
+                    (vec (concat (judge-all judge ctx tip (:judge-truth mine))
+                                 (judge-all judge ctx tip (:judge-just mine) :judge-just))))
+          wrote   (when (seq said)
+                    (rf/write-project-records! project run (impl-ids token (ev/records tip mine said (now) "judge"))))
+          ;; read once the change's own verdicts are written: a claim both readings ask about is
+          ;; then judged already for the second
+          intent  (when (and ws-id (:envisioned design))
+                    (some->> (get-in design [:intent :seq]) (cws/entry-at-seq project ws-id)))
+          reading (when (and (nil? error) intent) (ev/read! project ws-id worktree intent design))
+          unread  (when (and reading (not= :read (:status reading))) (str (:error reading)))
+          theirs  (when (and reading (nil? unread))
+                    (select-keys (ev/route reading ws-id intent design) [:judge-truth :judge-form :judge-just]))
+          asked?  (some seq (vals theirs))
+          said2   (when asked? (vec (judge ctx reading theirs)))
+          wrote2  (when (seq said2) (rf/write-records! project ws-id (ev/records reading theirs said2 (now) "judge")))
+          written (concat wrote wrote2)
+          asked   (distinct (concat (mapcat val mine) (mapcat val theirs)))
+          heard   (set (map :subject written))]
+      (cond-> {:refuted    (vec (distinct (for [r written :when (and (= :fails (:verdict r)) (some #{(:subject r)} asked))]
+                                            (:subject r))))
+               :unanswered (vec (remove heard asked))
+               :ran?       (boolean (and (empty? @launch/*refused*)
+                                         (or (empty? asked) (seq written))))}
+        (or error unread)        (assoc :error (or error unread) :ran? false)
+        (seq @launch/*refused*)  (assoc :error (outage @launch/*refused*))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   review!

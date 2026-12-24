@@ -15,6 +15,7 @@
                                               :initial #{:open} :edges {:open #{:merged :retracted}}
                                               :terminal #{:merged :retracted}}}
     [:enum :open :merged :retracted]]
+   [:unit-of-work/opened {:doc "its place among the workstream's units, by opening"} :int]
    [:unit-of-work/held? {:doc "the person holds it still: no job of it runs"
                          :lexicon/lifecycle {:doc "held and let go by the person"
                                              :initial #{false} :edges {false #{true} true #{false}}}}
@@ -41,6 +42,10 @@
       :where [[?a :operator-ask/status :open] (operator-ask/holds-still ?a ?u)]}
      {:name unit-of-work/predecessors-merged :doc "every unit it lands after has merged" :params [?u]
       :where [(not [?u :unit-of-work/lands-after ?b] (not [?b :unit-of-work/status :merged]))]}
+     {:name unit-of-work/on-its-way :doc "it is on its way to main" :params [?u]
+      :cases [{:case "its landing began" :where [[?u :unit-of-work/landing? true]]}
+              {:case "its change is in the landing queue, and needs no work"
+               :where [[?l :landing/unit-of-work ?u] [?l :landing/step ?s] [(not= ?s :needs-work)]]}]}
      {:name unit-of-work/session-ready :doc "its session is ready" :params [?u]
       :where [[?u :unit-of-work/session ?s] [?s :session/status :ready]]}]
     :lexicon/requirements
@@ -71,20 +76,22 @@
      {:name landing-order/acyclic :doc "The order has no cycle." :params [?pairs] :refusal :order-has-a-cycle
       :holds [(not [(cyclic? ?pairs)])]}
      {:name landing-order/keeps-landings-ahead
-      :doc "No unit already landing is put after one that has not merged." :params [?pairs]
+      :doc "No unit already on its way to main is put after one that has not merged." :params [?pairs]
       :refusal :order-puts-a-landing-after-unmerged
       :holds [(not [(identity ?pairs) [?pair ...]] [(identity ?pair) [?b ?a]]
-                   [?a :unit-of-work/landing? true] (not [?b :unit-of-work/status :merged]))]}]
+                   (unit-of-work/on-its-way ?a) (not [?b :unit-of-work/status :merged]))]}]
     :lexicon/actions
     [{:name :unit-of-work/open
       :doc "The conductor opens a unit on a goal in a project; its session is recorded with it, not yet up."
       :by :conductor
       :input [[:w ?w [:ref :workstream]] [:u ?u [:mint :unit-of-work]]
               [:project ?p [:schema [:enum "p1" "p2"]]] [:goal ?g [:schema :text]]]
+      :where [[?w :workstream/units-opened ?n] [(inc ?n) ?next]]
       :requires [(workstream/not-closed ?w)]
-      :effects [[:when [(not [?p :project/id _])] [:create ?p :project {}]]
+      :effects [[:set ?w :workstream/units-opened ?next]
+                [:when [(not [?p :project/id _])] [:create ?p :project {}]]
                 [:create ?u :unit-of-work {:unit-of-work/workstream ?w :unit-of-work/project ?p :unit-of-work/goal ?g
-                                           :unit-of-work/status :open :unit-of-work/held? false
+                                           :unit-of-work/opened ?n :unit-of-work/status :open :unit-of-work/held? false
                                            :unit-of-work/landing? false :unit-of-work/session ?u}]
                 [:create ?u :session {:session/unit-of-work ?u :session/status :none}]]
       :enacts {:command :open-unit :keys {:u :unit :project :project :goal :goal}}}
@@ -93,7 +100,7 @@
       :doc "The conductor retracts an open unit's goal while none of its jobs is active."
       :by :conductor
       :input [[:u ?u [:ref :unit-of-work]]]
-      :requires [(unit-of-work/open ?u) (unit-of-work/idle ?u)]
+      :requires [(unit-of-work/open ?u) (unit-of-work/idle ?u) (landing/no-push-of-it ?u)]
       :moves {?u {:unit-of-work/status [:open :retracted]}}
       :enacts {:command :retract-unit-goal :keys {:u :unit}}}
 
@@ -131,10 +138,10 @@
       :enacts {:command :begin-landing :keys {:u :unit}}}
 
      {:name :unit-of-work/record-merge
-      :doc "A job records that the unit merged: an observed fact, recorded whatever the landing order."
+      :doc "A job records that the unit merged: an observed fact, recorded whatever the landing order — but not while a push of its queued change waits for main's answer, which the queue reads and records."
       :by :job
       :input [[:u ?u [:ref :unit-of-work]]]
-      :requires [(unit-of-work/open ?u)]
+      :requires [(unit-of-work/open ?u) (landing/no-push-of-it ?u)]
       :moves {?u {:unit-of-work/status [:open :merged] :unit-of-work/landing? #{[true false] [false false]}}}
       :enacts {:command :record-merge :keys {:u :unit}}}
 
@@ -180,10 +187,17 @@
       :then [[:create _ :inbox-item {:inbox-item/kind :unit-released :inbox-item/unit ?u :inbox-item/status :unheard}]]}
 
      {:name :unit-of-work/merge-spends-the-merge-grant
-      :doc "A merge spends the workstream's merge grant."
+      :doc "A merge spends the workstream's merge grant, unless another unit's change is queued under it."
       :when [:becomes ?u :unit-of-work/status :merged]
       :order 1
-      :where [[?g :grant/kind :merge]]
+      :where [[?g :grant/kind :merge] (not [?l :landing/unit-of-work ?v] [(not= ?u ?v)])]
+      :then [[:delete ?g :grant]]}
+
+     {:name :unit-of-work/retracting-a-queued-one-spends-its-land
+      :doc "Retracting a unit whose change is queued spends the Land it was queued under."
+      :when [:becomes ?u :unit-of-work/status :retracted]
+      :order 1
+      :where [[?l :landing/unit-of-work ?u] [?g :grant/kind :merge]]
       :then [[:delete ?g :grant]]}
 
      {:name :unit-of-work/merge-is-heard
@@ -209,9 +223,9 @@
       :about [?u :unit-of-work]
       :violation [[?u :unit-of-work/held? true] (unit-of-work/busy ?u)]}
      {:name :unit-of-work/lands-after-its-predecessors :system :landed-before-predecessor
-      :doc "A unit landing has every unit it lands after merged."
+      :doc "A unit on its way to main has every unit it lands after merged."
       :about [?u :unit-of-work]
-      :violation [[?u :unit-of-work/landing? true] (not (unit-of-work/predecessors-merged ?u))]}
+      :violation [(unit-of-work/on-its-way ?u) (not (unit-of-work/predecessors-merged ?u))]}
      {:name :unit-of-work/held-still-by-its-asks :system :ask-concerns-a-running-unit
       :doc "No job runs in a unit an open ask holds still."
       :about [?u :unit-of-work]

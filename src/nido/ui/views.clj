@@ -2757,6 +2757,23 @@
                 (list (str project "/" ws) (cond run? " (run)" discarded? " (discarded)" closed? " (closed)")
                       " · unit " unit " — kept " [:code (str path)]))}))
 
+(defn- flaky-notice
+  "The tests that failed on a landing and passed when run again: the change landed, so this is the
+   one place a person learns of them. Each names the landings it was seen on. `flaky` is nil when it
+   could not be read, which is said."
+  [flaky]
+  (notice-card
+   {:title    "Flaky tests"
+    :headline (if (nil? flaky)
+                "could not be read"
+                (str (count flaky) (if (= 1 (count flaky)) " test" " tests") " passed only on a rerun"))
+    :lines    (for [{:keys [project test landings]} flaky]
+                (list [:code test] " · " project " · " (count landings)
+                      (if (= 1 (count landings)) " landing: " " landings: ")
+                      (str/join ", " (for [{:keys [ws commit at]} landings]
+                                       (str ws " at " (subs (str commit) 0 (min 8 (count (str commit))))
+                                            " on " (subs (str at) 0 (min 10 (count (str at)))))))))}))
+
 (defn- fetched-words
   "When origin was last fetched, as a person reads it: `ms` epoch millis, or nil when unknown."
   [ms]
@@ -2839,10 +2856,11 @@
    A value that could not be read (nil) is said on its card rather than shown as
    zero, since zero is the reading that nothing needs anyone.
 
-   `notices` — {:casualties [..] :refused [..]} — are what nido wants a person to know that is no
+   `notices` — {:casualties [..] :refused [..] :flaky [..]} — are what nido wants a person to know that is no
    workstream's question, so they are here and never in the needs-you list. Shown only when there
    is one: a notice of nothing is noise. `:refused` is nil when it could not be read, which its
-   notice says rather than showing none.
+   notice says rather than showing none; `:flaky`, the tests that passed only on a landing's rerun,
+   reads the same way.
 
    `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
@@ -2887,7 +2905,9 @@
        :lines    ["where nido's work spent them, by workstream, stage and role"]})
      (when (seq casualties) (casualties-notice casualties))
      (let [refused (:refused notices [])]
-       (when (or (nil? refused) (seq refused)) (refused-notice refused)))]))
+       (when (or (nil? refused) (seq refused)) (refused-notice refused)))
+     (let [flaky (:flaky notices [])]
+       (when (or (nil? flaky) (seq flaky)) (flaky-notice flaky)))]))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :any]] :string]}
   operations-home-fragment

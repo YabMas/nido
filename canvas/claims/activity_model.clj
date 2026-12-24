@@ -54,7 +54,7 @@
   {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of Activity] :kind "guarantee" :source "judged"})
 
 (Claim land-is-a-grant-not-a-landing
-  "The person's Land is a grant, not a landing: core-resolve! answers it by recording a :merge grant by the person in the core — first renewing a refused landing, at :landing-refused — and lands nothing itself; the landing is made by whoever runs the project's landing, the seat under that grant or an agent or person running bb nido:land or the manual recipe in CLAUDE.md."
+  "The person's Land is a grant, not a landing: core-resolve! answers it by recording a :merge grant by the person in the core — first renewing a refused landing, at :landing-refused — and lands nothing itself; the landing is made by whatever runs the project's landing: under that grant the core's landing queue where the project pushes main and the seat where it lands a PR, or an agent or person running bb nido:land or the manual recipe in CLAUDE.md."
   {:evidence "round" :owner coordinator-work :reads [core-resolve! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim terminal-rows-say-the-category

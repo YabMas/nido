@@ -480,8 +480,26 @@
   nido:land
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:land:check and then bb nido:test there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and moves the dashboard alone onto it instead (bb nido:core:upgrade :only dashboard: a new release, the dashboard's own link core/dashboard pointed at it, the dashboard alone restarted and put back on the release it ran when it does not serve), with no core upgrade; the core and the intake host keep running on core/current. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
+   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. First prepare it, outside the merge lane: copy its arc onto origin's main in a workspace of the landing's own and read bb nido:land:check there, having claims main's move left unjudged judged once. Then, in a :landing Job that waits for the merge lane with the landings the queue starts: check it again only if main moved, run bb nido:test there (an arc that changes only the Surface band runs only the tests that reach Surface), run the tests that failed once more, have the core admit the push, push main and record the landing on the worktree's workstream. The services' upgrade onto it is left owed, and the core starts it (nido:land:upgrade). Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Says how it ended, and exits non-zero when nothing was pushed. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
+
+  nido:land:step
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
+   :doc "Run by the core's landing queue, as the Job it opened: prepare or land the queued change of a workstream's unit and submit how it ended. :project <p> :ws-id <id> :unit <unit> :step <prepare|land>"
+   :task (apply nido-land/step-cmd *command-line-args*)}
+
+  nido:land:upgrade
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
+   :doc "Put the mothership's services onto what the landings since the last upgrade owe: the core upgrade, or the dashboard's move alone when every one of them was Surface-only. Runs as a :core-upgrade Job that waits for the merge lane, so never beside a landing. The core starts it when it is due; run it by hand to have it sooner. It first reads main for any push of a landing by hand whose end nobody recorded, and records it; with :settle true, which the core runs when one stands unanswered, it does only that, as a :landing-settle Job waiting for the same lane. [:settle true]"
+   :task (apply nido-land/upgrade-cmd *command-line-args*)}
+
+  nido:land:figures
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
+   :doc "How a project's landings went over a window, beside the figures from before the queue: attempts and merge-lane minutes by result, what each part of a pushed landing took, and why the others did not land. [:project nido] [:days 7]"
+   :task (apply nido-land/figures-cmd *command-line-args*)}
 
   nido:verify
   {:admission :light
@@ -498,7 +516,7 @@
   nido:land:check
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Refuse a landing whose design does not stand: retracted, never decided, or decided on a survey retracted since. Exits non-zero and prints the way out. [:cwd <dir>] [:ws-cwd <dir> — hold :cwd's files to this worktree's workstream]"
+   :doc "Refuse a landing whose design does not stand: retracted, never decided, or decided on a survey retracted since. Exits non-zero and prints the way out. [:cwd <dir>] [:ws-cwd <dir> — hold :cwd's files to this worktree's workstream] [:report <file> — also write what each question answered, as data]"
    :task (apply nido-land/cmd *command-line-args*)}
 
   nido:recovery:failures
@@ -582,7 +600,7 @@
   nido:test
   {:admission :light
    :requires ([tasks.nido-test :as nido-test])
-   :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served); refused, before it queues, in a session whose workstream's design is not cleared to be built. `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix> or :namespaces [ns …] narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: half of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine free)."
+   :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served); refused, before it queues, in a session whose workstream's design is not cleared to be built. `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix>, :namespaces [ns …] or :tests [ns/deftest … ns …] (those tests and no other) narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: half of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine free)."
    :task (apply nido-test/run *command-line-args*)}
 
 
@@ -1019,7 +1037,7 @@
   nido:workstream:pr:land
   {:admission :light
    :requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main nido:land). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."
+   :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main puts the unit's change in the landing queue, where nido lands it). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."
    :task (apply nido-workstream/pr-land-cmd *command-line-args*)}
 
   nido:rebase:step

@@ -804,7 +804,10 @@
         ds    (remove nil? (#'b/dispatch {op {:state st}} 200 (constantly true)))]
     (is (= {"land-1" :admit-job "land-2" :starve-job "test-1" :admit-job}
            (into {} (map (juxt (comp :job :command) (comp :command :command))) ds))
-        "one landing at a time; a Job of another type waits on no lane"))
+        "one landing at a time; a Job of another type waits on no lane")
+    (is (some #{{:resource "merge-lane" :amount 1}}
+              (get-in (open st "settle-1" :landing-settle 130) [:jobs "settle-1" :machine :requests]))
+        "main is read for a push by hand only where none can be on its way"))
   (testing "a Job the core starts whose spec names the type requests it as a client's does"
     (let [started  #(step! d/empty-state {:command :start-job :job "j" :unit nil :now 100
                                           :spec {:instructions "x" :job-type %}})

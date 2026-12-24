@@ -111,6 +111,36 @@
           (is (= (logged o) (logged again))))
         (is (= [{"conv-a" {"m" {:input 4}}}] (spent)) "its tokens counted once")))))
 
+(deftest an-admitted-push-is-placed-at-its-own-commit
+  ;; [owed-upgrade-names-the-newest-landing] whatever position its sender named
+  (with-writer [w s db {}]
+    (answer (writer/submit! w (open-unit "other" "k0" "u")))
+    (let [a (answer (writer/submit! w {:key "p" :ws "ws" :command {:command :admit-push :commit "c" :by-hand? true :position 1}}))]
+      (is (= [(:position a)] (map :place (:events a))))
+      (is (= {"c" (:position a)} (:pushes (store/state s "ws"))))
+      (let [r (store/open-reader db)]
+        (try (is (= (store/state s "ws") (store/state r "ws")) "and the log folds to it")
+             (finally (store/close r)))))))
+
+(deftest every-commit-is-handed-on-and-each-stream-published-at-its-last
+  (let [published (atom []) committed (atom [])]
+    (with-writer [w s db {:publish #(swap! published conj (mapv (juxt :ws :pos) %))
+                          :committed #(swap! committed conj (mapv (juxt :ws :pos :superseded? :followed?) %))}]
+      (let [ps (doall (for [i (range 40)] (writer/submit! w (open-unit (str "ws" (mod i 2)) (str "k" i) (str "u" i)))))]
+        (doseq [p ps] (answer p))
+        (is (within #(= 40 (count (mapcat identity @committed)))))
+        (let [all (mapcat identity @committed)]
+          (is (= (sort (map second all)) (map second all)) "every commit, once, in commit order")
+          (is (= (sort (map :position (map answer ps))) (map second all))))
+        (doseq [[batch pub] (map vector @committed @published)]
+          (let [last-of (into {} (map (fn [[ws pos]] [ws pos])) batch)]
+            (is (= (sort-by second (vec last-of)) pub) "a batch publishes each stream at its last commit")
+            (is (every? (fn [[ws pos sup?]] (= (boolean sup?) (not= pos (last-of ws)))) batch)
+                "and marks every earlier commit of that stream superseded")
+            (is (= (map (fn [[_ pos]] (not= pos (second (last batch)))) batch)
+                   (map (fn [[_ _ _ followed?]] (boolean followed?)) batch))
+                "and every commit but the batch's last followed")))))))
+
 (deftest nothing-leaves-before-its-commit-is-durable
   ;; The gate is observed from a second connection: when a caller is answered, and when a change
   ;; is published, another reader already sees the command committed.

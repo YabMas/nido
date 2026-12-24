@@ -277,6 +277,8 @@
     (try
       (with-redefs-fn (assoc redefs
                              #'front/tick-ms 20
+                             ;; the real one ends this process, and with it every namespace after this one
+                             #'front/exit! (fn [& _])
                              #'state/front-config-file (constantly cfg-f)
                              #'cold-starts/record! (fn [e]
                                                      (swap! tried inc)
@@ -294,7 +296,10 @@
               (let [n @tried]
                 (Thread/sleep 200)
                 (is (= n @tried) "and once written it is written no more"))
-              (finally (future-cancel watcher))))))
+              ;; ended by its config file going, while `exit!` is still stubbed: a cancel may be
+              ;; swallowed by the tick it interrupts, leaving it to run on past the stub
+              (finally (fs/delete-if-exists cfg-f)
+                       (is (not= ::running (deref watcher 5000 ::running))))))))
       (finally (cleanup fx)))))
 
 (deftest a-stopping-front-writes-the-starts-it-has-yet-to-record

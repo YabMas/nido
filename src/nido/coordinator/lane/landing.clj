@@ -9,13 +9,11 @@
    binding (`ws/recipe-binding`) and nowhere else; a workstream bound to none lands by no default."
   (:require
    [babashka.fs :as fs]
-   [clojure.java.io :as io]
    [clojure.string :as str]
-   [nido.coordinator.agent :as agent]
    [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
    [nido.github.client :as github]
-   [nido.platform.clutch :as clutch]
    [nido.platform.project :as project]))
 
 (defn- refusal [detail] {:error :refused :detail detail})
@@ -38,85 +36,42 @@
     (lands-pr? (:landing b))
     {:error :unbound :detail (str "Workstream " ws-id " " ws/unbound-why)}))
 
-(def ^:private tail-lines
-  "How many of its last output lines a :push-main run that refused before its gate answered is
-   quoted in."
-  20)
-
-(defn- ^{:malli/schema [:=> [:cat [:sequential :string] :int] [:or [:map [:status [:= :ok]]] [:map [:error :keyword]]]]}
-  push-main-answer
-  "What a `bb nido:land` run that printed `lines` (its output and error output, in the order they
-   came) and exited `exit` answers: ok once it printed a `land pushed · ` line, whatever its exit
-   code — main took it, and a recording or upgrade that failed after the push is no refusal — or
-   exit zero; else a refusal in the words it reported: its `land REFUSED · ` line with every
-   line that continues it, and the way out it printed after it, or — a run that failed before the
-   gate answered — its last lines, never the exit code alone."
-  [lines exit]
-  (let [lines (vec lines)]
-    (cond
-      (or (zero? exit) (some #(str/starts-with? % "land pushed · ") lines))
-      {:status :ok :via :push}
-
-      :else
-      (let [at (last (keep-indexed #(when (str/starts-with? %2 "land REFUSED · ") %1) lines))]
-        (refusal
-         (if at
-           ;; The refusal whole — its continuation lines, such as the stderr a failed fetch carries,
-           ;; included — then the way out under "How to clear it:", every line of it.
-           (let [after (subvec lines (inc at))
-                 how   (first (keep-indexed #(when (= "How to clear it:" (str/trim %2)) %1) after))
-                 words (->> (if how (subvec after 0 how) after)
-                            (cons (nth lines at))
-                            reverse (drop-while str/blank?) reverse)
-                 way   (when how (map str/trim (remove str/blank? (subvec after (inc how)))))]
-             (str/join "\n" (cond-> (vec words)
-                               (seq way) (into (cons "How to clear it:" way)))))
-           (let [tail (take-last tail-lines (remove str/blank? lines))]
-             (str "bb nido:land exited " exit " before its gate answered"
-                  (if (seq tail)
-                    (str ". Its last lines:\n" (str/join "\n" tail))
-                    ", printing nothing")))))))))
-
-(def ^:private landing-budget
-  "How long a :push-main landing may run as its Job: a fetch, the whole suite and the design check,
-   a push and a core upgrade."
-  "2h")
+(defn- unit-in
+  "The open unit of committed core `state` whose session works in `dir`, or nil."
+  [state dir]
+  (let [at #(some-> % str not-empty fs/canonicalize str)]
+    (some (fn [u] (when (and (= :open (:status u)) dir (= (at dir) (at (get-in u [:session :cwd])))) (:id u)))
+          (sort-by :id (vals (:units state))))))
 
 (defn- push-main!
-  "Run `bb nido:land` in `dir` — the worktree's own verb, so the gate that runs is the one the
-   change carries — as a :landing Job opened through the job-client under the calling Job, else
-   its clutch's operator, with this process as its Launcher, answering its result
-   (`push-main-answer`). Its output is passed through as it prints and its error output once it
-   ends, and both are kept, so a refusal is answered in the words it reported. It acts for this
-   process's clutch: the worktree lies outside the home, so it would resolve none from its cwd."
-  [dir]
-  (if (str/blank? (str dir))
-    (refusal "a :push-main landing needs the workstream's worktree, and none was given")
-    (let [tmp (fs/create-temp-dir {:prefix "nido-landing-"})
-          out (str (fs/path tmp "out"))
-          err (str (fs/path tmp "err"))]
-      (try
-        (let [a    (agent/launch! {:argv ["bb" "nido:land"] :cwd (str dir)
-                                   ;; This launch IS the landing's Job: tell the verb so, or it
-                                   ;; opens a second :landing Job that Starves on the merge lane
-                                   ;; this one holds [kept-verb-outlives-starter].
-                                   :env (assoc (clutch/child-env) "NIDO_LANDING_JOB" "1")
-                                   :job-type :landing :or-operator? true :fresh-log? true
-                                   :out-file out :err-file err :budget landing-budget})
-              text (fn [f] (try (slurp f) (catch Exception _ "")))
-              e    (text err)
-              _    (when (seq e) (binding [*out* *err*] (print e) (flush)))
-              kept (vec (concat (str/split-lines (text out)) (when (seq e) (str/split-lines e))))
-              exit (case (:answer a)
-                     :succeeded 0
-                     :ended     (if (= :exited (get-in a [:outcome :ended])) (get-in a [:outcome :exit]) -1)
-                     -1)]
-          (push-main-answer (cond-> kept
-                              (not (#{:succeeded :ended} (:answer a)))
-                              (conj (str "the landing's Job did not run: " (name (:answer a)) " "
-                                         (or (some-> (:reason a) name) (:cause a) (:because a) ""))))
-                            exit))
-        (finally (try (fs/delete-tree tmp) (catch Exception _ nil)))))))
+  "Queue the change of workstream `ws-id` for main: the core lands it from there — prepared, tested
+   and pushed as its own Jobs — and says on the ledger how each attempt ended, so nothing is awaited
+   here. It is the change of the unit working in `dir`, else the one the workstream's landing order
+   puts next. One the queue already moves on is answered as queued. {:status :ok :via :queued}, or
+   the core's refusal in words: without the person's Land there is nothing to queue it under."
+  [project ws-id dir]
+  (let [k    (client/ws-key project ws-id)
+        unit (unit-in (client/value! (client/state k) :state) dir)
+        o    (client/command! k (str "queue-landing/" (random-uuid))
+                              (cond-> {:command :queue-landing} unit (assoc :unit unit)))
+        why  (:refused o)]
+    (cond
+      (:events o)                        {:status :ok :via :queued}
+      (= :already-queued (:reason why))  {:status :ok :via :queued}
+      (= :not-granted (:reason why))
+      (refusal (str "The person has not pressed Land, so nido has nothing to queue this change under. "
+                    "Press Land, or land it by hand with `bb nido:land` in its working copy."))
+      (= :unit-not-open (:reason why))
+      (refusal (str "No unit of this workstream is open with the change, so nido has no session to land it "
+                    "from. Land it by hand with `bb nido:land` in its working copy."))
+      (= :another-change-queued (:reason why))
+      (refusal (str "Unit " (:unit why) "'s change of this workstream is in the landing queue already, and a "
+                    "workstream lands one change at a time."))
+      :else
+      (refusal (str "The core did not queue the change to land: "
+                    (or (:message why) (some-> (:reason why) name)
+                        (get-in o [:unavailable :message]) (pr-str (:error o)))
+                    ".")))))
 
 (defn- parse-ref
   "A :github ref `owner/repo#n` as {:id :repo :n}, or nil when it is not one. :id is the ref as
@@ -448,7 +403,8 @@
    that changes its declaration later moves no workstream already bound:
    :pr-auto lands the PR as one merge — collapsing the GitHub stack it tops, then auto-merge, its
    merge queue, or a squash-merge where its repository has neither (github/land-pr!) — :pr-squash
-   squash-merges it now the same way (github/squash-pr!), :push-main runs `bb nido:land` in :dir.
+   squash-merges it now the same way (github/squash-pr!), :push-main queues the change working in
+   :dir for main in the core (`push-main!`), whose landing queue lands it.
 
    The PR is :pr (`owner/repo#n`, which the caller has already checked is the workstream's own),
    or with no :pr the one `settle` finds among :prs, the workstream's own :github refs. Either is
@@ -485,7 +441,7 @@
             own  (into [] (comp (keep parse-ref) (distinct-by (juxt :repo :n))) prs)
             [landed r]
             (cond
-              (= :push-main l) [nil (push-main! dir)]
+              (= :push-main l) [nil (push-main! project ws-id dir)]
 
               (and (some? pr) (nil? (parse-ref pr)))
               [nil (refusal (str "a " (name l) " landing needs the workstream's own PR as owner/repo#n, and got "

@@ -6,8 +6,9 @@
    1. in a suite child (NIDO_TEST_HOME set), run its shard;
    2. given `--`, run the argv after it holding the slot, with the hold handed to it, and exit with
       its exit code;
-   3. given :only <ns-prefix> or :namespaces [ns …], run that narrowed selection of nido's own
-      suite of the loaded tree, taking no slot, wherever it is run from;
+   3. given :only <ns-prefix>, :namespaces [ns …] or :tests [ns/deftest … ns …] — the tests
+      named and no other — run that narrowed selection of nido's own suite of the loaded tree,
+      taking no slot, wherever it is run from;
    4. given :suite :own, run nido's own full suite of the loaded tree holding the slot;
    5. run from a session worktree or session home of any project, nido's own included, run that
       session's project's declared :test-command holding the slot — an argv as a process in the
@@ -93,11 +94,29 @@
                  (or (nil? named) (contains? named ns-sym))))
           nses))
 
-(defn- named-set
-  "The named set of test namespaces in `opts`, or nil when none is named."
+(defn- named-tests
+  "The tests `opts` names by :tests, each namespace → the set of its deftests named, or nil for the
+   whole namespace; nil when it names none. A test is named `ns/deftest`, a whole namespace by its
+   bare name — how a SuiteReport's failing tests are asked for again."
   [opts]
-  (when-let [v (:namespaces opts)]
-    (set (map (comp symbol str) (if (sequential? v) v [v])))))
+  (when-let [v (:tests opts)]
+    (reduce (fn [m t]
+              (let [[n test] (str/split (str t) #"/" 2)
+                    n (symbol n)]
+                (cond
+                  (nil? test)                              (assoc m n nil)
+                  (and (contains? m n) (nil? (get m n)))   m
+                  :else                                    (update m n (fnil conj (sorted-set)) test))))
+            (sorted-map) (if (sequential? v) v [v]))))
+
+(defn- named-set
+  "The named set of test namespaces in `opts`, those of the tests it names included, or nil when
+   none is named."
+  [opts]
+  (let [v (:namespaces opts)
+        tests (named-tests opts)]
+    (when (or v tests)
+      (into (set (keys tests)) (map (comp symbol str)) (if (or (nil? v) (sequential? v)) v [v])))))
 
 (defn- discover-test-namespaces
   "Find test namespaces under test/ of `root` (the current directory by default), narrowed by
@@ -232,12 +251,27 @@
                          (report m))]
       (f))))
 
+(defn- test-named!
+  "Run the deftests `names` of the loaded `ns-sym` and no other, under the namespace's fixtures,
+   answering their counts. A name it holds no deftest by is its error, so a test that is gone is
+   never read as one that passed."
+  [ns-sym names]
+  (binding [t/*report-counters* (ref t/*initial-report-counters*)]
+    (t/do-report {:type :begin-test-ns :ns (the-ns ns-sym)})
+    (let [found (into {} (for [n names] [n (ns-resolve ns-sym (symbol n))]))]
+      (doseq [[n v] found :when (not (:test (meta v)))]
+        (t/do-report {:type :error :message (str ns-sym " holds no test " n) :expected n :actual nil}))
+      (t/test-vars (filter (comp :test meta) (vals found))))
+    (t/do-report {:type :end-test-ns :ns (the-ns ns-sym)})
+    @t/*report-counters*))
+
 (defn- run-ns!
-  "Load `ns-sym` and run its tests, answering their counts. A namespace that does not load is
-   reported as its one error, so the shard's later namespaces still run."
-  [ns-sym]
+  "Load `ns-sym` and run its tests — all of them, or the deftests `names` alone — answering their
+   counts. A namespace that does not load is reported as its one error, so the shard's later
+   namespaces still run."
+  [ns-sym names]
   (try (require ns-sym)
-       (t/test-ns ns-sym)
+       (if names (test-named! ns-sym names) (t/test-ns ns-sym))
        (catch Throwable e
          (t/do-report {:type :error :ns ns-sym :message (str "loading " ns-sym " failed")
                        :expected nil :actual e})
@@ -257,6 +291,7 @@
   ;; over the same domain, one per nido home a test points at.
   (client/use-local!)
   (let [only (some-> (:only opts) str)
+        tests (named-tests opts)
         nses (discover-test-namespaces only (named-set opts))]
     (when (empty? nses)
       (println "No test namespaces found." (when only (str "filter: " only)))
@@ -271,7 +306,7 @@
                      (for [ns-sym nses]
                        (let [t0 (System/nanoTime)
                              _  (mark! [:start (str ns-sym)])
-                             r  (recording-failures mark! ns-sym #(run-ns! ns-sym))]
+                             r  (recording-failures mark! ns-sym #(run-ns! ns-sym (get tests ns-sym)))]
                          (mark! [:end (str ns-sym)])
                          (swap! times assoc ns-sym (max 1 (quot (- (System/nanoTime) t0) 1000000)))
                          (when out (spit out (pr-str @times)))
@@ -584,15 +619,20 @@
 (defn- start-bb-shard!
   "Start one bb shard over `nses` in `child`, its stdout and stderr into one file of its machine
    directory, read whole once it exits."
-  [root child nses]
+  [root child nses tests]
   (let [out (str (fs/path (:machine child) "out.log"))
+        named (select-keys tests nses)
         tf  (str (fs/path (:machine child) "timings.edn"))
         ff  (str (fs/path (:machine child) "failures.edn"))]
     (assoc child
            :out out :timings-file tf :failures-file ff :nses nses
-           :proc (suite-job! ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
-                              "--config" (str (fs/path root "bb.edn")) "nido:test"
-                              ":namespaces" (pr-str (vec nses))]
+           :proc (suite-job! (cond-> ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
+                                      "--config" (str (fs/path root "bb.edn")) "nido:test"
+                                      ":namespaces" (pr-str (vec nses))]
+                               (seq named)
+                               (conj ":tests" (pr-str (vec (mapcat (fn [[n ts]]
+                                                                     (if ts (map #(symbol (str n) %) ts) [n]))
+                                                                   named)))))
                              root (suite-env (:machine child) (assoc (:env child) timings-out-env tf
                                                                      failures-out-env ff))
                              out bb-shard-cpu))))
@@ -607,13 +647,27 @@
             (if (empty? nses) ::none (vec nses)))
     :else nil))
 
+(defn- deftests-of
+  "The names of the deftests the test-jvm/ source of `ns-sym` under `root` holds, read off its text:
+   the runner selects by test or by namespace, never both, so a whole namespace asked for beside
+   single tests is asked for test by test."
+  [root ns-sym]
+  (let [f (fs/path root "test-jvm" (str (-> (str ns-sym) (str/replace "." "/") (str/replace "-" "_")) ".clj"))]
+    (map second (re-seq #"(?m)^\(deftest\s+(?:\^\S+\s+)*([^\s()]+)" (slurp (str f))))))
+
 (defn- jvm-selection
-  "The test runner's arguments selecting what the JVM suite runs: each named namespace, else
+  "The test runner's arguments selecting what the JVM suite runs: the tests `tests` names in `nses`
+   and no other where it names any there, else each named namespace, else
    every namespace under the prefix `only` whose name ends -test — the runner's own default
    filter, which a -r regex replaces, so a prefix alone would load test-jvm/'s helpers and benches
    as tests — else none, for all of it."
-  [only nses]
+  [root only nses tests]
   (cond
+    (some tests nses)
+    (vec (mapcat (fn [n] (into ["-n" (str n)]
+                               (mapcat #(vector "-v" (str n "/" %)))
+                               (or (get tests n) (deftests-of root n))))
+                 nses))
     nses (vec (mapcat (fn [n] ["-n" (str n)]) nses))
     only ["-r" (str "^(?=" (java.util.regex.Pattern/quote only) ").*-test$")]
     :else []))
@@ -622,12 +676,12 @@
   "Start the JVM suite (test-jvm/, through deps.edn's :core-test alias) in `child`. These are the
    coordination core's tests, which need a classpath bb cannot give them. `only` narrows them by
    namespace prefix and `nses` names them, as they narrow the bb suite."
-  [root child only nses]
+  [root child only nses tests]
   (let [out (str (fs/path (:machine child) "out.log"))]
     (assoc child
            :out out
            :proc (suite-job! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
-                                   (jvm-selection only nses))
+                                   (jvm-selection root only nses (or tests {})))
                              root (suite-env (:machine child) (:env child)) out jvm-suite-cpu))))
 
 (defn- counts
@@ -672,24 +726,51 @@
            {:ns nil :failing []}
            (str/split-lines (or text "")))))
 
+(defn- cut-short?
+  "Whether a child that ran to an exit ended before it ran all it was given, whatever it exited
+   with — a test that ends its process with 0 among them: a bb shard by a namespace of its :nses it
+   never ended, the JVM suite by the summary its runner prints last."
+  [{:keys [exit nses failures-file text]}]
+  (boolean
+   (and (int? exit) (not (neg? exit))
+        (if nses
+          (let [ended (if (and failures-file (fs/exists? failures-file))
+                        (set (keep #(try (let [[k n] (edn/read-string %)] (when (= :end k) n))
+                                         (catch Exception _ nil))
+                                   (str/split-lines (slurp failures-file))))
+                        #{})]
+            (not-every? (comp ended str) nses))
+          (not (re-find #"Ran \d+ tests containing \d+ assertions\." (or text "")))))))
+
+(defn- marked
+  "Child `c`, its :exit known where it has one, with its output as :text and :cut-short? saying
+   whether it was (`cut-short?`): an exit of 0 from one cut short is no pass, and becomes 1."
+  [{:keys [out] :as c}]
+  (let [c   (assoc c :text (try (slurp out) (catch Exception _ "")))
+        cut (cut-short? c)]
+    (cond-> (assoc c :cut-short? cut)
+      (and cut (zero? (:exit c))) (assoc :exit 1))))
+
 (defn- suite-report
   "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
    exit, and every test any child reported failing or erroring, by namespace and deftest — a bb
    shard's from the lines it wrote as it ran, with each namespace it started and never ended as
    failing whole, the JVM suite's from its output — with each child that exited non-zero while
    reporting no failing or erroring test marked an unnamed failure, a namespace it never ended
-   being none it reported."
+   being none it reported. One marked :cut-short? (`cut-short?`) is an unnamed failure whatever it
+   reported: running again the tests it named would leave out those it never came to."
   [exit outputs]
-  (let [per (mapv (fn [{:keys [label exit failures-file text]}]
+  (let [per (mapv (fn [{:keys [label exit failures-file text cut-short?]}]
                     (let [{:keys [reported unended]} (if failures-file
                                                        (shard-failing failures-file)
                                                        {:reported (output-failing text) :unended []})]
-                      {:child label :exit exit :reported reported :failing (into reported unended)}))
+                      {:child label :exit exit :reported reported :failing (into reported unended)
+                       :cut-short? cut-short?}))
                   outputs)]
     {:exit     exit
-     :children (mapv (fn [{:keys [child exit reported]}]
+     :children (mapv (fn [{:keys [child exit reported cut-short?]}]
                        {:child child :exit exit
-                        :unnamed-failure (boolean (and (not= 0 exit) (empty? reported)))})
+                        :unnamed-failure (boolean (or cut-short? (and (not= 0 exit) (empty? reported))))})
                      per)
      :failing  (vec (distinct (mapcat :failing per)))}))
 
@@ -740,10 +821,8 @@
   (let [started @(:started h)]
     (when (seq started)
       (let [snap (with-meta
-                   (suite-report 2 (mapv (fn [{:keys [proc out] :as c}]
-                                           (assoc c
-                                                  :exit (let [r (:run proc)] (when (and r (realized? r)) @r))
-                                                  :text (try (slurp out) (catch Exception _ ""))))
+                   (suite-report 2 (mapv (fn [{:keys [proc] :as c}]
+                                           (marked (assoc c :exit (let [r (:run proc)] (when (and r (realized? r)) @r)))))
                                          started))
                    {::snapshot true})]
         (swap! (:report h) (fn [r] (if (or (nil? r) (::snapshot (meta r))) snap r)))))))
@@ -801,25 +880,43 @@
           (some #(and (int? %) (pos? %)) bad) (apply max (filter #(and (int? %) (pos? %)) bad))
           :else               1)))
 
+(defn- suite-root
+  "The tree whose suite runs: the loaded one, or, when that is a copy that holds no tests — a core
+   release — the source checkout it records."
+  []
+  (let [root (core/loaded-root)]
+    (if (some #(fs/exists? (fs/path root %)) ["test" "test-jvm"])
+      root
+      (core/nido-source-dir))))
+
 (defn- run-in-children!
   "The parent's run, over `h`: plan, reserve, start every child at once and wait for them all; then
    print each one's output whole, one summary over them all, and record the shards' times. Answers
    the exit code — the worst child's, or 2 on a refusal. Every machine directory and child process
    is held in `h` the moment it exists, so `release!` reaches all of them however this ends."
   [h opts n]
-  (let [root   (core/nido-source-dir)
+  (let [root   (suite-root)
         only   (some-> (:only opts) str)
         named  (named-set opts)
+        tests  (named-tests opts)
         fukan? (partial starts-fukan? root)
-        nses   (cond->> (discover-test-namespaces root only named)
-                 (:skip-fukan opts) (remove fukan?))
+        found  (discover-test-namespaces root only named)
+        nses   (cond->> found (:skip-fukan opts) (remove fukan?))
         plan   (suite-plan nses (read-timings) n fukan?)
         jvm    (jvm-namespaces root only named)
-        wanted (+ (count plan) (if (= ::none jvm) 0 1))]
+        wanted (+ (count plan) (if (= ::none jvm) 0 1))
+        ;; one :skip-fukan leaves out is there all the same, and stops no other from running
+        absent (remove (into (set found) (when (vector? jvm) jvm)) (keys tests))]
     (when (empty? nses)
       (println "No bb test namespaces found." (when only (str "filter: " only))))
-    (if (zero? wanted)
-      0
+    (cond
+      ;; tests asked for by name are run or the run is refused: one that is gone never reads as passed
+      (seq absent)
+      (do (binding [*out* *err*]
+            (println (str "bb nido:test refused: no test namespace " (str/join ", " absent))))
+          2)
+      (zero? wanted) 0
+      :else
       (let [{:keys [children refused]} (reserve-children! h wanted)]
         (if refused
           (do (binding [*out* *err*] (println (str "bb nido:test refused: " refused)))
@@ -833,12 +930,12 @@
                 ;; still reports what they reported (`snapshot-report!`)
                 began!  (fn [c] (swap! (:started h) conj c) c)
                 shards  (mapv (fn [i c ns]
-                                (began! (assoc (begun #(start-bb-shard! root c ns))
+                                (began! (assoc (begun #(start-bb-shard! root c ns tests))
                                                :label (str "bb shard " (inc i) "/" (count plan)))))
                               (range) made plan)
                 started (cond-> shards
                           (not= ::none jvm)
-                          (conj (began! (assoc (begun #(start-jvm-suite! root (peek made) only jvm))
+                          (conj (began! (assoc (begun #(start-jvm-suite! root (peek made) only jvm tests))
                                                :label "JVM suite"))))
                 ;; each child's time is taken as it exits, not as this thread reaches it
                 waits   (mapv (fn [{:keys [proc]}]
@@ -847,7 +944,7 @@
                               started)
                 done    (mapv (fn [c w] (merge c @w)) started waits)
                 wall    (- (System/currentTimeMillis) t0)
-                outputs (mapv #(assoc % :text (try (slurp (:out %)) (catch Exception _ ""))) done)
+                outputs (mapv marked done)
                 total   (apply merge-with + (map (comp counts :text) outputs))]
             (doseq [{:keys [label text exit nses]} outputs]
               (println (str "\n══ " label (when nses (str " · " (count nses) " namespaces"))
@@ -869,8 +966,9 @@
                             (when (seq failed)
                               (str ", nonzero exit: " (str/join ", " (map :label failed)))))
                           " · wall " (secs wall) " ══"))
-            (doseq [{:keys [label ms exit]} outputs]
-              (println (str "  " label " · " (secs ms) " · exit " exit)))
+            (doseq [{:keys [label ms exit cut-short?]} outputs]
+              (println (str "  " label " · " (secs ms) " · exit " exit
+                            (when cut-short? " · ended before it ran everything it was given"))))
             (let [exit (worst-exit (map :exit outputs))]
               (reset! (:report h) (suite-report exit outputs))
               exit)))))))
@@ -1094,7 +1192,7 @@
              (fn [report]
                (if-let [n (shard-count opts full?)]
                  (if full?
-                   (holding (who (core/nido-source-dir) "bb nido:test (nido's own suite)")
+                   (holding (who (suite-root) "bb nido:test (nido's own suite)")
                             (fn [_] (run-children! opts n report)))
                    (run-children! opts n report))
                  (refuse (str ":shards is a positive integer, not " (pr-str (:shards opts))))))))
@@ -1152,7 +1250,7 @@
         (run-argv (cwd) (vec after))))
     (let [opts (second (task-args/split-args args))]
       (cond
-        (or (contains? opts :only) (contains? opts :namespaces)) (own-suite opts false)
+        (some #(contains? opts %) [:only :namespaces :tests]) (own-suite opts false)
         (not (contains? #{nil :own} (:suite opts)))
         (refuse (str ":suite names nido's own suite as :own, not " (pr-str (:suite opts))))
         :else

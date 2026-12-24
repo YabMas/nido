@@ -11,15 +11,18 @@
                                               :edges {:open #{:answered :withdrawn}} :terminal #{:answered :withdrawn}}}
     [:enum :open :answered :withdrawn]]
    [:operator-ask/binds {:lexicon/ref :job :lexicon/card [1 :n] :lexicon/inverse [0 1]
-                         :lexicon/while '[[?self :operator-ask/status :open]]
+                         :lexicon/while '[[?self :operator-ask/status :open] (not [?self :operator-ask/kind _])]
                          :verdict/system {:at-least-one :open-ask-binds-nothing :inverse-at-most-one :call-bound-twice}
                          :doc "the calls waiting on its answer"}
     [:set :string]]
+   [:operator-ask/kind {:optional true
+                        :doc "for a question nido raises itself, which binds no call, holds nothing still and is worded the same each time: what it is about"}
+    [:enum :landing-interrupted]]
    [:operator-ask/concerns {:lexicon/ref :unit-of-work :optional true
                             :doc "the unit it is about; none means the whole workstream"} :string]
-   [:operator-ask/question {:doc "the decision, as one question"} :string]
-   [:operator-ask/explored {:doc "the context its answer depends on"} :string]
-   [:operator-ask/options {:doc "the branches of the decision"} [:set :string]]])
+   [:operator-ask/question {:optional true :doc "the decision, as one question"} :string]
+   [:operator-ask/explored {:optional true :doc "the context its answer depends on"} :string]
+   [:operator-ask/options {:optional true :doc "the branches of the decision"} [:set :string]]])
 
 (def behaviour
   '{:lexicon/behaviour :operator-ask
@@ -28,8 +31,8 @@
     [{:name operator-ask/holds-still
       :doc "an ask holds a unit still: the unit it concerns (every unit when it concerns none), and the unit of each call it binds"
       :params [?a ?u]
-      :cases [{:case "the unit it concerns" :where [[?a :operator-ask/concerns ?u]]}
-              {:case "every unit, when it concerns none" :where [[(missing? ?a :operator-ask/concerns)] [?u :unit-of-work/id _]]}
+      :cases [{:case "the unit it concerns" :where [[?a :operator-ask/concerns ?u] (not [?a :operator-ask/kind _])]}
+              {:case "every unit, when it concerns none" :where [[(missing? ?a :operator-ask/concerns)] (not [?a :operator-ask/kind _]) [?u :unit-of-work/id _]]}
               {:case "the unit of each call it binds" :where [[?a :operator-ask/binds ?j] [?j :job/unit-of-work ?u]]}]}
      {:name operator-ask/decision-ready
       :doc "it puts one decision: a well-formed question, the context explored, and options"
@@ -73,9 +76,15 @@
       :doc "The person (or the conductor) answers an open ask; every call it binds is settled with the answer."
       :by #{:person :conductor}
       :input [[:a ?a [:ref :operator-ask]] [:answer ?x [:schema :text]] [:by ?by [:schema [:enum :person :conductor]]]]
-      :requires [(operator-ask/open ?a)]
+      :requires [(operator-ask/open ?a) (landing/ask-lets-go ?a ?x)]
       :moves {?a {:operator-ask/status [:open :answered]}}
-      :effects [[:for-each [[?a :operator-ask/binds ?j] [?j :job/status :asked]]
+      :effects [[:for-each [[?a :operator-ask/kind :landing-interrupted] [(= ?x "Try the landing again")] [?l :landing/step ?s]]
+                 [:move ?l :landing/step [?s :waiting]] [:set ?l :landing/interruptions 0]]
+                [:for-each [[?a :operator-ask/kind :landing-interrupted] [(not= ?x "Try the landing again")] [?l :landing/step ?s]]
+                 [:move ?l :landing/step [?s :withdrawn]]]
+                [:for-each [[?a :operator-ask/kind :landing-interrupted] [(not= ?x "Try the landing again")] [?g :grant/kind :merge]]
+                 [:delete ?g :grant]]
+                [:for-each [[?a :operator-ask/binds ?j] [?j :job/status :asked]]
                  [:move ?j :job/status [:asked :resolved]] [:retract ?j :job/call]
                  [:set ?j :job/resolution :answered] [:set ?j :job/reply ?x]]]
       :enacts {:command :answer-operator-ask :keys {:a :ask :answer :answer :by :by}}}
@@ -84,9 +93,12 @@
       :doc "The person (or the conductor) withdraws an open ask with a reason; every call it binds is refused with it."
       :by #{:person :conductor}
       :input [[:a ?a [:ref :operator-ask]] [:reason ?x [:schema :text]] [:by ?by [:schema [:enum :person :conductor]]]]
-      :requires [(operator-ask/open ?a)]
+      :requires [(operator-ask/open ?a) (landing/ask-lets-go ?a "withdrawn")]
       :moves {?a {:operator-ask/status [:open :withdrawn]}}
-      :effects [[:for-each [[?a :operator-ask/binds ?j] [?j :job/status :asked]]
+      :effects [[:for-each [[?a :operator-ask/kind :landing-interrupted] [?l :landing/step ?s]]
+                 [:move ?l :landing/step [?s :withdrawn]]]
+                [:for-each [[?a :operator-ask/kind :landing-interrupted] [?g :grant/kind :merge]] [:delete ?g :grant]]
+                [:for-each [[?a :operator-ask/binds ?j] [?j :job/status :asked]]
                  [:move ?j :job/status [:asked :resolved]] [:retract ?j :job/call]
                  [:set ?j :job/resolution :refused] [:set ?j :job/reply ?x]]]
       :enacts {:command :withdraw-operator-ask :keys {:a :ask :reason :reason :by :by}}}]
@@ -98,8 +110,9 @@
       :where [(operator-ask/holds-still ?a ?u) [?k :job/unit-of-work ?u] [?k :job/status :running]]
       :moves {?k {:job/status [:running :cancelled]}}}
      {:name :operator-ask/the-persons-answer-is-heard
-      :doc "The conductor hears what the person answered."
-      :when [:completed :operator-ask/answer {:a ?a :by :person}]
+      :doc "The conductor hears what the person answered, but not that a landing is to be tried again: the queue does that."
+      :when [:completed :operator-ask/answer {:a ?a :by :person :answer ?x}]
+      :where [(not [?a :operator-ask/kind :landing-interrupted] [(= ?x "Try the landing again")])]
       :then [[:create _ :inbox-item {:inbox-item/kind :ask-answered :inbox-item/ask ?a :inbox-item/status :unheard}]]}
      {:name :operator-ask/the-persons-withdrawal-is-heard
       :doc "The conductor hears that the person withdrew an ask."

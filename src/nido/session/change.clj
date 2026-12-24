@@ -992,8 +992,8 @@
    its worktree, calling `on-line` with each line it prints as it prints it; once it has finished,
    `{:exit :log}` — its exit code, and the path of the file its whole output went to. The verb is
    the worktree's own and loads before it prints its first line, so its code is the tree the
-   worktree held then. Zero is not the sign of a landing: a landing whose recording, core upgrade or
-   dashboard move failed exits non-zero after printing `land pushed · `. It acts for this
+   worktree held then. Zero is not the sign of a landing: a landing whose recording
+   failed exits non-zero after printing `land pushed · `. It acts for this
    process's clutch, which the worktree, outside the home, would not resolve from its cwd.
 
    The output is kept: the file is made under the home's publishes/<project>/<session>/ before the
@@ -1004,8 +1004,8 @@
    `on-line` that throws loses its line, never the landing's end; nor does an output that can no
    longer be followed, or a landing whose process could not be recorded.
 
-   The landing outlives the process that publishes it — the dashboard, which the landing itself
-   restarts or ends after the push: it is started through platform-kept-run and writes to the file
+   The landing outlives the process that publishes it — the dashboard, which the upgrade a
+   landing leaves owed restarts: it is started through platform-kept-run and writes to the file
    this follows, so the end of its publisher neither kills it nor breaks the pipe it prints to."
   [project session rev on-line]
   (let [dir       (worktree project session)

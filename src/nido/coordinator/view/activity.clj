@@ -48,7 +48,8 @@
      :waits-on   the deliberate wait it rests on, a move something other than the idle core makes,
                  or nil: :person-act (a row on an intake band, which the person's Promote or Apply
                  moves), :open-slice (a drain while a slice of it is open), :landing-under-way (a
-                 slice whose landing is under way, which its merge or its landing's failure moves)
+                 slice whose landing is under way, which its merge or its landing's failure moves, or
+                 a change the landing queue moves on by itself)
                  or :drain-pass (a cleared slice or an exhausted drain nido's drain pass moves on an
                  autonomous drain), or :watch (the core holds an open watch on it, which wakes its
                  conductor when it fires or lapses).

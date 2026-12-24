@@ -60,7 +60,8 @@
    :job             {:job :string :origin :keyword :unit [:maybe :string] :spec [:maybe :blob]
                      :spec-cwd [:maybe :path] :rebase-onto :any :job-type :any :executor :any
                      :hears [:maybe [:vector :string]] :requests :any :timeouts :any :at :any
-                     :owner [:maybe :map] :type :any :review [:maybe :map] :launcher [:maybe :map]}
+                     :owner [:maybe :map] :type :any :review [:maybe :map] :launcher [:maybe :map]
+                     :opened-pos [:maybe :int]}
    :job-step        {:job :string :op :keyword :at :any :clock :any :call [:maybe :map]
                      :outcome :any :detail :any :actions-unknown [:maybe :boolean] :launched :any
                      :output [:maybe :blob] :exit :any}
@@ -87,6 +88,15 @@
    :recipe-bound    {:qa :any :landing :any :by :keyword}
    ;; the release the clutch's core runs, recorded on `nido.core.domain/release-stream` at start
    :running-release {:release :string}
+   ;; the landing queue (`nido.core.landing`): a change queued, its steps begun, admitted and ended,
+   ;; its leaving the queue, and the question a landing interrupted too often puts to the person
+   :landing-queue   {:op :keyword :unit [:maybe :string] :place [:maybe :int] :step [:maybe :keyword]
+                     :onto [:maybe :string] :tip [:maybe :string] :commit [:maybe :string]
+                     :by-hand [:maybe :boolean] :carries [:maybe :map] :words [:maybe :string] :outcome [:maybe :map]
+                     :ask [:maybe :string] :content [:maybe :blob] :at :any}
+   ;; what main took that no core upgrade had put the services onto, and how an upgrade went
+   :landing-upgrade {:op :keyword :commit [:maybe :string] :dashboard-only [:maybe :boolean]
+                     :commits [:maybe [:vector :string]] :at :any}
    ;; the session a unit's :up ran under, as the provisioner named it to the session verb
    :session-name    {:unit :string :name :string}})
 

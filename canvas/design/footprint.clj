@@ -29,4 +29,8 @@
   (Operation reaching-tests
     "The test namespaces at a tree, in the bb and the JVM suite alike, whose transitive requires
      reach a Surface source namespace."
-    {:signature [:=> [:catn [:tree :string]] [:vector :symbol]]}))
+    {:signature [:=> [:catn [:tree :string]] [:vector :symbol]]})
+  (Operation landing-tests
+    "Which tests a landing with this footprint runs: :all, all but those that start a real fukan, or
+     the test namespaces named — the one place that decides it, for every landing."
+    {:signature [:=> [:catn [:footprint :map]] [:or [:enum :all :skip-fukan] [:vector :symbol]]]}))

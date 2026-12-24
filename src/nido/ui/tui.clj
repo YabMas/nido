@@ -526,7 +526,7 @@
 
 (defn- tick
   "`tick-rows`, surviving a refresh that throws. The TUI is one loop, so a throw escaping a tick
-   ended it — on every landing, which restarts the core and leaves its socket gone for a few
+   ended it — on every core upgrade a landing leaves owed, which restarts the core and leaves its socket gone for a few
    seconds. A failed tick keeps the rows on screen, says why on the status line, and the next
    tick tries again; the first that succeeds clears the message it left."
   [state now]

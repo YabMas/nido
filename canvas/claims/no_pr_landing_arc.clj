@@ -22,7 +22,11 @@
   {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim no-pr-step-without-a-pr-landing-brief-and-procedure
-  "Where the landing a workstream's recipe is bound to names no PR, no conductor brief core-buffer writes directs /prepare-draft-pr, and a granted landing at such a position runs the declared procedure through pr:land. The binding is the registry's landing as it stood when the workstream was bound, so a project that later changes its landing moves no workstream already bound."
+  "Where the landing a workstream's recipe is bound to names no PR, no conductor brief core-buffer writes directs /prepare-draft-pr."
+  {:evidence "test" :owner lane-pipeline :reads [of lane-pipeline] :kind "guarantee" :source "judged"})
+
+(Claim landing-bound-with-the-recipe
+  "A project that changes its landing moves no workstream already bound to the landing it had."
   {:evidence "test" :owner lane-pipeline :reads [of lane-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim published-placed-by-what-lands

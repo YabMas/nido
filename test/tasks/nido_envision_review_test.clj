@@ -218,6 +218,21 @@
       (doseq [exit [1 2 3 124]]
         (is (str/includes? (:refused (ask [nil seen] exit)) (str "exit " exit)))
         (is (= 1 @ran))))
+    (testing "what it says of the change: nothing, where it neither searched it nor named what is owed"
+      (doseq [[after exit unanswered] [[seen 1 nil] [seen 2 nil] [nil 2 true] [nil 3 true] [nil 1 true] [nil 124 true] [nil 0 true]
+                                       [{:status :unreadable :unreadable ["/o"]} 0 true]
+                                       [{:status :unreadable :unreadable ["/o"]} 1 true]
+                                       [{:status :unreadable :unreadable ["/o"]} 2 true]
+                                       [{:status :agent :lens :silent} 2 nil] [{:status :person :lens :silent} 3 nil]
+                                       [{:status :agent :lens :silent} 1 nil] [{:status :stalled :lens :silent} 2 true]
+                                       [{:status :clean :lens :none} 0 true]]]
+        (let [r (ask [nil after] exit)]
+          (is (= unanswered (:unanswered? r)) (pr-str after exit))
+          (is (not (and unanswered (str/includes? (:way-out r) "settle what the review names"))) (pr-str after exit)))))
+    (testing "an outcome that stood before a review whose Job never ran is no finding of that review"
+      (let [old {:status :agent :lens :silent :run "r1"}]
+        (is (true? (:unanswered? (ask [old old] 2))))
+        (is (nil? (:unanswered? (ask [old (assoc old :run "r2")] 2))))))
     (testing "nor does a change edited while it was reviewed"
       (is (str/includes? (:refused (ask [nil nil] 0)) "still no review has seen"))
       (is (= 1 @ran)))
@@ -232,6 +247,7 @@
             (with-out-str (reset! r (envision/review-first! "/tmp/wt")))
             (is (= 1 @ran))
             (is (str/includes? (:refused @r) "There is no jj repo"))
+            (is (:unanswered? @r))
             (is (str/includes? (:way-out @r) "jj workspace"))))))
     (with-redefs [lifecycle/worktree-from-cwd (constantly nil) nido-design/coords (constantly nil)]
       (is (nil? (envision/review-first! "/nowhere")) "a directory of no project has no review to ask for"))))

@@ -250,6 +250,17 @@
     :scenes [{:title "holding sessions, and stopping"
               :render #(rail str [{:outcome :done :session-count 2 :rss-str "1.2 GB"} {:pending? true}]
                              (fn [r] [:span (state/winddown-words r)]))}]}
+   {:name "queued-landing-line"
+    :note "Where a change in the landing queue stands: its place, what nido is doing with it, and
+           why it was last put back or stopped."
+    :scenes [{:title "each step"
+              :render #(rail str [:waiting :preparing :ready :landing :pushing :needs-work :asks-person]
+                             (fn [step] [:div (state/queued-landing-line {:step step :position 2 :of 3})]))}
+             {:title "put back, and stopped"
+              :note "What stopped it is quoted by its first line, whole in the title."
+              :render #(rail str [{:step :waiting :retry-at 1 :position 1 :of 2 :words "The Job died."}
+                                  {:step :needs-work :position 1 :of 1 :words "2 tests failed"}]
+                             (fn [q] [:div (state/queued-landing-line q)]))}]}
    {:name "state-mark"
     :note "Whether anything is happening right now, as one mark and no words. What runs and who
            owes the next move are the mark's title — hover to read them."

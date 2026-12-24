@@ -19,6 +19,7 @@
    [nido.coordinator.work.core :as wcore]
    [nido.core.buffer :as buffer]
    [nido.core.domain :as d]
+   [nido.core.policy :as policy]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.review.cwd :as rcwd]
@@ -437,46 +438,39 @@
    "src/nido/ui/views.clj" "src/tasks/nido_workstream.clj" "test/nido/coordinator/work_test.clj"
    "canvas/coordinator/work.clj" "canvas/claims/land_status.clj"])
 
-(def ^:private land-output
-  "What `bb nido:land` printed on ws-20261202-851db1 at 22:33 on 2026-12-03, its copy conflicting
-   with origin's main over eight files."
-  (str "land · fetching origin\n"
-       "land · copying the arc onto origin's main\n"
-       "land REFUSED · the change conflicts with origin's main: " (str/join ", " conflicting-files) "\n"
-       "\nHow to clear it:\n"
-       "  jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again\n"))
-
-(defn- finished-run
-  "The job-client running the :landing Job of `bb nido:land` that printed `out` and exited `exit`."
-  [exit out]
-  (fn [call]
-    (spit (:out-file call) out)
-    (spit (:err-file call) "")
-    (if (zero? exit)
-      {:answer :succeeded :job "landing-1" :output {}}
-      {:answer :ended :job "landing-1" :state :failed :outcome {:ended :exited :exit exit}})))
+(def ^:private conflict-words
+  (str "the change conflicts with origin's main: " (str/join ", " conflicting-files) "\n"
+       "jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again"))
 
 (deftest a-land-refused-on-eight-conflicting-files-is-rebased-and-landed-again
   (with-board
-    (fn [tmp]
-      (let [[id] (fixture/candidate!)]
+    (fn [_]
+      (let [[id] (fixture/candidate!)
+            act  (fn [c] (wcore/act! :brian id c))
+            at   #(get-in (wcore/state :brian id) [:queued-landing :step])
+            turns #(filter (comp #{:landing-granted} :kind) (vals (:inbox (wcore/state :brian id))))]
         (ws/activate! :brian id nil)
-        (with-redefs [project/landing              (constantly :push-main)
-                      rcwd/project+ws-from-cwd   (fn [_] [:brian id])
-                      nido.coordinator.agent/launch! (finished-run 1 land-output)]
-          (testing "the person presses Land on the release candidate"
+        (with-redefs [project/landing            (constantly :push-main)
+                      rcwd/project+ws-from-cwd (fn [_] [:brian id])]
+          (act {:command :open-unit :unit "u" :project "brian" :goal "g"})
+          (act {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/wt/u"})
+          (testing "the person presses Land on the release candidate: it is queued, and nobody is told to land it"
             (is (= :release-candidate (get-in (row id) [:position :at])))
-            (is (= :granted (:decision (work/resolve-gate! :brian id :land nil)))))
-          (testing "the seat's one landing verb runs bb nido:land, which refuses over eight files"
-            (let [r (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
-                      (task/pr-land* {}))]
-              (is (= :refused (:error r)))
-              (is (re-find #"conflicts with origin's main: .*canvas/claims/land_status\.clj" (:detail r)))))
-          (testing "the refusal is recorded in its words, and the person's Land is still held"
+            (is (= :granted (:decision (work/resolve-gate! :brian id :land nil))))
+            (is (= :waiting (at)))
+            (is (empty? (turns)))
+            (is (= {:step :waiting :position 1 :of 1}
+                   (select-keys (:queued-landing (row id)) [:step :position :of])) "its row says where it stands")
+            (is (not (re-find #"nido:workstream:pr:land" (brief-of id)))))
+          (testing "its preparation conflicts over eight files: recorded in those words, the Land still held"
+            (act {:command :start-job :job "p1" :unit "u" :landing :prepare
+                  :spec {:executor :command :argv ["bb"] :cwd "/wt/u" :job-type :landing-prepare}})
+            (act {:command :end-landing :unit "u" :job "p1"
+                  :outcome {:outcome :needs-work :cause :conflict :words conflict-words :ms {:prepare 5}}})
+            (act {:command :record-outcome :job "p1" :outcome :completed})
             (let [refused (last (ws/entries-of :brian id :landing))]
-              (is (= :refused (:step refused)))
-              (is (re-find #"^land REFUSED · the change conflicts with origin's main: " (:words refused)))
-              (is (re-find #"How to clear it:\njj rebase -b @ -d main@origin" (:words refused))))
+              (is (= [:refused :conflict conflict-words] ((juxt :step :cause :words) refused))))
+            (is (= :needs-work (at)))
             (is (contains? (:grants (wcore/state :brian id)) :merge)))
           (testing "the next conductor brief directs a unit to rebase, resolve, re-check and land again"
             (let [b (brief-of id)]
@@ -492,6 +486,68 @@
           (testing "the board neither reads it ready nor offers Land"
             (let [r (row id)]
               (is (= :landing-refused (get-in r [:position :at])))
-              (is (not (#{:release-candidate :land-granted} (get-in r [:position :at]))))
               (is (not (contains? (offers id) :land)))
-              (is (not (:needs-you r))))))))))
+              (is (not (:needs-you r)))))
+          (testing "the unit's landing verb queues it again, and the direction is gone"
+            (is (= :queued (:via (binding [*out* (java.io.StringWriter.)] (task/pr-land* {})))))
+            (is (= :waiting (at)))
+            (is (not (re-find #"Owed now: clear the refused landing" (brief-of id))))))))))
+
+(deftest a-position-counts-the-whole-queue
+  (let [q      (fn [place] {:queued-landing {:unit "u" :place place :step :waiting :interrupted 0}})
+        held   (atom {"brian" {"brian/ws-b" (q 7) "brian/ws-x" {}} "fukan" {"fukan/ws-f" (q 3)}})
+        placed #((juxt :position :of) (#'work/in-queue :brian "ws-b" (:queued-landing (q 7))))]
+    (with-redefs [project/list-projects (constantly {"fukan" {}})
+                  nido.core.replica/project (fn [p _] {:states (get @held (name p))})]
+      (is (= [2 2] (placed)) "another project's earlier Land stands before it")
+      (swap! held update "fukan" dissoc "fukan/ws-f")
+      (is (= [1 1] (placed)) "and it moves up as that one leaves")
+      (with-redefs [nido.core.replica/project (fn [_ _] (throw (ex-info "down" {:core :unreachable})))]
+        (is (= [nil nil] (placed)) "a core that cannot say gives no position")))))
+
+(deftest a-try-again-at-a-change-the-queue-left-needing-work-tells-the-conductor
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)
+            act  (fn [c] (wcore/act! :brian id c))]
+        (ws/activate! :brian id nil)
+        (act {:command :open-unit :unit "u" :project "brian" :goal "g"})
+        (act {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/wt/u"})
+        (work/resolve-gate! :brian id :land nil)
+        (doseq [n [1 2 3]]
+          (when (> n 1) (act {:command :queue-landing :unit "u"}))
+          (act {:command :start-job :job (str "p" n) :unit "u" :landing :prepare
+                :spec {:executor :command :argv ["bb"] :cwd "/wt/u" :job-type :landing-prepare}})
+          (act {:command :end-landing :unit "u" :job (str "p" n)
+                :outcome {:outcome :needs-work :cause :tests-red :words (str "red " n) :ms {}}})
+          (act {:command :record-outcome :job (str "p" n) :outcome :completed}))
+        (is (= #{:try-again :send-back} (offers id)) "the third in a row is the person's")
+        (testing "a Land pressed while one is held is refused, and renews and queues nothing"
+          (is (not= :granted (:decision (work/resolve-gate! :brian id :land nil))))
+          (is (= :needs-work (get-in (wcore/state :brian id) [:queued-landing :step])))
+          (is (not-any? #(= :renewed (:step %)) (ws/entries-of :brian id :landing))))
+        (is (= :renewed (:decision (work/resolve-gate! :brian id :try-again
+                                                       {:seq (get-in (row id) [:position :placed-by])}))))
+        (testing "one the queue left at :needs-work is the conductor's: the Try again tells it"
+          (is (= :needs-work (get-in (wcore/state :brian id) [:queued-landing :step])) "the queue does not take it back by itself")
+          (is (seq (filter #(str/starts-with? (str %) "landing-renewed/") (notices id))))
+          (is (not-any? #(re-find #"(?i)land again|clear the refusal" (str (:text %)))
+                        (filter #(= :notice (:kind %)) (vals (:inbox (wcore/state :brian id)))))
+              "and directs nothing itself: a change queued again since is not told to be landed over"))
+        (testing "queued again — the conductor's pr:land — the queue moves it on, and the pass tells nobody more"
+          (act {:command :queue-landing :unit "u"})
+          (is (= :waiting (get-in (wcore/state :brian id) [:queued-landing :step])))
+          (let [before (set (notices id))]
+            (work/renewal-wakes! :brian)
+            (is (= before (set (notices id))))))
+        (testing "its landing reads failed only once it is the person's, by the mark of the Land held"
+          (doseq [n (range (policy/of [:landing :max-interruptions]))
+                  :let [j (str "i" n)]]
+            (is (false? (:landing-failed? (first (ws/units :brian id)))))
+            (act {:command :start-job :job j :unit "u" :landing :prepare
+                  :spec {:executor :command :argv ["bb"] :cwd "/wt/u" :job-type :landing-prepare}})
+            ;; this core decides by the wall clock, which waits out no delay here
+            (with-redefs [policy/backoff-ms (constantly 0)]
+              (act {:command :record-outcome :job j :outcome :failed})))
+          (is (= :asks-person (get-in (wcore/state :brian id) [:queued-landing :step])))
+          (is (true? (:landing-failed? (first (ws/units :brian id))))))))))

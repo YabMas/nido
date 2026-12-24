@@ -44,6 +44,7 @@
    [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.view.drains :as drains-view]
    [nido.coordinator.view.establish :as establish-view]
+   [nido.coordinator.view.landings :as landings-view]
    [nido.coordinator.view.recoveries :as recoveries-view]
    [nido.coordinator.view.review-queue :as review-queue-view]
    [nido.coordinator.view.activity :as act]
@@ -54,6 +55,7 @@
    [nido.core.client :as core-client]
    [nido.core.replica :as replica]
    [nido.core.domain :as domain]
+   [nido.core.landing :as landing]
    [nido.notion.client :as notion]
    [nido.notion.views :as views]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -620,14 +622,16 @@
 (defn- waits-on
   "The deliberate wait workstream `ws-id`, open in band `band` at position `at`, rests on, or nil:
    :landing-under-way for a slice whose landing is under way (record-drain's :slice-landing),
-   which its merge or its landing's failure moves; :drain-pass for a position nido's drain pass
-   moves (`drain-pass-positions`); :person-act for a row on an intake band; :open-slice for a
+   which its merge or its landing's failure moves, and for a change the landing queue moves on by
+   itself, as the core holds it in `cw` (`landing/moves-on?`); :drain-pass for a position nido's
+   drain pass moves (`drain-pass-positions`); :person-act for a row on an intake band; :open-slice for a
    drain while a slice of it is open — that slice's own row says whether it is stalled. A slice
    is closed as its row reads it: by its ledger's closure, or by the core's, which Done and Drop
    record without one."
-  [project ws-id band at]
+  [project ws-id band at cw]
   (cond
-    (= :slice-landing at)          :landing-under-way
+    (or (= :slice-landing at)
+        (landing/moves-on? (:state cw))) :landing-under-way
     (drain-pass-positions at)      :drain-pass
     (contains? intake-bands band) :person-act
     (= :drained band)
@@ -649,9 +653,9 @@
   (let [core    (wcore/activity cw)
         ;; An open watch is the deliberate wait it rests on, named by the why of the one that
         ;; lapses soonest: it wakes the conductor when it fires or lapses, so it is no stall. A
-        ;; slice's own wait — its landing under way, or the drain pass that moves it — outranks it:
-        ;; that is the move the row is waiting on.
-        own     (when-not closed? (waits-on project ws-id band (get-in facts [:position :at])))
+        ;; landing under way — a slice's, or a change the landing queue moves on, or the drain
+        ;; pass that moves a slice — outranks it: that is the move the row is waiting on.
+        own     (when-not closed? (waits-on project ws-id band (get-in facts [:position :at]) cw))
         watched (when-not (or closed? (#{:landing-under-way :drain-pass} own))
                   (first (sort-by (juxt :lapses-at :id) (vals (get-in cw [:state :watches])))))]
     {:closed?    (boolean closed?)
@@ -741,6 +745,33 @@
                 (not= :between-phases (:outcome closure))
                 (not (proposed? w)))))
 
+;; The names of the clutch's registered projects, a sorted set: whose landings share the queue, and
+;; whose recovery journals and runs say what is held.
+(replica/outside! ::registered-projects
+  (fn [] (into (sorted-set) (map name) (keys (project/list-projects)))))
+
+(defn- landing-order
+  "Every change in the landing queue, of every project, in the order `landing/queue` stands them: the
+   clutch has one queue, so a change of another project may stand before one of `project`'s. nil when
+   the core does not answer. Read through the copy, and the registry as an outside input
+   (`::registered-projects`), so a row computed from it is traced to every project's streams and to
+   which projects are registered, and computed again when another change's landing moves it up or a
+   project registered with a change queued stands before it."
+  [project]
+  (try
+    (landing/queue (into {} (mapcat (fn [p] (filter (comp :queued-landing val) (:states (replica/project p [])))))
+                         (conj (replica/observed [::registered-projects]) (name project))))
+    (catch clojure.lang.ExceptionInfo _ nil)))
+
+(defn- in-queue
+  "Queued change `q` of workstream `ws-id`, given its 1-based :position in the landing queue and how
+   many the queue holds (:of) — neither while the core cannot say (`landing-order`)."
+  [project ws-id q]
+  (let [order (landing-order project)
+        k     (wcore/ws-key project ws-id)
+        n     (some (fn [[i x]] (when (= k (:ws x)) (inc i))) (map-indexed vector order))]
+    (cond-> q n (assoc :position n :of (count order)))))
+
 (defn- with-status
   "A spine row with its band, position and coordination.
 
@@ -759,6 +790,9 @@
    `establish-position` :establish-proposed) is :in-progress and the person's move whatever closed
    it — its own landing closes it before the person decides.
 
+   A row whose change is in the landing queue carries it (`in-queue`), settled or not: a work
+   record may be closed by hand while its change is still queued.
+
    A row the ledger settled takes its band from its closure and reads no status — ~1000
    workstreams sit on a board and nearly all are settled and drawn nowhere, so skipping it is
    what keeps a refresh to the rows a person can see. It is still SHOWN, with status's position,
@@ -773,6 +807,7 @@
          spine   (to-spine row)
          ;; `held`, the core's entry as a caller already read it, else the one held here.
          cw      (heard w (or held (core-of project ws-id)))
+         queued  (get-in cw [:state :queued-landing])
          obs     #(act/of (observation project ws-id cw %1 %2 %3))
          between? (= :between-phases outcome)
          stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
@@ -787,7 +822,8 @@
          (cond-> (merge (assoc spine :stage stage :dismissed? (= :dismissed outcome))
                         (coordination (obs true stage st)))
            (not st) (dissoc :status)
-           st       (assoc :position (:position st))))
+           st       (assoc :position (:position st))
+           queued   (assoc :queued-landing (in-queue project ws-id queued))))
        (let [st       (pipeline/status project ws-id)
              pos      (:position st)
              core-at  (when (= :intake (:at pos)) (wcore/position cw))
@@ -824,7 +860,9 @@
                         (coordination (obs (or (= :done band) (row-settled? w closed cw))
                                            band facts)))
            (not (contains? unrendered-bands band))
-           (assoc :phase (wsv/phase-progress project ws-id))))))))
+           (assoc :phase (wsv/phase-progress project ws-id))
+
+           queued (assoc :queued-landing (in-queue project ws-id queued))))))))
 
 (defn- par-mapv
   "`(mapv f xs)`, folded in chunks across the processors. Each row's status is its own ledger's
@@ -872,9 +910,9 @@
 (declare held-winding-down)
 
 (defn- held-grouped
-  "`grouped` from `p`'s held rows: the rows of the stages grouped-by-stage groups, and the
+  "`grouped` from `project`'s held rows `p`: the rows of the stages grouped-by-stage groups, and the
    winding-down band."
-  [p]
+  [project p]
   (assoc (wsv/grouped-by-stage (into [] (mapcat #(get (:by-stage p) %)) board-stages))
          :winding-down (held-winding-down p)))
 
@@ -949,11 +987,11 @@
    Scratch one-offs fold into :in-progress (done via list-workstreams' remap);
    :done is omitted. The board renders these groups directly."
   ([project] (if-let [p (held-project project)]
-                (held-grouped p)
+                (held-grouped project p)
                 (grouped project (live-session-names project))))
   ([project live-names]
    (if-let [p (held-project project)]
-     (held-grouped p)
+     (held-grouped project p)
      (let [rows (list-workstreams project)]
        (assoc (wsv/grouped-by-stage rows)
               ;; rows, not just the records: a Notion-driven row can be finished
@@ -964,7 +1002,8 @@
   board-stamp
   "A value that changes whenever what `grouped` answers for `project` may have changed, cheap
    enough to take on every board tick — so a board can skip a rebuild while it is equal: the held
-   rows' version (`hold!`), which moves only when a refresh changed a row. It reads nothing; a
+   rows' version (`hold!`), which moves only when a refresh changed a row — a queued change's place
+   in the queue included, which its row is computed again for when another change moves it. A
    caller wanting the rows current makes the refresh first (`refresh-list!`). A process that holds
    no rows gets a value equal to no other, and so rebuilds every time."
   [project]
@@ -2118,10 +2157,6 @@
               "Ready to land.")
             (gate-actions (:stage row) false nil {:awaiting :land :landable? true})))))
 
-;; The names of the clutch's registered projects: whose recovery journals and runs say what is held.
-(replica/outside! ::registered-projects
-  (fn [] (into (sorted-set) (map name) (keys (project/list-projects)))))
-
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
    defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
@@ -3042,6 +3077,18 @@
           :detail     detail
           :closed?    (boolean (:closed? sm))
           :discarded? (boolean (:discarded? sm))})))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  flaky-tests
+  "Every test that passed only when run again on a landing of a registered project, as
+   `landings-view/flaky` answers it with its :project, the most recently seen first. A read that
+   fails throws, so a surface says it could not read rather than that none was."
+  []
+  (->> (for [[pname _] (config/read-projects)
+             t (landings-view/flaky (keyword (name pname)) 0)]
+         (assoc t :project (name pname)))
+       (sort-by (comp str :at first :landings) #(compare %2 %1))
+       vec))
 
 (def ^:private canonical-default-target
   "Fallback when a project hasn't configured a default for the action."
@@ -4463,6 +4510,13 @@
                       (when (= :landing-refused (:at (pipeline/of p ws-id)))
                         (append! {:kind :landing} (pr-str {:format :landing :step :renewed})))))))
 
+(defn- landing-underway?
+  "Whether the landing queue is moving workstream `ws-id`'s change on by itself (`landing/underway`),
+   so a Try again there is told to nobody. One it holds at :needs-work or :asks-person is not: the
+   conductor is told, clears the refusal and queues it again."
+  [p ws-id]
+  (contains? landing/underway (get-in (wcore/state p ws-id) [:queued-landing :step])))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:? :any]] [:maybe :map]]}
   core-resolve!
   "Do what gate action `action-id` asks of the core, as the person's keyed command; nil when the
@@ -4543,7 +4597,8 @@
       ;; Land is the person's grant, and only over a change that is landable as it stands: a
       ;; release candidate, or one whose review did not pass (:published). A grant given
       ;; anywhere else would be spent on whatever the arc reaches next. At a refused landing it
-      ;; first renews it, as Try again does (`renew-refused-landing!`).
+      ;; first renews it, as Try again does (`renew-refused-landing!`) — unless a Land is held
+      ;; already, which the core refuses to give twice: starting that landing again is Try again's.
       (= :land action-id)
       (let [at (:at (pipeline/of project ws-id))]
         (cond
@@ -4551,7 +4606,7 @@
           (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted)
 
           (= :landing-refused at)
-          (do (renew-refused-landing! project ws-id)
+          (do (when-not (contains? (:grants w) :merge) (renew-refused-landing! project ws-id))
               (core-decision (act! {:command :give-grant :grant :merge :by "person"}) :granted))
 
           :else {:decision :nothing-to-land}))
@@ -4735,8 +4790,8 @@
   [p ws-id n]
   (wcore/act! p ws-id {:command :post-notice :notice (str "landing-renewed/" n)
                        :text (str "The person pressed Try again at the refused landing "
-                                  "(entry " n "): their Land stands. Clear the refusal "
-                                  "and land again, as the recipe says.")}
+                                  "(entry " n "): their Land stands. What to direct, "
+                                  "if anything, is said under Recipe below, and only there.")}
               {:key (str "renewed/" (name p) "/" ws-id "/" n)}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :any]}
@@ -4744,9 +4799,10 @@
   "Post again the notice of each Try again whose post committed nothing after its :renewed did:
    for every open workstream of `project` placed at a refused landing (`pipeline/of`) whose newest
    :renewed no refusal follows, while the core holds the :merge grant and no notice for that
-   :renewed. And, the same way, the notice of each phase opened whose post committed nothing after
-   its :phase-gate did (`tell-phase-opened!`). What one workstream's post throws is said, and stops
-   no other."
+   :renewed, and the landing queue is not moving its change on (`landing/underway`) — one it holds
+   at :needs-work or :asks-person moves only when somebody is told. And, the same way, the notice
+   of each phase opened whose post committed nothing after its :phase-gate did
+   (`tell-phase-opened!`). What one workstream's post throws is said, and stops no other."
   [project]
   (let [p (keyword (name project))]
     ;; inside one read of the project (`cws/over-project`), so each workstream read below asks nothing more
@@ -4762,6 +4818,8 @@
             :when (and n (zero? (:in-a-row refusal)))
             :let [st (wcore/state p id)]
             :when (and (contains? (:grants st) :merge)
+                       ;; one the landing queue moves on is landed from there, told to nobody
+                       (not (contains? landing/underway (get-in st [:queued-landing :step])))
                        (not (contains? (:notices st) (str "landing-renewed/" n))))]
       (try (wcore/committed! (renewal-notice! p id n))
            (catch Exception e
@@ -4783,7 +4841,9 @@
         merge?  (contains? (:grants (wcore/state p ws-id)) :merge)
         owed?   (and merge? (= :answer-refusal (get-in pos [:next :stage])))
         renewed (get-in pos [:refusal :renewed])
-        notice! #(core-decision (renewal-notice! p ws-id %) :renewed)]
+        notice! #(if (landing-underway? p ws-id)
+                   {:decision :renewed}
+                   (core-decision (renewal-notice! p ws-id %) :renewed))]
     (cond
       ;; Renewed already, no refusal since: the notice for that :renewed, again.
       (and merge? (= :try-again action-id) renewed

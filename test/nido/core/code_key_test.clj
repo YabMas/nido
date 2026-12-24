@@ -163,7 +163,7 @@
   (let [srcs (ck/sources ".")
         g (ck/graph srcs)
         k (ck/code-keys srcs (ck/pins "."))]
-    (is (= '#{nido.core.domain nido.core.fold nido.core.job nido.core.policy nido.core.rebase} (ck/closure g 'nido.core.fold)))
+    (is (= '#{nido.core.domain nido.core.fold nido.core.job nido.core.landing nido.core.policy nido.core.rebase} (ck/closure g 'nido.core.fold)))
     (is (contains? srcs 'nido.ui.catalog))
     (is (not (contains? (ck/closure g 'nido.core.fold) 'nido.ui.catalog)))
     (testing "the pipeline lane reaches nido.core.store through a literal resolve"

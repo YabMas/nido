@@ -442,6 +442,9 @@
       :queued    "queued"
       :ejected   (str "ejected" (when reason (str " (" reason ")")))
       :renewed   "tried again"
+      :landed    "landed"
+      :interrupted   "interrupted"
+      :prepare-again "prepared again"
       (some-> step name))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
@@ -552,3 +555,31 @@
        ;; mark, so no row colours it.
        [:span.arc-off {:title "does not apply to this workstream"} "–"]
        (get arc-glyph state "·")))))
+
+;; ---------------------------------------------------------------------------
+;; A change in the landing queue: where it stands, what nido is doing with it, and why it was put
+;; back or stopped, in the words the landing gave.
+
+(def ^:private landing-doing
+  "What a queued change is doing at each step of the landing queue."
+  {:waiting     "waiting to be prepared"
+   :preparing   "being rebased and checked"
+   :ready       "ready, waiting its turn"
+   :landing     "running its tests"
+   :pushing     "being pushed to main"
+   :needs-work  "needs work before it can land"
+   :asks-person "stopped, interrupted too often"})
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  queued-landing-line
+  "The lines of a workstream whose change is in the landing queue, and under it why it last left a
+   step unfinished, whole in its title. It names no position where the core could not say it."
+  [{:keys [step position of words retry-at]}]
+  (list
+   [:div.gate-prev (str "Landing queue" (when position (str " " position " of " of)) " · "
+                        (if (and (= :waiting step) retry-at)
+                          "waiting to try again"
+                          (landing-doing step (name step))))]
+   (when-not (str/blank? words)
+     [:div.gate-prev {:title words}
+      (str (if (#{:needs-work :asks-person} step) "Why: " "Last try: ") (first (str/split-lines (str/trim words))))])))

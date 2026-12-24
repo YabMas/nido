@@ -133,6 +133,28 @@
       :landing-order-set   [[:landing {:op :order-set :pairs (:pairs e)}]]
       :landing-begun       [[:landing {:op :begun :unit (:unit e)}]]
 
+      ;; the landing queue: families of their own, which a release before it folds to nothing
+      :landing-queued         [[:landing-queue {:op :queued :unit (:unit e) :place (:place e) :at (:at e)}]]
+      :landing-requeued       [[:landing-queue {:op :requeued :unit (:unit e)}]]
+      :landing-step-started   [[:landing-queue {:op :started :unit (:unit e) :step (:step e)}]]
+      :landing-prepared       [[:landing-queue {:op :prepared :unit (:unit e) :onto (:onto e) :tip (:tip e)}]]
+      :landing-prepares-again [[:landing-queue {:op :prepare-again :unit (:unit e) :words (:words e)}]]
+      :push-admitted          [[:landing-queue {:op :push-admitted :unit (:unit e) :commit (:commit e)
+                                                :by-hand (:by-hand? e) :place (:place e) :at (:at e)
+                                                :carries (when (:by-hand? e)
+                                                           {:flaky (vec (:flaky e))
+                                                            :dashboard-only? (boolean (:dashboard-only? e))})}]]
+      :push-refused           [[:landing-queue {:op :push-refused :unit (:unit e) :commit (:commit e)
+                                                :by-hand (:by-hand? e)}]]
+      :landing-ended          [[:landing-queue {:op :ended :unit (:unit e) :outcome (:outcome e) :at (:at e)}]]
+      :landing-ask-raised     [[:landing-queue {:op :ask-raised :unit (:unit e) :ask (:ask e)
+                                                :content (b (:content e))}]]
+      :landing-withdrawn      [[:landing-queue {:op :withdrawn :unit (:unit e) :at (:at e)}]]
+      :main-landed-on         [[:landing-upgrade {:op :owed :commit (:commit e) :at (:at e)
+                                                  :dashboard-only (boolean (:dashboard-only? e))}]]
+      :upgrade-answered       [[:landing-upgrade {:op (if (:paid? e) :paid :failed) :commits (vec (:commits e))
+                                                  :at (:at e)}]]
+
       ;; a unit's session
       :provision-attempted nil
       :provision-recorded
@@ -157,13 +179,17 @@
         [[:job {:job (:job e) :origin :started :unit (:unit e) :spec (b spec)
                 :spec-cwd (kept (:cwd spec)) :rebase-onto (:rebase-onto spec)
                 :job-type (:job-type spec) :executor (:executor spec) :hears (:hears e)
-                :requests (:requests e) :timeouts (:timeouts e) :at (:at e)}]])
+                :requests (:requests e) :timeouts (:timeouts e) :at (:at e)
+                ;; the position the commit opening it took, where the writer stamped one
+                :opened-pos (:position e)}]])
       :job-opened
       (let [spec (:spec e)]
         [[:job {:job (:job e) :origin :opened :spec (b spec) :spec-cwd (kept (:cwd spec))
                 :job-type (:job-type spec) :executor (:executor spec) :owner (:owner e)
                 :type (:type e) :review (:review e) :launcher (:launcher e)
-                :requests (:requests e) :timeouts (:timeouts e) :at (:at e)}]])
+                :requests (:requests e) :timeouts (:timeouts e) :at (:at e)
+                ;; the position the commit opening it took, where the writer stamped one
+                :opened-pos (:position e)}]])
       :job-admitted  [[:job-step {:job (:job e) :op :admitted :at (:at e)}]]
       :job-starved   [[:job-step {:job (:job e) :op :starved :at (:at e)}]]
       :job-unadmitted [[:job-step {:job (:job e) :op :unadmitted :at (:at e)}]]
@@ -202,8 +228,10 @@
       :operator-ask-withdrawn [[:operator-ask {:ask (:ask e) :op :withdrawn :reason (:reason e) :by (:by e)}]]
 
       ;; grants, chat, notices
-      :grant-given [[:grant {:grant (:grant e) :op :given :by (:by e)
-                             :occurrence (get-in s' [:grants (:grant e) :occurrence])}]]
+      :grant-given (cond-> [[:grant {:grant (:grant e) :op :given :by (:by e)
+                                     :occurrence (get-in s' [:grants (:grant e) :occurrence])}]]
+                     ;; the place a Land gives its change, said even where it was stamped with none
+                     (= :merge (:grant e)) (conj [:landing-queue {:op :land-given :place (:position e)}]))
       :grant-spent [[:grant {:grant (:grant e) :op :spent
                              :occurrence (get-in s [:grants (:grant e) :occurrence])}]]
       :chat-posted  [[:chat {:message (:message e) :from :person :text (:text e)
@@ -299,7 +327,7 @@
 (def ^:private item-kinds
   "Every kind of item the old fold put in an inbox (`nido.core.domain/hear-later`)."
   ["arrival" "ask-answered" "blocker-answered" "chat" "hand-over" "job-asked" "job-ended"
-   "landing-granted" "main-moved" "notice" "rebase-handed-over" "session-failed" "unit-merged" "unit-ready"
+   "landing-granted" "landing-needs-work" "main-moved" "notice" "rebase-handed-over" "session-failed" "unit-merged" "unit-ready"
    "unit-released" "unknown" "watch-fired" "woken"])
 
 (defn- minted-ids

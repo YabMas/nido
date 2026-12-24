@@ -89,8 +89,8 @@
    :budget is the run's wall clock (`:wall-clock`, else `run-wall-clock`) and `job-margin-ms`.
    Inside a Job, or where no workstream owns the directory, `run` runs here. Otherwise this process
    exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why.
-   Either way a core restarting under it, as every landing's upgrade restarts it, is waited out. A
-   core that still does not say who owns the directory has it refused, exit 1: run as nobody's, the
+   Either way a core restarting under it, as the upgrade landings leave owed restarts it, is waited out.
+   A core that still does not say who owns the directory has it refused, exit 1: run as nobody's, the
    review would be under no wall clock and recorded on no workstream."
   [task args run]
   (records/awaiting-core-restart
@@ -544,13 +544,15 @@
                         "bb" "--config" config "nido:review:loop" ":cwd" worktree))))
 
 (defn- unsearched-in
-  "Why no review stands for the change `worktree` holds, as `{:why}`, or nil when one does. A change
+  "Why no review stands for the change `worktree` holds, as `{:why :outcome}` — the outcome read,
+   nil where the change has none — or nil when one does. A change
    or outcome that cannot be read — jj reads no plain git worktree — is not known to be searched, so
    it answers why too, with `:unread? true`."
   [project worktree]
   (try
-    (when-let [why (impl/unsearched (impl/outcome-of project worktree (impl/change worktree)))]
-      {:why why})
+    (let [outcome (impl/outcome-of project worktree (impl/change worktree))]
+      (when-let [why (impl/unsearched outcome)]
+        {:why why :outcome outcome}))
     (catch Exception e
       {:why     (str "no review of the change can be read (" (str/trim (or (ex-message e) (str (class e)))) ")")
        :unread? true})))
@@ -561,26 +563,38 @@
    change goes on to land: nil when one has, or when `cwd` is no project's. When none has, or whether
    one has cannot be read, the review runs here, once, and the outcome is read again for the change
    as the review left it, since its fixer may have edited it. `{:refused :way-out}` when it did not
-   end clear or still shows no search of the change. Whether the change is clear is the landing
-   check's to say."
+   end clear or still shows no search of the change, with `:unanswered? true` where that says nothing
+   of the change: no search of the change as it now is stands, and this review left no outcome for it
+   that names something owed. The exit code does not tell: the verb also exits 2 when its Job never
+   ran. Whether the change is clear is the landing check's to say."
   [cwd]
   (when-let [[project worktree] (nido-design/coords (or (lifecycle/worktree-from-cwd cwd) cwd))]
     (let [worktree (str worktree)
           unread   (str "a review reads a change through jj: make `jj log` work in " worktree
                         ", or land the change from a jj workspace that holds it")]
-      (when-let [{:keys [why]} (unsearched-in project worktree)]
+      (when-let [{:keys [why outcome]} (unsearched-in project worktree)]
         (println (str "review first · " why " — running bb nido:review:loop before landing"))
         (flush)
         (let [exit  (run-review! worktree)
-              still (unsearched-in project worktree)]
+              still (unsearched-in project worktree)
+              left  (:outcome still)
+              ;; an outcome that stood before this run is no word of this run's
+              owed? (and (not= left outcome) (contains? #{:agent :person} (:status left)))
+              unanswered? (and still (not owed?))]
           (cond
             (not (zero? exit))
-            {:refused (str "the review the change needed before landing did not end clear (exit " exit ")"
+            (cond-> {:refused (str "the review the change needed before landing did not end clear (exit " exit ")"
                            (when (:unread? still) (str ": " (:why still))))
-             :way-out (if (:unread? still) unread "settle what the review names above, then land again")}
+                     :way-out (cond
+                                (:unread? still) unread
+                                unanswered?      "nothing was found out about the change: clear what stopped the review, shown above, then land again"
+                                :else            "settle what the review names above, then land again")}
+              unanswered? (assoc :unanswered? true))
 
             still
-            {:refused (str "the change was reviewed, and still " (:why still))
-             :way-out (if (:unread? still)
-                        unread
-                        "the change moved while it was reviewed: finish the edit, then land again")}))))))
+            ;; it ended with nothing owed, yet no outcome shows a search of the change as it now is
+            {:refused     (str "the change was reviewed, and still " (:why still))
+             :way-out     (if (:unread? still)
+                            unread
+                            "the change moved while it was reviewed, or its outcome cannot be read: finish any edit, then land again")
+             :unanswered? true}))))))

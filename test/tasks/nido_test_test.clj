@@ -143,16 +143,47 @@
 
 (deftest a-prefix-narrows-the-jvm-suite-to-its-test-namespaces
   (let [selection #'tasks.nido-test/jvm-selection
-        [flag re] (selection "nido.proto" nil)
+        [flag re] (selection "." "nido.proto" nil {})
         runs? #(boolean (re-matches (re-pattern re) %))]
     (is (= "-r" flag))
     (is (runs? "nido.proto.readings.bench-test"))
     (is (not (runs? "nido.proto.readings.bench")) "a bench under the prefix is not loaded as a test")
     (is (not (runs? "nido.other-test")) "nor a test outside it")
-    (is (re-matches (re-pattern (second (selection "nido.core.store-test" nil))) "nido.core.store-test")
+    (is (re-matches (re-pattern (second (selection "." "nido.core.store-test" nil {}))) "nido.core.store-test")
         "a test namespace named in full as the prefix runs")
-    (is (= ["-n" "a.x-test"] (selection "a" '[a.x-test])) "a named set wins over the prefix")
-    (is (= [] (selection nil nil)) "neither runs the whole suite")))
+    (is (= ["-n" "a.x-test"] (selection "." "a" '[a.x-test] {})) "a named set wins over the prefix")
+    (is (= [] (selection "." nil nil {})) "neither runs the whole suite")))
+
+(deftest named-tests-are-run-and-no-other
+  (let [named #'tasks.nido-test/named-tests
+        ran   (atom [])
+        n     (create-ns 'tasks.nido-test-test.scratch)]
+    (is (= {'a.x-test #{"t1" "t2"} 'b.y-test nil} (named {:tests '[a.x-test/t1 a.x-test/t2 b.y-test]})))
+    (is (= {'a.x-test nil} (named {:tests ["a.x-test/t1" "a.x-test"]})) "a whole namespace holds each of its tests")
+    (is (nil? (named {})))
+    (is (= '#{a.x-test b.y-test} (#'tasks.nido-test/named-set {:tests '[a.x-test/t1 b.y-test]})))
+    (try
+      (doseq [t ["one" "two" "three"]]
+        (intern n (with-meta (symbol t) {:test #(do (swap! ran conj t) (is true))}) nil))
+      (alter-meta! n assoc :clojure.test/each-fixtures [(fn [f] (swap! ran conj :fixture) (f))])
+      (with-redefs [clojure.core/require (fn [& _] nil)]
+        (let [reported (atom [])
+              run (fn [names] (reset! ran [])
+                    (binding [clojure.test/report #(do (swap! reported conj (:type %))
+                                                       (when (#{:pass :fail :error} (:type %))
+                                                         (clojure.test/inc-report-counter (:type %))))]
+                      (#'nido-test/run-ns! 'tasks.nido-test-test.scratch names)))]
+          (is (= 2 (:pass (run #{"one" "three"}))))
+          (is (= #{"one" "three" :fixture} (set @ran)) "under the namespace's fixtures")
+          (is (= 1 (:error (run #{"gone"}))) "a test that is gone never reads as passed")
+          (is (= [] (remove #{:fixture} @ran)))))
+      (finally (remove-ns 'tasks.nido-test-test.scratch)))
+    (testing "the JVM suite's runner is asked for the same"
+      (let [selection #'tasks.nido-test/jvm-selection]
+        (is (= ["-n" "a.x-test" "-v" "a.x-test/t1"] (selection "." nil '[a.x-test] '{a.x-test #{"t1"}})))
+        (let [args (selection "." nil '[a.x-test nido.core.store-test] '{a.x-test #{"t1"} nido.core.store-test nil})]
+          (is (some #{"nido.core.store-test/a-record-count-is-a-long"} args)
+              "a whole namespace beside single tests is named test by test"))))))
 
 (defn- wait-until
   "Poll `f` every 100 ms until it answers truthy, or `ms` have passed: its answer, or nil."
@@ -339,7 +370,7 @@
 (deftest a-namespace-that-does-not-load-is-its-one-error
   (let [reported (atom [])
         r        (binding [clojure.test/report #(swap! reported conj (:type %))]
-                   (#'nido-test/run-ns! 'no.such.namespace-test))]
+                   (#'nido-test/run-ns! 'no.such.namespace-test nil))]
     (is (= {:test 0 :pass 0 :fail 0 :error 1} r))
     (is (= [:error] @reported))))
 
@@ -359,6 +390,15 @@
         (is (= 2 (:exit r)))
         (is (= [{:ns "a-test" :test "t1"}] (:failing r)) "the exited shard's failure is named")
         (is (= [1 nil] (mapv :exit (:children r))) "the shard still running had no exit"))
+      (testing "a shard that exited 0 before it ran all it was given is no pass here either"
+        ;; [report-marks-a-child-cut-short]
+        (let [h4 (#'nido-test/holdings)]
+          (swap! (:started h4) conj
+                 {:label "cut" :nses ['a-test 'z-test] :failures-file ff :out out :proc {:run (doto (promise) (deliver 0))}}
+                 {:label "whole" :nses ['a-test] :failures-file ff :out out :proc {:run (doto (promise) (deliver 0))}})
+          (#'nido-test/snapshot-report! h4)
+          (is (= [["cut" 1 true] ["whole" 0 false]]
+                 (map (juxt :child :exit :unnamed-failure) (:children @(:report h4)))))))
       (testing "a report the run set itself is kept"
         (let [h2 (#'nido-test/holdings)]
           (reset! (:report h2) {:exit 0 :children [] :failing []})
@@ -394,3 +434,42 @@
     (is (= 1 (:exit r)))
     (is (= [{:ns "q-test" :test "t"}] (:failing r)))
     (is (= [false false true] (mapv :unnamed-failure (:children r))))))
+
+(deftest a-child-that-ended-early-is-no-pass
+  ;; [child-cut-short-fails-the-run] [report-marks-a-child-cut-short]
+  (let [f    (str (fs/create-temp-file {:prefix "failures" :suffix ".edn"}))
+        cut? #(#'nido-test/cut-short? (merge {:exit 0 :nses ['a-test 'b-test] :failures-file f} %))]
+    (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:end "a-test"] [:start "b-test"]])))
+    (is (cut? {}) "a namespace it died in")
+    (is (cut? {:nses ['a-test 'z-test]}) "one it never came to")
+    (is (cut? {:failures-file (str f ".absent")}))
+    (is (not (cut? {:nses ['a-test]})))
+    (is (not (cut? {:exit -1})) "one that ran to no exit is told apart already")
+    (is (cut? {:nses nil :text "Testing q-test"}) "the JVM suite, by its missing summary")
+    (is (not (cut? {:nses nil :text "Ran 3 tests containing 4 assertions."})))
+    (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:fail "a-test" "t"] [:end "a-test"] [:start "b-test"]])))
+    (is (= [true] (mapv :unnamed-failure
+                        (:children (#'nido-test/suite-report 1 [{:label "bb shard 1/1" :exit 1 :failures-file f :cut-short? true}]))))
+        "also where it named a failing test, which is all a rerun would run")))
+
+(deftest a-release-runs-the-suite-of-the-checkout-it-records
+  (let [base (fs/create-temp-dir) rel (str (fs/path base "rel")) src (str (fs/path base "src"))]
+    (try
+      (fs/create-dirs rel) (fs/create-dirs (fs/path src "test"))
+      (with-redefs [core/loaded-root (constantly rel) core/nido-source-dir (constantly src)]
+        (is (= src (#'nido-test/suite-root)) "a copy with no tests"))
+      (with-redefs [core/loaded-root (constantly src) core/nido-source-dir (constantly "/elsewhere")]
+        (is (= src (#'nido-test/suite-root)) "a tree with tests runs its own"))
+      (finally (fs/delete-tree base)))))
+
+(deftest skip-fukan-leaves-the-other-named-tests-to-run
+  (let [planned (atom nil)
+        run (fn [tests]
+              (reset! planned nil)
+              (with-redefs [nido-test/reserve-children! (fn [_ n] (reset! planned n) {:refused "planned"})]
+                (binding [*err* (java.io.StringWriter.)]
+                  (#'nido-test/run-in-children! {} {:skip-fukan true :tests tests} 1))))]
+    (run '[nido.review.implementation-fabric-test tasks.nido-test-test])
+    (is (= 1 @planned) "the marked namespace is left out and the other planned")
+    (run '[no.such-test tasks.nido-test-test])
+    (is (nil? @planned) "one that is not there still refuses the run")))

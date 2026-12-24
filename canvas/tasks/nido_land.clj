@@ -10,17 +10,21 @@
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
             [canvas.tasks.nido-envision :as nido-envision]
+            [canvas.coordinator.view.landings :as landings]
+            [canvas.core.landing :as core-landing]
             [canvas.core.release :as release]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.jj :as jj]
             [canvas.platform.test-slot :as test-slot]
+            [canvas.review.implementation :as review]
             [fukan.common.typing.malli]))
 
 (Module nido-land
   "The landing gate: refuse a branch whose design does not stand right now, and record the landing
-   once main holds it. HIDES the landing's workspace, the order of the gate's steps, the push, and
-   what follows it — the core upgrade, or for a Surface-only arc the dashboard's move alone onto a
-   release of its own — carrying the arc's classification on the gate's result."
+   once main holds it. One path for every landing, whether the queue started it or a person did:
+   prepared outside the lane, gated inside it, its end a LandingOutcome. HIDES the landing's
+   workspaces, the order of the gate's steps, the push, and how the services are put onto what
+   landed."
   (Operation check
     "The landing gate: every question, and a refusal from any is a refusal."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
@@ -31,8 +35,9 @@
      unaccounted for; and, when its workstream's design was envisioned on the fabric, that design
      still clears. What a review judged is read back from the fabric's ledgers; a judge is asked
      only of claims that passed on this tree and that a finding alone now holds back, and not at
-     all where its caller says another check refuses already. A reading that cannot be had refuses,
-     and so does a tree whose project cannot be told."
+     all where its caller says another check refuses already or that nothing may be asked, as the
+     gate does. A reading that cannot be had refuses, and so does a tree whose project cannot be
+     told."
     {:signature [:=> [:catn [:files :string] [:cwd :string] [:may-ask? [:? :boolean]]] :int]})
   (Operation cmd
     "bb entry point: exits non-zero on a refusal, so a recipe that runs it before"
@@ -45,24 +50,25 @@
   (Operation record-cmd
     "bb entry point: exits non-zero when the landing is not recorded, so the recipe's step stops there."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation gate!
-    "Land one revision — the one named, else the cwd's tip read once — on origin's main or refuse:
-     refused before anything else unless the clutch it runs for is the mothership, or the legacy
-     home on a machine not yet adopted; then fetch, duplicate its arc onto origin's main in a jj workspace of its own (the duplicate
-     abandoned on a conflict, and each copy main's content empties dropped — none left is nothing
-     to land, refused) and run the landing check over that workspace's files on the cwd's
-     workstream; then take platform-test-slot's slot — saying it is queued, and behind whom, while
-     it waits — and holding it, fetch and duplicate again, check again only when origin's main moved
-     since, bb nido:test there, ask the workstream's ledger once more whether the design stands, push, and release the slot once origin has answered the push, then forget
-     the workspace. Its inner bb nido:test runs under the landing's hold (hold-env), never waiting
-     on it. When no revision was named, a push origin
-     took is followed by rebasing the cwd's arc onto origin's main, dropping what main's content
-     empties; a named revision leaves the cwd's commits where they were. The arc is classified once,
-     over the copy of the tip, from its paths against origin's main (both sides of a rename) and the
-     declared bands: a Surface-only arc runs only the test namespaces that reach Surface, every
-     other the whole suite, less the tests that start a real fukan when it changes nothing they exercise. {:landed :footprint} or {:refused :way-out}; it records nothing."
+  (Operation prepare!
+    "Make a change ready outside the lane: refused before anything else unless the clutch it runs
+     for is the mothership, or the legacy home on a machine not yet adopted; then fetch, duplicate
+     its arc onto origin's main in a jj workspace of its own (the duplicate abandoned on a
+     conflict, each copy main's content empties dropped, none left being nothing to land), read the
+     landing check over that copy on the cwd's workstream, which may ask its judge again, have the claims main's move left
+     unjudged judged once and the check read again, and forget the workspace. It takes no lane, no
+     test slot and pushes nothing."
     {:signature [:=> [:catn [:cwd :string] [:rev [:? :string]]] :map]
-     :delegates [check footprint/footprint clutch/current test-slot/with-slot test-slot/hold-env]})
+     :delegates [check review/rejudge! clutch/current]})
+  (Operation gate!
+    "Land a prepared change, or say how the attempt ended: take platform-test-slot's slot, fetch,
+     duplicate the arc onto origin's main in a workspace of its own, read the check again where
+     main is no longer the commit it was prepared on, asking no judge, run the tests footprint/landing-tests
+     answers, rerun once the ones that failed, ask the ledger again, have the core admit the push,
+     push, release the slot once origin has answered, and forget the workspace."
+    {:signature [:=> [:catn [:cwd :string] [:prepared :map]] [:or core-landing/LandingOutcome [:map [:prepare-again :string]]]]
+     :delegates [check footprint/footprint footprint/landing-tests clutch/current
+                 test-slot/with-slot test-slot/hold-env]})
   (Operation restart-daemon!
     "Put the mothership's core, intake host and dashboard on the code that landed, holding the
      clutch's upgrade lock from before its rebase through the upgrade it runs, which runs under the
@@ -79,19 +85,29 @@
      :delegates [clutch/current clutch/clutches clutch/child-env jj/rebase-onto-main!
                  release/with-upgrade-lock]})
   (Operation land
-    "bb nido:land: the gate over the revision given, else the worktree's tip read once; a line
-     saying origin's main took the push, once it has; then the recording, on the worktree's
-     workstream, of the commit the gate landed; then the services put onto it by what the gate
-     classified, under the clutch's upgrade lock as restart-daemon! holds it — for a Surface-only
-     arc the checkout rebased as restart-daemon! rebases it and the dashboard alone moved onto the
-     landed tree (`nido:core:upgrade :only dashboard`, run there as a child): a new release, the
-     dashboard's own link pointed at it and the dashboard alone restarted, the core and the intake
-     host keeping their pids and their release, core/current untouched, and the dashboard put back
-     on the release it ran when it does not serve; for every other, restart-daemon!. One `land · `
-     line says which — `land · dashboard moved onto <commit> · core not upgraded` for the move. No
-     option of the verb skips that step."
+    "bb nido:land: prepare the revision given, else the worktree's tip read once, then land it
+     through the gate in a :landing Job, print how it ended, record it on the worktree's
+     workstream, and leave the services' upgrade owed."
     {:signature [:=> [:catn [:args [:* :any]]] :int]
-     :delegates [gate! record restart-daemon! release/with-upgrade-lock]})
+     :delegates [prepare! gate! record]})
   (Operation land-cmd
-    "bb entry point for land: run in no landing Job and naming no revision, it first sees the worktree's change reviewed as it is (review-first!), and stops where that is refused; then it runs the landing again as the :landing Job it is, through the job-client under its clutch's operator, so every Job the landing opens is opened under it; exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
-    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land nido-envision/review-first!]}))
+    "bb entry point for land: run in no landing Job and naming no revision, it first sees the
+     worktree's change reviewed as it is (review-first!), and stops where that is refused; then it
+     lands. Exits non-zero when nothing was landed or the landing was not recorded."
+    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land nido-envision/review-first!]})
+  (Operation step-cmd
+    "bb entry point of a landing step the queue starts: prepare or land the change of the
+     workstream and unit named, and submit how it ended to the core. A preparation whose tip is not
+     fixed yet first sees the worktree's change reviewed as it is (review-first!)."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [prepare! gate! record nido-envision/review-first!]})
+  (Operation upgrade-cmd
+    "bb entry point of the upgrade the landings owe: as a :core-upgrade Job holding the merge lane,
+     read the upgrade owed, put the services onto it — all three, or the dashboard alone — and
+     submit how it went. A run that only settles an unanswered push by hand is a :landing-settle
+     Job, holding the same lane."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [restart-daemon! release/with-upgrade-lock]})
+  (Operation figures-cmd
+    "bb entry point printing a project's landing figures over a window."
+    {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [landings/figures]}))

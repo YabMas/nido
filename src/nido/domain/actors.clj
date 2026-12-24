@@ -13,6 +13,7 @@
                        :operator-ask/status]
     :person/unit      [:unit-of-work/id :unit-of-work/goal :unit-of-work/status :unit-of-work/held?]
     :person/grant     [:grant/id :grant/kind]
+    :person/landing   [:landing/id :landing/unit-of-work :landing/step]
     :conductor/inbox  [:inbox-item/id :inbox-item/kind [:inbox-item/unit {:optional true}]
                        [:inbox-item/job {:optional true}] [:inbox-item/ask {:optional true}]]
     :conductor/unit   [:unit-of-work/id :unit-of-work/status :unit-of-work/held? :unit-of-work/landing?
@@ -26,6 +27,7 @@
     :control/session  [:session/id :session/status :session/want]
     :control/inbox    [:inbox-item/id :inbox-item/status]
     :control/job      [:job/id :job/status]
+    :control/landing  [:landing/id :landing/unit-of-work :landing/step]
     :control/claim    [:review-claim/id :review-claim/loop :review-claim/lease-until]
     :control/watch    [:watch/id :watch/kind :watch/lapses-at]
     :agent/job        [:job/id :job/status :job/attempt [:job/cwd {:optional true}] [:job/reply {:optional true}]]}))
@@ -33,7 +35,7 @@
 (def Person
   '{:lexicon/actor :person
     :doc "Holds units still and lets them go, answers what is put to them, grants landings, records workstreams."
-    :sees [:person/ask :person/unit :person/grant]})
+    :sees [:person/ask :person/unit :person/grant :person/landing]})
 
 (def Conductor
   '{:lexicon/actor :conductor
@@ -42,8 +44,8 @@
 
 (def Control
   '{:lexicon/actor :control
-    :doc "nido's machinery: brings sessions to what they are owed and reports it, starts conductor turns, holds review leases, fires watches, discards a workstream whose work never started."
-    :sees [:control/session :control/inbox :control/job :control/claim :control/watch]
+    :doc "nido's machinery: brings sessions to what they are owed and reports it, starts conductor turns, holds review leases, fires watches, brings queued changes to main and upgrades the services onto them, discards a workstream whose work never started."
+    :sees [:control/session :control/inbox :control/job :control/landing :control/claim :control/watch]
     :assumes
     {:session/came-up   {:doc "It reports a session up only when it was owed up, and again at the working copy it was first brought up at."
                           :holds [(session/owed ?s :up) (not [?s :session/cwd ?was] [(not= ?was ?cwd)])]}
@@ -53,7 +55,7 @@
 
 (def Job
   '{:lexicon/actor :job
-    :doc "A running job reports how its attempt ended, the call it stopped on, or a merge it saw."
+    :doc "A running job reports how its attempt ended, the call it stopped on, a merge it saw, or how a landing step went."
     :sees [:agent/job]})
 
 (def actors [Person Conductor Control Job])

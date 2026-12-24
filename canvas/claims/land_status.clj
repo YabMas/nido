@@ -39,11 +39,15 @@
   {:evidence "round" :owner lane-github-merge :reads [canvas.coordinator.lane.github/on-queue-step! canvas.coordinator.lane.github/landing-prs] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-pr-land
-  "For a landing that names a PR, pr-land* records :submitted (land! answered ok, with :via and the PR); for a :push-main landing it records no :submitted, since bb nido:land records the :merged itself; for every procedure it records :refused when the landing refuses [refusal-recorded-for-every-procedure]."
+  "For a landing that names a PR, pr-land* answers ok only having recorded one :submitted step, with :via and the PR; when land! answered ok and that step could not be recorded, it throws, in place of the answer, that the PR was handed over and that this stands."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/pr-land* :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
+
+(Claim queued-landing-records-no-submitted
+  "For a landing that pushes main, pr-land* appends no :landing entry when the change was queued."
   {:evidence "round" :owner canvas.tasks.nido-workstream/pr-land* :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-pr-land-renewed-and-each-entry-one-fact
-  "The person's Try again, or their Land, at a refused landing records :renewed [person-sees-the-refusal] — each :landing entry one fact observed at a moment by whoever observed it."
+  "The person's Try again, or their Land where the core holds no :merge grant, at a refused landing records :renewed [person-sees-the-refusal] — each :landing entry one fact observed at a moment by whoever observed it."
   {:evidence "round" :owner nido-workstream :reads [canvas.tasks.nido-workstream/pr-land* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-poller

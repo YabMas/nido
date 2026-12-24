@@ -60,3 +60,31 @@
                                         {} (fn [& _] "#"))))]
     (is (str/includes? html (str (h/html (state/needs-mark)))) "the ask is the person's")
     (is (str/includes? html "process will not exit") "and the run that will not end is marked beside it")))
+
+(defn- board-html [row]
+  (str (h/html (block/render row/board-row "w"
+                             {:project "nido" :row (merge {:ws-id "w" :label "L" :status {}} row) :href "#"}
+                             {} (fn [& _] "#")))))
+
+(deftest a-queued-change-says-its-place-what-it-does-and-why-it-was-put-back
+  (testing "its position and what nido is doing with it, at every step"
+    (doseq [[step words] {:waiting     "waiting to be prepared"
+                          :preparing   "being rebased and checked"
+                          :ready       "ready, waiting its turn"
+                          :landing     "running its tests"
+                          :pushing     "being pushed to main"
+                          :needs-work  "needs work before it can land"
+                          :asks-person "stopped, interrupted too often"}]
+      (is (str/includes? (board-html {:queued-landing {:step step :position 2 :of 3}})
+                         (str "Landing queue 2 of 3 · " words)))))
+  (testing "one put back says why, in the words it carries"
+    (let [html (board-html {:queued-landing {:step :waiting :retry-at 5 :position 1 :of 1 :words "The Job died.\nmore"}})]
+      (is (str/includes? html "waiting to try again"))
+      (is (str/includes? html "Last try: The Job died."))))
+  (testing "one that needs work says what is wrong"
+    (is (str/includes? (board-html {:queued-landing {:step :needs-work :position 1 :of 1 :words "2 tests failed"}})
+                       "Why: 2 tests failed")))
+  (testing "one whose position the core could not say names none"
+    (is (str/includes? (board-html {:queued-landing {:step :ready}}) "Landing queue · ready, waiting its turn")))
+  (testing "a row with none says nothing of the queue"
+    (is (not (str/includes? (board-html {}) "Landing queue")))))

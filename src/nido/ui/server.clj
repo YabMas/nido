@@ -544,7 +544,8 @@
   (views/operations-home-cards (session-recovery nil)
                                (review-queues)
                                {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
-                                :refused    (try (work/refused-sessions) (catch Throwable _ nil))}
+                                :refused    (try (work/refused-sessions) (catch Throwable _ nil))
+                                :flaky      (try (work/flaky-tests) (catch Throwable _ nil))}
                                (host-model)
                                (try (control-release/standing) (catch Throwable _ nil))
                                (schedules-model)))

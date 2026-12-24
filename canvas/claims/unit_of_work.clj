@@ -31,7 +31,7 @@
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim landing-asks-only-what-a-finding-alone-blocks
-  "The landing check asks a judge only when all that holds the change back is claims it put at stake whose newest judgement valid on the tree being landed holds and against which a finding stands; it then asks of exactly those claims, on that tree, showing the judge each finding that stands against them. When anything else holds the change back it asks no judge and refuses."
+  "The landing check asks a judge only when all that holds the change back is claims it put at stake whose newest judgement valid on the tree being landed holds and against which a finding stands; it then asks of exactly those claims, on that tree, showing the judge each finding that stands against them. When anything else holds the change back, or its caller has it ask nothing, as gate! does inside the merge lane, it asks no judge and refuses."
   {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim landing-asks-main-of-what-its-own-tree-fails

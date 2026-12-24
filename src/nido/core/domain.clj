@@ -68,6 +68,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [nido.core.job :as job]
+            [nido.core.landing :as landing]
             [nido.core.policy :as policy]
             [nido.core.rebase :as rebase]))
 
@@ -77,12 +78,16 @@
   "A stream before its first event: a workstream until `:start-unit-of-work` makes it a UnitOfWork."
   {:units         {}    ; unit-id -> {:id :project :goal :status #{:open :merged :retracted :finished}
                         ;             :held? bool :unknowns #{key} :landing? bool :session session
-                        ;             :landing-refused-under n :landing-refusals [{:seq :step}]}
+                        ;             :landing-refused-under n :landing-refusals [{:seq :step}]
+                        ;             :landing-asked-under n}
+                        ; :opened: its ordinal among the workstream's units, by opening
                         ; :landing-refused-under: the occurrence of the :merge grant held when a
                         ; :landing step refused or ejected was appended while the unit was open
                         ; (`landing-refused-under`); :landing-refusals: every such step, by its
                         ; ledger seq, so a reader can hear each once. A :submitted step under that
-                        ; grant takes the first off and keeps the second (`landing-submitted`)
+                        ; grant takes the first off and keeps the second (`landing-submitted`);
+                        ; :landing-asked-under: the occurrence held when its landing steps were
+                        ; interrupted so often that the person was asked
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
                         ;           :cwd str|nil :attempt {:id :want}|nil :detail :name?}
                         ; :name: the session the provisioner last ran an :up under — what a start
@@ -132,6 +137,23 @@
    :grants        {}    ; grant kind -> {:by str :occurrence n}: what the person granted and has not
                         ; yet spent; :occurrence numbers the giving, so a spend can name the one it read
    :grant-seq     0     ; how many grants have ever been given, which numbers the next one
+   ;; :land-at ms       ; when the Land that queued its newest change was given
+   ;; :queued-landing {} ; the workstream's one change in the landing queue, a QueuedLanding
+                        ; (`nido.core.landing`): absent while none is queued
+   ;; :unpaid-landings [] ; the landings no core upgrade has put the services onto yet, each
+                        ; {:commit :at :place :dashboard-only :failed?}, :place the log position its
+                        ; push was admitted at. Absent until the first.
+   ;; :pushes      {}   ; commit -> the log position its push was admitted at, until main is known
+                        ; to hold the commit or to have refused it. Absent until the first.
+   ;; :hand-pushes {}   ; of those, the ones a person's landing made, commit -> {:at :flaky
+                        ; :dashboard-only?}: no queued change's next attempt reads main for them, so
+                        ; `nido.core.reconcile/pay-upgrade!` has main read for one left unanswered
+   ;; :joined-push  commit ; the queued change's admitted push that already joined :unpaid-landings,
+                        ; so ending its landing later — perhaps after an upgrade paid for it — does
+                        ; not owe it again. Absent until the first.
+   ;; :joined-at   ms   ; when it did, and
+   ;; :joined-paid-at ms ; when an upgrade paid for it, absent while none has: what its landing's entry,
+                        ; however much later written, times main taking it and that upgrade by
    ;; :notices     #{}  ; every notice id posted to the workstream, kept for its life, so a notice
                         ; is posted once (`:post-notice`). Absent until the first notice, so a
                         ; state that never had one reads as it did before notices were a kind.
@@ -306,26 +328,12 @@
         (when-not (and (pos? d) (> c d) (> c (newest #{:retraction})))
           :design-not-cleared)))))
 
-(def ^:private landing-underway
-  "The steps of the landing queue a change is being moved through by the landing itself, which
-   rebases it: from waiting in it until it landed or was handed back."
-  #{:waiting :preparing :ready :landing :pushing})
-
 (defn- landing-queued?
-  "Whether unit `unit-id`'s change is in the landing queue (`:queued-landing`) at a step of
-   `landing-underway`."
+  "Whether unit `unit-id`'s change stands in the landing queue (`:queued-landing`) at a step the
+   queue moves on by itself: the landing rebases it, and no other rebase of it is owed."
   [state unit-id]
   (let [{:keys [unit step]} (:queued-landing state)]
-    (boolean (and (= unit-id unit) (landing-underway step)))))
-
-(defn- behind-main?
-  "Whether unit `unit-id`'s base differs from its project's newest noted main, a unit with no base
-   included; false while no main is noted. Unlike `rebases-owed`, whoever is to move it, and
-   whether or not a rebase onto that main failed."
-  [state unit-id]
-  (let [{:keys [project base]} (get-in state [:units unit-id])
-        noted (get-in state [:mains project :commit])]
-    (and (some? noted) (not= noted base))))
+    (boolean (and unit-id (= unit-id unit) (landing/underway step)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} rebases-owed
   "The open units that owe a rebase onto their project's newest noted main, as [{:unit :project
@@ -430,6 +438,11 @@
                 (or (not (:closed? state)) (= :between-phases (:closed-as state))))))
 
 (declare attempt-awaited?)
+
+(def ^{:malli/schema [:set :keyword]} unbound-ask-kinds
+  "The operator-ask kinds nido raises with no call behind them: the conductor's stop, and a landing
+   interrupted too often to be tried again unasked. Neither binds a call nor holds a unit still."
+  #{:conductor-stopped :landing-interrupted})
 
 (def machine-ask-kinds
   "The operator-ask kinds the machine raises about itself — a failure no decision was waiting on.
@@ -598,7 +611,7 @@
   "The units operator ask `ask` holds still: the unit it names, or every unit of the workstream
    when it names none, and the units whose calls it binds."
   [state ask]
-  (if (= :conductor-stopped (:kind ask))
+  (if (unbound-ask-kinds (:kind ask))
     #{}
     (into (if-let [u (:concerns ask)] #{u} (set (keys (:units state))))
           (keep #(get-in state [:jobs % :unit]) (:binds ask)))))
@@ -674,16 +687,26 @@
     (when (and t (first-job? state unit-id (:id t)) (active-statuses (:status t)) (never-admitted? t))
       (:id t))))
 
+(def ^:private landing-executor-types
+  "The JobTypes of a landing step's Job, by the step it is."
+  {:prepare :landing-prepare :land :landing})
+
+(defn- landing-job?
+  "Whether Job `t` is a step of a queued landing: a unit's, of a landing JobType."
+  [t]
+  (boolean (and (:unit t) (some #{(some-> (get-in t [:spec :job-type]) keyword)} (vals landing-executor-types)))))
+
 (defn- admission-bar
   "Why unit Job `t` may not be admitted at `now`, or nil: the unit has another active Job, admitted
    or waiting, save its first Job, which waits for the rebase its agent makes; the core is
    rebasing its unit, or will before anything else starts in it
    [units-turn-waits-for-the-core-rebase]; it was never admitted, and the landing queue is moving
    its unit's change while the unit is not on the newest noted main
-   [queued-units-turn-waits-while-behind]; or it is the unit's first Job, never admitted, and the
-   unit owes a rebase, whoever makes it [first-turn-is-not-admitted-while-a-rebase-is-owed]. One
-   already admitted goes on when its call is resolved: it bars the rebase until it ends, so neither
-   may wait for the other [resumed-first-turn-waits-for-no-rebase]."
+   [queued-units-turn-waits-while-behind], which a step of that landing never waits for; or it is
+   the unit's first Job, never admitted, and the unit owes a rebase, whoever makes it
+   [first-turn-is-not-admitted-while-a-rebase-is-owed]. One already admitted goes on when its call
+   is resolved: it bars the rebase until it ends, so neither may wait for the other
+   [resumed-first-turn-waits-for-no-rebase]."
   [state {:keys [id unit] :as t} now]
   (when (and unit (not (:unit-of-work state)) (not (client-job? t)) (not (core-rebase? t)))
     (let [others (remove #(= id (:id %)) (unended-jobs state unit))]
@@ -691,10 +714,15 @@
         (or (some core-rebase? others)
             (some #(and (= unit (:unit %)) (contains? #{nil :turn-ending} (:bar %))) (core-rebases-owed-now state now)))
         :unit-is-rebasing
-        (and (never-admitted? t) (landing-queued? state unit) (behind-main? state unit)) :queued-unit-is-behind-main
+        (landing/waits-for-the-landing? state t) :queued-unit-is-behind-main
         (and (first-job? state unit id) (never-admitted? t) (owes-rebase? state unit)) :unit-owes-a-rebase
-        ;; the ids that may stay beside it: a Job admitted beside any other is a second (`active-together?`)
-        (seq (remove (comp (set [id (waiting-first-job state unit)]) :id) (session-jobs state unit)))
+        ;; the Jobs that may stay beside it: a Job admitted beside any other is a second
+        ;; (`active-together?`). A landing step goes before every turn that never began, which
+        ;; waits for it to end.
+        (seq (remove (if (landing-job? t)
+                       #(or (= id (:id %)) (never-admitted? %))
+                       (comp (set [id (waiting-first-job state unit)]) :id))
+                     (session-jobs state unit)))
         :unit-has-active-job))))
 
 ;; ── the fold ─────────────────────────────────────────────────────────────────
@@ -715,7 +743,27 @@
    naming it by the fact it was heard from."
   nil)
 
-(defn- hear-later
+(defn- landing-call-asks
+  "The open operator asks binding a call of `unit`'s unfinished landing Job: taking its change out of
+   the queue cancels that Job, and closes them with it."
+  [state unit]
+  (let [ids (set (map :id (filter landing-job? (active-jobs state unit))))]
+    (filter #(seq (set/intersection ids (:binds %))) (awaiting-person state))))
+
+(defn- needs-somebody
+  "What `item`, about a unit whose change is queued, says needs a person or an agent before the
+   change can land, or nil when nothing does: an ask, something unknown, a session that did not come
+   up, a job of it that did not complete."
+  [{:keys [kind outcome actions-unknown?]}]
+  (case kind
+    :job-asked      "its agent asked a question"
+    :unknown        "what an action on it did is unknown"
+    :session-failed "its session did not come up"
+    :job-ended      (cond actions-unknown?              "what its last job did is unknown"
+                          (#{:failed :aborted} outcome) "its last job did not complete")
+    nil))
+
+(defn- put-in-inbox
   "`item` put in the conductor's inbox, under an id no other item of the workstream has had."
   [state item]
   (let [n (inc (:inbox-seq state 0))
@@ -723,6 +771,22 @@
     (-> state
         (assoc :inbox-seq n)
         (assoc-in [:inbox id] (assoc item :id id)))))
+
+(defn- hear-later
+  "`item` put in the conductor's inbox — but nothing about a unit whose change the landing queue is
+   moving on by itself, save its merge: there is nothing for the conductor to do with it. What does
+   need somebody takes the change out of the queue's hands first, and then is heard."
+  [state item]
+  (let [why (needs-somebody item)
+        q   (:queued-landing state)
+        out (when (and why (landing-queued? state (:unit item)))
+              (landing/transition q {:event :stopped :words (str "The landing stopped: " why ".")}))]
+    (cond
+      ;; a landing step's end is read by its outcome, never as a job the conductor started
+      (and (= :job-ended (:kind item)) (landing-job? (get-in state [:jobs (:job item)]))) state
+      (or (= :unit-merged (:kind item)) (not (landing-queued? state (:unit item)))) (put-in-inbox state item)
+      (and out (not (:refused out))) (put-in-inbox (assoc state :queued-landing out) item)
+      :else state)))
 
 (defn- hear-once
   "`item` put in the conductor's inbox unless the inbox holds it already, unheard: the same failure
@@ -750,6 +814,8 @@
       (and unit
            (not (core-rebase? (get-in state [:jobs job-id])))
            (not= :completed outcome)
+           ;; a landing step's own end is the queue's to read, by its typed outcome
+           (not (landing-job? (get-in state [:jobs job-id])))
            (contains? (:grants state) :merge)
            (not= :merged (get-in state [:units unit :status])))
       (update-in [:jobs job-id] assoc
@@ -890,6 +956,8 @@
   ;; :session-cwd is no longer admitted; a unit folded from an event that adopted one keeps it.
   (let [noted (get-in state [:mains project :commit])]
     (assoc-in state [:units unit] (cond-> {:id unit :project project :goal goal :status :open
+                                           ;; its ordinal among the stream's units, by opening
+                                           :opened (long (count (:units state)))
                                            :held? false :unknowns #{} :landing? false
                                            :session (if session-cwd
                                                       {:status :ready :cwd session-cwd}
@@ -1087,7 +1155,8 @@
 (defn- without-obsolete-rebases
   "`state` with every rebase Job of the core's that waits to be admitted, its admission returned
    before an Attempt of it was recorded, and that the core no longer owes, cancelled: a newer main
-   was noted, its unit is on that main already, a failure onto it was recorded, or the unit ended. Such
+   was noted, its unit is on that main already, a failure onto it was recorded, its change entered
+   the landing queue, or the unit ended. Such
    a Job may never be admitted again, so left waiting it would bar every Job of its unit
    [obsolete-waiting-rebase-bars-nothing], and the end of its session."
   [state]
@@ -1101,6 +1170,7 @@
                 :when (and (core-rebase? t) (= :running (:status t))
                            (#{:pending :starved} (get-in t [:machine :state]))
                            (not (and (= :open (:status u))
+                                     (not (landing-queued? state (:id u)))
                                      (= (:commit main) (get-in t [:spec :rebase-onto]))
                                      (= :core (rebase/owed-by u main)))))]
             (:id t))))
@@ -1206,8 +1276,16 @@
 
 (def ^:private type-exclusives
   "The catalogue's exclusives a Job of a JobType requests whoever opens it: a landing the
-   merge lane, one landing at a time [every-landing-requests-the-merge-lane]."
-  {:landing ["merge-lane"]})
+   merge lane, one landing at a time [every-landing-requests-the-merge-lane], and the core
+   upgrade the same lane, so it never runs beside a landing [upgrade-holds-the-lane]. The run
+   that only settles an unanswered push by hand takes it too, so no such push is on its way while
+   main is read for it; its JobType is its own, so its AccountingRow never reads as an upgrade's."
+  {:landing ["merge-lane"] :core-upgrade ["merge-lane"] :landing-settle ["merge-lane"]})
+
+(def ^:private type-budgets
+  "How long a landing step's Job may run once admitted, by JobType [landing-job-is-bounded]."
+  {:landing         (policy/of [:landing :budget-ms])
+   :landing-prepare (policy/of [:landing :prepare-budget-ms])})
 
 (defn- job-opening
   "What job `e` of `state` opens with: the machine's memory and its JobType's CPU, one unit of its
@@ -1219,7 +1297,11 @@
     {:requests [] :timeouts {:budget (policy/of [:rebase :budget-ms])}}
    (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)
         type       (job-type e)
-        exclusives (distinct (concat exclusive (type-exclusives (keyword type))))]
+        landing?   (landing-job? e)
+        ;; a landing step takes what its JobType does, whatever its unit's own jobs are limited to
+        exclusives (distinct (concat (when-not landing? exclusive) (type-exclusives (keyword type))))
+        resource   (when-not landing? resource)
+        budget-ms  (if landing? (type-budgets (keyword type)) budget-ms)]
     {:requests (cond-> [memory-request (cpu-request-of type nil)]
                  resource (conj {:resource resource :amount 1})
                  true     (into (map (fn [r] {:resource r :amount 1})) exclusives))
@@ -1257,7 +1339,7 @@
 
 (defn- started-next [state] (assoc state :job-seq (inc (job-ordinal state))))
 
-(defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
+(defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts position]}]
   (let [heard (select-keys (:inbox state) hears)
         place (when-not (core-rebase-spec? spec) (inherited-place state unit))]
     (-> state
@@ -1269,20 +1351,24 @@
                                   (nil? unit) (assoc :hears heard)
                                   place       (assoc :place place)
                                   ;; committed under the writer's clock: a Job core-job moves
-                                  at          (assoc :machine {:id job :state :pending :opened-at at
-                                                               :admissions [] :attempts []
-                                                               :requests (vec requests)
-                                                               :timeouts (or timeouts {})})))
+                                  at          (assoc :machine (cond-> {:id job :state :pending :opened-at at
+                                                                       :admissions [] :attempts []
+                                                                       :requests (vec requests)
+                                                                       :timeouts (or timeouts {})}
+                                                                ;; the commit that opened it, in the log's order
+                                                                position (assoc :opened-pos position)))))
         (update :inbox #(apply dissoc % hears)))))
 
-(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher]}]
+(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher position]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
   (assoc-in (started-next state) [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
                                :attempt 1 :started (job-ordinal state)
                                :review review :opener launcher
-                               :machine {:id job :type type :owner owner :state :pending :opened-at at
-                                         :admissions [] :attempts []
-                                         :requests (vec requests) :timeouts (or timeouts {})}}))
+                               :machine (cond-> {:id job :type type :owner owner :state :pending :opened-at at
+                                                 :admissions [] :attempts []
+                                                 :requests (vec requests) :timeouts (or timeouts {})}
+                                          ;; the commit that opened it, in the log's order
+                                          position (assoc :opened-pos position))}))
 
 (defn- starved-ended
   "Job `t` with the Starved wait it was in, if any, closed at `at` into its :starved-ms — the time
@@ -1353,12 +1439,60 @@
 
 (declare rebase-tried)
 
+(defn- moot-hand-over?
+  "Whether inbox `item` says a rebase was handed over that no agent owes any more: a newer main was
+   noted, or the rebase was made or recorded failed."
+  [state {:keys [kind unit onto]}]
+  (and (= :rebase-handed-over kind)
+       (not-any? #(and (= unit (:unit %)) (= onto (:onto %)) (= :agent (:by %))) (rebases-owed state))))
+
+(defn- agent-owes-onto?
+  "Whether the rebase of unit `unit` onto `onto` is an agent's by the unit and its noted main alone,
+   whatever the landing queue does with its change."
+  [state unit onto]
+  (let [u    (get-in state [:units unit])
+        main (get-in state [:mains (:project u)])]
+    (and (= onto (:commit main)) (= :agent (rebase/owed-by u main)))))
+
+(defn- without-moot-hand-overs
+  "`state` with every unheard hand-over that is moot out of the inbox [overtaken-handover-is-unheard].
+   One moot only while the landing queue moves its unit's change is kept with the unit's tries as
+   :withheld, for the conductor to hear if the change leaves the queue with that rebase still owed
+   (`hand-over-released`)."
+  [state]
+  (reduce (fn [s [id {:keys [unit onto] :as i}]]
+            (cond-> (update s :inbox dissoc id)
+              (and (landing-queued? state unit) (agent-owes-onto? state unit onto))
+              (assoc-in [:units unit :rebase :withheld] (dissoc i :id))))
+          state
+          (filter #(moot-hand-over? state (val %)) (:inbox state))))
+
+(defn- hand-over-released
+  "`state` after the landing queue stopped moving unit `unit`'s change, with the hand-over withheld
+   meanwhile (`without-moot-hand-overs`) back in the inbox where an agent owes that rebase still.
+   A change that needs work wakes the conductor by itself, and what it is told then names the
+   rebase, so nothing is put back beside that."
+  [state unit]
+  (let [item (get-in state [:units unit :rebase :withheld])]
+    (if (or (nil? item) (landing-queued? state unit))
+      state
+      (cond-> (update-in state [:units unit :rebase] dissoc :withheld)
+        (not (or (= :needs-work (get-in state [:queued-landing :step])) (moot-hand-over? state item)))
+        (put-in-inbox item)))))
+
+(defn- heard-again
+  "`state` with what a conductor job heard, `hears`, back in its inbox — save a hand-over that went
+   moot meanwhile."
+  [state hears]
+  (without-moot-hand-overs (update state :inbox merge hears)))
+
 (defmethod evolve :job-expired [state {:keys [job clock at]}]
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
   ;; on reading it — and its unit hears it ended. An asked Job's pending call goes with it: every
   ;; open operator ask binding it is withdrawn, which resolves that ask's sibling calls with a
-  ;; refusal, as a hold's takeover does [buffer-answers-first]. A conductor's Job never comes here:
-  ;; it opens with no clock (`job-opening`), so `:expire-job` refuses it.
+  ;; refusal, as a hold's takeover does [buffer-answers-first]. A conductor's Job opens with no
+  ;; clock (`job-opening`), so `:expire-job` refuses it; one an older stream gave a clock gives back
+  ;; what it heard, as any cancelled one does [conductor-hears-every-outcome].
   (let [t (get-in state [:jobs job])
         unit (when-not (core-rebase? t) (:unit t))
         withdrawn (filter #(contains? (:binds %) job) (awaiting-person state))
@@ -1372,7 +1506,8 @@
       (core-rebase? t)                       (rebase-tried t {:outcome :failed :onto (get-in t [:spec :rebase-onto])
                                                               :words "the rebase ran out of time"} at)
       (and unit (:unit-of-work state))       (assoc-in [:units unit :status] :finished)
-      (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t :cancelled false)))))
+      (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t :cancelled false))
+      (conductor-job? t)                     (heard-again (:hears t)))))
 
 (defmethod evolve :job-asked [state {:keys [job call at]}]
   (let [{:keys [unit attempt] :as t} (get-in state [:jobs job])]
@@ -1389,26 +1524,6 @@
   "The unknown a job's Attempt leaves on its unit when what the Attempt did cannot be known."
   [job attempt]
   (str "job " job " attempt " attempt))
-
-(defn- moot-hand-over?
-  "Whether inbox `item` says a rebase was handed over that no agent owes any more: a newer main was
-   noted, or the rebase was made or recorded failed."
-  [state {:keys [kind unit onto]}]
-  (and (= :rebase-handed-over kind)
-       (not-any? #(and (= unit (:unit %)) (= onto (:onto %)) (= :agent (:by %))) (rebases-owed state))))
-
-(defn- without-moot-hand-overs
-  "`state` with every unheard hand-over that is moot out of the inbox [overtaken-handover-is-unheard]."
-  [state]
-  (if-let [moot (seq (for [[id i] (:inbox state) :when (moot-hand-over? state i)] id))]
-    (update state :inbox #(apply dissoc % moot))
-    state))
-
-(defn- heard-again
-  "`state` with what a conductor job heard, `hears`, back in its inbox — save a hand-over that went
-   moot meanwhile."
-  [state hears]
-  (without-moot-hand-overs (update state :inbox merge hears)))
 
 (defn- rebase-outcome
   "What core rebase Job `t` of `state` ended with: the RebaseOutcome `output` is, for the main the
@@ -1565,14 +1680,39 @@
                           (hear-later (job-ended-item t :cancelled false))))
             state running)))
 
+(def ^{:malli/schema :string} landing-again
+  "The answer that has nido try a landing interrupted too often again. Any other takes the change
+   out of the queue, for nothing lands on an answer that does not say so."
+  "Try the landing again")
+
+(def ^{:malli/schema :string} landing-sent-back
+  "The answer that takes a change interrupted too often out of the landing queue."
+  "Send the change back")
+
+(defn- chose-landing-again?
+  "Whether `answer` to operator ask `ask-id` chose to try an interrupted landing again: the option's
+   label alone, or — when the person added a comment — the line the answer renders for the ask's one
+   question, `1. <question> — <option>`, followed by that comment."
+  [state ask-id answer]
+  (let [a (get-in state [:operator-asks ask-id])]
+    (and (= :landing-interrupted (:kind a))
+         (string? answer)
+         (or (= landing-again answer)
+             (= (str "1. " (get-in a [:content :question]) " — " landing-again)
+                (first (str/split-lines answer)))))))
+
 (defn- person-closed-ask
   "After the person closed operator ask `ask-id`: a stop ask lifts the conductor's stop; any other
    is heard by the conductor as the person's input — with `answer`, the value they answered it
    with, when they answered it. The value is carried for the conductor to read; nothing here reads
    its content."
   [state ask-id how answer]
-  (if (= :conductor-stopped (get-in state [:operator-asks ask-id :kind]))
-    (conductor-settled (assoc state :conductor-stopped? false))
+  (case (if (chose-landing-again? state ask-id answer)
+          :landing-again
+          (get-in state [:operator-asks ask-id :kind]))
+    :conductor-stopped (conductor-settled (assoc state :conductor-stopped? false))
+    ;; the queue tries the landing again by itself: the conductor has nothing to do with it
+    :landing-again state
     (hear-later state (cond-> {:kind :ask-answered :ask ask-id :how how}
                         (some? answer) (assoc :answer answer)))))
 
@@ -1592,14 +1732,116 @@
       (assoc-in [:operator-asks ask] {:id ask :kind :conductor-stopped :binds #{} :concerns nil
                                       :status :open :content content})))
 
-(defmethod evolve :grant-given [state {:keys [grant by]}]
+(defmethod evolve :grant-given [state {:keys [grant by position]}]
   ;; A landing granted is the conductor's to direct: nothing else tells a unit to land. Each giving
-  ;; is numbered, so a send-back can spend the one it read held and no grant given since.
+  ;; is numbered, so a send-back can spend the one it read held and no grant given since, and a Land
+  ;; keeps the log position it was given at: the place of the change queued under it, whenever that is.
   (cond-> (let [n (inc (:grant-seq state 0))]
             (-> state
                 (assoc :grant-seq n)
-                (assoc-in [:grants grant] {:by by :occurrence n})))
-    (= :merge grant) (hear-later {:kind :landing-granted :by by})))
+                (assoc-in [:grants grant] (cond-> {:by by :occurrence n}
+                                                    (and position (= :merge grant)) (assoc :position position)))))
+    ;; a Land that queued the change is the queue's to carry out, not the conductor's to direct
+    (and (= :merge grant) (nil? (:queued-landing state))) (hear-later {:kind :landing-granted :by by})))
+
+;; ── the landing queue ────────────────────────────────────────────────────────
+
+(defmethod evolve :land-placed [state {:keys [position]}]
+  ;; Read back from the log alone (`nido.core.fold`): the position the Land before it was stamped
+  ;; with, or that it was stamped with none.
+  (cond (nil? (get-in state [:grants :merge])) state
+        position (assoc-in state [:grants :merge :position] position)
+        :else    (update-in state [:grants :merge] dissoc :position)))
+
+(defn- queue-moves
+  "`state` with its queued change moved by `event` (`nido.core.landing/transition`), unchanged where
+   the rules refuse it: decide admits no such event."
+  [state event]
+  (let [out (some-> (:queued-landing state) (landing/transition event))]
+    (if (or (nil? out) (:refused out)) state (assoc state :queued-landing out))))
+
+(defmethod evolve :landing-queued [state {:keys [unit place at]}]
+  ;; the landing rebases the change: no other rebase of it is directed
+  ;; [queued-change-directed-to-no-rebase]
+  (without-moot-hand-overs
+   (without-obsolete-rebases
+    (assoc state :queued-landing {:unit unit :place place :step :waiting :interrupted 0}
+                 :land-at at))))
+
+(defmethod evolve :landing-requeued [state _]
+  (without-moot-hand-overs (without-obsolete-rebases (queue-moves state {:event :requeued}))))
+
+(defmethod evolve :landing-step-started [state {:keys [step]}]
+  (queue-moves state {:event :started :step step}))
+
+(defmethod evolve :landing-prepared [state {:keys [onto tip]}]
+  (queue-moves state {:event :prepared :onto onto :tip tip}))
+
+(defmethod evolve :landing-prepares-again [state {:keys [words]}]
+  (queue-moves state {:event :prepare-again :words words}))
+
+(defmethod evolve :push-admitted [state {:keys [commit by-hand? place at flaky dashboard-only?]}]
+  ;; A hand-started landing's push is no queued change's step: the commit is the admission, and
+  ;; what it lands with is kept beside it for whoever learns that main took it.
+  (cond-> state
+    place          (assoc-in [:pushes commit] place)
+    by-hand?       (assoc-in [:hand-pushes commit] {:at (or at 0) :flaky (vec flaky)
+                                                    :dashboard-only? (boolean dashboard-only?)})
+    (not by-hand?) (-> (dissoc :joined-push :joined-at :joined-paid-at) (queue-moves {:event :push-admitted :commit commit}))))
+
+(defmethod evolve :push-refused [state {:keys [commit by-hand?]}]
+  (cond-> (update state :pushes dissoc commit)
+    by-hand?       (update :hand-pushes dissoc commit)
+    (not by-hand?) (queue-moves {:event :push-refused})))
+
+(defmethod evolve :landing-ended [state {:keys [unit outcome at]}]
+  (let [s (hand-over-released (queue-moves state {:event :ended :outcome outcome :at at}) unit)]
+    (cond-> s
+      (= :needs-work (:outcome outcome))
+      (put-in-inbox {:kind :landing-needs-work :unit unit :cause (:cause outcome) :words (:words outcome)}))))
+
+(defmethod evolve :landing-ask-raised [state {:keys [ask unit content]}]
+  ;; Marked with the grant held, as a refused step is (`landing-refused-under`): a landing given up
+  ;; on until the person answers has failed under that grant.
+  (-> state
+      (assoc-in [:operator-asks ask] {:id ask :kind :landing-interrupted :binds #{} :concerns unit
+                                      :status :open :content content})
+      (assoc-in [:units unit :landing-asked-under] (get-in state [:grants :merge :occurrence]))))
+
+(defmethod evolve :landing-withdrawn [state {:keys [unit at]}]
+  ;; Out of the queue, and its unfinished landing Job — running, or stopped on a call — cancelled in
+  ;; the same commit, any open ask binding that call withdrawn with it, as a hold does: the runner
+  ;; ends its process on reading it, as it does for any job the store cancelled.
+  (let [ids   (set (map :id (filter landing-job? (active-jobs state unit))))
+        s     (reduce #(close-ask %1 (:id %2) :withdrawn {:refused :landing-withdrawn})
+                      (hand-over-released (dissoc state :queued-landing) unit) (landing-call-asks state unit))]
+    (reduce (fn [s id] (update-in s [:jobs id] #(-> % (assoc :status :cancelled :ended-by :landing-withdrawn)
+                                                    (dissoc :call)
+                                                    (move (cond-> {:event :cancelled} at (assoc :at at))))))
+            s ids)))
+
+(defmethod evolve :main-landed-on [state {:keys [commit at dashboard-only?]}]
+  ;; :place, its push's, is its order on main: a push cut off is recorded by a later attempt, which
+  ;; may be after a newer landing was.
+  (let [place (get-in state [:pushes commit])]
+    (-> (cond-> state
+          (:hand-pushes state) (update :hand-pushes dissoc commit)
+          (= commit (get-in state [:queued-landing :pushing]))
+          (-> (assoc :joined-push commit :joined-at at) (dissoc :joined-paid-at)))
+        (update :pushes dissoc commit)
+        (update :unpaid-landings
+                #(conj (vec (remove (comp #{commit} :commit) %))
+                       (cond-> {:commit commit :at at :dashboard-only (boolean dashboard-only?)}
+                         place (assoc :place place)))))))
+
+(defmethod evolve :upgrade-answered [state {:keys [commits paid? at]}]
+  (let [named? (comp (set commits) :commit)]
+    (update (cond-> state
+              (and paid? at (some #{(:joined-push state)} commits)) (assoc :joined-paid-at at))
+            :unpaid-landings
+            #(if paid?
+               (vec (remove named? %))
+               (mapv (fn [l] (cond-> l (named? l) (assoc :failed? true))) %)))))
 
 (defmethod evolve :grant-spent [state {:keys [grant]}]
   (update state :grants dissoc grant))
@@ -1669,10 +1911,11 @@
   (assoc-in state [:units unit :landing?] true))
 
 (defmethod evolve :unit-merged [state {:keys [unit]}]
-  (-> state
+  (-> (cond-> state (= unit (get-in state [:queued-landing :unit])) (dissoc :queued-landing))
       (update-in [:units unit] assoc :status :merged :landing? false)
       (without-obsolete-rebases)
-      (update :grants dissoc :merge)
+      ;; a Land another unit's change is queued under stays that change's to spend
+      (cond-> (contains? #{nil unit} (get-in state [:queued-landing :unit])) (update :grants dissoc :merge))
       (hear-later {:kind :unit-merged :unit unit})))
 
 (defmethod evolve :main-moved-noted [state {:keys [project commit observed-at holding]}]
@@ -2813,10 +3056,13 @@
       :else (accept {:event :provision-retried :unit unit}
                     {:event :watch-set :watch (core-readiness-watch unit now)}))))
 
+(declare push-unanswered? refuse-push-begun)
+
 (defmethod decide :retract-unit-goal [state {:keys [unit]}]
   (cond
     (not= :open (get-in state [:units unit :status])) (refuse :unit-not-open :unit unit)
     (seq (active-jobs state unit))                   (refuse :unit-has-active-job :unit unit)
+    (and (push-unanswered? state) (= unit (get-in state [:queued-landing :unit]))) (refuse-push-begun state)
     :else (accept {:event :unit-goal-retracted :unit unit})))
 
 (def ^{:malli/schema :string} nido-cli
@@ -2858,14 +3104,19 @@
    it may run — and, when it requests nothing, the event admitting it in the same commit, since
    nothing can starve it. Unstamped (a command decided without a clock) it opens as a job did
    before Jobs were admitted."
-  [state e now]
+  [state e now position]
   (if-not now
     [e]
     (let [{:keys [requests] :as o} (job-opening state e)]
-      (cond-> [(merge e o {:at now})]
+      (cond-> [(cond-> (merge e o {:at now})
+                 ;; the position its commit takes: its place in the order Jobs were opened, which
+                 ;; two openings in one millisecond share no clock to tell apart
+                 position (assoc :position position))]
         (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
 
-(defmethod decide :start-job [state {:keys [job unit spec hears rebase? now job-recorded?]}]
+(declare start-landing-step)
+
+(defmethod decide :start-job [state {:keys [job unit spec hears rebase? now job-recorded? landing position]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:jobs state) job)        (refuse :job-exists :job job)
@@ -2873,18 +3124,21 @@
     job-recorded?                          (refuse :job-exists :job job)
     (not (spec-admitted? spec))
     (refuse :job-needs-instructions)
-    ;; A command Job runs only in a UnitOfWork, which admits no hold: a workstream's unit does, and
-    ;; the report a cancelled command Job's Attempt carries is kept, where a held unit's turn
-    ;; reports nothing that is kept [attach-is-a-hold-cancels-after-commit]. The core's own rebase
-    ;; is the exception: a hold leaves it running [hold-leaves-a-running-core-rebase], so no hold
-    ;; cancels it. A spec marked as one but naming no unit rebases nothing, and is no exception.
+    ;; a landing Job is started only as the step its queued change is at
+    (or landing (and unit (landing-job? {:unit unit :spec spec})))
+    (start-landing-step state {:job job :unit unit :spec spec :step landing :now now :position position})
+    ;; Any other command Job runs only in a UnitOfWork, which admits no hold: a cancelled command
+    ;; Job's report is kept there, where a held unit's turn reports nothing that is kept
+    ;; [workstream-command-job-is-a-landing-step] [held-job-report-is-discarded]. The core's own
+    ;; rebase is the exception: a hold leaves it running [hold-leaves-a-running-core-rebase], so no
+    ;; hold cancels it. A spec marked as one but naming no unit rebases nothing, and is no exception.
     (and (command-spec? spec) (not (core-rebase? {:unit unit :spec spec})) (not (:unit-of-work state)))
     (refuse :command-job-needs-a-unit-of-work)
     (nil? unit)
     (cond
       (some #(= :running (:status %)) (active-jobs state nil)) (refuse :conductor-job-running)
       (not-every? (:inbox state) hears) (refuse :not-in-inbox :items (vec (remove (:inbox state) hears)))
-      :else (apply accept (opened state {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))} now)))
+      :else (apply accept (opened state {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))} now position)))
     (seq hears)                            (refuse :only-the-conductor-hears)
     ;; The core's rebase: judged by what is due in this state alone, never by whoever submitted it,
     ;; and on every stream: no other branch opens one [core-rebase-is-onto-the-newest-main].
@@ -2903,13 +3157,13 @@
                                            :spec (assoc (select-keys spec (cond-> [:executor :job-type :argv :rebase-onto]
                                                                             (not (code-held state)) (conj :read-only?)))
                                                         :cwd (get-in state [:units unit :session :cwd]))}
-                                    now))))
+                                    now position))))
     ;; A UnitOfWork's command Job runs its argv where its spec says, needing no session: no
     ;; session's cwd replaces its own, and no recipe holds code on a stream with no ledger.
     (and (:unit-of-work state) (command-spec? spec))
     (if-let [why (unit-blocker state unit)]
       (refuse why :unit unit)
-      (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now)))
+      (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now position)))
     (and (first-job? state unit job) (owes-rebase? state unit))
     (refuse :unit-owes-a-rebase :unit unit)
     :else
@@ -2945,7 +3199,7 @@
                                                    "\n\n" (:instructions spec)))
                          (and held (not rebase) writable)
                          (assoc :writable (vec writable)))}
-                now))))))
+                now position))))))
 
 (defn- metered
   "`decision` with the meter of the Attempt its command reports the end of: what `measured` names
@@ -3004,10 +3258,12 @@
       (nil? t)                             (refuse :no-such-job :job job)
       ;; A store-cancelled job's Attempt that has exited is recorded as exited, which clears a stuck
       ;; report and refuses a later one, whichever arrives first; its outcome is discarded, so the
-      ;; job stays cancelled.
+      ;; job stays cancelled. A command Job's report is kept, unless a takeover cancelled it: nothing
+      ;; a held unit's turn reports is [held-job-report-is-discarded].
       (and (not= :running (:status t)) (attempt-awaited? t) (or (nil? attempt) (= attempt (:attempt t))))
       (accept (cond-> {:event :attempt-exited :job job :attempt (:attempt t)}
-                (and (command-spec? (:spec t)) (map? output)) (assoc :output output)))
+                (and (command-spec? (:spec t)) (map? output) (not= :takeover (:ended-by t)))
+                (assoc :output output)))
       ;; A report from a job a takeover cancelled, or any job no longer running, is discarded.
       (not= :running (:status t))          (refuse :job-not-running :job job :status (:status t))
       ;; So is one from an earlier Attempt of a job since resumed. A report that names no Attempt
@@ -3199,7 +3455,7 @@
   [cap]
   (cond-> memory-request (pos-int? cap) (assoc :cap-bytes cap)))
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu memory-cap job-recorded?]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu memory-cap job-recorded? position]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -3231,6 +3487,11 @@
       (refuse :owner-not-held :owner owner)
       (and (:operator-stream state) (not (#{:operator :job} (:kind owner)))) (refuse :owner-not-held :owner owner)
       (:closed? state)                          (refuse :workstream-closed)
+      ;; a workstream's command Job is its queued landing's step alone, which `:start-job` starts
+      ;; [workstream-command-job-is-a-landing-step]; what a client opens here it runs itself
+      (and (command-spec? spec)
+           (not (or (:unit-of-work state) (:session-stream state) (:operator-stream state))))
+      (refuse :command-job-needs-a-unit-of-work)
       ;; a service Job requests nothing, so a type that takes an exclusive is never one
       (and (= :session (:kind owner)) (type-exclusives type)) (refuse :service-job-takes-no-exclusive :type type)
       ;; A session service Job: owned by its Session, budgetless, requesting nothing, so admitted
@@ -3251,7 +3512,9 @@
                   (map? review) (assoc :review (select-keys review [:loop :round :role :attempt]))
                   ;; the process that opened it and awaits it, which the reaper reads until an
                   ;; Attempt's record binds a Launcher of its own
-                  (map? launcher) (assoc :launcher (select-keys launcher [:host :pid :process-started]))))))))
+                  (map? launcher) (assoc :launcher (select-keys launcher [:host :pid :process-started]))
+                  ;; the position its commit takes: its place in the order Jobs were opened
+                  position (assoc :position position)))))))
 
 (defn- unit-call-for-buffer
   "The refusal that keeps the conductor from disposing of `job-id`'s call itself, or nil."
@@ -3297,6 +3560,15 @@
                              :concerns concerns :content content}
                       now (assoc :at now))))))
 
+(declare push-unanswered? refuse-push-begun withdrawal settled-by-close)
+
+(defn- leaves-the-queue
+  "What closing the question of an interrupted landing without asking for it again does: the change
+   leaves the queue and the grant it was queued under is spent with it."
+  [state now]
+  (concat (withdrawal state now)
+          (when (contains? (:grants state) :merge) [{:event :grant-spent :grant :merge}])))
+
 (defn- stop-only-the-person-settles
   "The refusal of a command by anyone but the person that would close the stop ask `ask`, or nil:
    closing it lifts the conductor's stop, which only the person's own act does. A close of the
@@ -3305,20 +3577,33 @@
   (when (and (machine-ask? (get-in state [:operator-asks ask])) (not= :person by))
     (refuse :stop-is-the-persons-to-settle :ask ask)))
 
-(defmethod decide :answer-operator-ask [state {:keys [ask answer by]}]
-  (if (= :open (get-in state [:operator-asks ask :status]))
-    (or (stop-only-the-person-settles state ask by)
-        (accept (cond-> {:event :operator-ask-answered :ask ask :answer answer}
-                  (= :person by) (assoc :by :person))))
-    (refuse :ask-not-open :ask ask)))
+(defmethod decide :answer-operator-ask [state {:keys [ask answer by now]}]
+  (let [a        (get-in state [:operator-asks ask])
+        landing? (= :landing-interrupted (:kind a))
+        again?   (chose-landing-again? state ask answer)
+        answered (cond-> {:event :operator-ask-answered :ask ask :answer answer}
+                   (= :person by) (assoc :by :person))]
+    (cond
+      (not= :open (:status a))                              (refuse :ask-not-open :ask ask)
+      (not landing?)                                        (or (stop-only-the-person-settles state ask by)
+                                                                (accept answered))
+      again?                                                (accept answered {:event :landing-requeued
+                                                                              :unit (:concerns a)})
+      (push-unanswered? state)                              (refuse-push-begun state)
+      :else (apply accept answered (leaves-the-queue state now)))))
 
-(defmethod decide :withdraw-operator-ask [state {:keys [ask reason by]}]
-  (cond
-    (not= :open (get-in state [:operator-asks ask :status])) (refuse :ask-not-open :ask ask)
-    (nil? reason)                                            (refuse :withdrawal-needs-a-reason)
-    :else (or (stop-only-the-person-settles state ask by)
-              (accept (cond-> {:event :operator-ask-withdrawn :ask ask :reason reason}
-                        (= :person by) (assoc :by :person))))))
+(defmethod decide :withdraw-operator-ask [state {:keys [ask reason by now]}]
+  (let [a         (get-in state [:operator-asks ask])
+        landing?  (= :landing-interrupted (:kind a))
+        withdrawn (cond-> {:event :operator-ask-withdrawn :ask ask :reason reason}
+                    (= :person by) (assoc :by :person))]
+    (cond
+      (not= :open (:status a))                    (refuse :ask-not-open :ask ask)
+      (nil? reason)                               (refuse :withdrawal-needs-a-reason)
+      (not landing?)                              (or (stop-only-the-person-settles state ask by)
+                                                      (accept withdrawn))
+      (push-unanswered? state)                    (refuse-push-begun state)
+      :else (apply accept withdrawn (leaves-the-queue state now)))))
 
 (defmethod decide :raise-conductor-stop [state {:keys [ask content]}]
   (cond
@@ -3328,19 +3613,358 @@
     (refuse :ask-not-decision-ready :problems (decision-problems content))
     :else (accept {:event :conductor-stop-raised :ask ask :content content})))
 
-(defmethod decide :give-grant [state {:keys [grant by]}]
+(defn- pushes-main?
+  "Whether the recipe the workstream is bound to lands by pushing main."
+  [state]
+  (= :push-main (get-in state [:binding :landing])))
+
+(declare unmerged-predecessors ledger-event)
+
+(defn- landing-next
+  "The open unit whose change the workstream lands next: one its landing order puts after no
+   unmerged unit, the earliest opened among several. Nil when none is open."
+  [state]
+  (->> (vals (:units state))
+       (filter #(and (= :open (:status %)) (empty? (unmerged-predecessors state (:id %)))))
+       (sort-by (juxt #(:opened % 0) :id))
+       first :id))
+
+(defn- queued-by-land
+  "The event a Land that pushes main queues its change by, at log position `position`, or nil where
+   there is no such change."
+  [state position now]
+  (when-let [unit (and (pushes-main? state) (nil? (:queued-landing state)) (landing-next state))]
+    (cond-> {:event :landing-queued :unit unit :place (or position 0)} now (assoc :at now))))
+
+(defn- push-unanswered?
+  "Whether a push of the queued change was admitted and nobody has said yet what origin answered."
+  [state]
+  (some? (get-in state [:queued-landing :pushing])))
+
+(defn- refuse-push-begun [state]
+  (refuse :push-begun :unit (get-in state [:queued-landing :unit])
+          :commit (get-in state [:queued-landing :pushing])))
+
+(defn- withdrawal
+  "The event taking the queued change out of the queue at `now`, when one is queued."
+  [state now]
+  (when-let [q (:queued-landing state)]
+    [(cond-> {:event :landing-withdrawn :unit (:unit q)} now (assoc :at now))]))
+
+(defmethod decide :give-grant [state {:keys [grant by position now]}]
   (cond
     (not (keyword? grant))                 (refuse :grant-needs-a-kind)
     (contains? (:grants state) grant)      (refuse :already-granted :grant grant)
-    :else (accept {:event :grant-given :grant grant :by by})))
+    :else (accept* (when (= :merge grant) (queued-by-land state position now))
+                   (cond-> {:event :grant-given :grant grant :by by} position (assoc :position position)))))
 
-(defmethod decide :spend-grant [state {:keys [grant by]}]
-  ;; One naming its giver spends no other's: what it read may have been replaced since.
-  (let [held (get-in state [:grants grant])]
+(defmethod decide :spend-grant [state {:keys [grant by now]}]
+  (cond
+    (not (contains? (:grants state) grant))              (refuse :not-granted :grant grant)
+    ;; One naming its giver spends no other's: what it read may have been replaced since.
+    (and by (not= by (get-in state [:grants grant :by])))
+    (refuse :granted-by-another :grant grant :by (get-in state [:grants grant :by]))
+    (and (= :merge grant) (push-unanswered? state))      (refuse-push-begun state)
+    :else (apply accept (concat (when (= :merge grant) (withdrawal state now))
+                                [{:event :grant-spent :grant grant}]))))
+
+;; ── deciding the landing queue ───────────────────────────────────────────────
+
+(defn- landing-entry
+  "The :entry-appended event keeping how one landing attempt ended, `outcome`, on the ledger, with
+   the step it ended at, the time each part of it took and, for a queued change's, the landing Job
+   `job` it ran as — what the core's AccountingRow of the time it held the lane names. A landing may
+   be recorded by a later attempt than the one that pushed it, so where main is known to have taken a
+   queued change's push before this, its :ms says how long before, :since-taken, and, where an
+   upgrade has already paid for it, how long before that was, :since-paid."
+  [state now unit during job {:keys [outcome commit flaky cause words ms]}]
+  (let [queued? (and now (= :landed outcome) (= unit (get-in state [:queued-landing :unit])))
+        joined? (and queued? commit (= commit (:joined-push state)))
+        taken   (when joined? (:joined-at state))
+        paid    (when joined? (:joined-paid-at state))]
+    (ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
+                  (cond-> {:format :landing
+                           :step   (case outcome :landed :landed :needs-work :refused :interrupted :interrupted)
+                           :during during
+                           :ms (cond-> ms
+                                 ;; from the Land that queued it to main holding it, waits and attempts included
+                                 (and queued? (:land-at state)) (assoc :since-land (- (or taken now) (:land-at state)))
+                                 taken (assoc :since-taken (- now taken))
+                                 paid  (assoc :since-paid (- now paid)))}
+                    unit   (assoc :unit unit)
+                    job    (assoc :job job)
+                    commit (assoc :commit commit :flaky flaky)
+                    ;; a refusal carries its own words (`landing/outcome?` admits none blank); only an
+                    ;; interruption that said nothing is named by its cause
+                    cause  (assoc :cause cause :words (if (and (not= :needs-work outcome) (str/blank? words))
+                                                        (name cause) words))))))
+
+(defn- landing-question
+  "The event asking the person about a change whose landing was interrupted too often: once for each
+   time it reaches the cap, so a change that reaches it again is asked about again."
+  [state unit words]
+  (let [n (inc (count (filter #(= :landing-interrupted (:kind %)) (vals (:operator-asks state)))))]
+    {:event :landing-ask-raised :ask (str "landing interrupted " unit " " n) :unit unit
+     :content {:question "This landing keeps being interrupted. Try it again?"
+               :explored (str "Nothing was found wrong with the change: " (policy/of [:landing :max-interruptions])
+                              " attempts in a row ended before they could say whether it lands. The last one: "
+                              words)
+               :options [{:option landing-again
+                          :consequence "It keeps its place in the queue and is tried from the start."}
+                         {:option landing-sent-back
+                          :consequence "It leaves the queue and your Land is taken back; the conductor hears so."}]
+               :recommendation "Try again once what interrupted it is out of the way."}}))
+
+(defn- ending-events
+  "The events of the queued change of `unit` ending a step as `outcome` at `now`, in landing Job `job`."
+  [state unit job outcome now]
+  (let [q     (:queued-landing state)
+        after (landing/transition q {:event :ended :outcome outcome :at (or now 0)})]
+    (if-let [why (:refused after)]
+      [nil why]
+      [(cond-> [(landing-entry state now unit (if (= :preparing (:step q)) :prepare :land) job outcome)
+                (cond-> {:event :landing-ended :unit unit :outcome outcome} now (assoc :at now))]
+         (= :asks-person (:step after)) (conj (landing-question state unit (:words outcome))))
+       nil])))
+
+(defn- queued-here
+  "Why `unit` has no queued change job `job` may move, or nil: the change must be the workstream's
+   queued one, and `job` its active landing Job."
+  [state unit job]
+  (let [t (get-in state [:jobs job])]
     (cond
-      (not (contains? (:grants state) grant)) (refuse :not-granted :grant grant)
-      (and by (not= by (:by held)))           (refuse :granted-by-another :grant grant :by (:by held))
-      :else (accept {:event :grant-spent :grant grant}))))
+      (not= unit (get-in state [:queued-landing :unit]))               (refuse :change-not-queued :unit unit)
+      (not (and (= unit (:unit t)) (landing-job? t) (= :running (:status t)))) (refuse :not-its-landing-job :job job))))
+
+(defn- start-landing-step
+  "Start `step` of `unit`'s queued change as the command Job `job`, in its unit's session. It runs a
+   verb of nido's, never an agent, so no recipe holds it."
+  [state {:keys [job unit spec step now position]}]
+  (let [q     (:queued-landing state)
+        out   (some-> q (landing/transition {:event :started :step step :now now}))
+        ;; a turn that waits for this landing to end keeps no step of it from starting
+        waits (into #{} (comp (filter #(landing/waits-for-the-landing? state %)) (map :id)) (vals (:jobs state)))
+        why   (unit-blocker (update state :jobs #(apply dissoc % waits)) unit)]
+    (cond
+      (not= unit (:unit q))                                   (refuse :change-not-queued :unit unit)
+      (:refused out)                                          {:refused (merge {:reason (:refused out) :step (:step q)} (select-keys out [:until]))}
+      (not (and (command-spec? spec)
+                (= (landing-executor-types step) (some-> (:job-type spec) keyword)))) (refuse :not-a-landing-step :step step)
+      why                                                     (refuse why :unit unit)
+      (not= :ready (get-in state [:units unit :session :status])) (refuse :session-not-ready :unit unit)
+      :else
+      (apply accept {:event :landing-step-started :unit unit :step step}
+             (opened state {:event :job-started :job job :unit unit
+                            :spec (assoc spec :cwd (get-in state [:units unit :session :cwd]))}
+                     now position)))))
+
+(defmethod decide :queue-landing [state {:keys [unit now]}]
+  (let [q    (:queued-landing state)
+        unit (or unit (:unit q) (landing-next state))]
+    (cond
+      (:closed? state)                                    (refuse :workstream-closed)
+      (not (contains? (:grants state) :merge))            (refuse :not-granted :grant :merge)
+      (not (pushes-main? state))                          (refuse :landing-does-not-push-main)
+      (not= :open (get-in state [:units unit :status]))   (refuse :unit-not-open :unit unit)
+      (and q (not= unit (:unit q)))                       (refuse :another-change-queued :unit (:unit q))
+      (and q (not= :needs-work (:step q)))                (refuse :already-queued :step (:step q))
+      ;; asked on a requeue too: the order may have changed while the change needed work
+      (seq (unmerged-predecessors state unit))
+      (refuse :lands-after-unmerged :unit unit :waits-on (vec (sort (unmerged-predecessors state unit))))
+      q                                                   (accept {:event :landing-requeued :unit unit})
+      ;; its place is its Land's, however long after it the change is queued — never the position
+      ;; of the command asking for it
+      :else (accept (cond-> {:event :landing-queued :unit unit
+                             :place (or (get-in state [:grants :merge :position]) 0)}
+                      now (assoc :at now))))))
+
+(defmethod decide :record-landing-prepared [state {:keys [unit job onto tip]}]
+  (or (queued-here state unit job)
+      (cond
+        (not (and (string? onto) (string? tip)))              (refuse :prepared-needs-a-main-and-a-tip)
+        (not= :preparing (get-in state [:queued-landing :step])) (refuse :landing-step-does-not-follow)
+        :else (accept {:event :landing-prepared :unit unit :onto onto :tip tip}))))
+
+(defmethod decide :prepare-landing-again [state {:keys [unit job words ms now]}]
+  (or (queued-here state unit job)
+      (if (not= :landing (get-in state [:queued-landing :step]))
+        (refuse :landing-step-does-not-follow)
+        (accept (ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
+                              (cond-> {:format :landing :step :prepare-again :during :land :unit unit
+                                       :words (str words) :ms (or ms {})}
+                                job (assoc :job job)))
+                {:event :landing-prepares-again :unit unit :words (str words)}))))
+
+;; The push begins with this commit: what is admitted here is pushed at once, so whether a change
+;; may still be withdrawn is read off one fact.
+(defmethod decide :admit-push [state {:keys [unit job commit by-hand? position now flaky dashboard-only?]}]
+  (cond
+    (not (and (string? commit) (seq commit)))      (refuse :push-needs-a-commit)
+    by-hand?                                       (if (push-unanswered? state)
+                                                     (refuse-push-begun state)
+                                                     (accept (cond-> {:event :push-admitted :commit commit :by-hand? true
+                                                                      :at (or now 0) :flaky (vec flaky)
+                                                                      :dashboard-only? (boolean dashboard-only?)}
+                                                               position (assoc :place position))))
+    (not (contains? (:grants state) :merge))       (refuse :not-granted :grant :merge)
+    :else (or (queued-here state unit job)
+              (if (not= :landing (get-in state [:queued-landing :step]))
+                (refuse :landing-step-does-not-follow)
+                (accept (cond-> {:event :push-admitted :unit unit :commit commit}
+                          position (assoc :place position)))))))
+
+(defmethod decide :record-push-refused [state {:keys [unit job commit by-hand?]}]
+  (if by-hand?
+    (if (contains? (:hand-pushes state) commit)
+      (accept {:event :push-refused :commit commit :by-hand? true})
+      (refuse :no-such-push :commit commit))
+    (or (queued-here state unit job)
+        (if (not= commit (get-in state [:queued-landing :pushing]))
+          (refuse :no-such-push :commit commit)
+          (accept {:event :push-refused :unit unit :commit commit})))))
+
+(defn- push-joined?
+  "Whether the queued change's admitted push has already joined the upgrade owed."
+  [state]
+  (let [pushing (get-in state [:queued-landing :pushing])]
+    (boolean (and pushing (= pushing (:joined-push state))))))
+
+;; Main holds the queued change's push, told before anything about it is recorded: the services owe
+;; the upgrade onto it however long recording the landing then takes, or whether it ever succeeds.
+(defmethod decide :record-push-taken [state {:keys [unit job commit dashboard-only? now]}]
+  (or (queued-here state unit job)
+      (cond
+        (not (and commit (= commit (get-in state [:queued-landing :pushing])))) (refuse :no-such-push :commit commit)
+        (push-joined? state) (refuse :push-already-taken :commit commit)
+        :else (accept {:event :main-landed-on :commit commit :at (or now 0)
+                       :dashboard-only? (boolean dashboard-only?)}))))
+
+;; One attempt's ending: what it decides, its ledger entry and — for a change that landed — its
+;; unit's merge, the grant it was queued under spent and the upgrade owed, unless its push joined that
+;; already (`:record-push-taken`), are one commit. Where that
+;; closes the workstream it settles what waits on an answer, as any close does.
+;; The work record's close, `:close` — the :closed entry's :outcome, and the :design a pause between
+;; phases names — is written here and only where this landing leaves no unit open, so a unit opened
+;; while the landing was being recorded keeps the ledger open as it keeps the workstream.
+(defmethod decide :end-landing [state {:keys [unit job outcome dashboard-only? close now]}]
+  (cond
+    (not (landing/outcome? outcome)) (refuse :not-a-landing-outcome)
+    (not (or (nil? close) (keyword? (:outcome close)))) (refuse :close-outcome-is-a-keyword :outcome (:outcome close))
+    :else
+    (or (queued-here state unit job)
+        (when (and (= :landed (:outcome outcome)) (not= (:commit outcome) (get-in state [:queued-landing :pushing])))
+          (refuse :push-not-admitted :commit (:commit outcome)))
+        (let [[events why] (ending-events state unit job outcome now)]
+          (cond
+            why (refuse why)
+            (not= :landed (:outcome outcome)) (apply accept events)
+            :else
+            (let [landed (concat events
+                                 (when-not (push-joined? state)
+                                   [{:event :main-landed-on :commit (:commit outcome) :at (or now 0)
+                                     :dashboard-only? (boolean dashboard-only?)}])
+                                 [{:event :unit-merged :unit unit}]
+                                 ;; after the merge: a turn that waited for the landing has nothing
+                                 ;; left to work on, and its end is no trouble of a queued change
+                                 (for [t (sort-by :id (active-jobs state unit)) :when (never-admitted? t)]
+                                   (cond-> {:event :job-ended :job (:id t) :outcome :cancelled
+                                            :detail {:reason :unit-merged}}
+                                     now (assoc :at now))))]
+              (apply accept
+                     (concat landed
+                             ;; nothing else is open on it: the workstream is done
+                             (when (not-any? #(and (= :open (:status %)) (not= unit (:id %))) (vals (:units state)))
+                               (let [state (reduce evolve state landed)]
+                                 (concat (when close
+                                           [(ledger-event state (str (java.time.Instant/ofEpochMilli (or now 0)))
+                                                          (merge {:format :closed} (select-keys close [:outcome :design])))])
+                                         (settled-by-close state now)
+                                         [{:event :workstream-closed}])))))))))))
+
+;; A landing a person ran themselves: kept as any attempt is, on the workstream it was for when it
+;; had one. What it landed is recorded merged by the verb that recorded it, as it always was.
+(defmethod decide :record-hand-landing [state {:keys [unit outcome dashboard-only? during now]}]
+  (if-not (landing/outcome? outcome)
+    (refuse :not-a-landing-outcome)
+    (let [landed? (= :landed (:outcome outcome))
+          entry   (when (recorded? state) (landing-entry state now unit (or during :land) nil outcome))]
+      (if (or landed? entry)
+        (accept* entry
+                 (when landed?
+                   {:event :main-landed-on :commit (:commit outcome) :at (or now 0)
+                    :dashboard-only? (boolean dashboard-only?)}))
+        (refuse :nothing-to-record)))))
+
+(defmethod decide :answer-upgrade [state {:keys [commits paid? now]}]
+  (let [owed (filterv (set commits) (map :commit (:unpaid-landings state)))]
+    (if (seq owed)
+      (accept (cond-> {:event :upgrade-answered :commits owed :paid? (boolean paid?)} now (assoc :at now)))
+      (refuse :no-such-landing-owed))))
+
+(defn- attempt-ms
+  "What the core itself timed of an attempt whose process reported no ending: how long landing Job
+   `t` was admitted, an admission still open counted to `now`, under the part its whole attempt
+   goes by — :prepare or :lane, by the step `step` it was at. Empty where it was never admitted."
+  [t step now]
+  (if-let [admitted (seq (get-in t [:machine :admissions]))]
+    {(if (= :preparing step) :prepare :lane)
+     (reduce + 0 (for [{:keys [from to]} admitted] (max 0 (- (or to now from) from))))}
+    {}))
+
+(defn- landing-events
+  "The events a commit owes the landing queue beside its own, `events`, that folded `before` to
+   `after`: a landing Job that ended — however it ended — with its process having said nothing
+   leaves its change :interrupted; a change whose unit is no longer open leaves the queue, its
+   grant spent with it; an attempt cut short by its change leaving the queue, or stopping for
+   somebody, is kept on the ledger as interrupted; and a question about a landing nobody needs
+   answered any more is taken back. `at` is the time of the commit, for events that carry none."
+  [before after events at]
+  (let [q       (:queued-landing after)
+        now     (or (some :at events) at)
+        job-of  (fn [state & [unit]]
+                  (first (filter #(and (= (or unit (:unit q)) (:unit %)) (landing-job? %)
+                                       (active-statuses (:status %)))
+                                 (vals (:jobs state)))))
+        was     (when (and q (#{:preparing :landing :pushing} (:step q))) (job-of before))
+        ended   (when (and was (not (job-of after))) (get-in after [:jobs (:id was)]))
+        gone?   (and q (not= :open (get-in after [:units (:unit q) :status])))
+        dropped (cond
+                  gone?  (concat (withdrawal after now)
+                                 (when (contains? (:grants after) :merge) [{:event :grant-spent :grant :merge}]))
+                  ended  (first (ending-events
+                                 after (:unit q) (:id ended)
+                                 (let [by (:ended-by ended)]
+                                   {:outcome :interrupted :ms (attempt-ms ended (:step q) now)
+                                    :cause (cond (= :budget by)                     :timed-out
+                                                 (= :cancelled (:status ended))     :cancelled
+                                                 (not (attempt-recorded? ended))    :not-started
+                                                 :else                              :died)
+                                    :words (cond (= :budget by)                  "The attempt ran past its time limit."
+                                                 (= :takeover by)                "A person took the unit over."
+                                                 (= :concerned-ask by)           "A question to you about this change stopped the attempt."
+                                                 (= :cancelled (:status ended))  "The attempt was cancelled."
+                                                 (not (attempt-recorded? ended)) "The attempt could not be started."
+                                                 :else                           "The attempt ended without saying how it went.")})
+                                 now)))
+        s       (reduce evolve after dropped)
+        begun   (:queued-landing before)
+        attempt (when (#{:preparing :landing :pushing} (:step begun)) (job-of before (:unit begun)))
+        left    (:queued-landing s)
+        ;; numbered past the command's own entry, which was numbered from `before`
+        cut     (when (and attempt
+                           (not (#{:preparing :ready :landing :pushing} (:step left)))
+                           (not-any? #(and (= :entry-appended (:event %)) (= :landing (get-in % [:row :kind])))
+                                     (concat events dropped)))
+                  [(landing-entry s now (:unit begun) (if (= :preparing (:step begun)) :prepare :land) (:id attempt)
+                                  {:outcome :interrupted :cause :cancelled
+                                   :ms (attempt-ms attempt (:step begun) now)
+                                   :words (if left
+                                            (:words left)
+                                            "The change was taken out of the landing queue while the attempt ran.")})])
+        moot    (when-not (= :asks-person (get-in s [:queued-landing :step]))
+                  (for [a (awaiting-person s) :when (= :landing-interrupted (:kind a))]
+                    {:event :operator-ask-withdrawn :ask (:id a) :reason "the landing no longer waits on it"}))]
+    (vec (concat dropped cut moot))))
 
 (defn- images-malformed
   "Why `images` cannot be a chat message's images, or nil: at most `max-message-images`, each a
@@ -3441,6 +4065,8 @@
 (defmethod decide :hold-unit [state {:keys [unit now waiting-only?]}]
   (let [u (get-in state [:units unit])]
     (cond
+      ;; a UnitOfWork is no conversation a person takes over [unit-of-work-admits-no-hold]
+      (:unit-of-work state) (refuse :not-a-unit-of-work-command :command :hold-unit)
       (nil? u)      (refuse :no-such-unit :unit unit)
       (:held? u)    (refuse :unit-held :unit unit)
       ;; A caller that means to cancel only work that never began says so, and is answered from
@@ -3475,6 +4101,14 @@
               (reduce (fn [seen n] (if (seen n) seen (reach n (conj seen n)))) seen (succ from)))]
       (some (fn [[a _]] (contains? (reach a #{}) a)) pairs))))
 
+(defn- on-its-way?
+  "Whether `unit` is landing: begun by hand, or its change in the landing queue at any step but
+   :needs-work, which queueing it again leaves only past the landing order."
+  [state unit]
+  (let [q (:queued-landing state)]
+    (boolean (or (get-in state [:units unit :landing?])
+                 (and q (= unit (:unit q)) (not= :needs-work (:step q)))))))
+
 (defmethod decide :set-landing-order [state {:keys [pairs]}]
   (let [units (set (keys (:units state)))]
     (cond
@@ -3482,7 +4116,7 @@
       (order-cycle? pairs)                                            (refuse :order-has-a-cycle)
       ;; A merge is a fact and is never refused, but a landing in progress must not be put after a
       ;; unit that has not merged.
-      (some (fn [[before after]] (and (get-in state [:units after :landing?])
+      (some (fn [[before after]] (and (on-its-way? state after)
                                       (not= :merged (get-in state [:units before :status]))))
             pairs)
       (refuse :order-puts-a-landing-after-unmerged)
@@ -3503,13 +4137,20 @@
       :else (accept {:event :landing-begun :unit unit}))))
 
 ;; A merge is an observed fact about the outside world, so it is recorded even when the landing
-;; order was not followed; only beginning a landing is gated on the order. It leaves the unit's
+;; order was not followed; only beginning a landing is gated on the order. The one it waits for is
+;; a push of the unit's queued change nobody has answered: the queue reads main for that commit and
+;; records the merge itself, with the upgrade it owes. It leaves the unit's
 ;; running job running: the merge is recorded from inside the job that ran the landing, which has
 ;; more to do, and the session is owed taken down once that job ends (`sessions-owed`).
-(defmethod decide :record-merge [state {:keys [unit]}]
-  (if (= :open (get-in state [:units unit :status]))
-    (accept {:event :unit-merged :unit unit})
-    (refuse :unit-not-open :unit unit)))
+(defmethod decide :record-merge [state {:keys [unit now]}]
+  (let [queued? (= unit (get-in state [:queued-landing :unit]))]
+    (cond
+      (not= :open (get-in state [:units unit :status])) (refuse :unit-not-open :unit unit)
+      (and queued? (push-unanswered? state))            (refuse-push-begun state)
+      ;; A merge another route made — a person's own landing — leaves nothing for the queue to land:
+      ;; an attempt of it still running is cancelled with it, the merge spending the grant.
+      :else (apply accept (concat (when queued? (withdrawal state now))
+                                  [{:event :unit-merged :unit unit}])))))
 
 (defn- stops-of
   "The events that stop everything still under way on the workstream: every running job of its
@@ -3556,6 +4197,8 @@
       (and when-finished? (not (finished-for? state outcome))) (refuse :work-to-finish)
       (and (:closed? state) (empty? settled)) (refuse :workstream-closed)
       (and (seq open) (not stop?))            (refuse :units-not-landed :units (vec (sort open)))
+      ;; stopping retracts every open unit, the queued change's with them: main may hold it
+      (and stop? (push-unanswered? state))    (refuse-push-begun state)
       (:closed? state)                        (apply accept settled)
       :else (apply accept (concat settled [(cond-> {:event :workstream-closed} outcome (assoc :outcome outcome))])))))
 
@@ -3753,11 +4396,19 @@
 ;; record without its withdrawals, or the withdrawals without the record. Refused whole — nothing
 ;; changes — when the ledger moved since the sender read it, or a named ask is not open or is a
 ;; machine failure, which no word sends back. A :merge grant held under any other occurrence than
-;; the one named was given after the sender read the core, and stands.
-(defmethod decide :send-back [state {:keys [after row content asks reason merge-occurrence]}]
+;; the one named was given after the sender read the core, and stands — and where a change is queued
+;; under it the whole send-back is refused, since what was sent back would otherwise still land: the
+;; sender reads again. Taking the change out of the queue closes the queue's own question about it and
+;; any ask binding a call of its unfinished step, so an open one the sender did not name refuses the
+;; whole send-back too: no ask is closed that was not named.
+(defmethod decide :send-back [state {:keys [after row content asks reason merge-occurrence now]}]
   (let [latest (latest-seq state)
         named  (map #(get-in state [:operator-asks %]) asks)
-        held   (get-in state [:grants :merge])]
+        held   (get-in state [:grants :merge])
+        unnamed (when-let [q (:queued-landing state)]
+                  (first (remove (comp (set asks) :id)
+                                 (concat (filter #(= :landing-interrupted (:kind %)) (awaiting-person state))
+                                         (landing-call-asks state (:unit q))))))]
     (cond
       (not (recorded? state))                    (refuse :no-such-workstream)
       (not= after latest)                        (refuse :stale :latest latest)
@@ -3768,13 +4419,24 @@
       (refuse :ask-not-open :ask (some #(when (not= :open (get-in state [:operator-asks % :status])) %) asks))
       (some machine-ask? named)
       (refuse :ask-is-a-machine-failure :ask (:id (first (filter machine-ask? named))))
+      (push-unanswered? state)
+      (refuse-push-begun state)
+      (and (:queued-landing state) (not= merge-occurrence (:occurrence held)))
+      (refuse :landing-granted-since :occurrence (:occurrence held))
+      unnamed
+      (refuse :landing-ask-not-named :ask (:id unnamed))
       :else (apply accept
                    (concat
                     [{:event :entry-appended
                       :row (assoc (dissoc row :file) :seq (inc latest))
                       :content content}]
+                    ;; the asks first: one binding a call of the queued change's step is closed for the
+                    ;; reason the command carries, not by the withdrawal
                     (for [a (distinct asks)]
                       {:event :operator-ask-withdrawn :ask a :reason reason})
+                    ;; a change still queued here stands under the grant read held (any other is
+                    ;; refused above): sending the workstream back takes it out of the queue
+                    (withdrawal state now)
                     (when (and held merge-occurrence (= merge-occurrence (:occurrence held)))
                       [{:event :grant-spent :grant :merge}]))))))
 
@@ -4053,7 +4715,9 @@
    under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended —
    the conversations of the chats run in its Enclosure, and its days' rows."
   #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
-    :record-outcome :account-operator-day :record-chat-conversation})
+    :record-outcome :account-operator-day :record-chat-conversation
+    ;; a landing a person runs for no workstream
+    :admit-push :record-push-refused :record-hand-landing :answer-upgrade})
 
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."
@@ -4086,10 +4750,22 @@
               ;; A workstream admits no loop's commands, nor a loop's its: each kind its own.
               (and (#{:end-loop} (:command command)) (not (:loop state)))
               {:reason :not-a-loop :command (:command command)})
-        {:keys [events refused]} (if why {:refused why} (decide state command))]
+        {:keys [events refused]} (if why {:refused why} (decide state command))
+        ;; No command takes a change out of the queue while its admitted push is unanswered: a
+        ;; unit that stops being open would drop it (`landing-events`), so that is refused here,
+        ;; whatever command does it.
+        refused (or refused
+                    (when (and (push-unanswered? state)
+                               (let [after (reduce evolve state events)
+                                     q     (:queued-landing after)]
+                                 (and q (not= :open (get-in after [:units (:unit q) :status])))))
+                      (:refused (refuse-push-begun state))))]
     (if refused
       [state nil refused]
-      (let [events  (into (vec events) (owner-ended-events state events))
+      ;; what the landing queue owes comes first: the owner-ended cascade is read back off the facts
+      ;; as a transaction's end (`nido.core.fold`)
+      (let [events  (into (vec events) (landing-events state (reduce evolve state events) events (:now command)))
+            events  (into events (owner-ended-events state events))
             folded  (reduce evolve state events)
             ;; the rows are folded off the Jobs as they ended, before any settled one leaves
             counted (into (vec (accounting-events state folded events command))
@@ -4108,11 +4784,12 @@
 
 (defn- active-together?
   "Whether `ts`, active Jobs of one unit, may all be active at once: one Job; the unit's first,
-   never admitted, beside the rebase its agent makes; or either of these beside the core's rebase,
-   while none of them was ever admitted — a newer main can be noted while both still wait
-   [waiting-jobs-bar-no-newer-rebase]."
+   never admitted, beside the rebase its agent makes; or either of these beside the core's rebase
+   or a step of the unit's queued landing, while none of them was ever admitted — a newer main can
+   be noted while both still wait [waiting-jobs-bar-no-newer-rebase], and a landing goes before a
+   turn that never began [landing-goes-before-a-waiting-turn]."
   [state ts]
-  (let [core          (first (filter core-rebase? ts))
+  (let [core          (first (filter #(or (core-rebase? %) (landing-job? %)) ts))
         [a b & more]  (remove #(identical? core %) ts)]
     (and (or (nil? core) (every? never-admitted? (remove #(identical? core %) ts)))
          (empty? more)
@@ -4147,7 +4824,7 @@
        [{:violation :conductor-has-two-running-jobs}])
      (for [a open, t (:binds a) :when (not= :asked (get-in state [:jobs t :status]))]
        {:violation :open-ask-binds-resolved-call :ask (:id a) :job t})
-     (for [a open :when (and (empty? (:binds a)) (not= :conductor-stopped (:kind a)))]
+     (for [a open :when (and (empty? (:binds a)) (not (unbound-ask-kinds (:kind a))))]
        {:violation :open-ask-binds-nothing :ask (:id a)})
      (for [t jobs
            ;; a UnitOfWork's command Job owes no session: it runs where its spec says
@@ -4161,7 +4838,7 @@
      (for [u (vals (:units state)), t (active-jobs state (:id u)) :when (:held? u)]
        {:violation :held-unit-has-active-job :unit (:id u) :job (:id t)})
      (for [u (vals (:units state))
-           :when (:landing? u)
+           :when (on-its-way? state (:id u))
            before (unmerged-predecessors state (:id u))]
        {:violation :landed-before-predecessor :unit (:id u) :waits-on before})
      (when (and (:closed? state) (some #(= :open (:status %)) (vals (:units state))))

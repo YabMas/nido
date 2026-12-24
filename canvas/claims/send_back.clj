@@ -31,7 +31,7 @@
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks-word-answers
-  "The person's word reaches the conductor either posted to its chat or, when an operator ask that is no machine failure is open, as the answer to the first such ask by id; an ask the word answered is closed by that answer and awaits nobody, and the landing request it asked about is the position, which the :sent-back takes back [candidate-again-only-after-new-review]."
+  "The person's word reaches the conductor either posted to its chat or, when an operator ask that is no machine failure is open, as the answer to the first such ask by id; an ask the word answered is closed by that answer and awaits nobody, and the landing request it asked about is the position, which the :sent-back takes back [candidate-again-only-after-new-review] — save for the landing queue's own question about a change interrupted too often (:landing-interrupted), whose answer the queue reads: trying the landing again requeues the change, any other answer takes it out of the queue and spends the :merge grant, and no :sent-back is recorded."
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks-brief-names-moot

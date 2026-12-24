@@ -22,13 +22,17 @@
   {:evidence "round" :owner land/gate! :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-moves-the-dashboard-alone
-  "After a pushed Surface-only landing, land rebases the root checkout onto origin's main — undone on failure, conflict or a checkout without the landing, as for every landing — and moves the dashboard alone onto the landed tree: it installs the checkout as a new release, points the dashboard's own release link at it, and restarts the dashboard alone. The core and the intake host keep their pids and their release, and core/current keeps naming the release the core runs. land prints one `land · ` line saying the dashboard moved onto the release and the core was not upgraded. A landing not Surface-only runs the rebase and the core upgrade, which puts all three services on one release."
-  {:evidence "round" :owner land/nido-land :reads [land/land land/restart-daemon!] :kind "guarantee" :source "judged"})
+  "An upgrade owed only Surface-only landings restarts the dashboard alone, onto a release copied from the checkout the mothership's registry names for the nido project, once that checkout is rebased onto origin's main and holds the newest of those landings; what the checkout carries unlanded is in that release, as it is in a full upgrade's."
+  {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-move-leaves-the-core-release
+  "A move of the dashboard alone leaves core/current naming the release the core runs."
+  {:evidence "round" :owner land/upgrade-cmd :reads [land/upgrade-cmd] :kind "guarantee" :source "judged"})
 
 
 
 (Claim dashboard-keeps-a-release-only-once-it-serves
-  "The dashboard keeps the release a Surface-only landing moved it onto only once it serves there; otherwise its release link is put back on the release it ran and it is restarted there, and the landing's line says the dashboard was not moved and why. land does not return before the dashboard serves on one of the two, or says that it serves on neither."
+  "The dashboard keeps the release a Surface-only landing moved it onto only once it serves there; otherwise its release link is put back on the release it ran and it is restarted there, and the line of the upgrade verb that moves it says the dashboard was not moved and why. Once it has begun the move, that verb does not return before the dashboard serves on one of the two, or says that it serves on neither."
   {:evidence "round" :owner core-release/core-release :reads [core-release/core-release] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-moves-all-three
@@ -39,11 +43,8 @@
   "bb nido:core:status names the release each of the three services runs — the core's (current), the intake host's and the dashboard's — so two releases running at once never read as one."
   {:evidence "round" :owner nido-core/status :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
-(Claim landing-declaration-says-what-main-does
-  "The declaration of restart-daemon! and land in canvas/, and bb.edn's nido:land doc, describe the step after a push as this design makes it — the core upgrade, or the dashboard's move onto a release of its own for a Surface-only landing — and no canvas claim states a restart owed to the daemon and paid on its tick."
-  {:evidence "round" :owner land/nido-land :reads [land/restart-daemon! land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim published-landing-outlives-its-dashboard
-  "A landing the dashboard publishes (publish!) runs in a session of its own and, where a user systemd manager can start one, a transient scope of its own, so the end of the dashboard process that published it — restarted by that landing's dashboard move or by the core upgrade — does not end the landing, and its restart-daemon! still runs."
+  "The end of the dashboard process that published a landing (publish!) does not end that landing."
   {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})
 

@@ -46,7 +46,7 @@
    business, and a row that reached for the screen to build its own could only ever be listed
    by that page."
   [{:keys [part] {:keys [project href selected? chat?]
-                  {:keys [label tag open-findings position phase stage] :as row} :row} :props}]
+                  {:keys [label tag open-findings position phase stage queued-landing] :as row} :row} :props}]
   [:a (merge (part :root) {:class (str "gate-card" (when selected? " sel")) :href href})
    [:div.gate-top
     (status-slot (when-not (= :merge (:source (:doing row)))
@@ -64,6 +64,7 @@
     ;; A merge keeps its words (state-mark's doing badge) here: a blocked merge reads red.
     (when (= :merge (:source (:doing row))) (state/state-mark (:status row) (:doing row)))
     (state/phase-chip phase)]
+   (when queued-landing (state/queued-landing-line queued-landing))
    ;; What the gate waits on, where the person owing it will look. The exit
    ;; criterion is the current phase's: its exit is the gate that opens the next.
    (when (= :awaiting-gate stage)
@@ -245,6 +246,21 @@
                            :position {:at :awaiting-gate :next {:stage :assert-gate :mode :human}}
                            :phase {:current 2 :of 3
                                    :exit {:criterion "the dashboard serves /_catalog on a daemon that has been up for an hour"}}))}
+     {:title "its change is landing"
+      :note  "The person's Land queued it: its place, and what nido is doing with it now. Nobody owes it
+              anything until it lands or stops."
+      :props (board (assoc a-board-row :position {:at :land-granted :next {:stage :land :mode :working-copy}}
+                           :queued-landing {:unit "u" :place 41 :step :landing :interrupted 0 :position 1 :of 3}))}
+     {:title "its landing was put back"
+      :note  "An interruption is no refusal: the change keeps its place and says what stopped it."
+      :props (board (assoc a-board-row :position {:at :land-granted :next {:stage :land :mode :working-copy}}
+                           :queued-landing {:unit "u" :place 42 :step :waiting :interrupted 1 :retry-at 1 :position 2 :of 3
+                                            :words "The attempt ran past its time limit."}))}
+     {:title "its landing needs work"
+      :note  "The queue has gone on without it, and the workstream's agent has what is wrong."
+      :props (board (assoc a-board-row :position {:at :landing-refused :next {:stage :land :mode :working-copy}}
+                           :queued-landing {:unit "u" :place 43 :step :needs-work :interrupted 0 :position 3 :of 3
+                                            :words "2 tests failed twice: nido.core.landing-test/queue-order, nido.ui.row-test/board"}))}
      {:title "a chat here has news"
       :note  "A chat pinned to this workstream finished a turn, or waits on a permission, since the
               person last had it open: the bubble after the title, until they open it."

@@ -796,10 +796,52 @@
 
 (defn- release-bb-edn
   "The bb.edn of the release this process runs — beside the source root it was loaded from — whose
-   verb the core's rebase Jobs run [rebase-step-runs-the-cores-release]."
+   verbs the core's landing Jobs, the owed upgrade and the core's rebase Jobs run
+   [rebase-step-runs-the-cores-release]."
   []
   (some-> (io/resource "nido/core/release.clj") io/file
           .getParentFile .getParentFile .getParentFile .getParentFile (io/file "bb.edn") str))
+
+(defn- upgrade-port
+  "How the core starts the upgrade its landings owe, kept past itself: {:running? :start!} for
+   `nido.core.reconcile/pay-upgrade!`. Each run's output is kept in a file of its own under
+   core/landing-upgrades, named for when it started and the commit it was for: one runs while the
+   newest file's run does, and a run that left the same commit owed is not repeated for
+   [:landing :upgrade-retry-ms]. With `settle?`, the port of the runs that only settle a person's
+   unanswered push, kept in core/landing-settles by the same rules."
+  [ps bb-bin operator settle?]
+  (let [dir    (io/file (:core ps) (if settle? "landing-settles" "landing-upgrades"))
+        label  "upgrade"
+        req    requiring-resolve
+        logs   (fn [] (sort-by #(.getName ^java.io.File %)
+                               (filter #(str/ends-with? (.getName ^java.io.File %) ".log") (.listFiles dir))))
+        commit (fn [owed] (subs (:commit owed) 0 (min 12 (count (:commit owed)))))]
+    {:running? (fn [owed]
+                 (boolean
+                  (when-let [^java.io.File f (last (logs))]
+                    (or (:running ((req 'nido.platform.kept-run/outcome) (str f) label))
+                        (and (str/ends-with? (.getName f) (str "-" (commit owed) ".log"))
+                             (< (- (System/currentTimeMillis) (parse-long (first (str/split (.getName f) #"-"))))
+                                (policy/of [:landing :upgrade-retry-ms])))))))
+     :start!   (fn [owed]
+                 (.mkdirs dir)
+                 (doseq [^java.io.File old (drop-last 20 (logs))] (.delete old))
+                 (if settle?
+                   (log "reading main for" (commit owed) "a landing by hand pushed and nobody answered for")
+                   (log "starting the upgrade onto" (commit owed) "the landings owe"))
+                 ((req 'nido.platform.kept-run/start!)
+                  {:argv (cond-> [(or bb-bin "bb") "--config" (release-bb-edn) "nido:land:upgrade"]
+                           settle? (conj ":settle" "true"))
+                   :dir (:home ps) :label label :env (clutch/child-env) :enclosure operator
+                   :log (str (io/file dir (str (System/currentTimeMillis) "-" (commit owed) ".log")))}))}))
+
+(defn- rules-seed
+  "The workstreams of `all-wss` ([{:ws :pos :state} …]) a start hands the conductor's rules: each
+   `open-ws?` holds of, and each whose landings the services are not upgraded onto yet, closed as a
+   landed workstream is — the rules start no landing while an upgrade is due, and what is due is read
+   off every unpaid landing [due-upgrade-goes-before-the-next-landing]."
+  [open-ws? all-wss]
+  (filter #(or (open-ws? %) (seq (:unpaid-landings (:state %)))) all-wss))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
@@ -839,9 +881,11 @@
                     (swap! reaped into (map (juxt :ws :state)) cs)
                     ((:publish rd) cs)
                     ((req 'nido.core.turn/changed!) (:runner @parts) cs)
-                    ((req 'nido.core.buffer/changed!) (:buffer @parts) cs)
                     ((req 'nido.core.provision/changed!) (:provision @parts) cs))
-          w ((req 'nido.core.writer/start) s {:publish publish})
+          ;; the rules hear every commit, a batch's in one message: a landing step one commit owes
+          ;; is opened though the next no longer owes it, and a watch is read at the batch's end
+          committed (fn [cs] ((req 'nido.core.buffer/changed!) (:buffer @parts) cs))
+          w ((req 'nido.core.writer/start) s {:publish publish :committed committed})
           home-dir (System/getProperty "user.home")
           machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2))
                                 ;; a stream's leases as its committed state holds them, read off
@@ -877,6 +921,11 @@
                                   (let [[project ws-id] ((req 'nido.core.client/split-key) ws)]
                                     [(or bb-bin "bb") "--config" (release-bb-edn) "nido:rebase:step" ":project" project
                                      ":ws-id" ws-id ":unit" unit ":onto" onto]))
+                   ;; the release's own verb, so what lands a change is never the change's code
+                   :landing-argv (fn [ws unit step]
+                                   (let [[project ws-id] ((req 'nido.core.client/split-key) ws)]
+                                     [(or bb-bin "bb") "--config" (release-bb-edn) "nido:land:step" ":project" project
+                                      ":ws-id" ws-id ":unit" unit ":step" (name step)]))
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
                              ;; from the release it loaded, as the executor's hook and ask tool do —
@@ -963,7 +1012,17 @@
                                                                     :floor @floor}))
                                                                 (catch Throwable t (log "lapsing claims failed:" (.getMessage t)))))
                                    every every java.util.concurrent.TimeUnit/MILLISECONDS))
-        ((req 'nido.core.buffer/changed!) buffer open-wss)
+        ;; the upgrade the landings owe: a commit makes one due and so does time, so it is looked
+        ;; for on a clock, every [:landing :upgrade-check-ms]
+        (let [operator ((req 'nido.platform.enclosure/make)
+                        {:kind :operator :id ((req 'nido.core.client/operator-key))} :operator {})
+              port     (assoc (upgrade-port ps bb-bin operator false)
+                              :settle (upgrade-port ps bb-bin operator true))]
+          (swap! parts assoc :upgrades
+                 ((req 'nido.core.reconcile/start)
+                  {:name "nido-landing-upgrade" :resync-ms (policy/of [:landing :upgrade-check-ms])
+                   :converge (fn [_] ((req 'nido.core.reconcile/pay-upgrade!) (assoc port :states #(deref reaped))))})))
+        ((req 'nido.core.buffer/changed!) buffer (rules-seed open-ws? all-wss))
         ((req 'nido.core.provision/changed!) prov open-wss)
         ;; commands only: every read is the read socket's (`nido.core.read`)
         ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
@@ -1413,7 +1472,8 @@
    to serve: {:live rev}. When it does not — or :restart! or :serves? throws — `dashboard` is
    pointed back at the release it ran and the dashboard put back there by :restore!, which runs
    whether or not the relink threw: {:restored previous-rev :why} once both came back, else {:unrestored previous-rev :why}. A failure before anything moved —
-   reading the clutch's release, installing the release — is {:refused why}. It never stops,
+   reading the clutch's release, installing the release — is {:refused why}, which says so when
+   the dashboard, left as it was, does not serve either. It never stops,
    restarts or relinks the core, the intake host, `current` or `previous`."
   [{:keys [home from-dir rev base tag restart! restore! serves? timeout-ms] :or {timeout-ms dashboard-timeout-ms}}]
   (let [[ps prev refused] (try (let [ps (paths (or home (nido-home)))] [ps (dashboard-release ps) nil])
@@ -1421,13 +1481,17 @@
         [new refused] (if refused
                         [nil refused]
                         (try [(install-release! ps from-dir rev base tag) nil]
-                             (catch Exception e [nil (str "installing release " rev " failed: " (message e))])))]
+                             (catch Exception e [nil (str "installing release " rev " failed: " (message e))])))
+        secs   (quot timeout-ms 1000)
+        served (fn [] (try (if (serves? timeout-ms) true false)
+                           (catch Exception e (str "checking that it serves threw: " (message e)))))]
     (if refused
-      {:refused refused}
-      (let [secs   (quot timeout-ms 1000)
-            served (fn [] (try (if (serves? timeout-ms) true false)
-                               (catch Exception e (str "checking that it serves threw: " (message e)))))
-            why    (try (relink! (:dashboard-previous ps) prev)
+      ;; nothing moved, and the dashboard may have been down before: the verb says so
+      (let [ok (served)]
+        {:refused (cond-> refused
+                    (not (true? ok)) (str "; the dashboard serves on neither release"
+                                          (when (string? ok) (str " (" ok ")"))))})
+      (let [why    (try (relink! (:dashboard-previous ps) prev)
                         (relink! (:dashboard ps) new)
                         (restart!)
                         (let [ok (served)]

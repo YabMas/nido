@@ -6,6 +6,7 @@
             [canvas.platform.launch :as launch]
             [canvas.platform.enclosure :as enclosure]
             [canvas.platform.process :as process]
+            [canvas.core.landing :as core-landing]
             [canvas.core.turn :as turn]
             [fukan.common.typing.malli]))
 
@@ -54,6 +55,12 @@
      :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of
                  launch/kept-record launch/call! turn/classify-exhaustion
                  process/chat-ports process/release-ports!]})
+  (Operation pay-upgrade!
+    "Start the upgrade the landings owe, when core-landing says one is due and none runs: the
+     upgrade verb, through the kept-run port the composition root supplies, so it outlives the
+     core it restarts."
+    {:signature [:=> [:catn [:opts :map]] :nil]
+     :delegates [core-landing/upgrade-due]})
   (Operation lapse-claims!
     "Post the lapse of every review claim whose lease has passed, from control's leases."
     {:signature [:=> [:catn [:opts :map]] :nil]})

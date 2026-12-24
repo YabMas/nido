@@ -844,6 +844,30 @@
       (let [s (watched unit-ws {:kind :time :at (+ t0 5)})]
         (is (= [:fired :fired] (map #(get-in (first (due s 7 %)) [:command :how]) [(+ t0 5) (+ t0 5000)])))))))
 
+(deftest the-running-rules-read-watches-only-at-a-batch-s-end
+  ;; [buffer-fires-core-watches] another stream's commit after the condition held, and before it
+  ;; went, is still inside the batch
+  (let [now     (System/currentTimeMillis)
+        take    {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now now :lease-ms 60000}
+        let-go  {:command :release-review-claim :loop "r"}
+        watched (-> (step unit-ws take)
+                    (step {:command :set-watch :on {:kind :review-claim-free} :why "w" :by :conductor :now now}))
+        free    (step watched let-go)
+        taken   (step free (assoc take :loop "r2"))
+        sent    (atom [])
+        buf     (b/start (assoc opts :submit #(swap! sent conj %)))
+        fires   #(filterv (fn [e] (= :fire-watch (get-in e [:command :command]))) @sent)]
+    (try
+      (b/changed! buf [{:ws "p/ws" :state free :pos 5 :superseded? true :followed? true}
+                       {:ws "p/other" :state unit-ws :pos 6 :followed? true}
+                       {:ws "p/ws" :state taken :pos 7}])
+      (b/changed! buf [{:ws "p/ws" :state (step taken (assoc let-go :loop "r2")) :pos 8}])
+      (let [end (+ (System/currentTimeMillis) 5000)]
+        (while (and (empty? (fires)) (< (System/currentTimeMillis) end)) (Thread/sleep 20)))
+      (is (= ["buffer/watch/p/ws/w1/fired/8"] (mapv :key (fires)))
+          "nothing for the claim free within the first batch, one fire once a batch leaves it free")
+      (finally (b/stop! buf)))))
+
 (deftest a-watch-on-another-workstream-is-decided-over-its-state-and-attested
   (let [s (step unit-ws {:command :set-watch :on {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/other"}
                          :why "the other design clears" :by :conductor :now t0})

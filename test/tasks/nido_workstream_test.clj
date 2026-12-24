@@ -388,7 +388,7 @@
                                                                            {:status :ok :via :push})]
                      (task/pr-land* {})))]
         (is (= :ok (:status (land nil))))
-        (is (= [:review :land] @did) "land! opens the Job, and in it bb nido:land reviews nothing")
+        (is (= [:review :land] @did) "the review first, then land!, which queues the change")
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not end clear — settle it"
                               (land {:refused "the review did not end clear" :way-out "settle it"})))
         (is (= [:review] @did) "and what it refuses opens no landing Job")
@@ -432,9 +432,9 @@
                 "nido's sentence — what blocked it and what to do next — then GitHub's words")))
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
-                      nido.coordinator.lane.landing/land!     (fn [_ _ _] {:status :ok :via :push :procedure :push-main})]
+                      nido.coordinator.lane.landing/land!     (fn [_ _ _] {:status :ok :via :queued :procedure :push-main})]
           (task/pr-land* {})
-          (is (= 2 (count (steps))) "a :push-main landing records no step here — bb nido:land records its :merged"))
+          (is (= 2 (count (steps))) "a :push-main landing records no step here — the core keeps how the queued landing ended"))
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :auto})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "999"})))
@@ -452,7 +452,7 @@
             (is (= {:format :landing :step :refused
                     :words "land REFUSED · the copy conflicts with origin's main\nHow to clear it:\njj rebase -b @ -d main@origin"}
                    (last (steps)))
-                "a :push-main refusal is recorded, in bb nido:land's words, of no PR")))))))
+                "a :push-main refusal is recorded, in its own words, of no PR")))))))
 
 (deftest a-landing-under-way-is-not-made-again
   ;; [a-landing-under-way-is-not-made-again]
@@ -512,7 +512,44 @@
                       nido.coordinator.lane.landing/land!     (fn [_ _ _] (throw (ex-info "the worktree is gone" {})))]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {})))
           (is (= {:format :landing :step :refused :words "the worktree is gone"} (last (steps)))
-              "and so is a refusal land! throws"))))))
+              "and so is a refusal land! throws"))
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.coordinator.lane.landing/names-pr? (fn [_ _] (throw (ex-info "the binding could not be read" {})))]
+          (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {})))
+          (is (= {:format :landing :step :refused :words "the binding could not be read"} (last (steps)))
+              "and one met reading what its landing names"))))))
+
+(deftest pr-land-says-what-it-could-not-record
+  (with-tmp
+    (fn [_]
+      (let [w       (ws/create! :brian {:external-refs [{:adapter :github :id "o/r#3"}]})
+            refusals (atom 0)
+            thrown  (fn [land! append-refused! append!]
+                      (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                                    nido.session.change/arc-tip         (fn [_] nil)
+                                    nido.coordinator.lane.landing/names-pr? (constantly true)
+                                    nido.coordinator.lane.landing/land! land!
+                                    ws/append-landing-refused! (fn [& _] (swap! refusals inc) (append-refused!))
+                                    ws/append-entry!           (fn [& _] (append!))]
+                        (try (task/pr-land* {}) (catch clojure.lang.ExceptionInfo e e))))
+            unrecorded? #(= :landing-unrecorded (:reason (ex-data %)))]
+        (testing "a PR handed over whose :submitted was not appended"
+          (let [e (thrown (fn [& _] {:status :ok :via :queue :pr "o/r#3"})
+                          (constantly 1) #(throw (ex-info "stale" {})))]
+            (is (unrecorded? e) "is not answered as landed")
+            (is (re-find #"o/r#3 was handed to GitHub.*do not land it again.*stale" (ex-message e)))
+            (is (zero? @refusals) "nor recorded as a refusal")))
+        (doseq [[what append] {"refused" (constantly {:refused :no-such-workstream})
+                               "thrown"  #(throw (java.io.IOException. "no-such-workstream"))}
+                land!         [(fn [& _] {:error :refused :detail "checks fail" :pr "o/r#3"})
+                               (fn [& _] (throw (ex-info "checks fail" {})))]]
+          (reset! refusals 0)
+          (let [err (java.io.StringWriter.)
+                e   (binding [*err* err] (thrown land! append (constantly 1)))]
+            (is (not (unrecorded? e)) (str "a refusal whose append was " what " is the refusal all the same"))
+            (is (re-find #"checks fail" (or (:detail e) (ex-message e))))
+            (is (re-find #"no-such-workstream" (str err)) "and the lost record is warned about")
+            (is (= 1 @refusals) "its append tried once")))))))
 
 (deftest a-refusal-leaves-the-persons-land-held
   (with-tmp
@@ -530,7 +567,8 @@
     (fn [_]
       (let [w (ws/create! :brian {})]
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
-                      nido.github.client/sh! (fn [args] (throw (ex-info "a real gh call" {:args args})))]
+                      nido.github.client/sh! (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                      nido.session.change/arc-tip (fn [_] (throw (ex-info "could not be read" {:reason :tip-unread})))]
           (let [r     (task/pr-land* {})
                 steps (mapv #(dissoc % :seq :at) (ws/entries-of :brian (:id w) :landing))]
             (is (:error r) "a workstream with no PR is refused")
@@ -597,8 +635,8 @@
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [p id opts] (swap! calls conj [p id opts])
-                                                                {:status :ok :via :push :procedure :push-main})]
-          (is (= :push (:via (task/pr-land* {}))) "a project that lands no PR needs none named")
+                                                                {:status :ok :via :queued :procedure :push-main})]
+          (is (= :queued (:via (task/pr-land* {}))) "a project that lands no PR needs none named")
           (is (nil? (:pr (nth (first @calls) 2))) "and none is handed on"))
         (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly {:error :undeclared-landing :value :x})]

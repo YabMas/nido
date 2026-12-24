@@ -255,7 +255,8 @@
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation rebases-owed
     "The open units that owe a rebase [rebase-owed-is-state], each with the main it owes it onto and
-     who owes it: the core, or an agent."
+     who owes it: the core, or an agent. None whose change is in the landing queue short of
+     needing work."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]
      :delegates [rebase/owed-by]})
   (Operation core-rebases-due

@@ -88,6 +88,31 @@
       :landing      [(case (:op r)
                        :order-set (ev :landing-order-set {:pairs (:pairs r)})
                        :begun     (ev :landing-begun {:unit (:unit r)}))]
+      :landing-queue
+      (let [u {:unit (:unit r)}]
+        (case (:op r)
+          :land-given    [(ev :land-placed {:position (:place r)})]
+          :queued        [(ev :landing-queued (cond-> (assoc u :place (:place r)) (:at r) (assoc :at (:at r))))]
+          :requeued      [(ev :landing-requeued u)]
+          :started       [(ev :landing-step-started (assoc u :step (:step r)))]
+          :prepared      [(ev :landing-prepared (assoc u :onto (:onto r) :tip (:tip r)))]
+          :prepare-again [(ev :landing-prepares-again (assoc u :words (:words r)))]
+          :push-admitted [(ev :push-admitted (assoc u :commit (:commit r) :by-hand? (:by-hand r)
+                                                       :place (:place r) :at (:at r)
+                                                       :flaky (:flaky (:carries r))
+                                                       :dashboard-only? (:dashboard-only? (:carries r))))]
+          :push-refused  [(ev :push-refused (assoc u :commit (:commit r) :by-hand? (:by-hand r)))]
+          :ended         [(ev :landing-ended (assoc u :outcome (:outcome r) :at (:at r)))]
+          :ask-raised    [(ev :landing-ask-raised (assoc u :ask (:ask r) :content (g (:content r))))]
+          :withdrawn     [(ev :landing-withdrawn (assoc u :at (:at r)))]
+          ;; a step a newer release recorded, which this one does not know
+          []))
+      :landing-upgrade
+      (case (:op r)
+        :owed   [(ev :main-landed-on {:commit (:commit r) :at (:at r) :dashboard-only? (:dashboard-only r)})]
+        :paid   [(ev :upgrade-answered {:commits (:commits r) :paid? true :at (:at r)})]
+        :failed [(ev :upgrade-answered {:commits (:commits r) :paid? false :at (:at r)})]
+        [])
       ;; The attempt an outcome closes lives in control; the outcome says what it wanted.
       :session-outcome
       [(ev :provision-recorded {:unit (:unit r) :want (:want r) :attempt (:attempt r) :outcome (:outcome r)
@@ -103,10 +128,12 @@
       :job
       (case (:origin r)
         :started [(ev :job-started {:job (:job r) :unit (:unit r) :spec (g (:spec r)) :hears (:hears r)
-                                    :requests (:requests r) :timeouts (:timeouts r) :at (:at r)})]
+                                    :requests (:requests r) :timeouts (:timeouts r) :at (:at r)
+                                    :position (:opened-pos r)})]
         :opened  [(ev :job-opened {:job (:job r) :spec (g (:spec r)) :owner (:owner r) :type (:type r)
                                    :review (:review r) :launcher (:launcher r) :requests (:requests r)
-                                   :timeouts (:timeouts r) :at (:at r)})])
+                                   :timeouts (:timeouts r) :at (:at r)
+                                   :position (:opened-pos r)})])
       :job-step
       (let [j {:job (:job r) :at (:at r)}]
         [(case (:op r)
@@ -139,7 +166,10 @@
          :answered    (ev :operator-ask-answered {:ask (:ask r) :answer (g (:answer r)) :by (:by r)})
          :withdrawn   (ev :operator-ask-withdrawn {:ask (:ask r) :reason (:reason r) :by (:by r)}))]
       :grant        [(case (:op r)
-                       :given (ev :grant-given {:grant (:grant r) :by (:by r)})
+                       ;; a Land recorded before its place was (:land-given) was given at its
+                       ;; row's own transaction
+                       :given (ev :grant-given (cond-> {:grant (:grant r) :by (:by r)}
+                                                 (= :merge (:grant r)) (assoc :position (:tx r))))
                        :spent (ev :grant-spent {:grant (:grant r)}))]
       :chat         [(case (:from r)
                        :person    (ev :chat-posted {:message (:message r) :text (:text r) :images (:images r)})

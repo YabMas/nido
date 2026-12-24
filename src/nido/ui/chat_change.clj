@@ -197,6 +197,7 @@
 (def ^:private pushed-line #"^land pushed · ([0-9a-f]+)$")
 (def ^:private failed-line #"^land · .*FAILED · (.+)$")
 (def ^:private refusal-line #"^\S+ REFUSED · ")
+(def ^:private interrupted-line #"^\S+ INTERRUPTED · ")
 (def ^:private verdict-line #"^\S+ (?:ok|REFUSED) · ")
 (def ^:private exit-line
   ;; The line session-change's publish! appends once the landing exited — its own, never the
@@ -207,11 +208,13 @@
   (vec (reverse (drop-while str/blank? (reverse lines)))))
 
 (defn- read-outcome
-  "How a landing went, read from the lines of its output: `{:blocks :exit :pushed :failed}`.
-   Every refusal block in the order printed — a block opened by a line `<verb> REFUSED · …`, for
-   any verb, holding every line after it up to the next verdict (`<verb> ok · …` or
-   `<verb> REFUSED · …`), step (`land · …`), push (`land pushed · …`) or the output's end, less
-   blank lines at its end, each a vector of its lines; `:exit`, the code the landing's own
+  "How a landing went, read from the lines of its output: `{:blocks :exit :pushed :failed
+   :interrupted}`. Every refusal block in the order printed — a block opened by a line
+   `<verb> REFUSED · …`, for any verb, holding every line after it up to the next verdict (one of
+   those, or `<verb> ok · …`), step (`land · …`), push (`land pushed · …`) or the output's end,
+   less blank lines at its end, each a vector of its lines; `:interrupted`, the first line
+   `<verb> INTERRUPTED · …` printed where no block is open — why a landing that refused nothing
+   stopped, which opens no block and is a line like any other within one; `:exit`, the code the landing's own
    session recorded once it exited, absent while none is; `:pushed`, the commit origin's main
    took, absent when none; `:failed`, what failed after the push, absent when nothing did."
   [lines]
@@ -225,6 +228,8 @@
                    (:exit acc)                  acc
                    exit                         (assoc (close acc) :exit exit)
                    (re-find refusal-line line)  (assoc (close acc) :open [line])
+                   (and (nil? (:open acc)) (re-find interrupted-line line))
+                   (cond-> acc (nil? (:interrupted acc)) (assoc :interrupted line))
                    (or (re-find verdict-line line) (re-find step-line line) (re-find pushed-line line))
                    (cond-> (close acc)
                      (re-find pushed-line line) (assoc :pushed (second (re-find pushed-line line)))
@@ -263,7 +268,7 @@
 (defn- outcome-text
   "A landing run's outcome in words, its kept output named last: the note a publish ends with, and
    what the conversation's agent is told."
-  [{:keys [blocks exit pushed failed log]}]
+  [{:keys [blocks exit pushed failed interrupted log]}]
   (let [kept (str "The landing's full output is kept at " log ".")]
     (cond
       (and pushed (= 0 exit))
@@ -277,7 +282,9 @@
 
       exit
       (str "Not published"
-           (if (seq blocks) (str ":\n\n" (blocks-text blocks)) (str ": bb nido:land exited " exit "."))
+           (if (seq blocks)
+             (str ":\n\n" (blocks-text blocks))
+             (str ": bb nido:land exited " exit "." (when interrupted (str "\n\n" interrupted))))
            "\n\n" kept " Nothing was pushed, and every edit, the ones made since Publish included, "
            "is still in the worktree.")
 

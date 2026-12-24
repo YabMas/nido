@@ -11,7 +11,6 @@
    [nido.coordinator.record.workstream :as cws]
    [nido.design.check :as design]
    [nido.core.client :as client]
-   [nido.core.release :as release]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.review.cwd :as rcwd]
@@ -180,15 +179,14 @@
                 (binding [*out* out]
                   (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
                                 rcwd/owner        owner
-                                land/gate!        (fn [& _] {:landed sha})
-                                land/after-push!  (fn [& _] {:upgraded sha})
-                                release/with-upgrade-lock (fn [_ f] (f))]
+                                land/prepare-and-gate!  (fn [& _] [nil {:outcome :landed :commit sha :flaky [] :ms {}} false])
+                                land/keep-hand-landing! (fn [& _])]
                     [(land/land ":cwd" "/wt") (str out)]))))]
     (let [[code out] (run (fn [_] (throw (ex-info "the core daemon does not answer" {}))))]
       (is (= 1 code) "the landing is on main and unrecorded, so it does not end as a success")
       (is (str/includes? out "land:record REFUSED"))
       (is (str/includes? out "the core daemon does not answer"))
-      (is (str/includes? out "core upgraded onto") "and the services are put onto it all the same"))
+      (is (str/includes? out "the services' upgrade onto it is owed") "and the services are put onto it all the same"))
     (let [[code out] (run (constantly nil))]
       (is (= 0 code))
       (is (str/includes? out "no workstream owns /wt, so no landing is recorded")))))
@@ -264,6 +262,29 @@
     (is (= 0 code))
     (is (= [:close] (mapv first calls)))
     (is (str/includes? out "not recorded"))))
+
+(deftest a-failed-append-is-not-tried-again-by-a-later-run
+  ;; A queued landing whose close failed is recorded again; its :merged is not attempted again.
+  (let [root (str (fs/create-temp-dir))
+        opts {:held? true :standing {:cleared? true} :root root}]
+    (record-run (assoc opts :append-fails? true))
+    (with-redefs [cws/entries-of (constantly [])]
+      (let [[code out calls] (record-run opts)]
+        (is (= [0 [:close]] [code (mapv first calls)]))
+        (is (str/includes? out "not recorded"))))
+    (with-redefs [cws/entries-of (constantly [{:commit sha}])]
+      (let [[code out calls] (record-run opts)]
+        (is (= [0 [:close]] [code (mapv first calls)]))
+        (is (str/includes? out "already on the ledger"))))))
+
+(deftest a-queued-landing-is-ended-over-a-failed-append
+  ;; The :merged is appended once and best-effort: a queued landing whose append failed is ended
+  ;; all the same, and nothing tries the append again.
+  (doseq [fails? [true false]]
+    (let [ended (atom 0) code (atom nil)]
+      (with-redefs [land/record (fn [& _] (reset! code (#'land/record-at "/wt" sha (fn [& _] (swap! ended inc) true))) @code)]
+        (let [[_ _ calls] (record-run {:held? true :standing {:cleared? true} :append-fails? fails?})]
+          (is (= (if fails? [0 1 []] [0 1 [:append]]) [@code @ended (mapv first calls)])))))))
 
 (deftest a-standing-approved-design-lands
   ;; A grant written before grants were refused still decides the design it names.
@@ -480,7 +501,7 @@
     (is (str/includes? out "land:check ok · the fabric holds every claim this change put at stake (1 — 0 failing on main already)"))))
 
 (deftest a-passed-check-leaves-what-nothing-it-checked-rests-on
-  (let [f    (str (fs/path (fs/create-temp-dir) "elsewhere.edn"))
+  (let [f    (str (fs/path (fs/create-temp-dir) "report.edn"))
         live (fn [id] {:node id :kind :claim :status :live})
         tip  (fabric-reading (live "at-stake") (live "premise") (live "moved/new-id") (live "theirs")
                              {:node "why" :kind :justification :status :holds :target "at-stake"
@@ -490,27 +511,61 @@
                (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
                      :fabric {:base base :tip tip
                               :agenda {:claims ["at-stake" "moved/new-id"] :unaccounted []}}
-                     :args [":elsewhere" f]}))]
+                     :args [":report" f]}))
+        left (fn [] (:left (edn/read-string (slurp f))))]
     (is (zero? (first (ask tip base))))
-    (let [{:keys [elsewhere known]} (edn/read-string (slurp f))]
+    (let [{:keys [elsewhere known]} (left)]
       (is (= #{"theirs"} elsewhere)
           "never the claims at stake, the arguments for them, or their premises")
       (is (= #{"at-stake" "premise" "moved/new-id" "moved/old-id" "theirs" "why"} known)
           "every id the tree or main names, a renamed claim's old one among them"))
     (is (zero? (first (ask (assoc tip :generics [{:generic "rule/every-one" :holder "rule"}])
                            (assoc base :generics [{:generic "rule/was" :holder "rule"}])))))
-    (let [{:keys [elsewhere known] :as left} (edn/read-string (slurp f))
+    (let [{:keys [elsewhere known] :as left} (left)
           objection (fn [id] (#'land/spoken-since? {:objections {}} {:objections {"r" id}} left))]
       (is (every? known ["rule/every-one" "rule/was"]) "a generic no claim is an instance of is named too")
       (is (not-any? elsewhere ["rule/every-one" "rule/was"]))
       (is (objection "rule/every-one") "so an objection to it has the check run again")
       (is (not (objection "rule/nobody-here-has"))))
     (is (zero? (first (ask tip))))
-    (is (nil? (:known (edn/read-string (slurp f)))) "nothing is said to be unknown where main was not read")
-    (fs/delete f)
+    (is (nil? (:known (left))) "nothing is said to be unknown where main was not read")
     (is (= 1 (first (ask (update-in tip [:nodes 0] assoc :status :due :root-cause true
                                     :why [{:because :no-valid-evidence}])))))
-    (is (not (fs/exists? f)) "a check that refuses leaves nothing")))
+    (is (nil? (left)) "a check that refuses leaves nothing")))
+
+(deftest a-reported-check-the-core-cannot-answer-is-no-answer-about-the-change
+  (let [f      (str (fs/path (fs/create-temp-dir) "report.edn"))
+        report (fn [opts]
+                 (let [[code out] (run (merge {:named core-down :structure {:status :satisfied} :args [":report" f]} opts))]
+                   (is (pos? code))
+                   (is (= 1 (count (re-seq #"REFUSED · the core could not be asked" out))) "said once")
+                   (#'land/check-answer {:exit code :report (edn/read-string (slurp f))})))]
+    (let [{:keys [outcome cause words refusal]} (report {})]
+      (is (= [:interrupted :unreadable] [outcome cause]) "it is tried again, not sent back as needing work")
+      (is (str/includes? words "the core daemon does not answer") "naming the reason")
+      (is (nil? refusal)))
+    (is (= :needs-work (:outcome (report {:structure {:status :violated :findings []}})))
+        "what refused it without the core refuses it still")))
+
+(deftest a-check-that-dies-part-way-leaves-every-answer-before-it
+  ;; [check-answers-kept-as-given]
+  (let [f    (str (fs/path (fs/create-temp-dir) "report.edn"))
+        dies (fn [standing]
+               (is (thrown-with-msg? Exception #"the fabric went away"
+                                     (run {:session? true :design a-design :standing standing :structure {:status :satisfied}
+                                           :read (fn [& _] (throw (ex-info "the fabric went away" {})))
+                                           :args [":report" f]})))
+               (edn/read-string (slurp f)))
+        answer (fn [report] (#'land/check-answer {:exit 1 :report report}))]
+    (let [report (dies {:cleared? false})]
+      (is (= [[:standing 1] [:structure 0] [:slice 0]] (map (juxt :check :code) (:checks report))))
+      (is (str/includes? (:words report) "land:check REFUSED"))
+      (is (= [:needs-work :check-refused] ((juxt :outcome :cause) (answer report)))))
+    (let [report (dies stands)]
+      (is (every? (comp zero? :code) (:checks report)))
+      (is (nil? (:left report)))
+      (is (= [:interrupted :unreadable] ((juxt :outcome :cause) (answer report)))
+          "answers that all pass are no clear check when the last question never answered"))))
 
 (deftest a-fabric-law-the-change-breaks-is-a-note-never-a-refusal
   (let [law {:structure :fukan.fabric.claim/Claim :law "every claim has an owner" :offenders [["c"] ["d"]]}
@@ -562,9 +617,9 @@
             [code said] (run {:session? true :design (cond-> a-design stage (assoc :envisioned true))
                               :standing (or standing stands)
                               :structure (or structure {:status :satisfied})
-                              :outcome outcome :read read-change :based based :args [":elsewhere" f]})]
+                              :outcome outcome :read read-change :based based :args [":report" f]})]
         {:code code :out said :asked @asked :base-judged @judged
-         :left (when (fs/exists? f) (edn/read-string (slurp f)))}))))
+         :left (:left (edn/read-string (slurp f)))}))))
 
 (deftest a-claim-only-a-finding-holds-back-is-asked-again-and-lands-when-it-holds
   (let [{:keys [code out asked left base-judged]}
@@ -595,6 +650,20 @@
                                              :at-base (constantly {:pre {"c" "never did"} :regress #{} :unknown #{}})})]
     (is (zero? code))
     (is (empty? base-judged))))
+
+(deftest a-check-told-to-ask-nothing-leaves-the-claim-unjudged
+  (let [asked  (atom 0)
+        report (str (fs/path (fs/create-temp-dir) "report.edn"))]
+    (with-redefs [impl/judge-again! (fn [& _] (swap! asked inc) {:recorded [] :unanswered []})]
+      (let [[code] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                         :fabric {:tip (fabric-reading passed-but-objected) :agenda {:claims ["c"] :unaccounted []}}
+                         :args [":ask" "false" ":report" report]})
+            {:keys [checks]} (edn/read-string (slurp report))]
+        (is (= 1 code))
+        (is (zero? @asked) "the gate holds the merge lane, and waits for no judge in it")
+        (is (= {:unjudged ["c"] :refuted [] :owed []}
+               (select-keys (first (filter #(= :claims (:check %)) checks)) [:unjudged :refuted :owed]))
+            "which sends the change back to be prepared, where the judge is asked")))))
 
 (deftest a-claim-its-judge-left-unanswered-refuses-though-another-review-cleared-it-since
   (let [{:keys [code out asked]} (ask-run {:rows [passed-but-objected] :after [held-now] :answered []})]
@@ -779,23 +848,20 @@
                                                                      :machine "/tmp/m"}])
                   nido.boot.jobs/command-runner (fn [_] (fn [_ opts] (swap! seen conj (:env opts)) {:exit 0 :out "" :err ""}))]
       (#'tasks.nido-land/run-tests "/tmp/land-tree" nil)
-      (#'tasks.nido-land/run-check "/tmp/land-tree" "/tmp/ws")
+      (#'tasks.nido-land/run-check "/tmp/land-tree" "/tmp/ws" true)
       (is (= [{"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}
               {"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}]
              @seen)))))
 
-(deftest a-landing-runs-as-the-landing-job-it-is
+(deftest only-the-gate-of-a-landing-runs-as-the-landing-job
   (let [seen (atom nil)]
-    ;; Not inside a landing Job, whatever this suite's environment says: a landing runs this
-    ;; suite under NIDO_LANDING_JOB=1.
-    (with-redefs [tasks.nido-land/in-landing-job? (constantly false)
-                  nido.boot.jobs/command-runner
-                  (fn [t] (fn [argv opts] (reset! seen [t argv (:env opts)]) {:exit 0 :out "" :err ""}))
-                  land/land (fn [& _] (throw (ex-info "the landing ran in no Job" {})))]
-      (land/land-cmd ":rev" "abc"))
-    (is (= :landing (first @seen)) "opened as a :landing Job at the program's entry")
-    (is (= ["nido:land" ":rev" "abc"] (vec (take-last 3 (second @seen)))) "running the landing it was asked for")
-    (is (= {"NIDO_LANDING_JOB" "1"} (nth @seen 2)) "which, inside that Job, lands rather than opening another")))
+    (with-redefs [nido.boot.jobs/command-runner
+                  (fn [t] (fn [argv opts] (reset! seen [t argv (:env opts)]) {:exit 0 :out "" :err ""}))]
+      (#'land/gate-as-job! (System/getProperty "user.dir") {:ready true :onto "a" :tip "b" :ms {}}))
+    (is (= :landing (first @seen)) "a :landing Job, which waits for the merge lane")
+    (is (some #{"nido:land"} (second @seen)))
+    (is (some #{":gate"} (second @seen)) "handed what was prepared outside it")
+    (is (= {"NIDO_LANDING_JOB" "1"} (nth @seen 2)) "told it is that Job, so it opens no other")))
 
 (deftest a-landing-is-reviewed-before-it-opens-its-job
   (let [did (atom [])
@@ -803,23 +869,54 @@
               (reset! did [])
               (with-redefs [tasks.nido-land/in-landing-job?     (constantly in-job?)
                             tasks.nido-land/not-the-mothership (constantly nil)
+                            nido.session.change/one-commit     (constantly "t1")
                             tasks.nido-envision/review-first!  (fn [cwd] (swap! did conj [:review cwd]) answer)
-                            nido.boot.jobs/command-runner
-                            (fn [t] (fn [_ _] (swap! did conj t) {:exit 0 :out "" :err ""}))
                             land/land (fn [& _] (swap! did conj :land) 0)]
                 (let [code (atom nil)
                       out  (with-out-str (reset! code (#'tasks.nido-land/landing-code args)))]
                   [@code (mapv #(if (vector? %) (first %) %) @did) out])))]
-    (is (= [0 [:review :landing]] (take 2 (run nil false))) "the review first, then the Job")
+    (is (= [0 [:review :land]] (take 2 (run nil false))) "the review first, then the landing, which prepares and opens its Job")
     (let [[code steps out] (run {:refused "it did not end clear" :way-out "settle it"} false)]
-      (is (= [1 [:review]] [code steps]) "what the review leaves open opens no Job")
+      (is (= [1 [:review]] [code steps]) "what the review leaves open prepares nothing and opens no Job")
       (is (str/includes? out "land REFUSED · it did not end clear"))
       (is (str/includes? out "settle it")))
     (is (= [0 [:land]] (take 2 (run nil true))) "inside its Job the landing asks nothing again")
-    (is (= [0 [:landing]] (take 2 (run nil false ":rev" "abc"))) "a named revision is the gate's to refuse")
+    (is (= [0 [:land]] (take 2 (run nil false ":rev" "abc"))) "a named revision is the gate's to refuse")
     (run nil false ":cwd" "/tmp/elsewhere")
     (is (= [:review "/tmp/elsewhere"] (first @did)) "the worktree it lands is the one reviewed")
     (with-redefs [tasks.nido-land/in-landing-job?     (constantly false)
                   tasks.nido-land/not-the-mothership (constantly {:refused "no"})
-                  tasks.nido-envision/review-first!  (fn [_] (throw (ex-info "reviewed for a clutch that lands nothing" {})))]
-      (is (nil? (#'tasks.nido-land/unreviewed []))))))
+                  tasks.nido-envision/review-first!  (fn [_] (throw (ex-info "reviewed for a clutch that lands nothing" {})))
+                  land/land (constantly 1)]
+      (is (= 1 (#'tasks.nido-land/landing-code [])) "a clutch that lands nothing reviews nothing"))))
+
+(deftest a-landing-fixes-its-code-and-its-revision-before-its-review
+  (let [run (fn [after]
+              (let [tip (atom "t1") seen (atom {}) code (atom nil)]
+                (with-redefs [tasks.nido-land/in-landing-job?     (constantly false)
+                              tasks.nido-land/not-the-mothership (constantly nil)
+                              nido.session.change/one-commit     (fn [& _] @tip)
+                              tasks.nido-envision/review-first!
+                              (fn [_] (swap! seen assoc :at-review @#'tasks.nido-land/*code*) (reset! tip after) nil)
+                              tasks.nido-land/prepare!
+                              (fn [_ & [rev]]
+                                (swap! seen assoc :prepared rev :at-prepare @#'tasks.nido-land/*code*)
+                                {:ready true :onto "m" :tip rev :named? true :ms {}})
+                              tasks.nido-land/gate-as-job!
+                              (fn [_ p]
+                                (swap! seen assoc :named? (:named? p))
+                                {:answer {:outcome :needs-work :cause :tests-red :words "w" :ms {}}})
+                              tasks.nido-land/keep-hand-landing! (fn [& _])]
+                  (let [out (with-out-str (reset! code (#'tasks.nido-land/landing-code [":cwd" "/nowhere"])))]
+                    (assoc @seen :out out :code @code)))))]
+    (let [{:keys [at-review at-prepare prepared named?]} (run "t1")]
+      (is (some? at-review) "its code is copied before the review runs")
+      (is (= at-review at-prepare) "and that copy is the one it lands with")
+      (is (not (babashka.fs/exists? at-review)) "which goes with the landing")
+      (is (= "t1" prepared) "the tip read before the review")
+      (is (nil? named?) "still nobody's named revision"))
+    (let [{:keys [code out at-review] :as r} (run "t2")]
+      (is (= 1 code))
+      (is (not (contains? r :prepared)) "what was added since the start is never landed by it")
+      (is (str/includes? out "land REFUSED · the change moved while it was reviewed"))
+      (is (not (babashka.fs/exists? at-review))))))

@@ -1031,6 +1031,8 @@
                {:command :open-unit :unit "x" :project "brian" :goal "g"}
                {:command :append-entry :row {:seq 1 :kind :note :at "t" :ext "md"} :content "x"}
                {:command :close-workstream}
+               ;; [unit-of-work-admits-no-hold]
+               {:command :hold-unit :unit (first (keys (:units s)))}
                a-run]]
       (is (= :not-a-unit-of-work-command (refusal s c)) (pr-str (:command c))))
     (is (= :a-unit-of-work-has-no-conductor (refusal s {:command :start-job :job "c" :unit nil :spec spec})))))
@@ -2140,6 +2142,27 @@
       (is (= :clock-not-run-out
              (refusal s {:command :expire-job :job "k" :clock clock :now 9000000}))))))
 
+(deftest an-expired-conductor-job-puts-back-what-it-heard
+  ;; [conductor-hears-every-outcome] a clock that runs out cancels the conductor's turn, so the
+  ;; next one hears its items again
+  (let [[s0] (run [{:command :create-workstream :identity id*}
+                   {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                   {:command :start-job :job "t" :unit "u" :spec spec :now 1000}
+                   {:command :admit-job :job "t" :now 1000}
+                   {:command :record-outcome :job "t" :outcome :failed :now 1500}])
+        inbox (:inbox s0)
+        heard (-> (d/evolve s0 {:event :job-started :job "k1" :unit nil :spec spec :hears (vec (keys inbox))
+                                :at 2000 :requests [] :timeouts {:budget 1000}})
+                  (steps [{:command :admit-job :job "k1" :now 2000}]))
+        s (steps heard [{:command :expire-job :job "k1" :clock :budget :now 3000}])]
+    (is (some #(and (= :job-ended (:kind %)) (= "t" (:job %))) (vals inbox)))
+    (is (empty? (:inbox heard)))
+    (is (= :cancelled (get-in s [:jobs "k1" :status])))
+    (is (= inbox (:inbox s)) "every item is unheard again")
+    (is (= 0 (:conductor-failures s 0)) "a cancelled turn counts toward no stop")
+    (is (empty? (d/violations s)))
+    (is (nil? (refusal s {:command :start-job :job "k2" :unit nil :spec spec :hears (vec (keys inbox)) :now 3001})))))
+
 (deftest a-unit-with-an-unknown-admits-no-job
   ;; [effects-recorded-before-attempted-conductor-settles] a Job started before an unknown was
   ;; recorded on its unit is not admitted until the unknown is settled
@@ -2163,8 +2186,9 @@
       (is (nil? (refusal s2 rec))))))
 
 (deftest a-holdable-unit-runs-no-command-job
-  ;; [attach-is-a-hold-cancels-after-commit] a command Job, the one kind whose report a cancellation
-  ;; keeps, runs only in a UnitOfWork, which admits no hold: a workstream's unit refuses one
+  ;; [workstream-command-job-is-a-landing-step] a command Job, the one kind whose report a cancellation
+  ;; keeps, runs only in a UnitOfWork, which admits no hold: a workstream's unit refuses one that
+  ;; is no step of its queued landing
   (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])]
     (is (= :command-job-needs-a-unit-of-work
            (refusal s {:command :start-job :job "t" :unit "u" :spec command-spec :now 1000})))))
@@ -2196,3 +2220,17 @@
   (is (d/session-command? d/empty-state {:command :open-session}))
   (is (d/session-command? {:session-stream {:id "s"}} {:command :commit-session-down}))
   (is (not (d/session-command? d/empty-state {:command :open-unit}))))
+
+(deftest decide-itself-refuses-a-hold-on-a-unit-of-work
+  (let [[s] (run [a-run])]
+    (is (= :not-a-unit-of-work-command
+           (get-in (d/decide s {:command :hold-unit :unit "review-queue-ab12"}) [:refused :reason])))))
+
+(deftest a-workstream-opens-no-command-executor-job
+  (let [[s]  (run [{:command :create-workstream :identity id*}])
+        open (fn [spec] (d/decide s
+                                  {:command :open-job :job "j" :type :command :owner {:kind :workstream :id "ws"}
+                                   :budget-ms 1000 :now 1 :spec spec}))]
+    (is (= :command-job-needs-a-unit-of-work
+           (get-in (open command-spec) [:refused :reason])))
+    (is (:events (open {:argv ["bb" "x"]})) "a process a client opens and runs itself is no such Job")))

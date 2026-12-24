@@ -231,11 +231,15 @@
   {:evidence "round" :owner job/core-job :reads [job/Resource job/exclusive job/fits?] :kind "guarantee" :source "judged"})
 
 (Claim every-landing-requests-the-merge-lane
-  "Every :landing Job the core opens requests the merge lane, whoever its Owner is and whichever command opens it; a session's service Job, which requests nothing, is refused when it names that type."
+  "Every :landing Job the core opens requests the merge lane, whoever its Owner is and whichever command opens it."
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
+(Claim service-job-is-no-landing
+  "decide refuses to open a session's service Job of the JobType :landing."
+  {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
+
 (Claim exclusive-not-capacity-store-uniqueness
-  "One active Job per UnitOfWork — save that Jobs never admitted may wait beside a rebase of their unit: the unit's first beside the Job started as the rebase the unit owes, and beside the core's rebase Job any one such Job, or that first Job and that rebase Job together while neither was admitted — and one running Dispose Job per workstream are core-store's uniqueness constraints on one aggregate's own Jobs, not capacity gates, so a second is refused at commit, never Starved."
+  "One active Job per UnitOfWork — save that Jobs never admitted may wait beside a rebase of their unit: the unit's first beside the Job started as the rebase the unit owes, and beside the core's rebase Job any one such Job, or that first Job and that rebase Job together while neither was admitted, and beside a step of the unit's queued landing the same Jobs [canvas.claims.landing-queue/landing-goes-before-a-waiting-turn] — and one running Dispose Job per workstream are core-store's uniqueness constraints on one aggregate's own Jobs, not capacity gates, so a second is refused at commit, never Starved."
   {:evidence "round" :owner store/core-store :reads [store/core-store store/commit!] :kind "guarantee" :source "judged"})
 
 (Claim legacy-names-upcast
@@ -267,7 +271,7 @@
   {:evidence "round" :owner kept-run/platform-kept-run :reads [kept-run/platform-kept-run kept-run/start! kept-run/outcome] :kind "guarantee" :source "judged"})
 
 (Claim kept-verb-outlives-starter-landing-job-launcher
-  "A landing Job that a kept landing opens through job-client has the landing's own process as its Launcher, so neither the dashboard's end nor a core restart the landing performs ends that Job."
+  "A landing Job that a kept landing opens through job-client has the landing's own process as its Launcher, so the dashboard's end does not end that Job."
   {:evidence "round" :owner launch/platform-launch :reads [launch/launcher launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim desk-owned-by-its-lifetime

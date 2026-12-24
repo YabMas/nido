@@ -17,6 +17,7 @@
    A reconciler converges on events and resyncs at most once a `:resync-ms` (default the policy's [:reaper :resync-ms]),
    so a fact an event delivers is never polled for. Idle, its thread blocks."
   (:require [nido.core.domain :as d]
+            [nido.core.landing :as landing]
             [nido.core.policy :as policy]
             [nido.core.provision :as provision]
             [nido.core.turn :as turn]
@@ -54,6 +55,12 @@
   [stream job]
   (str stream "/" job))
 
+(defn- landing-step?
+  "Whether Job `t` is a step of a queued landing, which is safe to repeat: it works in a copy, its
+   push is on the log before it begins, and the next attempt reads main for one nobody answered."
+  [t]
+  (boolean (and (:unit t) (#{:landing-prepare :landing} (some-> (get-in t [:spec :job-type]) keyword)))))
+
 (defn- launcher-gone
   "[enclosure-id command kept-usage] for every Job of `states` whose current Attempt is recorded
    as bound to a Launcher `alive?` answers is gone, whose end the core still awaits: the Enclosure
@@ -61,7 +68,8 @@
    reported it, so whichever lands first is the one, and classified on what `kept` (launch's
    kept-record) reads of its run directory as its executor classifies one it watched end
    [a-refused-run-is-resource-exhausted], its actions unknown, since nothing watched it to its end
-   [effects-recorded-before-attempted-unknown-on-recovery]; and the usage its launcher kept of it while it lived."
+   [effects-recorded-before-attempted-unknown-on-recovery] — but for a landing step, which the queue
+   tries again; and the usage its launcher kept of it while it lived."
   [states alive? kept now]
   (for [[ws st] states
         t (vals (:jobs st))
@@ -72,8 +80,8 @@
     [enclosure
      {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
       :command (merge {:command :record-outcome :job (:id t) :attempt attempt}
-                      (turn/classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone}
-                                                 :actions-unknown? true}
+                      (turn/classify-exhaustion (cond-> {:outcome :failed :detail {:reason :launcher-gone}}
+                                                  (not (landing-step? t)) (assoc :actions-unknown? true))
                                                 (:stderr k) (:forks-refused k) now))}
      (not-empty (:usage k))]))
 
@@ -565,6 +573,37 @@
                       (attempt! k (:unit a) rec)))))
               (finally (swap! (:in-flight control) disj [k (:unit a)])))))))
     nil))
+
+;; ── the upgrade the landings owe ─────────────────────────────────────────────
+
+(defn- unsettled-push
+  "The hand-started landing's push over `states` that has stood unanswered longest, {:commit :at}, once
+   that is longer than [:landing :settle-after-ms] at `now`: whoever made it is gone or could not
+   say what main answered. Nil when there is none."
+  [states now]
+  (->> (for [st (vals states), [commit {:keys [at]}] (:hand-pushes st)] {:commit commit :at at})
+       (filter #(>= (- now (:at %)) (policy/of [:landing :settle-after-ms])))
+       (sort-by :at)
+       first))
+
+(defn ^{:malli/schema [:=> [:cat :map] :nil]} pay-upgrade!
+  "Start the upgrade the landings owe, when `landing/upgrade-due` says one is due over `:states`
+   (fn []) ({ws state}) at `:now` and none runs: `:running?` (fn [owed]) whether an upgrade is under
+   way or was tried for that commit too lately, `:start!` (fn [owed]) the kept-run port starting the
+   upgrade verb, which therefore outlives the core it restarts. What it paid, the verb submits.
+
+   A push a person's landing made and nobody answered for may owe one too: `:settle`, a port of the
+   same shape, starts the same verb to read main for it alone, submitting that it landed or not
+   [landed-leaves-the-upgrade-owed]. It is a port of its own, so it never withholds an upgrade."
+  [{:keys [states now running? start! settle] :or {now #(System/currentTimeMillis)}}]
+  (let [sts  (states)
+        owed (landing/upgrade-owed sts)]
+    (when (and (landing/upgrade-due owed (landing/queue sts) (now)) (not (running? owed)))
+      (start! owed))
+    (when-let [push (and settle (unsettled-push sts (now)))]
+      (when-not ((:running? settle) push)
+        ((:start! settle) push))))
+  nil)
 
 ;; ── review-claim lapses ───────────────────────────────────────────────────────
 

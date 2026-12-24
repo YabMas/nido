@@ -319,6 +319,18 @@
       :else
       {:why (str path " is in no band")})))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:or [:enum :all :skip-fukan] [:vector :symbol]]]}
+  landing-tests
+  "The tests a landing whose arc has `footprint` (`footprint`) runs: the named namespaces, :all, or
+   :skip-fukan — all but those that start a real fukan, only where the gate found the arc touches
+   nothing they exercise (:fukan? false); the nightly suite runs those.
+   The one place that chooses, so another rule replaces this one and nothing else: whatever it
+   answers, the gate runs it, and reruns what failed by the run's own report."
+  [{:keys [surface-only? tests fukan?]}]
+  (cond surface-only?   (vec tests)
+        (false? fukan?) :skip-fukan
+        :else           :all))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:vector :symbol]]}
   reaching-tests
   "The test namespaces at `tree`, in the bb and the JVM suite alike, whose transitive requires

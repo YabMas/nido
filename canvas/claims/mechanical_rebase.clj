@@ -76,7 +76,7 @@
   {:evidence "round" :owner tasks/step-cmd :reads [tasks/step-cmd] :kind "guarantee" :source "judged"})
 
 (Claim obsolete-waiting-rebase-bars-nothing
-  "The core's rebase Job of a unit that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended once a newer main is noted for the unit's project, the unit is recorded as holding the main it rebases onto, a failed rebase of the unit onto that main is recorded or the unit ends, and from then on bars neither a rebase onto a newer main nor any Job of the unit."
+  "The core's rebase Job of a unit that waits to be admitted — its admission returned before an Attempt of it was recorded — is ended once a newer main is noted for the unit's project, the unit is recorded as holding the main it rebases onto, a failed rebase of the unit onto that main is recorded, the unit's change enters the landing queue or the unit ends, and from then on bars neither a rebase onto a newer main nor any Job of the unit."
   {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-rebases-due] :kind "guarantee" :source "judged"})
 
 (Claim waiting-jobs-bar-no-newer-rebase

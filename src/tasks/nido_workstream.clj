@@ -961,7 +961,8 @@
    Answers {:sent-back seq :from position :withdrew [ask-id] :spent? bool}, or {:refused reason
    …} having written nothing: at any other position, with no words, when the ledger moved since the
    position was read, or when the core refused the commit — a named ask not open, or one that is a
-   machine failure. A refusal at the position sends the core nothing."
+   machine failure, the open question about its interrupted landing left unnamed, a push of the
+   change under way, or its landing queued under a Land given since. A refusal at the position sends the core nothing."
   [{:keys [words asks] :as opts}]
   (let [[p id] (here opts)
         ;; The ledger first: the writer refuses once it has moved past what was read here, so a
@@ -1024,14 +1025,23 @@
   (let [sentence (if (str/blank? (str detail)) "refused, with no reason given" (str detail))]
     (if (str/blank? (str github)) sentence (str sentence " GitHub said: " (str/trim (str github))))))
 
+(defn- unrecorded!
+  "Throw that `what` — a PR handed over — could not be recorded, for `why`. Never a refusal of
+   the landing: `pr-land*` answers no landing it did not record, so this leaves it in the answer's
+   place, marked :landing-unrecorded."
+  [what why cause]
+  (throw (ex-info (str what " The landing step could not be recorded on the workstream: " why)
+                  {:reason :landing-unrecorded} cause)))
+
 (defn- warn-unrecorded [why]
   (binding [*out* *err*]
-    (println (str "pr:land · the landing step could not be recorded: " why))))
+    (println (str "pr:land · the refusal could not be recorded on the workstream: " why))))
 
 (defn- record-refusal!
   "Append the refusal land! — or pr-land* itself — answered `r` in, as the landing's :refused step
    in `refusal-words`, of PR `pr` when there is one. The person's :merge grant is left held
-   (`ws/append-landing-refused!`). Best-effort, as `record-landing-step!` is."
+   (`ws/append-landing-refused!`). One that was not appended is warned about: the landing was refused
+   all the same, and the refusal is what its caller answers."
   [project ws-id pr r]
   (try
     (let [out (ws/append-landing-refused! project ws-id
@@ -1043,15 +1053,16 @@
 (defn- record-landing-step!
   "Append what land! answered for PR `pr` as the landing's step: :submitted, with how the PR was
    handed over, or :refused (`record-refusal!`) — of no PR when `pr` is nil, since a workstream
-   that records none is refused too. Best-effort — the landing has already happened or
-   not, and a record that could not be written is warned about, never a reason to report it
-   otherwise."
+   that records none is refused too. Throws (`unrecorded!`) when a :submitted was not appended,
+   saying the PR was handed over, since that stands whatever the record does."
   [project ws-id pr {:keys [status via] :as r}]
   (if (= :ok status)
     (try
       (ws/append-entry! project ws-id {:kind :landing}
                         (pr-str {:format :landing :step :submitted :pr pr :via via}))
-      (catch Exception e (warn-unrecorded (ex-message e))))
+      (catch Exception e
+        (unrecorded! (str pr " was handed to GitHub to merge (" (some-> via name) "), and that stands: do not land it again.")
+                     (ex-message e) e)))
     (record-refusal! project ws-id pr r)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
@@ -1063,10 +1074,11 @@
    instead, and must be the workstream's own PR (`ws/own-pr`): one it does not record is refused
    before anything runs. land! is told the finished commit of the session's working copy
    (change/arc-tip), so a PR it was never pushed to is refused, as is every PR while that commit
-   cannot be read. Before that commit is read the change is reviewed as it is, when no review has
+   cannot be read; for a workstream that records no PR it is not read, land! refusing it as having
+   nothing to land. Before that commit is read the change is reviewed as it is, when no review has
    seen it so (`nido-envision/review-first!`), and a review that does not end clear lands nothing. A
-   :push-main landing takes no :pr, runs in the session's worktree, and is reviewed first here too:
-   land! opens its Job itself, in which bb nido:land reviews nothing.
+   :push-main landing takes no :pr and is reviewed first here too: then the change of the unit in
+   this worktree is put in the landing queue, where nido lands it.
    A directory in no session's workstream is refused, and so, in a turn the core runs, is one that
    is not a session of the turn's own workstream: the working copy landed is always the workstream's.
 
@@ -1075,13 +1087,15 @@
    still lacks the finished commit ({:status :undecided …}), before anything is reviewed or landed, and neither is recorded.
 
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
-   landing names a PR (a :push-main landing's :merged is bb nido:land's to record), and every
+   landing names a PR (the core records how a queued landing's every attempt ended), and every
    refusal — land!'s by any procedure, and this verb's own once the workstream is resolved: a
    landing declaration it cannot read, a workstream bound to no recipe (`ws/unbound-why`), a PR
    that is not the workstream's, anything thrown as a refusal — as one :refused step in the words
    it is answered in, which leaves the person's :merge grant held. The step is recorded against
    the PR land! answered for, else against the refs it considered, else — a workstream with no PR
-   — against none. The workstream is read from the
+   — against none. A :submitted that could not be recorded is never passed over: in place of the
+   answer this throws :landing-unrecorded, saying the PR was handed over. A refusal that could not be
+   is warned about on stderr and answered all the same. The workstream is read from the
    directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
@@ -1097,59 +1111,64 @@
                                           (if there (str "a session of " (second there)) "no session of an open workstream")
                                           " — run it from the workstream's own working copy")
                                      {:reason :other-working-copy :ws-id id :cwd cwd})))))
-        needs  (landing/names-pr? p id)
         reviewed! (fn []
                     (when-let [{:keys [refused way-out]} (nido-envision/review-first! (str (worktree-of cwd)))]
                       (throw (ex-info (str refused " — " way-out) {:reason :unreviewed :ws-id id}))))]
     ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
     ;; so it is recorded in the words it is answered in before it leaves.
     (try
-      ;; Bound to no recipe, it is not known to take QA or to land a PR: it lands by no default.
-      (when (= :unbound (:error needs))
-        (throw (ex-info (:detail needs) {:reason :unbound :ws-id id})))
-      (when (map? needs)
-        (throw (ex-info (str "Project " (name p) " declares :landing " (pr-str (:value needs))
-                             ", which is none of :pr-auto, :pr-squash or :push-main")
-                        {:reason :undeclared-landing :value (:value needs)})))
-      (if needs
-        (let [w   (ws/read-ws p id)
-              prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
-              ref (when (some? pr) (ws/own-pr w (str pr)))]
-          (when (and (some? pr) (not ref))
-            (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
-                                 (or (some->> prs seq (str/join ", ")) "none"))
-                            {:reason :not-own :pr pr :ws-id id})))
-          ;; A landing handed to GitHub already is not made again: no review, no landing, no step. A
-          ;; refusal recorded for it would fail a landing that is under way.
-          (or (landing/on-its-way p id (cond-> {:prs prs :tip #(change/arc-tip (worktree-of cwd))} ref (assoc :pr (:id ref))))
-              (do
-                ;; before the finished commit is read: the review's fixer may add to it. With no PR there
-                ;; is nothing to land, which is land!'s to say
-                (when (seq prs) (reviewed!))
-                (let [tip (when (seq prs) (change/arc-tip (worktree-of cwd)))
-                      r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
-                      on (or (:pr r) (some->> prs seq (str/join ", ")))]
-                  (record-landing-step! p id on r)
-                  r))))
-        (let [_ (reviewed!)
-              r (landing/land! p id {:dir (worktree-of cwd)})]
-          (when-not (= :ok (:status r))
-            (record-refusal! p id nil r))
-          r))
+      (let [needs (landing/names-pr? p id)]
+        ;; Bound to no recipe, it is not known to take QA or to land a PR: it lands by no default.
+        (when (= :unbound (:error needs))
+          (throw (ex-info (:detail needs) {:reason :unbound :ws-id id})))
+        (when (map? needs)
+          (throw (ex-info (str "Project " (name p) " declares :landing " (pr-str (:value needs))
+                               ", which is none of :pr-auto, :pr-squash or :push-main")
+                          {:reason :undeclared-landing :value (:value needs)})))
+        (if needs
+          (let [w   (ws/read-ws p id)
+                prs (mapv :id (filter #(= :github (:adapter %)) (:external-refs w)))
+                ref (when (some? pr) (ws/own-pr w (str pr)))]
+            (when (and (some? pr) (not ref))
+              (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
+                                   (or (some->> prs seq (str/join ", ")) "none"))
+                              {:reason :not-own :pr pr :ws-id id})))
+            ;; A landing handed to GitHub already is not made again: no review, no landing, no step. A
+            ;; refusal recorded for it would fail a landing that is under way.
+            (or (landing/on-its-way p id (cond-> {:prs prs :tip #(change/arc-tip (worktree-of cwd))} ref (assoc :pr (:id ref))))
+                (do
+                  ;; before the finished commit is read: the review's fixer may add to it. With no PR there
+                  ;; is nothing to land, which is land!'s to say
+                  (when (seq prs) (reviewed!))
+                  (let [tip (when (seq prs) (change/arc-tip (worktree-of cwd)))
+                        r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
+                        on (or (:pr r) (some->> prs seq (str/join ", ")))]
+                    (record-landing-step! p id on r)
+                    r))))
+          (let [_ (reviewed!)
+                r (landing/land! p id {:dir (worktree-of cwd)})]
+            (when-not (= :ok (:status r))
+              (record-refusal! p id nil r))
+            r)))
       (catch clojure.lang.ExceptionInfo e
-        (record-refusal! p id nil {:error :refused :detail (ex-message e)})
+        ;; the record that failed is no refusal, and its landing may have been handed over
+        (when-not (= :landing-unrecorded (:reason (ex-data e)))
+          (record-refusal! p id nil {:error :refused :detail (ex-message e)}))
         (throw e)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   pr-land-cmd
   "bb nido:workstream:pr:land [:pr <owner/repo#n | n>] — exits non-zero, printing why, when the
    landing is refused: a PR that is not the workstream's own, a project landing it cannot read, or
-   the procedure's own refusal; and when a PR handed to GitHub before is not known to be on its way
-   with the finished commit in it, while one could still be pushed. A core restarting under it is waited out."
+   the procedure's own refusal; when a PR handed to GitHub before is not known to be on its way
+   with the finished commit in it, while one could still be pushed; or when how it went could not
+   be recorded, which is said as that and not as a refusal. A core restarting under it is waited out."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:pr})
         r        (try (records/awaiting-core-restart #(pr-land* opts))
-                      (catch clojure.lang.ExceptionInfo e {:error :refused :detail (ex-message e)}))]
+                      (catch clojure.lang.ExceptionInfo e
+                        {:error  (if (= :landing-unrecorded (:reason (ex-data e))) :unrecorded :refused)
+                         :detail (ex-message e)}))]
     (cond
       (:already r)
       (println (str "pr:land · " (:pr r) " "
@@ -1175,12 +1194,12 @@
                       :auto   "set to merge once its checks allow"
                       :queue  "enqueued on its merge queue"
                       :squash "squash-merged"
-                      :push   "landed on main by nido:land")
+                      :queued "— the change is in the landing queue: nido lands it and says here how it ended")
                     (when-let [n (:collapsed r)] (str " — its stack #" n " collapsed into it first"))))
 
       :else
       (binding [*out* *err*]
-        (println (str "pr:land · refused: " (refusal-words r)))
+        (println (str "pr:land · " (if (= :unrecorded (:error r)) "not recorded: " "refused: ") (refusal-words r)))
         (System/exit 1)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

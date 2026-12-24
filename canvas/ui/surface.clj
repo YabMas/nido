@@ -257,6 +257,10 @@
     "The error mark: the machine stopped on a failure, and the person's move is its recovery — the
      system-error kind's mark. Its title is the caller's to word."
     {:signature [:=> [:catn [:title [:? :string]]] :any]})
+  (Operation queued-landing-line
+    "How a row says its workstream's change stands in the landing queue: its place, what nido is
+     doing with it at this step, and why it was last put back or stopped, in the landing's words."
+    {:signature [:=> [:catn [:queued :map]] :any]})
   (Operation gate-standing
     "How a needs-you card says where its request stands: working while its resolve runs, parked on
      the session it waits in, else the category's word."

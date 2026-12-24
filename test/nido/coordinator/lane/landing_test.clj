@@ -1,10 +1,12 @@
 (ns nido.coordinator.lane.landing-test
   (:require
+   [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
-   [nido.coordinator.agent :as agent]
    [nido.coordinator.lane.landing :as sut]
    [nido.coordinator.record.workstream :as ws]
+   [nido.core.client :as client]
    [nido.github.client :as github]
+   [nido.platform.core :as core]
    [nido.platform.project :as project]))
 
 (defn- with-landing
@@ -41,8 +43,7 @@
     (with-landing :push-main
       (fn []
         (with-redefs [ws/recipe-binding (fn [p _] {:qa nil :landing (project/landing p)})]
-          (is (false? (sut/names-pr? :p "ws"))))
-        (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
+          (is (false? (sut/names-pr? :p "ws"))))))))
 
 (deftest a-named-pr-lands-only-when-it-is-the-workstreams-own
   ;; [verb-picks-the-landing-pr]: land! itself refuses a named PR its :prs does not hold.
@@ -57,68 +58,55 @@
         (is (= :refused (:error (sut/land! :p "ws" {:pr "o/r#9" :prs ["o/r#4" "x/y#9"]})))
             "another number, or the same number in another repository, is not its own")))))
 
-(defn- fake-run
-  "The job-client running a :landing Job of `bb nido:land` that printed `out` and `err` and exited
-   `exit`: its output echoed as the real one echoes it, kept where the call names, answered as the
-   job-client answers."
-  [exit out err]
-  (fn [call]
-    (spit (:out-file call) out)
-    (spit (:err-file call) err)
-    (print out) (flush)
-    (if (zero? exit)
-      {:answer :succeeded :job "landing-1" :output {}}
-      {:answer :ended :job "landing-1" :state :failed :outcome {:ended :exited :exit exit}})))
+;; ── a :push-main landing is queued ───────────────────────────────────────────────────────────
 
-(defn- push-run
-  "What land! answers for a :push-main run that printed `out` and `err` and exited `exit`, and what
-   it passed through to this process's output."
-  [exit out err]
-  (with-redefs [agent/launch! (fake-run exit out err)]
-    (let [seen (java.io.StringWriter.)
-          r    (binding [*out* seen *err* seen]
-                 (with-landing :push-main #(sut/land! :p "ws" {:dir "/wt"})))]
-      [r (str seen)])))
+(defn- in-core
+  "Run `f` with the workstream ws-q of nido in a core of its own: one unit working in /wt, its
+   landing a :push-main one, and then `cmds`."
+  [cmds f]
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (doseq [[i c] (map-indexed vector
+                                   (into [{:command :create-workstream :binding {:qa nil :landing :push-main}
+                                           :identity {:project :nido :external-refs [] :created-at "2026-12-20T00:00:00Z"}}
+                                          {:command :open-unit :unit "u" :project "nido" :goal "g"}
+                                          {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/wt"}]
+                                         cmds))]
+          (let [o (client/command! (client/ws-key :nido "ws-q") (str "t" i) c)]
+            (when-not (:events o) (throw (ex-info "refused" {:command c :outcome o})))))
+        (f))
+      (finally (fs/delete-tree tmp)))))
 
-(deftest a-push-landing-is-answered-in-the-words-it-reported
-  (testing "a refusal is answered in its REFUSED line and its way out, passed through as it printed"
-    (let [out    (str "land · fetching\nland REFUSED · the copy conflicts with origin's main over 8 files\n"
-                      "\nHow to clear it:\n  jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again\n")
-          [r seen] (push-run 1 out "")]
-      (is (= :refused (:error r)))
-      (is (= (str "land REFUSED · the copy conflicts with origin's main over 8 files\nHow to clear it:\n"
-                  "jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again")
-             (:detail r)))
-      (is (re-find #"land · fetching" seen) "its output is passed through")))
-  (testing "a refusal is answered whole: the lines that continue it, as a failed fetch's stderr does"
-    (let [out (str "land · fetching origin\n"
-                   "land REFUSED · origin could not be fetched: Error: failed to connect\n"
-                   "Caused by: ssh: Could not resolve hostname github.com\n"
-                   "\nHow to clear it:\n  check the network, then run it again\n")
-          [r] (push-run 1 out "")]
-      (is (= (str "land REFUSED · origin could not be fetched: Error: failed to connect\n"
-                  "Caused by: ssh: Could not resolve hostname github.com\n"
-                  "How to clear it:\ncheck the network, then run it again")
-             (:detail r)))))
-  (testing "a run that pushed is ok whatever its exit code"
-    (is (= {:status :ok :via :push :procedure :push-main}
-           (first (push-run 1 "land pushed · abc123\nland · the landing could not be recorded\n" "")))))
-  (testing "a run that failed before its gate answered is quoted by its last lines, error output included"
-    (let [[r] (push-run 1 "" "Syntax error compiling at (nido/x.clj:3:1).\nUnable to resolve symbol: foo\n")]
-      (is (re-find #"Unable to resolve symbol: foo" (:detail r)))
-      (is (not= "bb nido:land exited 1" (:detail r)) "never the exit code alone"))))
+(defn- queued [] (:queued-landing (client/value! (client/state (client/ws-key :nido "ws-q")) :state)))
 
-(deftest a-push-landing-acts-for-the-clutch-that-asks-for-it
-  ;; bb nido:land runs in the worktree, outside the home: it is handed the clutch, or resolves none.
-  (let [opts (atom nil)]
-    (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
-                  agent/launch!                (fn [call] (reset! opts call) ((fake-run 0 "" "") call))]
-      (with-landing :push-main
-        #(is (= :ok (:status (sut/land! :p "ws" {:dir "/wt"})))))
-      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x" "NIDO_LANDING_JOB" "1"} (:env @opts))
-          "told it runs as its landing Job already, so it opens no second one")
-      (is (= :landing (:job-type @opts)) "it runs as a :landing Job")
-      (is (true? (:or-operator? @opts)) "owned by the calling Job, else its clutch's operator"))))
+(deftest a-push-landing-queues-the-change-and-runs-nothing-here
+  (testing "the Land queued it already: asked again, it is queued still, at the place it has"
+    (in-core [{:command :give-grant :grant :merge :by "person"}]
+             (fn []
+               (let [before (queued)]
+                 (is (= {:status :ok :via :queued :procedure :push-main}
+                        (with-landing :push-main #(sut/land! :nido "ws-q" {:dir "/wt"}))))
+                 (is (= "u" (:unit before)))
+                 (is (= before (queued)))))))
+  (testing "with no Land there is nothing to queue it under, and the refusal says so in words"
+    (in-core [] (fn []
+                  (let [r (with-landing :push-main #(sut/land! :nido "ws-q" {:dir "/wt"}))]
+                    (is (= :refused (:error r)))
+                    (is (re-find #"has not pressed Land" (:detail r)))
+                    (is (nil? (queued)))))))
+  (testing "a change that needed work is queued again, its place kept"
+    (in-core [{:command :give-grant :grant :merge :by "person"}
+              {:command :start-job :job "p" :unit "u" :landing :prepare
+               :spec {:executor :command :argv ["bb"] :cwd "/wt" :job-type :landing-prepare}}
+              {:command :end-landing :unit "u" :job "p"
+               :outcome {:outcome :needs-work :cause :tests-red :words "red" :ms {}}}
+              {:command :record-outcome :job "p" :outcome :completed}]
+             (fn []
+               (let [before (queued)]
+                 (is (= :needs-work (:step before)))
+                 (is (= :queued (:via (with-landing :push-main #(sut/land! :nido "ws-q" {:dir "/wt"})))))
+                 (is (= [:waiting (:place before)] ((juxt :step :place) (queued)))))))))
 
 ;; ── settling the PR a landing with no :pr lands ─────────────────────────────────────────────
 
@@ -337,8 +325,8 @@
     (with-redefs [project/get-project (fn [_] {:directory "/x" :landing :pr-auto})
                   ws/recipe-binding   (fn [_ _] {:qa nil :landing :push-main})
                   github/land-pr!     (fn [& _] (throw (ex-info "ran" {})))]
-      (with-redefs-fn {#'sut/push-main! (fn [dir] (swap! calls conj dir) {:status :ok :via :push})}
-        #(is (= {:status :ok :via :push :procedure :push-main} (sut/land! :p "ws" {:dir "/wt"}))
+      (with-redefs-fn {#'sut/push-main! (fn [_ _ dir] (swap! calls conj dir) {:status :ok :via :queued})}
+        #(is (= {:status :ok :via :queued :procedure :push-main} (sut/land! :p "ws" {:dir "/wt"}))
              "a registry edit after binding moves no workstream already bound"))
       (is (= ["/wt"] @calls)))))
 

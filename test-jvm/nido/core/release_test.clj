@@ -7,6 +7,8 @@
             [nido.core.buffer :as buffer]
             [nido.core.domain :as d]
             [nido.core.feed :as feed]
+            [nido.core.landing :as landing]
+            [nido.core.policy :as policy]
             [nido.core.provision :as provision]
             [nido.core.release :as release]
             [nido.core.store :as store]
@@ -40,7 +42,8 @@
 (deftest a-unit-s-session-is-up-before-its-first-turn
   (let [dir (tmp) s (store/open (str dir "/core.db")) calls (atom [])
         parts (atom nil)
-        w (writer/start s {:publish (fn [cs] (buffer/changed! (:b @parts) cs) (provision/changed! (:p @parts) cs))})
+        w (writer/start s {:publish (fn [cs] (provision/changed! (:p @parts) cs))
+                           :committed (fn [cs] (buffer/changed! (:b @parts) cs))})
         submit #(writer/submit! w %)
         b (buffer/start {:submit submit :spec-fn (fn [& _] {:executor :fake :instructions "c"})})
         p (provision/start {:submit submit :control (control s w) :nido-dir "/nido" :run-verb (fake-verb calls)})]
@@ -90,6 +93,27 @@
         (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 60000))
         (is (= 1 (count @calls)))
         (finally (writer/stop! w) (store/close s))))))
+
+(deftest a-start-holds-the-lane-for-an-upgrade-a-closed-workstream-s-landing-is-owed
+  (let [now    (System/currentTimeMillis)
+        ready  {:units {"u" {:status :open :session {:status :ready}}}
+                :queued-landing {:unit "u" :place 5 :step :ready :interrupted 0}}
+        landed (fn [at] {:closed? true
+                         :unpaid-landings [{:commit "c" :at at :place 1 :dashboard-only false}]})
+        due    (- now (policy/of [:landing :upgrade-after-ms]))
+        seeded (fn [& wss]
+                 (into {} (map (juxt :ws :state))
+                       (#'release/rules-seed (comp not :closed? :state) wss)))
+        all    [{:ws "p/ready" :pos 1 :state ready}
+                {:ws "p/landed" :pos 2 :state (landed due)}
+                {:ws "p/over" :pos 3 :state {:closed? true}}]
+        states (apply seeded all)]
+    (is (= #{"p/ready" "p/landed"} (set (keys states))) "a closed one nothing is owed for stays out")
+    (is (= :full (landing/upgrade-due (landing/upgrade-owed states) (landing/queue states) now)))
+    (is (= [] (landing/owed states now)) "no landing starts while the upgrade is due")
+    (is (= [{:ws "p/ready" :unit "u" :step :land}]
+           (landing/owed (seeded (first all) {:ws "p/landed" :pos 2 :state (landed now)}) now))
+        "one not yet due holds nothing back")))
 
 (deftest a-failed-bring-up-reaches-the-conductor
   (let [dir (tmp) s (store/open (str dir "/core.db")) w (writer/start s {:publish (fn [_])})
@@ -317,3 +341,15 @@
             (is (= resumed (store/leases s))))
           (finally (writer/stop! w))))
       (finally (store/close s)))))
+
+(deftest a-refused-dashboard-move-says-when-the-dashboard-serves-nowhere
+  (let [home  (str (java.nio.file.Files/createTempDirectory "dash" (make-array java.nio.file.attribute.FileAttribute 0)))
+        moved (fn [serves?]
+                (with-redefs [release/install-release! (fn [& _] (throw (ex-info "disk full" {})))]
+                  (:refused (release/move-dashboard! {:home home :from-dir home :rev "r2" :timeout-ms 10
+                                                      :restart! #(throw (ex-info "must not restart" {}))
+                                                      :serves? serves?}))))]
+    (is (= "installing release r2 failed: disk full" (moved (constantly true))))
+    (is (= "installing release r2 failed: disk full; the dashboard serves on neither release" (moved (constantly false))))
+    (is (= "installing release r2 failed: disk full; the dashboard serves on neither release (checking that it serves threw: no answer)"
+           (moved (fn [_] (throw (ex-info "no answer" {}))))))))

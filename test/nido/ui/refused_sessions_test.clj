@@ -115,3 +115,16 @@
                (mapv (juxt :project :ws :unit :path) (work/refused-sessions)))
             "read off the core's records, not the project registry"))
       (finally (fs/delete-tree tmp)))))
+
+(deftest flaky-tests-are-listed-with-the-landings-they-were-seen-on
+  (let [cards #(str (views/operations-home-fragment
+                     (views/operations-home-cards nil [] % host nil no-schedules)))]
+    (let [html (cards {:casualties [] :refused []
+                       :flaky [{:project "nido" :test "a.b-test/c"
+                                :landings [{:ws "ws-2" :commit "0123456789ab" :at "2026-12-20T10:00:00Z"}
+                                           {:ws "ws-1" :commit "ba9876543210" :at "2026-12-19T10:00:00Z"}]}]})]
+      (is (str/includes? html "1 test passed only on a rerun"))
+      (doseq [t ["a.b-test/c" "2 landings: " "ws-2 at 01234567 on 2026-12-20" "ws-1 at ba987654 on 2026-12-19"]]
+        (is (str/includes? html t) t)))
+    (is (str/includes? (cards {:casualties [] :refused [] :flaky nil}) "Flaky tests"))
+    (is (not (str/includes? (cards {:casualties [] :refused [] :flaky []}) "Flaky tests")))))
