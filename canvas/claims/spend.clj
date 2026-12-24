@@ -73,7 +73,7 @@
   {:evidence "round" :owner vs/view-spend :reads [vs/model vs/Stage] :kind "guarantee" :source "judged"})
 
 (Claim wall-clock-split-sums-to-the-span
-  "A workstream's wall clock is what its rows that ended in the window carry: their running, held and queue milliseconds, and the starved milliseconds within the queue wait, each summed over every row record-accounting reads as that workstream's, an unattributed one's among them. Each is unavailable, saying why, when the rows could not be read."
+  "A workstream's wall clock is what its rows that ended in the window carry: their running, held and queue milliseconds, and the starved milliseconds within the queue wait, each summed over every row record-accounting reads as that workstream's, an unattributed one's among them. When the rows could not be read the model lists no workstream rather than one with no time, and a workstream asked for in a comparison has each unavailable, saying why."
   {:evidence "round" :owner vs/model :reads [vs/model] :kind "guarantee" :source "judged"})
 
 (Claim waste-is-named
@@ -109,7 +109,7 @@
   {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendInput vs/Span] :kind "guarantee" :source "judged"})
 
 (Claim every-claude-call-keeps-its-transcript
-  "Every Claude conversation nido launches keeps its transcript: the read-only profile every Claude reviewer and Claude stand-in runs on is launched without --no-session-persistence, as a core turn's run already is, so a judge's conversation is written by Claude Code under the directory of the tree it judged — the worktree for a diff review's judge, the copy of the code made for the run for a baseline or design loop's — named by the conversation id its stream reports and its Job's AccountingRow names. The :agents pass therefore reads review-loop spend from the same provider logs, by the same counting rule, as every other conversation's. A test run by bb nido:test asserts that no profile of call-argv carries --no-session-persistence."
+  "Every Claude conversation nido launches keeps its transcript: the read-only profile every Claude reviewer and Claude stand-in runs on is launched without --no-session-persistence, as a core turn's run already is, so a judge's conversation is written by Claude Code under the directory it was launched in — the worktree under review, or the copy of a tree the review made for it — named by the conversation id its stream reports and its Job's AccountingRow names. The :agents pass therefore reads review-loop spend from the same provider logs, by the same counting rule, as every other conversation's. A test run by bb nido:test asserts that no profile of call-argv carries --no-session-persistence."
   {:evidence "round" :owner exec-claude/executor-claude :reads [exec-claude/executor-claude exec-claude/call-argv] :kind "guarantee" :source "judged"})
 
 (Claim judge-activity-reads-as-agent-activity
