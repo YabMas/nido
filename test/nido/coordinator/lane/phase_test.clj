@@ -8,7 +8,8 @@
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
-   [nido.coordinator.record.workstream :as ws]))
+   [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.view.workstreams :as wsv]))
 
 (use-fixtures :each old-records/writes-old-records)
 
@@ -37,14 +38,24 @@
             {:claim "the old path is removed" :habitable "h" :exit {:kind :completion :criterion "done"}
              :undo {:how :none :why "gone"}}]})
 
-(defn- between-phases []
+(defn- between-phases
+  "A workstream closed between the phases of its two-phase design, entry 4, which stands cleared;
+   its first phase's :merged is on the ledger unless `merged?` is false."
+  [& {:keys [merged?] :or {merged? true}}]
   (let [id   (:id (ws/create! :brian {:external-refs []}))
         add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
     (add! :intent {:format :intent :goal "g" :done-when ["d"]})
     (add! :baseline a-baseline)
+    (add! :baseline-review {:format :baseline-review :verdict :sufficient :baseline-seq 2 :reason "ok"})
     (add! :design a-phased-design)
-    (add! :merged {:format :merged :pr "o/r#1" :url "u" :title "t" :design {:seq 3}})
-    (ws/close! :brian id :between-phases 3)
+    (add! :design-decision {:format :design-decision :recommend :proceed :design-seq 4 :reason "r"
+                            :checks [{:check :relation-honest :status :held :note "n"}]})
+    (ws/append-entry-at! :brian id 5 {:kind :design-cleared}
+                         (pr-str {:format :design-cleared :design {:seq 4}
+                                  :premises {:baseline {:seq 2} :confirmed ["c1"]}}))
+    (when merged?
+      (add! :merged {:format :merged :pr "o/r#1" :url "u" :title "t" :design {:seq 4}}))
+    (ws/close! :brian id :between-phases 4)
     id))
 
 (deftest advance-opens-the-next-phase-of-the-plan
@@ -55,18 +66,31 @@
                (lphase/advance! :brian id {:evidence "error rate flat for a week"})))
         (let [w (ws/read-ws :brian id)]
           (is (nil? (ws/closure w)))
-          (is (= {:format :phase-gate :design {:seq 3} :phase 2 :opens "the old path is removed"
+          (is (= {:format :phase-gate :design {:seq 4} :phase 2 :opens "the old path is removed"
                   :evidence "error rate flat for a week"}
                  (dissoc (ws/latest-entry :brian id :phase-gate) :seq :at)))
           (is (= 2 (:phase (last (filter #(= :phase-gate (:kind %)) (:entries w)))))
               "the index row carries the gate's identity, since progress parses nothing"))))))
+
+(deftest no-phase-opens-under-a-design-that-no-longer-stands
+  (with-tmp
+    (fn []
+      (let [id (between-phases)]
+        (is (= 1 (:current (wsv/phase-progress :brian id))) "while it stands, a reader reports its phase")
+        (ws/append-entry! :brian id {:kind :retraction}
+                          (pr-str {:format :retraction :retracts {:seq 4}
+                                   :because "the design is not true of the code" :evidence ["src/a.clj:9"]}))
+        (is (nil? (wsv/phase-progress :brian id)) "retracted, no reader reports a phase of it")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"entry 4 no longer stands"
+                              (lphase/advance! :brian id {:evidence "error rate flat for a week"})))
+        (is (nil? (ws/latest-entry :brian id :phase-gate)) "and nothing was written")))))
 
 (deftest a-gate-naming-another-phase-number-is-refused
   (with-tmp
     (fn []
       (let [id (between-phases)]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"opens phase 3"
-                              (ws/open-phase! :brian id {:format :phase-gate :design {:seq 3} :phase 3
+                              (ws/open-phase! :brian id {:format :phase-gate :design {:seq 4} :phase 3
                                                          :opens "the old path is removed"
                                                          :evidence "e"}))
             "a gate's number is its identity, so it must name the phase it opens")))))
@@ -93,17 +117,12 @@
                                                 (pr-str (dissoc a-phased-design :phases :holds)))))
         (is (= {:opened "the old path is removed" :phase 2 :of 2}
                (lphase/advance! :brian id {:evidence "error rate flat for a week"})))
-        (is (= {:seq 3} (:design (ws/latest-entry :brian id :phase-gate))))))))
+        (is (= {:seq 4} (:design (ws/latest-entry :brian id :phase-gate))))))))
 
 (deftest advance-opens-a-phase-whose-merged-was-never-written
   (with-tmp
     (fn []
-      (let [id   (:id (ws/create! :brian {:external-refs []}))
-            add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
-        (add! :intent {:format :intent :goal "g" :done-when ["d"]})
-        (add! :baseline a-baseline)
-        (add! :design a-phased-design)
-        (ws/close! :brian id :between-phases 3)
+      (let [id (between-phases :merged? false)]
         (is (= 2 (:phase (lphase/advance! :brian id {:evidence "a quiet week"}))))))))
 
 (def ^:private an-envisioned-phased-design
@@ -122,6 +141,9 @@
             add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
         (add! :intent {:format :intent :goal "g" :done-when ["d"]})
         (add! :design an-envisioned-phased-design)
+        (ws/append-entry-at! :brian id 2 {:kind :design-cleared}
+                             (pr-str {:format :design-cleared :design {:seq 2}
+                                      :fabric {:fukan "pin" :records 0} :claims []}))
         (let [d (standing/governing-design :brian id)]
           (is (= {:current 1 :of 2} (select-keys (phase/progress d (:entries (ws/read-ws :brian id)))
                                                  [:current :of]))

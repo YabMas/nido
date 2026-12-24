@@ -22,7 +22,8 @@
    Returns {:opened <claim> :phase n :of m}.
 
    Throws ex-info, writing nothing, when the workstream is not settled between
-   phases or the evidence is blank — and, through `record.workstream/open-phase!`,
+   phases, the evidence is blank or that design no longer stands (`:buildable?`), since no
+   reader would then report the phase it opened — and, through `record.workstream/open-phase!`,
    which asks again under the append lock, when the close names no phased design or
    the plan has no next phase."
   [project ws-id {:keys [evidence]}]
@@ -38,6 +39,9 @@
     (when (str/blank? evidence)
       (throw (ex-info "A gate is asserted with its evidence — say what was observed"
                       {:ws-id ws-id})))
+    (when (and design (not (:buildable? (standing/of-design project ws-id design))))
+      (throw (ex-info (str "the design at entry " (:seq design) " no longer stands")
+                      {:ws-id ws-id :design (:seq design)})))
     (let [opens (:claim (:next p))]
       (ws/open-phase! project ws-id {:format   :phase-gate
                                      :design   {:seq (:seq design)}
