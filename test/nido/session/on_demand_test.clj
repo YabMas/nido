@@ -172,4 +172,7 @@
     (is (not (re-find #"last JVM start"
                       (out [refused (start "brian--a" :ready "2026-12-24T12:00:00Z" nil)])))
         "a start that came up since clears it")
+    (let [s (out [refused (start "brian--a" :ready "2026-12-24T09:00:00.500Z" nil)])]
+      (is (re-find #"failed at 2026-12-24T10:00:00Z" s)
+          "an older start recorded late does not hide it"))
     (is (not (re-find #"last JVM start" (out []))))))

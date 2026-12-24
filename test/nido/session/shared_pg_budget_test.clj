@@ -545,12 +545,14 @@
 (defn- held [dir] (update-vals (claims dir) :connections))
 
 (deftest an-invalid-sleeping-share-is-refused-naming-field-and-project
-  (doseq [v [-1 1.5 "12" 46]]
+  (doseq [v [nil -1 1.5 "12" 46]]
     (let [e (try (shared/validated-budget "brian" (pg-def :sleeping-connections v)) nil
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (some? e) (pr-str v))
       (is (= :sleeping-connections (:field (ex-data e))) (pr-str v))
-      (is (str/includes? (str (ex-message e)) "brian's shared :postgresql service"))))
+      (is (str/includes? (str (ex-message e))
+                         (str "brian's shared :postgresql service declares :sleeping-connections "
+                              (pr-str v))))))
   (doseq [v [0 12 45]]
     (is (= v (:sleeping-connections (shared/validated-budget "brian" (pg-def :sleeping-connections v)))))))
 

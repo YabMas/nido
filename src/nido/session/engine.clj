@@ -1446,11 +1446,14 @@
 
 (defn- print-failed-wake!
   "Print when and why the newest on-demand JVM start of runtime `instance-id` failed, as the
-   project's cold-start log records it; nothing when it did not fail or none was made."
+   project's cold-start log records it; nothing when it did not fail or none was made. Newest by
+   the instant it was requested: a record whose append failed lands after later starts' records."
   [project-name instance-id]
   (let [{:keys [outcome ended-at cause]}
-        (last (filter #(= instance-id (:instance-id %))
-                      (cold-starts/starts (str project-name) nil)))]
+        (->> (cold-starts/starts (str project-name) nil)
+             (filter #(= instance-id (:instance-id %)))
+             (sort-by #(java.time.Instant/parse (:requested-at %)))
+             last)]
     (when (= :failed outcome)
       (println "  last JVM start: failed at" ended-at)
       (println "    cause:" cause))))

@@ -123,15 +123,15 @@
   "nido-shared.conf")
 
 (defn- invalid-field!
-  [project-name field v want]
+  [project-name service-def field want]
   (throw (ex-info (str project-name "'s shared :postgresql service "
-                       (if (nil? v)
-                         (str "declares no " field)
-                         (str "declares " field " " (pr-str v)))
+                       (if (contains? service-def field)
+                         (str "declares " field " " (pr-str (get service-def field)))
+                         (str "declares no " field))
                        " — it must be " want ". Declare it on the :postgresql service in "
                        project-name "'s session.edn.")
                   {:refused :connection-budget :reason :invalid-budget
-                   :project-name project-name :field field :value v})))
+                   :project-name project-name :field field :value (get service-def field)})))
 
 (defn- limit-of
   "The :max-connections `service-def` declares, or the default. Throws naming the field
@@ -140,7 +140,7 @@
   (let [v (:max-connections service-def)]
     (cond (nil? v)     default-max-connections
           (pos-int? v) v
-          :else        (invalid-field! project-name :max-connections v "a positive integer"))))
+          :else        (invalid-field! project-name service-def :max-connections "a positive integer"))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   validated-budget
@@ -155,14 +155,15 @@
   [project-name service-def]
   (let [{:keys [session-connections reserved-connections sleeping-connections]} service-def]
     (when-not (pos-int? session-connections)
-      (invalid-field! project-name :session-connections session-connections
+      (invalid-field! project-name service-def :session-connections
                       "a positive integer: the most connections one runtime on the shared cluster may open, its pools plus its agent's tools"))
     (when-not (or (nil? reserved-connections) (nat-int? reserved-connections))
-      (invalid-field! project-name :reserved-connections reserved-connections
+      (invalid-field! project-name service-def :reserved-connections
                       "a non-negative integer"))
-    (when-not (or (nil? sleeping-connections)
+    ;; Presence, not nil: a declared nil is no share, and is refused rather than read as undeclared.
+    (when-not (or (not (contains? service-def :sleeping-connections))
                   (and (nat-int? sleeping-connections) (<= sleeping-connections session-connections)))
-      (invalid-field! project-name :sleeping-connections sleeping-connections
+      (invalid-field! project-name service-def :sleeping-connections
                       (str "a non-negative integer no greater than its :session-connections ("
                            session-connections "): the most connections a runtime may open while its"
                            " on-demand JVM does not run")))
