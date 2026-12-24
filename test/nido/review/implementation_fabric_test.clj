@@ -501,3 +501,70 @@
             (is (= 0 @fixes) "the fixer is never told a claim held before the change on no evidence")
             (is (empty? (:pre-existing r)) "nor is it main's"))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(def ^:private reachers-store
+  "A design whose one generic is of every namespace of sim that calls a function of sim.store.*."
+  {:elements {"store" {:doc "The store."}}
+   :roles    {"reachers" {:doc "Namespaces whose own code calls the store."
+                          :derive '[(is ?n :fukan.common.extraction.clojure.module/Ns)
+                                    [?n :entity/name ?nn]
+                                    (not [(clojure.string/starts-with? ?nn "sim.store")])
+                                    (contains ?n ?f) (calls ?f ?g) (contains ?d ?g)
+                                    [?d :entity/name ?dn]
+                                    [(clojure.string/starts-with? ?dn "sim.store.")]]}}
+   :generics {"by-a-door" {:doc "It passes its connection on to the store alone." :owner "store"
+                           :select '[(plays ?r ?n) [?r :entity/id "design:reachers"]]}}})
+
+(deftest an-instance-main-has-too-is-asked-of-main-though-the-change-s-files-show-it-only-at-the-tip
+  ;; The board calls a store the change leaves alone, and now one it adds: over the change's files
+  ;; alone it plays the role at the tip and not at the base, while main's whole code has it too.
+  ;; [a-claim-goes-to-the-fixer-only-once-the-base-has-answered]
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-instance-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-instance-wt"}))
+        id    "design:by-a-door@sim.board"
+        write (fn [path text]
+                (let [f (fs/path wt "src" "sim" path)] (fs/create-dirs (fs/parent f)) (spit (str f) text)))
+        board (fn [requires call]
+                (str "(ns sim.board \"The board.\" (:require [sim.store.runs :as runs]" requires "))\n"
+                     "(defn render \"Every run.\" [conn] " call ")\n"))
+        asked (atom [])
+        fixes (atom [])]
+    (try
+      (write "store/runs.clj" "(ns sim.store.runs \"Runs.\")\n(defn all \"Every run.\" [conn] [conn])\n")
+      (write "board.clj" (board "" "(runs/all conn)"))
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (write "store/names.clj" "(ns sim.store.names \"Names.\")\n(defn named \"Named.\" [conn r] [conn r])\n")
+      (write "board.clj" (board " [sim.store.names :as names]" "(names/named conn (runs/all conn))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str reachers-store))
+        (binding [design/*runner* run]
+          (let [review (fn [base-verdict opts]
+                         (reset! asked []) (reset! fixes [])
+                         (impl/review! (merge {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                                               :judge (fn [ctx _ routed]
+                                                        (let [here? (= wt (:worktree ctx))]
+                                                          (vec (for [i (:judge-truth routed)]
+                                                                 (do (swap! asked conj [(if here? :tip :base) i])
+                                                                     {:id i :aspect "truth" :reason "read it"
+                                                                      :verdict (if (= id i) (if here? "fails" base-verdict) "holds")})))))
+                                               :lens  (fn [_ _ _] [])
+                                               :fix   (fn [_ _ items]
+                                                        (swap! fixes conj (mapv :id items))
+                                                        {:fixed [] :disputed (zipmap (map :id items) (repeat "it is a door")) :files []})}
+                                              opts)))]
+            (testing "failing on main too, it is main's: judged once at each end, and owed by nobody"
+              (let [r (review "fails" {})]
+                (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+                (is (= [id] (keys (:pre-existing r))))
+                (is (= [[:tip id] [:base id]] (filter (comp #{id} second) @asked)))
+                (is (= [] @fixes))))
+            (testing "wanted of the change, it is the fixer's to repair or dispute, never the judge's every round"
+              (let [r (review "fails" {:must-hold [id]})]
+                (is (= [[id]] @fixes) (pr-str (dissoc r :change)))
+                (is (= [[id :disputed]] (map (juxt :id :why) (:agent r))))
+                (is (= :agent (:status r))))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))

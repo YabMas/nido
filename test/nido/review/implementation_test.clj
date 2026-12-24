@@ -55,6 +55,22 @@
            namespace untouched: not moved; a new function in a touched one, or a new canvas element,
            is"))))
 
+(deftest an-instance-only-the-tip-s-files-show-is-the-change-s-only-when-its-generic-is
+  ;; the agenda's readings hold the change's files alone, so whether a namespace plays a role there
+  ;; can turn on a file the change added: not holding the instance says nothing of main
+  (let [base (reading {"design:g" "g" "design:h" "h0" "design:k@sim.board" "k0" "design:k" "k"})
+        tip  (reading {"design:g" "g" "design:h" "h1" "design:new" "n" "design:k" "k"
+                       "design:g@sim.board" "1" "design:h@sim.board" "2" "design:new@sim.board" "3" "design:k@sim.board" "k1"}
+                      (claim "design:g@sim.board" :due :instance-of "design:g")
+                      (claim "design:h@sim.board" :due :instance-of "design:h")
+                      (claim "design:new@sim.board" :due :instance-of "design:new")
+                      (claim "design:k@sim.board" :due :instance-of "design:k"))
+        ag   (impl/agenda base tip ["sim.board"] #{"sim.board"})]
+    (is (= ["design:h@sim.board" "design:k@sim.board" "design:new@sim.board"] (:redefined ag))
+        "of a generic the change reworded or brought, or itself altered; one of a generic main states
+         as it is is asked of main")
+    (is (some #{"design:g@sim.board"} (:claims ag)) "and is at stake all the same")))
+
 (deftest a-claim-only-moved-is-at-stake-only-if-what-it-reads-moved
   ;; fukan's clauses on elements: a claim written into its owner's form gets another id, its name and
   ;; content the same — the base's claim, not the change's
@@ -579,6 +595,16 @@
                      [["colours" "c1"] ["design:board" "e1"]])]
         (is (empty? (:judge r)))
         (is (= ["colours"] (map :id (:fixer r))))))
+    (testing "an instance whose player is itself the code, no element naming it, was refuted at its code
+              once the verdict read the player"
+      (let [id  "g@sim.board"
+            rd3 (reading {id "i1" "g" "g1" "sim.board" "n1"}
+                         (claim id :due :instance-of "g" :realized true :why [failed {:because :rebutted :by ["rb-1"]}]
+                                :footprint ["sim.board" "g"]))
+            to  (fn [trace] (impl/route rd3 {:claims [id] :redefined [id] :unaccounted []}
+                                        {:records [(assoc (verdict trace) :subject id) (assoc rb :aim id)]}))]
+        (is (= [id] (map :id (:fixer (to [[id "i1"] ["sim.board" "n1"] ["g" "g1"]])))))
+        (is (= [id] (:judge (to [[id "i1"] ["g" "g1"]]))) "one that never read the player is blind to it")))
     (testing "evidence traced at an element's digest with its docstring — what fukan digested before
               docstrings left digests — is current while the reading names that digest for it"
       (let [old-trace [["colours" "c1"] ["design:board" "e1-with-doc"]]

@@ -218,7 +218,10 @@
    change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
    `:moved`, `{tip-id base-id}` of the claims it only moved, `:unresolved`, the names the change's design brought that the tip still answers nothing to
    (`ev/unresolved-of-change`), `:redefined`, every claim the tip holds whose own digest differs from the base's
-   (or that the base does not hold): its statement or subjects are the change's, and `:arguments`,
+   (or that the base does not hold): its statement or subjects are the change's — save an instance
+   the base does not hold of a generic it holds as the tip does: these readings hold the change's
+   files alone, and whether a namespace plays a role there can turn on a file the change added, so
+   only the base's whole code says whether main has it (`base-verdicts!`) — and `:arguments`,
    every justification the tip holds whose own digest moved the same way — an argument the change
    wrote or rewrote.
 
@@ -241,7 +244,14 @@
                           (not= (get bd id) (get td id))
                           (not (unread? id))))
         own?   (fn [id] (let [was (get mv id id)]
-                          (if (contains? bd was) (not= (get bd was) (get td id)) (not (unread? id)))))]
+                          (if (contains? bd was) (not= (get bd was) (get td id)) (not (unread? id)))))
+        ;; an instance of main's own generic, missing from the base's files: main's to answer for
+        mains? (fn [{:keys [node instance-of]}]
+                 (and instance-of
+                      (not (contains? bd (get mv node node)))
+                      (contains? bd (get mv instance-of instance-of))
+                      (= (get bd (get mv instance-of instance-of)) (get td instance-of))))
+        rows   (claims-by-node tip)]
     {:moved       mv
      :claims      (vec (sort (for [[id row] (claims-by-node tip)
                                    :let [was (get mv id id)]
@@ -249,9 +259,8 @@
                                              (some moved? (concat (:footprint row) (:footprint (bc was)))))]
                                id)))
      ;; the claims whose OWN digest moved — the change rewrote what they say or what they are
-     ;; about, or brought them: what the base found of them was found of another guarantee. The
-     ;; Design stage reads the same claims as the change's own (`ev/own-claims`)
-     :redefined   (ev/own-claims base tip)
+     ;; about, or brought them: what the base found of them was found of another guarantee
+     :redefined   (vec (remove (comp mains? rows) (ev/own-claims base tip)))
      ;; the arguments the change wrote or rewrote: at stake whatever they argue for
      :arguments   (vec (sort (for [r (:nodes tip)
                                    :when (and (= :justification (:kind r)) (moved? (:node r)))]
@@ -364,13 +373,19 @@
   "The claims the change states itself (`agenda`'s `:redefined`) that `reading` holds failing only on
    evidence blind to their code: their code is read now (`:realized`), and every valid failing
    truth verdict among `records` left some of it untraced. A claim's code is what its footprint
-   reads that the reading says realizes a design element (its `:realized` keys). A verdict whose
+   reads that the reading says realizes a design element (its `:realized` keys) — or, for an
+   instance reading none, its player, where no element is realized by that name: a role described
+   over code has the code itself for players. A verdict whose
    trace misses any of it judged the claim before that code existed — at design time, when the
    function it names was not yet written, though helpers beside it were — and says nothing of the
    code built since. Such a claim is the judge's to rule on again, never the fixer's to repair as a
    regression."
   [reading agenda records]
   (let [code     (set (keys (:realized reading)))
+        elements (set (mapcat val (:realized reading)))
+        player   (fn [r] (when (:instance-of r)
+                           (let [p (second (str/split (str (:node r)) #"@" 2))]
+                             (when-not (elements p) p))))
         current? (design/trace-current? reading)
         own      (set (:redefined agenda))
         fails    (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %)))
@@ -378,7 +393,8 @@
                                             records))]
     (set (for [[id r] (claims-by-node reading)
                :let [valid  (filter #(and (seq (:trace %)) (every? current? (:trace %))) (fails id))
-                     reads  (filter code (:footprint r))
+                     reads  (or (seq (filter code (:footprint r)))
+                                (filter #{(player r)} (:footprint r)))
                      blind? (fn [e] (let [seen (set (map first (:trace e)))]
                                       (if (seq reads)
                                         (some (complement seen) reads)
