@@ -66,11 +66,13 @@
                                                     :chat-ends [{:at 1000}]
                                                     :chat-conversations {"own" 1500}
                                                     :chat-enclosures [{:enclosure {:id "e"} :at 2000
-                                                                       :moved {:since 1990 :dirs ["/a"]
-                                                                               :conversations #{"came"}}}]}})
+                                                                       :moved {:from {:session "r" :left-at 1995} :dirs ["/a"]
+                                                                               :windows [{:since 1990 :conversations #{"came"}}]}}]}})
                   sample/dir-conversations (fn [_ dirs since & _]
                                              (swap! reads conj [:claude dirs since])
-                                             {"own" {"m" {:input 1}} "came" {"m" {:input 2}} "job" {"m" {:input 9}}})
+                                             (if (= ["/a"] dirs)
+                                               {"came" {"m" {:input 2}} "job" {"m" {:input 9}}}
+                                               {"own" {"m" {:input 1}} "job" {"m" {:input 9}}}))
                   sample/dir-codex-conversations (fn [_ dirs since & _]
                                                    (swap! reads conj [:codex dirs since]) {})]
       (is (= {"own" {"m" {:input 1}} "came" {"m" {:input 2}}}
@@ -81,8 +83,8 @@
 (deftest a-chat-another-session-holds-is-found-however-many-moves-away
   ;; from r to s to t, r and s kept up by others until each has its own plain down
   (let [e      {:id "e" :owner {:kind :session :id "r"}}
-        left   (fn [to] {:enclosure e :at 20 :moved {:to to :dirs ["/a"]}})
-        came   {:enclosure e :at 10 :moved {:since 5 :dirs ["/a"]}}
+        left   (fn [to] {:enclosure e :at 20 :moved {:to to :dirs ["/a"] :windows [{:since 5}]}})
+        came   {:enclosure e :at 10 :moved {:from {:session "r" :left-at 9} :dirs ["/a"] :windows [{:since 5}]}}
         r      {:session-stream {:id "r"} :chat-enclosures [{:enclosure e :at 1} (left "s")]}
         s      {:session-stream {:id "s"} :chat-enclosures [came (left "t")]}
         t      {:session-stream {:id "t"} :chat-enclosures [came]}

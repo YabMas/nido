@@ -937,33 +937,38 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   carry-chat!
-  "Record on Session `(:session (:to opts))` a chat it takes over from another, whose agent runs in
-   `(:dirs opts)`: its `:enclosures`, its `:conversations` and `:since`, the time that one accounted
-   for it up to, which are what the chat is metered from here [session-row]. `:from` names the
-   Session it leaves where that one stays up for others: the leaving is recorded there first, so its
+  "Record on Session `(:session (:to opts))` a chat it takes over from Session `:from`, whose agent
+   runs in `:dirs`: its `:enclosures` and the `:windows` that one has not accounted for, which are
+   what the chat is metered from here [session-row]. `:left-at` is when a down left it to `:to`;
+   where none did, that Session staying up for others, the leaving is recorded there first, so its
    next row carries none of the chat, and nothing is recorded here unless it was. Where it then could
-   not be recorded here, that Session is told the chat is its own still. Answers, a value and
-   never thrown, :recorded — a chat already recorded there, or none to take over, read as
-   recorded — the core's refusal, or that it was not reached."
-  [{:keys [from to dirs enclosures conversations since]}]
-  (let [k (:session to)]
-    (or (when (seq enclosures) (not-reached (open-session! to)))
-        (when-let [enc (and from (peek (vec enclosures)))]
-          (not-reached (client/command! from (str "chat-left/" from "/" (random-uuid))
-                                        {:command :open-chat-enclosure :enclosure enc
-                                         :moved {:to k :dirs (vec dirs)}})))
-        (let [record! (fn [k enc]
-                        (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" (random-uuid)) ; one may come back
-                                         {:command :open-chat-enclosure :enclosure enc
-                                          :moved {:since since :conversations conversations :dirs (vec dirs)}}))]
-          (when-let [failed (some (fn [enc]
-                                    (let [o (record! k enc)]
-                                      (when-not (= :chat-enclosure-open (get-in o [:refused :reason]))
-                                        (not-reached o))))
-                                  enclosures)]
-            (when from (record! from (peek (vec enclosures))))
-            failed))
-        {:answer :recorded})))
+   not be recorded here, that Session is told the chat is its own still. The move is named by the
+   Session it left and when, so one recorded here already is read as recorded and changes nothing.
+   Answers, a value and never thrown, :recorded — with none to take over too — the core's refusal,
+   or that it was not reached."
+  [{:keys [from to dirs enclosures windows left-at]}]
+  (let [k     (:session to)
+        moved {:dirs (vec dirs) :windows (vec windows)}
+        left  (when (and (seq enclosures) (not left-at))
+                (or (not-reached (open-session! to))
+                    (let [o (client/command! from (str "chat-left/" from "/" (random-uuid))
+                                             {:command :open-chat-enclosure :enclosure (peek (vec enclosures))
+                                              :moved (assoc moved :to k)})]
+                      (or (not-reached o) {:left-at (:at (first (:events o)))}))))
+        moved   (assoc moved :from {:session from :left-at (or left-at (:left-at left))})
+        record! (fn [k enc]
+                  (let [o (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" (random-uuid)) ; one may come back
+                                           {:command :open-chat-enclosure :enclosure enc :moved moved})]
+                    (when-not (= :chat-already-carried (get-in o [:refused :reason]))
+                      (not-reached o))))]
+    (cond
+      (empty? enclosures) {:answer :recorded}
+      (:answer left)      left
+      :else (or (when left-at (not-reached (open-session! to)))
+                (when-let [failed (some #(record! k %) enclosures)]
+                  (when-not left-at (record! from (peek (vec enclosures))))
+                  failed)
+                {:answer :recorded}))))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────
 

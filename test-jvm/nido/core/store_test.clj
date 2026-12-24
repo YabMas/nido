@@ -560,6 +560,7 @@
   ;; The older release's downs and chat Enclosures have neither field, and its log goes on.
   (let [home (temp-home) k "session:p/i"
         enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
+        moved {:from {:session "session:p/j" :left-at 30} :dirs ["/a"] :windows [{:since 25 :conversations #{"c"}}]}
         old  (-> vocab/declaration
                  (update-in [:base :session-down :attrs] dissoc :chat)
                  (update-in [:base :chat-enclosure :attrs] dissoc :moved))]
@@ -574,7 +575,7 @@
       (try
         (is (nil? (d/session-chat-enclosure (store/state s k))) "a down that says nothing of the chat ended it")
         (commit! s k "k3" {:command :open-chat-enclosure :enclosure (enc "e2" "session:p/j")
-                           :moved {:since 25 :dirs ["/a"] :conversations #{"c"}}} :now 40)
+                           :moved moved} :now 40)
         (commit! s k "k4" {:command :commit-session-down :chat :kept} :now 50)
         (is (= "e2" (:id (d/session-chat-enclosure (store/state s k)))))
         (finally (store/close s))))
@@ -583,5 +584,5 @@
         (let [st (store/state r k)]
           (is (= [{:at 30}] (:chat-ends st)))
           (is (= 50 (:down-at st)))
-          (is (= [nil {:since 25 :dirs ["/a"] :conversations #{"c"}}] (map :moved (:chat-enclosures st)))))
+          (is (= [nil moved] (map :moved (:chat-enclosures st)))))
         (finally (store/close r))))))

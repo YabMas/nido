@@ -206,8 +206,8 @@
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation session-chat-to-carry
     "What the Session `to` names records of the chat it takes over from the one whose stream state
-     it is — its Enclosures, its conversations, and up to when it is accounted for — or nil."
-    {:signature [:=> [:catn [:state :map] [:to :string]] [:maybe :map]]})
+     it is — its Enclosures, the windows that one has not accounted for, and when it left — or nil."
+    {:signature [:=> [:catn [:state :map] [:to :string] [:dirs [:sequential :string]]] [:maybe :map]]})
   (Operation session-members-up
     "The names of a Session's members that are up as the core knows it: one that runs no service
      while it is a member, one that does while a service Job opened since the latest down has not

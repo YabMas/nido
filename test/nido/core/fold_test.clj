@@ -30,7 +30,7 @@
                {:event :session-down :at 5 :chat "session:p/j"}
                {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}}
                {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}
-                :moved {:since 3 :dirs ["/a"] :conversations #{"c"}}}]]
+                :moved {:from {:session "s" :left-at 4} :dirs ["/a"] :windows [{:since 3 :conversations #{"c"}}]}}]]
       (is (= [e] (back e))))))
 
 (deftest a-closes-outcome-is-kept-by-its-fact

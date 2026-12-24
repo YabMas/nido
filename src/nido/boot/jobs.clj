@@ -24,19 +24,21 @@
   (or (when (seq dirs)
         (try (let [claude (str (fs/path (fs/home) ".claude" "projects"))
                    codex  (str (fs/path (fs/home) ".codex" "sessions"))]
-               (into {}
-                     (mapcat
-                      (fn [{:keys [since conversations codex-since but-dirs] own :dirs}]
-                        (let [in (vec (remove (set but-dirs) (or own dirs)))]
-                          (concat
-                           (when (and (seq conversations) (seq in))
-                             (select-keys (sample/dir-conversations claude in since) conversations))
-                           ;; A terminal Codex chat's interactive rollouts in the Session's
-                           ;; directories are its chat's. With no time there was no chat, and a
-                           ;; window from nothing would read every rollout the machine ever wrote.
-                           (when (and codex-since (seq in))
-                             (sample/dir-codex-conversations codex in codex-since))))))
-                     (domain/session-chat-windows (:state (client/state session)))))
+               ;; the windows hold no spend twice, so a conversation in several is their sum
+               (reduce
+                (partial merge-with (partial merge-with (partial merge-with +)))
+                {}
+                (mapcat
+                 (fn [{:keys [since until conversations codex-since but-dirs] own :dirs}]
+                   (let [in (vec (remove (set but-dirs) (or own dirs)))]
+                     [(when (and (seq conversations) (seq in))
+                        (select-keys (sample/dir-conversations claude in since until) conversations))
+                      ;; A terminal Codex chat's interactive rollouts in the Session's
+                      ;; directories are its chat's. With no time there was no chat, and a
+                      ;; window from nothing would read every rollout the machine ever wrote.
+                      (when (and codex-since (seq in))
+                        (sample/dir-codex-conversations codex in codex-since until))]))
+                 (domain/session-chat-windows (:state (client/state session))))))
              (catch Exception _ nil)))
       {}))
 
@@ -100,13 +102,9 @@
    :carry-chat  (fn [{:keys [from to dirs]}]
                   (let [read (client/state from)
                         st   (:state read)
-                        chat (some-> st (domain/session-chat-to-carry (:session to)))
-                        came (some #(when (some (set dirs) (:dirs %)) (:since %)) (:came chat))]
+                        chat (some-> st (domain/session-chat-to-carry (:session to) (vec dirs)))]
                     (cond-> (or (unread read)
-                                (agent/carry-chat!
-                                 (cond-> (merge {:to to :dirs dirs} (dissoc chat :came))
-                                   came (assoc :since came)
-                                   (some-> st domain/session-chat-enclosures seq) (assoc :from from))))
+                                (agent/carry-chat! (merge {:from from :to to :dirs dirs} chat)))
                       chat (assoc :chats (mapv :id (:enclosures chat))))))
    :chat-enclosure    agent/open-chat-enclosure!
    :chat-conversation agent/record-chat-conversation!

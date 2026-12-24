@@ -400,20 +400,97 @@
           d/empty-state
           (cons {:command :open-session :session {:id id :project "p" :instance-id id}} commands)))
 
+(defn- arrival
+  "The command recording that the chat run in /a, in Enclosure `e`, came as move `from` with `windows`."
+  [e now from & windows]
+  {:command :open-chat-enclosure :enclosure e :now now :moved {:from from :dirs ["/a"] :windows (vec windows)}})
+
+(deftest a-session-that-moves-here-again-brings-another-chat
+  ;; its first chat ended here, where others keep the runtime up; it began the next on r, whose
+  ;; Enclosure is held here still, and moved again
+  (let [e       {:id "e" :class :session :owner {:kind :session :id "r"}}
+        once    (arrival e 110 {:session "r" :left-at 105} {:since 100 :began 90 :conversations #{"c1"}})
+        again   (arrival e 410 {:session "r" :left-at 405} {:since 350 :began 300 :conversations #{"c2"}})
+        s       (session-state "s" once again)
+        windows (fn [st] (mapv (juxt :since :until) (rest (d/session-chat-windows st))))]
+    (is (= [[100 300] [350 nil]] (windows s)) "each is metered, the first no further than where the second began")
+    (testing "either move recorded again changes nothing"
+      (doseq [c [once again]]
+        (is (= :chat-already-carried (:reason (nth (d/step s (assoc c :now 500)) 2))))))
+    (testing "a down accounts for both, and is read past once"
+      (is (= [[600 nil]] (windows (first (d/step s {:command :commit-session-down :now 600 :chat :kept}))))))
+    (testing "moving on, it takes along all that is not accounted for"
+      (let [{:keys [windows]} (d/session-chat-to-carry s "t" ["/a"])]
+        (is (= [[100 300] [350 nil]] (map (juxt :since :until) windows)))))))
+
+(deftest chats-that-share-an-enclosure-are-counted-once-wherever-they-move
+  ;; a and b, whose chats run in one Enclosure, move one after the other to the same runtime, and
+  ;; b's move is recorded again; what each spends at every step is on one row
+  (doseq [c-stays? [true false]]
+    (testing (if c-stays? "a third session keeps the runtime up" "b's move takes the runtime down")
+      (run-in :shared
+        (fn [{:keys [wt-a wt-b chat! row]}]
+          (let [spent  (atom [])
+                spend! (fn [& dir-convs]
+                         (Thread/sleep 3)
+                         (doseq [[dir conv n] dir-convs]
+                           (swap! spent conj {:dir dir :conv conv :n n :at (System/currentTimeMillis)}))
+                         (Thread/sleep 3))
+                read   (fn [_ dirs since & [until]]
+                         (reduce (fn [m {:keys [conv n]}] (update-in m [conv "m" :input] (fnil + 0) n)) {}
+                                 (filter #(and (some #{(:dir %)} dirs) (or (nil? since) (>= (:at %) since))
+                                               (or (nil? until) (< (:at %) until)))
+                                         @spent)))
+                rows   (atom [])
+                command! client/command!
+                wt-c   (str wt-a "-c")]
+            (with-redefs [sample/dir-conversations       read
+                          sample/dir-codex-conversations (constantly {})
+                          client/command! (fn [k key c & more]
+                                            (when (= :commit-session-down (:command c))
+                                              (swap! rows conj (get-in c [:measured :conversations])))
+                                            (apply command! k key c more))]
+              (chat! "p--ws-1")
+              (run! #(service-job/record-chat-conversation! ["p" "p--ws-1"] %) ["conv-a" "conv-b"])
+              (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+              (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                                     :project-dir (str wt-a "-checkout")
+                                                     :members (cond-> {wt-a "a" wt-b "b"} c-stays? (assoc wt-c "c"))))
+              (spend! [wt-a "conv-a" 1] [wt-b "conv-b" 2])
+              (move! wt-a)
+              (spend! [wt-a "conv-a" 10] [wt-b "conv-b" 20])
+              (with-out-str (engine/start-session! wt-b {:runtime-key "ws-2" :session-name "b"}))
+              (spend! [wt-a "conv-a" 100] [wt-b "conv-b" 200])
+              (testing "the same move again changes nothing"
+                (let [before (map (comp :chat-enclosures row) ["p--ws-1" "p--ws-2"])]
+                  (is (= :recorded (:answer (service-job/carry-chat! "p" "p--ws-1" "p--ws-2"
+                                                                     [wt-b (str (state/session-home-dir "p" "b"))]))))
+                  (is (= before (map (comp :chat-enclosures row) ["p--ws-1" "p--ws-2"])))))
+              (spend! [wt-a "conv-a" 1000] [wt-b "conv-b" 2000])
+              (with-out-str (engine/stop-session! wt-a) (engine/stop-session! wt-b))
+              (when c-stays?
+                (state/upsert-registry! wt-c {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "c"})
+                (with-out-str (engine/stop-session! wt-c)))
+              (is (= {"conv-a" 1111 "conv-b" 2222}
+                     (reduce (fn [m [conv models]] (update m conv (fnil + 0) (get-in models ["m" :input])))
+                             {} (mapcat seq @rows)))))))))))
+
 (deftest a-chat-that-moves-on-while-its-runtime-stays-up-is-on-no-row-twice
   ;; from r to s at 100, then on to t while others keep s, whose own latest down was at 50
   (let [e     {:id "e" :class :session :owner {:kind :session :id "r"}}
-        came  {:command :open-chat-enclosure :enclosure e :now 110
-               :moved {:since 100 :dirs ["/a"] :conversations #{"c"}}}
+        came  (arrival e 110 {:session "r" :left-at 105} {:since 100 :conversations #{"c"}})
         own   {:command :open-chat-enclosure :enclosure (assoc e :id "o" :owner {:kind :session :id "s"}) :now 60}
         s     (session-state "s" {:command :commit-session-down :now 50} own
                              {:command :record-chat-conversation :conversation "b" :now 61} came)
-        left  {:command :open-chat-enclosure :enclosure e :now 200 :moved {:to "t" :dirs ["/a"]}}
+        going (d/session-chat-to-carry s "t" ["/a"])
+        left  {:command :open-chat-enclosure :enclosure e :now 200
+               :moved {:to "t" :dirs ["/a"] :windows (:windows going)}}
         gone  (first (d/step s left))
         reads (fn [st] (set (map (juxt :dirs :since) (rest (d/session-chat-windows st)))))]
-    (is (= [{:dirs ["/a"] :since 100}] (:came (d/session-chat-to-carry s "t")))
-        "it is accounted for up to when r did, not s's earlier down")
-    (is (= 50 (:since (d/session-chat-to-carry s "t"))) "s's own chat up to that down")
+    (is (= [100] (map :since (:windows going))) "it is accounted for up to when r did, not s's earlier down")
+    (is (= [50] (map :since (:windows (d/session-chat-to-carry s "t" ["/b"])))) "s's own chat up to that down")
+    (is (= (assoc going :left-at 200) (d/session-chat-to-carry gone "t" ["/a"]))
+        "asked again once it left, it answers the same move")
     (is (= #{[["/a"] 100]} (reads s)))
     (testing "once it left, s meters it no more and still holds the Enclosure for the others"
       (is (empty? (reads gone)))
@@ -421,7 +498,7 @@
       (is (contains? (:conversations (first (d/session-chat-windows gone))) "b") "b's chat stays metered")
       (is (= #{"o" "e"} (set (map :id (d/session-chat-enclosures gone))))))
     (testing "and back again, it is metered from when t accounted for it"
-      (let [back (first (d/step gone (assoc came :now 300 :moved {:since 250 :dirs ["/a"] :conversations #{"c"}})))]
+      (let [back (first (d/step gone (arrival e 300 {:session "t" :left-at 290} {:since 250 :conversations #{"c"}})))]
         (is (= #{[["/a"] 250]} (reads back)))))
     (testing "a session that comes back with no chat of t's is metered from its return"
       (let [back (first (d/step gone {:command :record-session-member :name "a" :member {:worktree "/a"} :now 400}))]
@@ -433,8 +510,7 @@
   ;; from r, which stays up and accounted for it up to 100, to s, whose own latest down was at 500
   (let [e     {:id "e" :class :session :owner {:kind :session :id "r"}}
         s     (session-state "s" {:command :commit-session-down :now 500}
-                             {:command :open-chat-enclosure :enclosure e :now 510
-                              :moved {:since 100 :dirs ["/a"] :conversations #{"c"}}})
+                             (arrival e 510 {:session "r" :left-at 505} {:since 100 :conversations #{"c"}}))
         since (fn [st] (map :since (rest (d/session-chat-windows st))))]
     (is (= [100] (since s)) "s's row at 500 carried none of it")
     (is (= [600] (since (first (d/step s {:command :commit-session-down :now 600 :chat :kept}))))
@@ -479,15 +555,6 @@
             (is (every? #(contains? (:conversations %) "conv") (rest (d/session-chat-windows (row "p--ws-2")))))
             (is (not (metered? "p--ws-1" wt-b)))
             (is (= [chat] (map :id (d/session-chat-enclosures (row "p--ws-2")))) "in the one Enclosure")
-            (testing "and one recorded there already is refused, its window unmoved"
-              (is (= :chat-enclosure-open
-                     (:reason (nth (d/step (row "p--ws-2")
-                                           {:command :open-chat-enclosure :now Long/MAX_VALUE
-                                            :enclosure (d/session-chat-enclosure (row "p--ws-2"))
-                                            :moved {:since 1 :conversations #{}
-                                                    :dirs (some #(when (some #{wt-b} (:dirs %)) (:dirs %))
-                                                                (rest (d/session-chat-windows (row "p--ws-2"))))}})
-                                   2)))))
             (is (empty? (reap!)))))))))
 
 (deftest what-a-moved-chat-spent-is-on-one-row-and-never-on-two
