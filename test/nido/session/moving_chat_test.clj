@@ -456,6 +456,40 @@
         (is (not (in-a? "p--ws-1")))
         (is (contains? (:but-dirs (first (d/session-chat-windows (row "p--ws-1")))) wt-a))))))
 
+(deftest chats-that-share-an-enclosure-are-each-metered-where-they-move
+  ;; a and then b leave one runtime, whose chats run in one Enclosure, for the same other
+  (doseq [c-stays? [true false]]
+    (testing (if c-stays? "a third session keeps the runtime up" "b's move takes the runtime down")
+      (run-in :shared
+        (fn [{:keys [wt-a wt-b chat! row reap!]}]
+          (let [chat (chat! "p--ws-1")
+                wt-c (str wt-a "-c")
+                metered? (fn [i wt] (some #(and (:since %) (some #{wt} (:dirs %)))
+                                          (rest (d/session-chat-windows (row i)))))]
+            (service-job/record-chat-conversation! ["p" "p--ws-1"] "conv")
+            (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+            (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                                   :project-dir (str wt-a "-checkout")
+                                                   :members (cond-> {wt-a "a" wt-b "b"} c-stays? (assoc wt-c "c"))))
+            (move! wt-a)
+            (with-out-str (engine/start-session! wt-b {:runtime-key "ws-2" :session-name "b"}))
+            (is (= "p--ws-2" (engine/resolve-instance-id wt-b)))
+            (is (metered? "p--ws-2" wt-a))
+            (is (metered? "p--ws-2" wt-b))
+            (is (every? #(contains? (:conversations %) "conv") (rest (d/session-chat-windows (row "p--ws-2")))))
+            (is (not (metered? "p--ws-1" wt-b)))
+            (is (= [chat] (map :id (d/session-chat-enclosures (row "p--ws-2")))) "in the one Enclosure")
+            (testing "and one recorded there already is refused, its window unmoved"
+              (is (= :chat-enclosure-open
+                     (:reason (nth (d/step (row "p--ws-2")
+                                           {:command :open-chat-enclosure :now Long/MAX_VALUE
+                                            :enclosure (d/session-chat-enclosure (row "p--ws-2"))
+                                            :moved {:since 1 :conversations #{}
+                                                    :dirs (some #(when (some #{wt-b} (:dirs %)) (:dirs %))
+                                                                (rest (d/session-chat-windows (row "p--ws-2"))))}})
+                                   2)))))
+            (is (empty? (reap!)))))))))
+
 (deftest what-a-moved-chat-spent-is-on-one-row-and-never-on-two
   (run-in :shared
     (fn [{:keys [wt-a chat! row]}]

@@ -1965,7 +1965,7 @@
   "Every Enclosure the Session whose stream state is `state` holds a chat in now: its own, and any
    that came with a chat from another Session."
   [state]
-  (mapv :enclosure (held-chats state)))
+  (into [] (comp (map :enclosure) (distinct)) (held-chats state)))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
   session-chat-others
@@ -2047,7 +2047,7 @@
         before (cond-> state left? (update :chat-ends pop))
         held   (held-chats before)]
     (when (seq held)
-      {:enclosures    (mapv :enclosure held)
+      {:enclosures    (into [] (comp (map :enclosure) (distinct)) held)
        :conversations (into (session-chat-conversations before) (mapcat (comp :conversations :moved)) held)
        :since         (or (:down-at state) (apply min (map :at held)))
        :came          (vec (for [{:keys [dirs since]} (chat-legs before) :when since]
@@ -2056,15 +2056,17 @@
 (defmethod decide :open-chat-enclosure [state {:keys [enclosure now moved]}]
   ;; A Session's chat runs in one Enclosure of its own per bring-up, owned by the Session; a second
   ;; opened before its next down is refused, naming the one that stands. One that came with a chat
-  ;; from another Session (`moved`) is that one's by its owner, and stands beside any other. One
+  ;; from another Session (`moved`) is that one's by its owner, and stands beside any other; several
+  ;; chats may come in one Enclosure, each recorded by the directories it runs in, and only one
+  ;; that is metered here already is refused as open. One
   ;; naming the Session a chat left to (`moved`'s :to) opens nothing: it records that the chat run
   ;; in those directories, in an Enclosure this Session holds for others still, is that one's now.
   (let [sid   (get-in state [:session-stream :id])
         to    (:to moved)
         held? (some #(= (:id enclosure) (get-in % [:enclosure :id])) (held-chats state))
-        ;; back from the Session it left to, in an Enclosure held here all along
-        back? (when (and moved (not to))
-                (some #(and (= (set (:dirs %)) (set (:dirs moved))) (nil? (:since %))) (chat-legs state)))]
+        ;; this very chat, metered here now: one that left, and comes back, is not
+        here? (when (and moved (not to))
+                (some #(and (= (set (:dirs %)) (set (:dirs moved))) (:since %)) (chat-legs state)))]
     (cond
       (not sid)   (refuse :not-a-session)
       (nil? now)  (refuse :chat-enclosure-needs-a-clock)
@@ -2080,7 +2082,7 @@
       (and moved (not to) (not (int? (:since moved))))
       (refuse :chat-enclosure-moved-from-no-time)
       (cond to    false
-            moved (and held? (not back?))
+            moved (and held? here?)
             :else (session-chat-enclosure state))
       (refuse :chat-enclosure-open :enclosure (session-chat-enclosure state))
       :else (accept (cond-> {:event :chat-enclosure-opened :enclosure enclosure :at now}
