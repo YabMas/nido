@@ -1828,6 +1828,16 @@
     (is (str/includes? html "gate passed: a quiet week"))
     (is (str/includes? html "opened 2026-09-28 — zero mismatches"))))
 
+(deftest the-pane-s-sentences-are-held-to-the-reading-measure
+  (let [css     (str/replace (registry/assembled-stylesheet) #"(?s)/\*.*?\*/" "")
+        bounded (set (for [[_ selectors body] (re-seq #"([^{}]+)\{([^{}]*)\}" css)
+                           :when (str/includes? body "max-width:var(--measure)")
+                           selector (str/split selectors #",")]
+                       (str/trim selector)))]
+    (doseq [block [".plan .cl" ".plan .pm" ".hold .hb" ".hold .hf" ".pause-line > span" ".gate-note"
+                   ".arc-past > span" ".error-block h3" ".error-block p" ".error-failures" ".action-err" ".md"]]
+      (is (contains? bounded block)))))
+
 (deftest the-panes-gate-form-carries-the-owed-criterion
   (let [html (str (h/html (#'views/pane-action-bar "nido" "ws-1" :notion :awaiting-gate [] nil
                                                    {:at :awaiting-gate :next {:stage :assert-gate :mode :human}}

@@ -209,6 +209,10 @@
         .plan .pm { font-size:var(--fs-xs); color:var(--text-faint); margin:var(--space-3) 0 0 var(--space-24); }
         .plan .pm.owed { color:var(--needs-dim); }
         .plan .pm.pnr { color:var(--failed-dim); }
+        /* The pane's sentences: a plan's claims, evidence and gates, a hold's verdict, a pause's
+           reason, a gate's note, what failed. */
+        .plan .cl, .plan .pm, .gate-criterion, .hold .hf, .pause-line > span, .gate-note, .arc-past > span,
+        .error-block h3 { max-width:var(--measure); overflow-wrap:anywhere; }
         .gate-criterion { font-size:var(--fs-xs); color:var(--needs-dim); margin-top:var(--space-3); }
         /* One per row, full text. Three columns fitted the cards on screen and
            made the RECORDS unreadable: a baseline's area or a design's summary is
