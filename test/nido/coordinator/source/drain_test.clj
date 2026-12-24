@@ -509,7 +509,7 @@
             (is (nil? (holds 5)) "both landed: nothing holds it")
             (is (= e (:seq (sd/next-start p (ws/read-ws p d) 5))))))))))
 
-(deftest a-met-rest-held-by-a-cap-a-cleared-slice-fills-reads-as-the-cap
+(deftest a-slice-awaiting-its-merge-takes-no-slot
   ;; Reported from clutch brian: plan 85 rested on 71, whose slice had landed; the cap of 2 was full,
   ;; one slot a cleared slice whose landing had fallen to the person. Nothing said what held 85.
   (with-tmp
@@ -527,9 +527,16 @@
         (reviews/review! p s1 :converged)
         (drain/clear-slice! p d s1)
         (is (= :slice-cleared (drain/slice-position p (ws/read-ws p s1))) "s1 waits on the person to land it")
-        (is (= {held {:hold :cap :cap 2 :slices [s1 s2]}} (sd/plan-holds p (ws/read-ws p d) 2))
-            "its rest is met: the cap holds it, naming both slices filling it")
-        (is (nil? (sd/next-start p (ws/read-ws p d) 2)) "and that is what the scheduler decides on")))))
+        (is (= {held nil} (sd/plan-holds p (ws/read-ws p d) 2)) "its rest is met, and s1 fills no slot")
+        (is (= held (:seq (sd/next-start p (ws/read-ws p d) 2))) "and that is what the scheduler decides on")
+        (is (= {held {:hold :cap :cap 1 :slices [s2]}} (sd/plan-holds p (ws/read-ws p d) 1))
+            "a full cap names the slices being worked on alone")
+        (testing "its landing under way it takes none; that landing failed, it takes one again"
+          (let [unit {:granted? true :grant-by "nido" :grant-occurrence 1}]
+            (with-redefs [ws/units (fn [_ id] (when (= id s1) [unit]))]
+              (is (= {held nil} (sd/plan-holds p (ws/read-ws p d) 2))))
+            (with-redefs [ws/units (fn [_ id] (when (= id s1) [(assoc unit :landing-failed? true)]))]
+              (is (= {held {:hold :cap :cap 2 :slices [s1 s2]}} (sd/plan-holds p (ws/read-ws p d) 2))))))))))
 
 (deftest a-reading-that-newly-reads-a-generic-computed-is-recorded
   ;; [a-census-reading-a-new-computed-generic-is-recorded]: the graduation a canvas drain's exit

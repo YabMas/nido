@@ -27,11 +27,19 @@
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
 (Claim cap-hold-applies-at-the-cap
-  "A plan is read with a :cap hold only when at least as many of the drain's slices as the cap are in flight."
+  "A plan is read with a :cap hold only when at least as many of the drain's slices as the cap take a slot."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
+(Claim a-slice-awaiting-its-merge-takes-no-slot
+  "A slice takes one of its drain's slots from its start until it lands or closes, except while it awaits its merge: cleared by the drain, or its landing under way, with no granted landing of it failed since the grant."
+  {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
+
+(Claim a-started-slice-never-waits-for-a-slot
+  "The unit lane-drain opens a slice with declares no limit, so a slice once started, one that comes back from its merge among them, goes on at once, past its drain's cap where the slots are taken."
+  {:owner canvas.coordinator.lane.drain/lane-drain :reads [canvas.coordinator.lane.drain/lane-drain] :kind "guarantee" :evidence "round" :source "judged"})
+
 (Claim cap-hold-names-in-flight
-  "A :cap hold names every slice of the drain that is in flight."
+  "A :cap hold names every slice of the drain that takes a slot, and no other."
   {:owner canvas.coordinator.source.drain/plan-holds :reads [plan-holds] :kind "guarantee" :evidence "round" :source "judged"})
 
 (Claim next-start-is-the-oldest-unheld-plan

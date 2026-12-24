@@ -38,8 +38,8 @@
   :drain)
 
 (def ^:private default-cap
-  "How many of a drain's slices may be in flight — started and not landed — when the source config
-   names no :max-in-flight."
+  "How many of a drain's slices may take a slot at once (`slotted`) when the source config names no
+   :max-in-flight."
   5)
 
 (def ^:private reading-stands-ms
@@ -115,11 +115,25 @@
   [project slice-ws-id]
   (boolean (ws/stands-landed? project slice-ws-id)))
 
-(defn- in-flight
-  "The drain's slices started and not landed, nor closed some other way."
+(defn- awaiting-merge?
+  "Whether slice `sw` of drain `w` has only its merge ahead of it: the drain cleared it, or its
+   landing is under way. One whose granted landing failed is not: there is work to do on it again,
+   until its landing is asked for anew."
+  [project w sw]
+  (and (contains? #{:slice-cleared :slice-autonomous :slice-landing} (drain/slice-position project sw))
+       (not (:failed? (drain/landing-grants project w (:id sw))))))
+
+(defn- slotted
+  "The drain's slices that take one of its slots: started and not landed, nor closed some other way,
+   nor awaiting their merge (`awaiting-merge?`) — nobody builds or reviews such a slice, so it keeps
+   no plan from starting. One that comes back from its merge takes a slot again, past the cap where
+   the slots are taken: it is held up by nothing, and the drain starts no plan until there is room."
   [project w]
   (filterv #(let [sw (ws/read-ws project (:ws-id %))]
-              (and sw (not (landed? project (:ws-id %))) (not (ws/shut? project (:ws-id %)))))
+              (and sw
+                   (not (landed? project (:ws-id %)))
+                   (not (ws/shut? project (:ws-id %)))
+                   (not (awaiting-merge? project w sw))))
            (drain/slices w)))
 
 (defn- unmet-rests
@@ -162,8 +176,8 @@
                                           on its ledger (`ws/shut?`), or as `drain/startable` says
      {:hold :rests :plans [seq …]}        each rested-on plan whose slice does not stand as the
                                           plan's :start asks (`unmet-rests`)
-     {:hold :cap :cap n :slices [ws-id …]} at least `n` of the drain's slices are in flight, every
-                                          one of them named
+     {:hold :cap :cap n :slices [ws-id …]} at least `n` of the drain's slices take a slot
+                                          (`slotted`), every one of them named
    or nil, nothing holds it. `cap` nil is the cap of the source that polls the drain
    (`configured-cap`). The one reading `next-start` and the coordinator brief share, so what is
    reported holding a plan is what the scheduler decides on."
@@ -173,7 +187,7 @@
         n       (or cap (configured-cap project (:id w)))
         ;; the core closes a drain on its exit before its ledger does, so both are asked
         shut    (delay (when (ws/shut? project (:id w)) "the drain is closed"))
-        flying  (delay (mapv :ws-id (in-flight project w)))]
+        taken   (delay (mapv :ws-id (slotted project w)))]
     (into {}
           (map (fn [{s :seq :as plan}]
                  [s (if (refused s)
@@ -183,7 +197,7 @@
                         (let [unmet (unmet-rests project by-seq plan)]
                           (cond
                             (seq unmet)            {:hold :rests :plans unmet}
-                            (>= (count @flying) n) {:hold :cap :cap n :slices @flying}))))]))
+                            (>= (count @taken) n)  {:hold :cap :cap n :slices @taken}))))]))
           (drain/open-plans w))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
@@ -192,7 +206,7 @@
    reads with no hold — whose start lane-drain has not refused (a replacing plan is a new one),
    which the drain could start at all, whose rested-on plans stand as it asks (started for :on-top,
    landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without
-   landing is never started), while fewer than `cap` of the drain's slices are in flight. What the
+   landing is never started), while fewer than `cap` of the drain's slices take a slot. What the
    source starts, and what the drains surfaces say it would start. `cap` nil is the cap of the
    source that polls the drain (`configured-cap`)."
   [project w cap]
@@ -312,9 +326,7 @@
         {:adapter adapter :id (str ws-id "/start/" (:seq p)
                                    (when-let [r (last (filter #(= :reopened (:kind %)) (:entries w)))]
                                      (str "/reopened/" (:seq r))))
-         :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)
-         ;; the cap the slice's unit is admitted under in the core
-         :cap (or cap (configured-cap project ws-id))}))))
+         :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)}))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any fn?] :any]}
   poll-once!

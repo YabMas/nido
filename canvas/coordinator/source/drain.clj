@@ -28,10 +28,10 @@
     "Whether slice workstream `slice-ws-id` has landed: its ledger records a :merged, or it was closed done. What the source's scheduling, lane-drain's closing and the drains page read as landed."
     {:signature [:=> [:catn [:project :project/id] [:slice-ws-id :any]] :any]})
   (Operation next-start
-    "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without landing is never started — and whose start lane-drain has not refused, while fewer than `cap` of the drain's slices are in flight. What the source starts, and what the drain page reads nido's next move off."
+    "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without landing is never started — and whose start lane-drain has not refused, while fewer than `cap` of the drain's slices take a slot. What the source starts, and what the drain page reads nido's next move off."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:cap :any]] :any]})
   (Operation plan-holds
-    "What holds each open plan of drain `w` from starting now, by plan seq — exactly one of {:hold :refused} (lane-drain refused its start), {:hold :unstartable :reason r} (the drain could start none), {:hold :rests :plans [seq …]} (each rested-on plan whose slice does not stand as its :start asks), {:hold :cap :cap n :slices [ws-id …]} (as many of the drain's slices as `cap` are in flight, each named), checked in that order — or nil, none. `cap` nil is the cap of the source that polls the drain."
+    "What holds each open plan of drain `w` from starting now, by plan seq — exactly one of {:hold :refused} (lane-drain refused its start), {:hold :unstartable :reason r} (the drain could start none), {:hold :rests :plans [seq …]} (each rested-on plan whose slice does not stand as its :start asks), {:hold :cap :cap n :slices [ws-id …]} (as many of the drain's slices as `cap` take a slot — started, not landed, closed or awaiting their merge — each named), checked in that order — or nil, none. `cap` nil is the cap of the source that polls the drain."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:cap :any]] :any]})
   (Operation open-drains
     "The ids of `project`'s drains that are not closed."

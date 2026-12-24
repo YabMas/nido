@@ -1154,8 +1154,7 @@
 
 (defn- unit-limits
   "What bounds the jobs of `unit`: {:resource :capacity :exclusive :budget-ms}, each optional — a
-   trigger's :max-in-flight as the capacity of its in-flight resource, a drain's cap as its own,
-   the catalogue's exclusives every job of it requests (`job/exclusive`), a trigger's :limits
+   trigger's :max-in-flight as the capacity of its in-flight resource, the catalogue's exclusives every job of it requests (`job/exclusive`), a trigger's :limits
    :budget as each job's :budget."
   [state unit]
   (when unit (get-in state [:units unit :limits])))

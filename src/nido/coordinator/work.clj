@@ -5448,12 +5448,11 @@
                                               outcome (assoc :outcome outcome))
                               {:key (str "drain/" (name project) "/" ws-id "/close@"
                                          (hash (wcore/state project ws-id)))}))
-   :open-slice! (fn [project slice-id unit brief & [limits]]
+   :open-slice! (fn [project slice-id unit brief]
                   (let [r (wcore/act! project slice-id
-                                      (cond-> {:command :open-unit :unit unit :project (name project)
-                                               :goal (str "slice " slice-id)
-                                               :first-job {:spec {:instructions brief}}}
-                                        limits (assoc :limits limits))
+                                      {:command :open-unit :unit unit :project (name project)
+                                       :goal (str "slice " slice-id)
+                                       :first-job {:spec {:instructions brief}}}
                                       {:key (str "slice/" (name project) "/" slice-id "/" unit)})]
                     (when-not (wcore/admitted? r)
                       (throw (ex-info (str "the core refused the slice's unit: " (pr-str (or (:refused r) (:error r))))

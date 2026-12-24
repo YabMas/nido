@@ -213,7 +213,7 @@
 ;; away — while one does not, and Aborted once a clock core-job keeps has run out. The catalogue's
 ;; clutch-scope resources are counted here, over every stream as last committed: a resource's
 ;; capacity is what the limits of the unit a Job works for declare — a trigger's :max-in-flight
-;; for its fires' units, a drain's cap for its slices' — and what is held of it is the Jobs
+;; for its fires' units — and what is held of it is the Jobs
 ;; holding it, a Job holding its Requests while it is admitted and running, never while Held.
 ;; The catalogue's exclusives (`job/exclusive`) have a capacity of one each and are counted here
 ;; too, held as any other Request: by a Job while it is admitted and running, never by a stream
@@ -233,7 +233,7 @@
 
 (defn- unit-resource
   "The clutch-scope resource unit `u` of `state` declares in its limits — a trigger's in-flight
-   resource, a drain's cap — or nil."
+   resource — or nil."
   [state u]
   (when u (get-in state [:units u :limits :resource])))
 

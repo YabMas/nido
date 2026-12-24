@@ -241,11 +241,12 @@
            (str ", returned by you at #" (:seq r) ": " (:note r))))))
 
 (def ^:private position-text
-  "How the brief says where a slice filling the in-flight cap stands on the slice recipe
-   (record-drain's `slice-position`) — whose move it waits on."
+  "How the brief says where a slice taking one of the drain's slots stands on the slice recipe
+   (record-drain's `slice-position`) — whose move it waits on. A cleared or landing slice takes one
+   only once its landing failed."
   {:slice-landing     "its landing is under way"
-   :slice-autonomous  "cleared, nido's to land"
-   :slice-cleared     "cleared, waiting on the person to land it"
+   :slice-autonomous  "cleared, its landing failed, nido's to land again"
+   :slice-cleared     "cleared, its landing failed, waiting on the person to land it"
    :slice-reviewed    "reviewed, waiting on you to clear it"
    :slice-implemented "implemented, in review"
    :implementing      "building"
@@ -260,7 +261,7 @@
     :refused     "held: its start was refused — replace or withdraw it"
     :unstartable (str "held: the drain can start no slice — " (:reason h))
     :rests       (str "held: rests on plans " (str/join ", " (:plans h)) ", not yet standing as its start asks")
-    :cap         (str "held: the in-flight cap of " (:cap h) " is full — "
+    :cap         (str "held: the drain's cap of " (:cap h) " is full — "
                       (str/join "; " (for [s (:slices h)
                                            :let [sw (ws/read-ws project s)]]
                                        (str s " " (or (some-> sw (->> (drain/slice-position project)) position-text)
@@ -1049,7 +1050,7 @@
   "The workstreams of open drain `w` the core holds closed while their ledger does not — closed by a
    Done or a Drop, which close in the core alone: the drain itself, else each such slice. A drain's
    passes read closures from the ledger (a slice in flight, a plan's rests, whether nido still acts
-   on the drain), so until it is written there a slice holds the drain's cap, and an autonomous
+   on the drain), so until it is written there a slice may take one of the drain's slots, and an autonomous
    drain given up keeps having its slices landed. Not one whose own close is still to reach its
    ledger: a slice the core closed as a landing's, or a drain the core closed as :done, on its
    observed exit (`close-as!`, which finishes it when asked again). An exit observed is not that
@@ -1231,9 +1232,10 @@
 (defn- open-slice!
   "Open slice `slice-id`'s unit in the core, briefed from its drain's recipe, on revision `base`
    when the slice's start already read the work it rests on (nil: read it here, when the slice rests
-   :on-top of slices not yet landed). A `cap` — the drain source's :max-in-flight — bounds the
-   unit's jobs as the capacity of the drain's resource in the core's catalogue. Answers {:session}."
-  [core project slice-id base & [cap]]
+   :on-top of slices not yet landed). The unit declares no cap: source-drain alone counts a drain's
+   slots, before a slice starts, so one started is never kept waiting for a slot. Answers
+   {:session}."
+  [core project slice-id base]
   (let [sw   (ws/read-ws project slice-id)
         dw   (ws/read-ws project (drain/drain-of sw))
         plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))
@@ -1242,8 +1244,7 @@
                        (let [bases (rested-on-sessions project dw plan)]
                          (when (seq bases) (rested-base project slice-id bases))))]
       (place-branch! project unit rev))
-    (apply (:open-slice! core) project slice-id unit (slice-brief! project slice-id)
-           (when cap [{:resource (str "drain:" (name project) "/" (:id dw)) :capacity cap}]))
+    ((:open-slice! core) project slice-id unit (slice-brief! project slice-id))
     {:session unit}))
 
 (defn- start-slice!
@@ -1258,7 +1259,7 @@
    that already started its slice — a start cut off or refused :seat-failed after the slice was
    made, dispatched again while the drain is open — opens that slice's unit, keyed by the slice,
    rather than another slice. Answers {:slice :session}."
-  [core project drain-id plan-seq & [cap]]
+  [core project drain-id plan-seq]
   ;; The core closes a drain before its ledger says so, and a fire may have been waiting since before.
   (let [dw (ws/read-ws project drain-id)]
     (when (or (ws/closure dw) (not (core-open? core project drain-id)))
@@ -1290,7 +1291,7 @@
         slice (or (some #(when (= plan-seq (:plan %)) (:ws-id %)) (drain/slices dw))
                   (drain/start-slice! project drain-id plan-seq :nido))]
     {:slice slice
-     :session (:session (try (open-slice! core project slice base cap)
+     :session (:session (try (open-slice! core project slice base)
                              (catch Exception e
                                (refuse! (str "Started " slice " from plan " plan-seq ", but its unit failed to open: "
                                              (ex-message e))
@@ -1320,11 +1321,11 @@
    then fires no more, and wakes the coordinator, once per plan, to withdraw or replace it; a
    recording the drain's records do not refuse, or a wake, that fails is thrown, so the fire is
    dispatched again."
-  [core {:keys [kind drain plan cause detail cap] :as fire}]
+  [core {:keys [kind drain plan cause detail] :as fire}]
   (let [project (keyword (:project fire))]
     (try
       (case kind
-        "start-slice"   (start-slice! core project drain plan cap)
+        "start-slice"   (start-slice! core project drain plan)
         "instances-unbound" (when (has-coordinator? core project drain)
                               (wake! core project drain
                                      {:key  (str "wake:" (:id fire))

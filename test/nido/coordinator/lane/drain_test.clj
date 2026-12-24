@@ -1145,12 +1145,15 @@
           (lane/wakes! p *core*)
           (is (= {:granted? true :grant-by "person"} (select-keys (grants-of d s) [:granted? :grant-by]))))))))
 
-(deftest a-slice-the-core-closed-is-no-slice-in-flight-before-its-ledger-says-so
+(deftest a-slice-the-core-closed-takes-no-slot-before-its-ledger-says-so
   (with-tmp
     (fn []
       (let [[d c] (coordinated-drain)
-            s     (cleared-slice d c)
-            in?   #(boolean (some #{s} (map :ws-id (#'nido.coordinator.source.drain/in-flight p (ws/read-ws p d)))))]
+            n     (:seq (drain/newest-census (ws/read-ws p d)))
+            plan  (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census n}))
+            _     (deliver-wakes! d)
+            s     (:slice (start-slice! d plan))
+            in?   #(boolean (some #{s} (map :ws-id (#'nido.coordinator.source.drain/slotted p (ws/read-ws p d)))))]
         (is (in?))
         (is (:events (slice-cmd! s "drop" {:command :close-workstream :stop? true})))
         (is (nil? (ws/closure (ws/read-ws p s))))
@@ -1460,9 +1463,8 @@
         (is (str/includes? (line new) "g@a"))))))
 
 (deftest a-plan-the-cap-holds-names-each-slice-filling-it-and-is-no-residue
-  ;; Reported from clutch brian: a plan whose rest was met sat behind the cap of 2, one slot a
-  ;; cleared slice whose landing had fallen to the person, and the brief listed its instance only
-  ;; as residue no started batch holds.
+  ;; Reported from clutch brian: a plan whose rest was met sat behind the cap and the brief listed
+  ;; its instance only as residue no started batch holds. A slice awaiting its merge fills no slot.
   (with-tmp
     (fn []
       (let [[d _] (coordinated-drain)
@@ -1477,12 +1479,12 @@
             s2    (drain/start-slice! p d two :nido)]
         (passed-review! s1)
         (drain/clear-slice! p d s1)
-        (let [brief   (with-redefs [nido.coordinator.source.drain/default-cap 2]
+        (let [brief   (with-redefs [nido.coordinator.source.drain/default-cap 1]
                         (lane/coordinator-brief p d))
               line    (some #(when (str/starts-with? % (str "- #" held " ")) %) (str/split-lines brief))
               residue (second (re-find #"(?s)Residue[^\n]*\n(.*?)\nOpen escalations" brief))]
-          (is (str/includes? line "held: the in-flight cap of 2 is full"))
-          (is (str/includes? line (str s1 " cleared, waiting on the person to land it")))
+          (is (str/includes? line "held: the drain's cap of 1 is full"))
+          (is (not (str/includes? line s1)) "cleared, it waits on its merge alone")
           (is (str/includes? line (str s2 " started")))
           (is (not (str/includes? residue "g@quiz")) "the held plan's instance is no residue")
           (is (str/includes? residue "g@x") "an instance no plan holds still is"))))))
