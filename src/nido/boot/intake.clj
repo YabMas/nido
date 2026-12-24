@@ -910,28 +910,35 @@ exit \"${PIPESTATUS[0]}\"")
 
 (def ^:private stops-limit-ms
   "How long the host waits for the instances it stops: longer than an adapter waits for its own
-   pass, so one that says itself that its pass runs on is not said twice."
+   pass, so an adapter's answer that its pass runs on is heard."
   65000)
 
 (defn- stop-sources!
   "Stop the instances `ks`: close every gate, after which nothing more is taken from any of them,
    then ask each adapter to stop, all at once, and wait until each has and its delivery under way
    has finished — for `limit-ms` in all, whatever a stop or a delivery does, calling `meanwhile`
-   every second. One still running then is said and left to end by itself."
+   every second. One still running then, or whose stop! answered false — its own wait for its pass
+   ran out — is named in the log and left to end by itself."
   ([ks meanwhile] (stop-sources! ks meanwhile stops-limit-ms))
   ([ks meanwhile limit-ms]
    (let [stopping (select-keys @!sources ks)
          end      (+ (System/currentTimeMillis) limit-ms)]
      (doseq [{:keys [close!]} (vals stopping)] (close!))
      (let [stops (mapv (fn [[k {:keys [stop! settled!]}]]
-                         [k (future (try (stop!) (catch Exception _ nil)) (settled!))])
+                         [k (future (let [ended (try (stop!)
+                                                     (catch Throwable t
+                                                       (warn "source " k " may still be running: its stop threw — "
+                                                             (ex-message t))))]
+                                      (settled!)
+                                      (if (false? ended) ::running ::ended)))])
                        stopping)]
        (doseq [[k stop] stops]
          (loop []
-           (let [left (- end (System/currentTimeMillis))]
-             (when (= ::running (deref stop (max 0 (min 1000 left)) ::running))
-               (if (pos? left)
-                 (do (meanwhile) (recur))
+           (let [left   (- end (System/currentTimeMillis))
+                 answer (deref stop (max 0 (min 1000 left)) ::waiting)]
+             (if (and (= ::waiting answer) (pos? left))
+               (do (meanwhile) (recur))
+               (when (not= ::ended answer)
                  (warn "source " k " is still running after its stop; nothing more is taken from it")))))))
      (apply swap! !sources dissoc ks))))
 

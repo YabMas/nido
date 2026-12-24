@@ -413,6 +413,41 @@
             (is (empty? @@#'intake/!sources))))
         (deliver never true)))))
 
+;; [stopping-sources-is-bounded]: an adapter that gives up waiting for its pass before the host does
+;; answers its stop, but its instance still runs: the host's log names which one.
+(deftest a-poller-outliving-its-own-stop-is-named-in-the-log
+  (with-home
+    (fn [_]
+      (let [entered (promise) release (promise)]
+        (sources/register-source!
+         {:type :test-outlive :schema [:map] :events [:map]
+          :start! (fn [sc _]
+                    (sources/poller sc (fn [_]
+                                         (when (:stuck sc)
+                                           (deliver entered true)
+                                           (while (not (realized? release))
+                                             (try (Thread/sleep 20) (catch InterruptedException _ nil))))
+                                         {:result :ok :state {}})
+                                    {:stop-ms (if (:stuck sc) 200 20000)}))})
+        (try
+          (let [t (fn [n stuck] {:name n :skill :fix :payload "p" :limits {:budget "1h"}
+                                 :source {:type :test-outlive :stuck stuck}})]
+            (#'intake/reconcile-sources! {:brian [(t :a true) (t :b false)]})
+            (is (deref entered 5000 nil))
+            (let [key-of (fn [stuck] (some (fn [[k {sc :source-config}]]
+                                             (when (and (= :test-outlive (:type sc)) (= stuck (:stuck sc))) k))
+                                           @@#'intake/!sources))
+                  stuck  (key-of true)
+                  quick  (key-of false)
+                  err    (java.io.StringWriter.)]
+              (binding [*err* err]
+                (#'intake/stop-sources! [stuck quick] (fn []) 30000))
+              (is (str/includes? (str err) (str "source " stuck " is still running after its stop")))
+              (is (not (str/includes? (str err) quick)) "one whose pass ended is not named")))
+          (finally
+            (deliver release true)
+            (#'intake/stop-sources! (keys @@#'intake/!sources) (fn []))))))))
+
 ;; [stopping-sources-is-bounded]: a delivery that blocks — on the queue's file lock, say — holds up
 ;; neither the halt, nor another source's stop, nor the host's heartbeat, and is named in the log.
 (deftest a-delivery-that-blocks-does-not-hold-up-a-halt
