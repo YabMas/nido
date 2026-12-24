@@ -660,9 +660,27 @@
                         ;; the Attempt's Started, once it started: a throw after it — its
                         ;; :on-start, its awaiting — ends that Attempt and answers how it ended
                         stv   (volatile! nil)
+                        ;; the end last asked to be recorded: what the last way out records when
+                        ;; every try of it threw, its meter with it
+                        endv  (volatile! nil)
+                        ;; Ended only once the core answered: recording an end can throw — the
+                        ;; client interrupted as it waits out a restart — and is then made once
+                        ;; more, under the same key, so an end that did commit is answered as it
+                        ;; was. An interrupt met here is kept for the caller, never spent on
+                        ;; losing the Attempt's meter [a-one-shot-call-is-metered-however-it-ends].
                         end!  (fn [outcome launched output & [m]]
-                                (vreset! ended true)
-                                (end-job! stream @jobv outcome launched output m))
+                                (vreset! endv [outcome launched output m])
+                                (let [interrupted (volatile! (Thread/interrupted))
+                                      record!     #(end-job! stream @jobv outcome launched output m)]
+                                  (try
+                                    (let [o (try (record!)
+                                                 (catch Throwable e
+                                                   (when (or (Thread/interrupted) (instance? InterruptedException e))
+                                                     (vreset! interrupted true))
+                                                   (record!)))]
+                                      (vreset! ended true)
+                                      o)
+                                    (finally (when @interrupted (.interrupt (Thread/currentThread)))))))
                         ;; The Job `old` whose start the host's gate refused is ended, so its
                         ;; admission stops counting against the budget, and after `*readmit-ms*`
                         ;; the call opens its next Job and awaits its admission.
@@ -843,8 +861,9 @@
                              :because (str "the call threw: " (or (ex-message e) (str e)))})))
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
-                        ;; left Pending in the dispatcher's queue for an opener that has gone.
-                        (when-not @ended (end-job! stream @jobv :cancelled nil nil)))))))
+                        ;; left Pending in the dispatcher's queue for an opener that has gone. An
+                        ;; end whose recording threw is made as it was asked, its meter with it.
+                        (when-not @ended (apply end! (or @endv [:cancelled nil nil]))))))))
             {:answer :core-refused :reason :no-owner}))
         (catch Throwable e
           (when (instance? InterruptedException e) (.interrupt (Thread/currentThread)))
