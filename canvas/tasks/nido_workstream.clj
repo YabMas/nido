@@ -136,9 +136,10 @@
      recorded: an ok as the landing's :submitted step where it names a PR (a :push-main landing's
      :merged is bb nido:land's to record), and every refusal, by any procedure, as one :refused
      step — :words the refusal's sentence and way out, then GitHub's words — which leaves the
-     core's :merge grant held."
+     core's :merge grant held. A landing handed to GitHub before is answered as landing/on-its-way
+     answers it, with nothing reviewed, landed or recorded."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/land! workstream/append-entry! workstream/append-landing-refused!]})
+     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused!]})
   (Operation bindings-cmd
     "bb nido:workstream:bindings — how many workstreams of each registered project the core has
      bound to no recipe, after binding them when asked to backfill."

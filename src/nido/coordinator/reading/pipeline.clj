@@ -839,7 +839,7 @@
    naming here: :blocked asks for an answer, a stage no amendment owes."
   #{:premise-retracted :design-retracted :intent-retracted})
 
-(def ^:private landing-boundary-kinds
+(def landing-boundary-kinds
   "The kinds that end a landing: what is refused before the newest of them belongs to a landing
    that is over — history, which places nothing."
   #{:merged :phase-gate :reopened :sent-back})

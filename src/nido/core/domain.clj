@@ -81,7 +81,8 @@
                         ; :landing-refused-under: the occurrence of the :merge grant held when a
                         ; :landing step refused or ejected was appended while the unit was open
                         ; (`landing-refused-under`); :landing-refusals: every such step, by its
-                        ; ledger seq, so a reader can hear each once
+                        ; ledger seq, so a reader can hear each once. A :submitted step under that
+                        ; grant takes the first off and keeps the second (`landing-submitted`)
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
                         ;           :cwd str|nil :attempt {:id :want}|nil :detail :name?}
                         ; :name: the session the provisioner last ran an :up under — what a start
@@ -96,7 +97,8 @@
                         ; :ended-under-merge? marks a unit job that ended other than completed
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`);
-                        ; :merge-occurrence beside it names the grant held then.
+                        ; :merge-occurrence beside it names the grant held then, until a :submitted
+                        ; step under that grant takes it off (`landing-submitted`).
                         ; :machine is the Job as core-job holds it — {:state :opened-at :admissions
                         ; :attempts :requests :timeouts} — moved by core-job's one machine: opened
                         ; :pending, admitted (`:admit-job`), :starved while a Request does not fit
@@ -736,13 +738,33 @@
                  :ended-under-merge? true
                  :merge-occurrence (get-in state [:grants :merge :occurrence])))))
 
+(defn- landing-step
+  "The :step ledger entry `row` with `content` records when it is a :landing entry whose content
+   reads, else nil."
+  [row content]
+  (when (and (= :landing (:kind row)) (string? content))
+    (:step (try (edn/read-string content) (catch Exception _ nil)))))
+
 (defn- failed-landing-step
   "The step ledger entry `row` with `content` records when it is a landing step that failed — a
    :landing entry whose content reads `:step :refused`, or `:step :ejected` (its PR pulled from the
    merge queue without merging) — else nil. Content that does not read is no failure."
   [row content]
-  (when (and (= :landing (:kind row)) (string? content))
-    (#{:refused :ejected} (:step (try (edn/read-string content) (catch Exception _ nil))))))
+  (#{:refused :ejected} (landing-step row content)))
+
+(defn- landing-submitted
+  "`state` with no failure of the held :merge grant's landing standing, when ledger entry `row`
+   records the change handed to GitHub (`:step :submitted`): what failed under the grant before it
+   was cleared by landing again. The refused steps a unit keeps and the turns marked
+   :ended-under-merge? stay, since each still happened; only what names the grant they failed is
+   taken off, so a refusal or an ended turn after this one fails the landing as any does."
+  [state row content]
+  (let [held (get-in state [:grants :merge :occurrence])]
+    (if (and held (= :submitted (landing-step row content)))
+      (-> state
+          (update :units update-vals #(cond-> % (= held (:landing-refused-under %)) (dissoc :landing-refused-under)))
+          (update :jobs update-vals #(cond-> % (= held (:merge-occurrence %)) (dissoc :merge-occurrence))))
+      state)))
 
 (defn- landing-refused-under
   "`state` with every open unit marked :landing-refused-under the occurrence of the :merge grant
@@ -1688,6 +1710,7 @@
   (-> state
       (update :ledger (fnil conj []) row)
       (closed-as row content)
+      (landing-submitted row content)
       (landing-refused-under row content)))
 
 ;; A blocker answer's wake is its own event, so an :entry-appended recorded before it existed

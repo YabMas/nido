@@ -343,6 +343,22 @@
   (with-redefs [gh/sh! (fn [_] {:exit 1 :out "" :err "gh auth login required"})]
     (is (= :auth (:error (gh/merge-queue-timeline "o/r" 5))))))
 
+(deftest merge-state-says-what-github-is-doing-with-a-pr
+  ;; [merge-state-unread-is-an-error]
+  (let [answering (fn [r] (with-redefs [gh/sh! (fn [_] r)] (gh/merge-state "o/r" 5)))
+        pr        (fn [json] (answering {:exit 0 :out (str "{\"data\":{\"repository\":{\"pullRequest\":" json "}}}")}))]
+    (is (= {:status :ok :merge :queued :head "h"} (pr "{\"state\":\"OPEN\",\"headRefOid\":\"h\",\"isInMergeQueue\":true,\"autoMergeRequest\":null}")))
+    (is (= {:status :ok :merge :auto :head "h"} (pr "{\"state\":\"OPEN\",\"headRefOid\":\"h\",\"isInMergeQueue\":false,\"autoMergeRequest\":{\"enabledAt\":\"t\"}}")))
+    (is (= {:status :ok :merge :none :head "h"} (pr "{\"state\":\"OPEN\",\"headRefOid\":\"h\",\"isInMergeQueue\":false,\"autoMergeRequest\":null}")))
+    (is (= {:status :ok :merge :merged :head "h"} (pr "{\"state\":\"MERGED\",\"headRefOid\":\"h\",\"isInMergeQueue\":false}")))
+    (is (= {:status :ok :merge :none :head "h"} (pr "{\"state\":\"CLOSED\",\"headRefOid\":\"h\",\"isInMergeQueue\":false}")))
+    (testing "an answer that does not say is no answer"
+      (doseq [a ["null" "{\"state\":\"OPEN\",\"headRefOid\":\"h\"}" "{\"state\":\"MERGED\"}" "{}"]]
+        (is (= [:gh :merge-state] ((juxt :error :reason) (pr a))) a))
+      (is (= :gh (:error (answering {:exit 0 :out "<html>"}))))
+      (is (= :gh (:error (answering {:exit 1 :out "" :err "connection reset"}))))
+      (is (= :auth (:error (answering {:exit 1 :out "" :err "gh auth login required"})))))))
+
 (deftest merge-queue-timeline-reads-every-page-of-the-queue-history
   (let [calls (atom [])
         page  (fn [merged nodes next-cursor]

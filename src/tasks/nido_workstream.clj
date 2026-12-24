@@ -954,6 +954,10 @@
    land! opens its Job itself, in which bb nido:land reviews nothing.
    A directory in no session's workstream is refused.
 
+   A PR an earlier landing handed to GitHub, still on its way there or merged, is not landed again:
+   landing/on-its-way answers it ({:status :ok :already …}), or that it is not known to be, or
+   still lacks the finished commit ({:status :undecided …}), before anything is reviewed or landed, and neither is recorded.
+
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
    landing names a PR (a :push-main landing's :merged is bb nido:land's to record), and every
    refusal — land!'s by any procedure, and this verb's own once the workstream is resolved: a
@@ -990,14 +994,18 @@
             (throw (ex-info (str "PR " (pr-str pr) " is not one workstream " id " records as its own; its PRs: "
                                  (or (some->> prs seq (str/join ", ")) "none"))
                             {:reason :not-own :pr pr :ws-id id})))
-          ;; before the finished commit is read: the review's fixer may add to it. With no PR there is
-          ;; nothing to land, which is land!'s to say
-          (when (seq prs) (reviewed!))
-          (let [tip (change/arc-tip (worktree-of cwd))
-                r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
-                on (or (:pr r) (some->> prs seq (str/join ", ")))]
-            (record-landing-step! p id on r)
-            r))
+          ;; A landing handed to GitHub already is not made again: no review, no landing, no step. A
+          ;; refusal recorded for it would fail a landing that is under way.
+          (or (landing/on-its-way p id (cond-> {:prs prs :tip #(change/arc-tip (worktree-of cwd))} ref (assoc :pr (:id ref))))
+              (do
+                ;; before the finished commit is read: the review's fixer may add to it. With no PR there
+                ;; is nothing to land, which is land!'s to say
+                (when (seq prs) (reviewed!))
+                (let [tip (change/arc-tip (worktree-of cwd))
+                      r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
+                      on (or (:pr r) (some->> prs seq (str/join ", ")))]
+                  (record-landing-step! p id on r)
+                  r))))
         (let [_ (reviewed!)
               r (landing/land! p id {:dir (worktree-of cwd)})]
           (when-not (= :ok (:status r))
@@ -1011,12 +1019,32 @@
   pr-land-cmd
   "bb nido:workstream:pr:land [:pr <owner/repo#n | n>] — exits non-zero, printing why, when the
    landing is refused: a PR that is not the workstream's own, a project landing it cannot read, or
-   the procedure's own refusal. A core restarting under it is waited out."
+   the procedure's own refusal; and when a PR handed to GitHub before is not known to be on its way
+   with the finished commit in it, while one could still be pushed. A core restarting under it is waited out."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:pr})
         r        (try (records/awaiting-core-restart #(pr-land* opts))
                       (catch clojure.lang.ExceptionInfo e {:error :refused :detail (ex-message e)}))]
-    (if (= :ok (:status r))
+    (cond
+      (:already r)
+      (println (str "pr:land · " (:pr r) " "
+                    (case (:already r)
+                      :queued "is in its merge queue already"
+                      :auto   "is set to merge once its checks allow already"
+                      :merged "has merged already")
+                    " — nothing was done; push nothing to it"
+                    (when-let [c (:left-out r)]
+                      (str ". This working copy's finished commit " c " is NOT in this landing: the PR lacks it. "
+                           "Report that; it needs a landing of its own"))
+                    (when-let [why (:unread r)]
+                      (str ". Whether this working copy's finished commit is in this landing could not be read: " why))))
+
+      (= :undecided (:status r))
+      (binding [*out* *err*]
+        (println (str "pr:land · nothing done: " (:detail r)))
+        (System/exit 1))
+
+      (= :ok (:status r))
       (println (str "pr:land · " (or (:pr r) "main") " "
                     (case (:via r)
                       :auto   "set to merge once its checks allow"
@@ -1024,6 +1052,8 @@
                       :squash "squash-merged"
                       :push   "landed on main by nido:land")
                     (when-let [n (:collapsed r)] (str " — its stack #" n " collapsed into it first"))))
+
+      :else
       (binding [*out* *err*]
         (println (str "pr:land · refused: " (refusal-words r)))
         (System/exit 1)))))

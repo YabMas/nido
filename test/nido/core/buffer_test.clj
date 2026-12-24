@@ -648,6 +648,31 @@
 
 ;; Slices of brian's drain spent one of nido's three landing requests on a landing refused for want
 ;; of a pull request (2026-12-23).
+(deftest a-landing-of-an-opened-pull-request-pushes-in-the-same-job
+  ;; [an-opened-pr-is-pushed-in-the-landing-job]
+  (let [state   (fn [landing kinds] {:units {} :grants {:merge {:by "nido" :occurrence 1}}
+                                     :binding {:qa :none :landing landing :by "nido"}
+                                     :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))})
+        granted (fn [landing & kinds] (b/brief "brian/ws" (state landing kinds) [{:kind :landing-granted :by "nido"}]))
+        owed    (fn [landing at & kinds]
+                  (b/brief "brian/ws" (state landing (into [:activated :intent :design :design-cleared] kinds)) []
+                           {:at at :stage :land :mode :working-copy :project "brian" :ws-id "ws"}))
+        pushes? #(and (str/includes? % "in that same job, before it runs pr:land")
+                      (str/includes? % "Never push to a PR in the merge queue"))]
+    (doseq [l [:pr-auto :pr-squash]]
+      (is (pushes? (granted l :review :pr-opened)))
+      (is (not (pushes? (granted l :review))) "one still to open is pushed by opening it")
+      (is (pushes? (owed l :land-granted :review :pr-opened)))
+      (is (pushes? (owed l :slice-landing :review :pr-opened))))
+    (is (not (pushes? (granted :push-main :review :pr-opened))))
+    (is (not (pushes? (owed :push-main :land-granted :review :pr-opened))))
+    (testing "and so does the direction that clears a refused landing"
+      (let [t (b/brief "brian/ws" (state :pr-auto [:activated :intent :design :design-cleared :pr-opened :landing]) []
+                       {:at :landing-refused :stage :clear-refusal :mode :working-copy
+                        :refusal {:seq 3 :words "w" :in-a-row 1 :row [{:seq 3 :words "w"}]}})]
+        (is (re-find #"push it, never while the PR is in the merge queue" t))
+        (is (re-find #"pr:land` again in that working copy, in the same job" t))))))
+
 (deftest a-granted-landing-directs-the-pull-request-it-owes-first
   (let [said (fn [landing & kinds]
                (b/brief "brian/ws" (cond-> {:units {} :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))}
@@ -954,7 +979,7 @@
 (deftest each-position-owing-address-findings-is-told-its-own-record
   ;; :findings-open and :review-owed share the stage, but what settles each is a different record
   (let [told (fn [at] (#'b/owed-direction {:at at :stage :address-findings :mode :working-copy
-                                           :project :nido :ws-id "ws-1"} false false nil))
+                                           :project :nido :ws-id "ws-1"} false false false nil))
         findings (told :findings-open)
         review   (told :review-owed)]
     (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")

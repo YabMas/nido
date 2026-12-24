@@ -1408,6 +1408,25 @@
         (is (nil? (get-in s [:units "u" :landing-refused-under]))))
       (let [[s] (run (conj base {:command :append-entry :after 0 :row (row* :landing) :content refused}))]
         (is (nil? (get-in s [:units "u" :landing-refused-under])))))
+    (testing "a step submitted takes off what failed under the grant before it, and a failure after it counts"
+      ;; [submitted-clears-the-failures-before-it]
+      (let [submitted "{:format :landing :step :submitted :pr \"o/r#1\" :via :queue}"
+            before    (into base [{:command :give-grant :grant :merge :by "nido"}
+                                  {:command :record-outcome :job "t1" :outcome :failed}
+                                  {:command :append-entry :after 0 :row (row* :landing) :content refused}
+                                  {:command :append-entry :after 1 :row (row* :landing) :content submitted}])
+            n         #(get-in % [:grants :merge :occurrence])
+            [s events] (run before)]
+        (is (nil? (get-in s [:units "u" :landing-refused-under])))
+        (is (nil? (get-in s [:jobs "t1" :merge-occurrence])))
+        (is (true? (get-in s [:jobs "t1" :ended-under-merge?])) "that turn still failed")
+        (is (= [{:seq 1 :step :refused}] (get-in s [:units "u" :landing-refusals])) "and that step was still refused")
+        (is (= s (d/fold events)))
+        (let [[s] (run (conj before {:command :append-entry :after 2 :row (row* :landing) :content refused}))]
+          (is (= (n s) (get-in s [:units "u" :landing-refused-under]))))
+        (let [[s] (run (into before [{:command :start-job :job "t10" :unit "u" :spec spec}
+                                     {:command :record-outcome :job "t10" :outcome :failed}]))]
+          (is (= (n s) (get-in s [:jobs "t10" :merge-occurrence]))))))
     (testing "a grant spent and given again is a new occurrence the old marks do not name"
       (let [[s] (run (into base [{:command :give-grant :grant :merge :by "person"}
                                  {:command :append-entry :after 0 :row (row* :landing) :content refused}

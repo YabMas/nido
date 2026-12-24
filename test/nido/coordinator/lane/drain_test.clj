@@ -20,7 +20,10 @@
    [nido.test.reviews :as reviews]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]
-   [nido.session.state :as sstate]))
+   [nido.review.cwd :as rcwd]
+   [nido.session.state :as sstate]
+   [tasks.nido-envision]
+   [tasks.nido-workstream :as task]))
 
 (def ^:private due-all
   "Every instance these tests plan, read due by their census."
@@ -1005,6 +1008,56 @@
             (is (= {:under-way? true :grant-by "person"} (select-keys (grants-of d s) [:under-way? :grant-by])))
             (is (= :landing-under-way (refused #(lane/land! *core* p s)))
                 "a landing under way is refused, not granted twice")))))))
+
+(deftest a-landing-retried-under-its-grant-is-neither-renewed-nor-refused-in-the-queue
+  ;; [submitted-clears-the-failures-before-it] [a-landing-under-way-is-not-made-again]: a landing
+  ;; refused, retried into the queue before the drain's next pass, and asked for again once the core
+  ;; has rebased the working copy.
+  (with-tmp
+    (fn []
+      (let [[d c] (coordinated-drain)
+            s      (cleared-slice d c)
+            github (atom :none)
+            pushed (atom false)
+            merges (atom 0)
+            steps  #(mapv :step (ws/entries-of p s :landing))
+            land   #(with-redefs [rcwd/project+ws-from-cwd            (fn [_] [p s])
+                                  ws/recipe-binding                   (fn [_ _] {:qa nil :landing :pr-auto})
+                                  tasks.nido-envision/review-first!   (constantly nil)
+                                  nido.session.change/arc-tip         (constantly "finished")
+                                  nido.github.client/sh!              (fn [a] (throw (ex-info "a real gh call" {:args a})))
+                                  nido.github.client/merge-state      (fn [_ _] {:status :ok :merge @github})
+                                  nido.github.client/pr-stack         (fn [_ _] {:status :ok :stack nil})
+                                  nido.github.client/pr-branches      (fn [_ _] {:status :ok :state "open" :base "main" :head "h"
+                                                                                 :head-sha "sha" :default-branch "main"})
+                                  nido.github.client/commit-contains? (fn [& _] {:status :ok :contains? @pushed})
+                                  nido.github.client/land-pr!         (fn [_ _] (swap! merges inc) (reset! github :queued)
+                                                                        {:status :ok :via :queue})]
+                      (task/pr-land* {}))]
+        (ws/add-ref! p s {:adapter :github :id "o/r#1"})
+        (lane/set-mode! p d :autonomous)
+        (lane/advance! p *core*)
+        (testing "1: refused for a commit the PR lacks, then pushed and landed under the same grant"
+          (is (= :refused (:error (land))))
+          (is (:failed? (grants-of d s)))
+          (reset! pushed true)
+          (is (= :queue (:via (land))))
+          (is (= [:refused :submitted] (steps))))
+        (testing "2: the drain's next pass renews nothing"
+          (lane/advance! p *core*)
+          (is (= {:requests 1 :under-way? true :failed? false}
+                 (-> (grants-of d s) (update :requests count) (select-keys [:requests :under-way? :failed?])))))
+        (testing "3: asked again after the copy was rebased, it is on its way: nothing refused, nothing to push"
+          (reset! pushed false)
+          (is (= :queued (:already (land))))
+          (is (= [[:refused :submitted] 1] [(steps) @merges]))
+          (is (:under-way? (grants-of d s))))
+        (testing "and an ejection after it is a failed landing, renewed as any is"
+          (ws/append-entry! p s {:kind :landing}
+                            (pr-str {:format :landing :step :ejected :pr "o/r#1" :event-id "e1" :event-at "t"}))
+          (is (:failed? (grants-of d s)))
+          (lane/advance! p *core*)
+          (is (= 2 (count (:requests (grants-of d s))))))))))
 
 (deftest a-drain-given-up-lands-no-further-slice
   ;; [a-drain-given-up-lands-no-further-slice]

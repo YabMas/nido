@@ -370,6 +370,37 @@
   [repo number]
   (with-collapse repo number #(merge-by-route! repo number)))
 
+(def ^:private merge-state-query
+  "Whether a pull request is open, merged or closed, and what GitHub holds to merge it."
+  (str "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
+       "pullRequest(number:$number){state headRefOid isInMergeQueue autoMergeRequest{enabledAt}}}}"))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :map]}
+  merge-state
+  "What GitHub is doing to merge pull request `number` of `repo` now: {:status :ok :merge … :head
+   <the commit its branch is at>} — :merged, :queued while it is in the merge queue, :auto while it is set to auto-merge, or :none —
+   or {:error :auth|:gh :reason :merge-state :detail} when that could not be read, an answer that
+   does not say it included."
+  [repo number]
+  (let [[owner nm] (str/split repo #"/" 2)
+        r  (sh! ["gh" "api" "graphql" "-f" (str "query=" merge-state-query)
+                 "-f" (str "owner=" owner) "-f" (str "name=" nm) "-F" (str "number=" number)])
+        pr (when (zero? (:exit r)) (some-> (read-json (:out r)) :data :repository :pullRequest))
+        ok (fn [m] {:status :ok :merge m :head (:headRefOid pr)})]
+    (cond
+      (not (zero? (:exit r)))              (fail :merge-state r)
+      (or (not (#{"OPEN" "MERGED" "CLOSED"} (:state pr)))
+          (str/blank? (:headRefOid pr))
+          (and (= "OPEN" (:state pr)) (not (boolean? (:isInMergeQueue pr)))))
+      {:error :gh :reason :merge-state
+       :detail (str "GitHub's answer does not say whether pull request " number " is being merged: "
+                    (str/trim (str (:out r))))}
+      (= "MERGED" (:state pr))             (ok :merged)
+      (= "CLOSED" (:state pr))             (ok :none)
+      (:isInMergeQueue pr)                 (ok :queued)
+      (:autoMergeRequest pr)               (ok :auto)
+      :else                                (ok :none))))
+
 (def ^:private queue-timeline-query
   "A pull request's merged flag and one page of its merge-queue adds and removals, oldest first,
    from `$cursor` on (from the start when it is absent)."

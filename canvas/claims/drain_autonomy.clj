@@ -59,11 +59,11 @@
   {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
 
 (Claim failed-landing-renewed-to-a-cap-failure-read
-  "landing-grants answers a slice's landing as failed when, since its :merge grant was last given — by nido or by the person — a unit turn of it was marked as ended under that grant or its ledger recorded a :landing step refused, or ejected — its PR pulled from the merge queue without merging; a stalled auto-merge is not a failed landing."
+  "landing-grants answers a slice's landing as failed when, since its :merge grant was last given — by nido or by the person — a unit turn of it was marked as ended under that grant or its ledger recorded a :landing step refused, or ejected — its PR pulled from the merge queue without merging — and no :landing step submitted was recorded after it; a stalled auto-merge is not a failed landing."
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked
-  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant, are each marked in state — the entry on every unit of the workstream still open, a merged, retracted or finished unit landing nothing — by the fold that ends the turn or appends the entry, with the occurrence of the grant held then."
+  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant, are each marked in state — the entry on every unit of the workstream still open, a merged, retracted or finished unit landing nothing — by the fold that ends the turn or appends the entry, with the occurrence of the grant held then, a mark a later step submitted under that grant takes off [submitted-clears-the-failures-before-it]."
   {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked-units-read-marks

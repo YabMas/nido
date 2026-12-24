@@ -69,6 +69,10 @@
      the start — the merged flag from the last page's request, made after every event read.
      {:status :ok :merged? :events} or {:error :auth|:gh :detail}."
     {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]})
+  (Operation merge-state
+    "What GitHub is doing to merge one pull request now: {:status :ok :merge :merged|:queued|:auto|:none :head},
+     or {:error :auth|:gh :reason :merge-state :detail} when that could not be read."
+    {:signature [:=> [:catn [:repo :string] [:number :int]] :map] :delegates [sh!]})
   (Operation squash-pr!
     "Squash-merge one pull request into its base branch now, marking a draft ready first. A PR in
      an open GitHub stack is collapsed first as land-pr! collapses it — only when it is the

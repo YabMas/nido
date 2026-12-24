@@ -367,3 +367,71 @@
       (reset! asked [])
       (is (= [[:land 4]] (second (land {:status :ok :contains? false} {}))))
       (is (= [] @asked)))))
+
+;; ── a landing already on its way ────────────────────────────────────────────
+
+(def ^:private handed [[:review] [:landing {:step :submitted :pr "o/r#4"}]])
+
+(defn- way
+  "[what on-its-way answers, how often GitHub was asked], over the ledger `rows` ([kind entry], by
+   seq) with GitHub answering `state`."
+  [rows state & [opts]]
+  (let [asked   (atom 0)
+        entries (map-indexed (fn [i [k e]] (assoc e :kind k :seq (inc i))) rows)]
+    (with-redefs [ws/read-ws         (fn [_ _] {:entries (mapv #(select-keys % [:kind :seq]) entries)})
+                  ws/entries-of      (fn [_ _ k] (filterv #(= k (:kind %)) entries))
+                  github/sh!         (fn [args] (throw (ex-info "a real gh call" {:args args})))
+                  github/merge-state (fn [_ _] (swap! asked inc) (if (fn? state) (state) state))]
+      [(sut/on-its-way :p "ws" (merge {:prs ["o/r#4"]} opts)) @asked])))
+
+(deftest a-landing-is-on-its-way-only-when-the-record-and-github-say-so
+  ;; [on-its-way-by-the-record-and-github] [an-unread-queue-is-undecided]
+  (doseq [m [:queued :auto :merged]]
+    (is (= [{:status :ok :already m :pr "o/r#4"} 1] (way handed {:status :ok :merge m}))))
+  (is (= :queued (:already (first (way (conj handed [:landing {:step :queued :pr "o/r#4"}]) {:status :ok :merge :queued})))))
+  (testing "a PR the queue dropped with nothing recorded is landed anew"
+    (is (= [nil 1] (way handed {:status :ok :merge :none}))))
+  (testing "a record that says otherwise settles it, GitHub unasked"
+    (doseq [after [[:landing {:step :refused :words "w"}]
+                   [:landing {:step :ejected :pr "O/R#4"}]
+                   [:merged] [:phase-gate] [:reopened] [:sent-back]]]
+      (is (= [nil 0] (way (conj handed after) {:status :ok :merge :queued})) (pr-str after)))
+    (is (= [nil 0] (way [[:review]] {:status :ok :merge :queued}))))
+  (testing "handed over again after a failure, it is on its way again"
+    (is (= :queued (:already (first (way (into handed [[:landing {:step :ejected :pr "o/r#4"}]
+                                                       [:landing {:step :submitted :pr "o/r#4"}]])
+                                         {:status :ok :merge :queued}))))))
+  (testing "an answer that cannot be had is neither"
+    (doseq [s [{:error :gh :detail "connection reset"} #(throw (ex-info "no gh" {}))]]
+      (let [[r] (way handed s)]
+        (is (= [:undecided "o/r#4"] ((juxt :status :pr) r)))
+        (is (re-find #"nothing was done.*Push nothing to it" (:detail r)))))))
+
+(deftest a-merged-pr-answers-only-for-itself
+  (is (= [nil 1] (way handed {:status :ok :merge :merged} {:prs ["o/r#4" "o/r#5"]})) "another may be what is to land")
+  (is (= :merged (:already (first (way handed {:status :ok :merge :merged} {:prs ["o/r#4" "o/r#5"] :pr "o/r#4"})))))
+  (is (= [nil 0] (way handed {:status :ok :merge :queued} {:prs ["o/r#4" "o/r#5"] :pr "o/r#5"})) "never handed over"))
+
+(deftest a-commit-left-out-is-never-a-plain-success
+  (let [ask (fn [m answer & [tip]]
+              (with-redefs [github/commit-contains? (fn [repo head commit]
+                                                      (is (= ["o/r" "head" "c9"] [repo head commit]))
+                                                      answer)]
+                (first (way handed {:status :ok :merge m :head "head"} {:tip (or tip (constantly "c9"))}))))
+        lacks {:status :ok :contains? false}
+        holds {:status :ok :contains? true}
+        cut   {:error :gh :detail "connection reset"}]
+    (testing "a PR only set to auto-merge can still take the commit, so it is told to, never answered as a success"
+      (let [r (ask :auto lacks)]
+        (is (= [:undecided nil] ((juxt :status :already) r)))
+        (is (re-find #"nothing was done\. Push c9 to the PR's branch, then run this again" (:detail r))))
+      (is (= {:status :ok :already :auto :pr "o/r#4"} (ask :auto holds)) "pushed, it is on its way"))
+    (testing "one in the queue or merged is on its way without it, and says which commit is left out"
+      (doseq [m [:queued :merged]]
+        (is (= {:status :ok :already m :pr "o/r#4" :left-out "c9"} (ask m lacks)))
+        (is (= {:status :ok :already m :pr "o/r#4"} (ask m holds)))))
+    (testing "what could not be read is never answered as held"
+      (doseq [[answer tip] [[cut nil] [holds #(throw (ex-info "several tips" {}))]]]
+        (is (= :undecided (:status (ask :auto answer tip))))
+        (is (= [:queued true] ((juxt :already (comp string? :unread)) (ask :queued answer tip))))))
+    (is (= {:status :ok :already :auto :pr "o/r#4"} (ask :auto lacks (constantly nil))) "no finished commit leaves none behind")))

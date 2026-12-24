@@ -35,6 +35,14 @@
      :delegates [workstream/recipe-binding github/land-pr! github/squash-pr! github/pr-stack
                  github/pr-branches github/head-contains? github/commit-contains?
                  github/retarget-pr!]})
+  (Operation on-its-way
+    "Whether the landing asked of a workstream was handed to GitHub already and is still on its way:
+     {:status :ok :already :queued|:auto|:merged :pr}, nil when there is a landing to make, or
+     {:status :undecided :pr :detail} when GitHub's answer could not be had, or a PR only set to
+     auto-merge is not known to hold the working copy's finished commit. Asks the record first,
+     then GitHub; writes nothing."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] [:maybe :map]]
+     :delegates [workstream/read-ws workstream/entries-of github/merge-state github/commit-contains?]})
   (Operation lands-pr?
     "Whether a landing declaration lands a PR, without saying which procedure it is: true for a PR
      procedure, false for one that pushes main; a refusal answered as that refusal."

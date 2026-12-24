@@ -338,7 +338,7 @@
         (refusal (str (:id pr) " holds commit " head ", not this working copy's finished commit " commit
                       ", so landing it would leave that commit behind, and nothing was changed. Push "
                       commit " to the PR's branch, then land again; the push alone needs no new rebase "
-                      "or review."))))))
+                      "or review. Never push while the PR is in the merge queue."))))))
 
 (defn- settle-named
   "The PR `p` ({:id :repo :n}) a landing names, read as `settle` answers one: {:pr :stacked?
@@ -357,6 +357,89 @@
            :branches (second (first (:ok branches)))
            :open     (vec (for [[q b] (:ok branches) :when (= "open" (:state b))]
                             {:pr q :branches b}))})))))
+
+(defn- submitted-pr
+  "The PR ({:id :repo :n}) the record of workstream `ws-id`'s current landing says was handed to
+   GitHub and is still there: the one its newest :submitted names, written after the newest entry
+   that ends a landing, with no refusal of any PR and no ejection of this one written after it. nil
+   when the record says otherwise. With `pr`, only that PR."
+  [project ws-id pr]
+  (let [cut       (->> (:entries (ws/read-ws project ws-id))
+                       (filter #(reading/landing-boundary-kinds (:kind %))) (map :seq) (reduce max 0))
+        steps     (filter #(> (:seq %) cut) (ws/entries-of project ws-id :landing))
+        same?     (fn [a b] (and a b (= ((juxt :repo :n) a) ((juxt :repo :n) b))))
+        submitted (->> steps
+                       (filter #(= :submitted (:step %)))
+                       (filter #(or (nil? pr) (same? pr (parse-ref (:pr %)))))
+                       last)
+        handed    (parse-ref (:pr submitted))]
+    (when (and handed
+               (not-any? #(and (> (:seq %) (:seq submitted))
+                               (or (= :refused (:step %))
+                                   (and (= :ejected (:step %)) (same? handed (parse-ref (:pr %))))))
+                         steps))
+      handed)))
+
+(defn- finished-in
+  "Whether the PR `p`, its branch at `head`, holds the finished commit `tip` answers when called:
+   {:holds? true} — there being none included — {:holds? false :commit …}, or {:unread <why>}."
+  [p head tip]
+  (try
+    (let [commit (when tip (tip))
+          r      (when commit (github/commit-contains? (:repo p) head commit))]
+      (cond
+        (nil? commit)          {:holds? true}
+        (not= :ok (:status r)) {:unread (str "GitHub said: " (:detail r))}
+        :else                  {:holds? (boolean (:contains? r)) :commit commit}))
+    (catch Exception e {:unread (or (ex-message e) (str (class e)))})))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] [:maybe :map]]}
+  on-its-way
+  "Whether the landing asked of workstream `ws-id` was handed to GitHub already and is still on its
+   way, or nil when there is a landing to make. The record is asked first (`submitted-pr`), and
+   where it says so GitHub is asked too, since a PR can leave the queue before nido has recorded it:
+     {:status :ok :already :queued|:auto|:merged :pr …}  GitHub holds it, or has merged it
+     nil                                                GitHub holds it no more: land it anew
+     {:status :undecided :pr … :detail …}               nothing was done, and :detail says what to do
+   `:tip`, called only once GitHub holds the PR, answers the working copy's finished commit or nil
+   for none. A PR in the queue or merged without it is still on its way, with :left-out that
+   commit, or :unread why that could not be told: nothing may be pushed to it now. One only set to
+   auto-merge can still take it, so there the answer is :undecided until it does.
+   `:pr` is the PR the landing names, one of the workstream's own `:prs`. With none named, a
+   submitted PR already merged answers for the workstream only when it is its one PR: another may
+   be what is to land. Reads only; writes nothing."
+  [project ws-id {:keys [pr prs tip]}]
+  (when-let [{:keys [id repo n] :as p} (submitted-pr project ws-id (some-> pr parse-ref))]
+    (let [r (try (github/merge-state repo n)
+                 (catch Exception e {:error :gh :detail (or (ex-message e) (str (class e)))}))
+          undecided (fn [& words] {:status :undecided :pr id :detail (apply str words)})]
+      (cond
+        (not= :ok (:status r))
+        (undecided "nido handed " id " to GitHub to merge, and could not read whether it is still on its way, "
+                   "so nothing was done: it is neither landed again nor refused. Push nothing to it. "
+                   "Run this again once gh can reach " repo " (`gh auth status`)."
+                   (when-not (str/blank? (str (:detail r))) (str " GitHub said: " (:detail r))))
+
+        (= :none (:merge r)) nil
+
+        (and (= :merged (:merge r)) (nil? pr)
+             (next (distinct (map (juxt :repo :n) (keep parse-ref prs)))))
+        nil
+
+        :else
+        (let [{:keys [holds? commit unread]} (finished-in p (:head r) tip)
+              already {:status :ok :already (:merge r) :pr id}]
+          (cond
+            holds?                    already
+            (not= :auto (:merge r))   (merge already (if unread {:unread unread} {:left-out commit}))
+            unread
+            (undecided id " is set to merge once its checks allow, and whether it holds this working copy's finished "
+                       "commit could not be read, so nothing was done. Clear that, then run this again. " unread)
+            :else
+            (undecided id " is set to merge once its checks allow, but lacks this working copy's finished commit "
+                       commit ", which would be left behind; nothing was done. Push " commit " to the PR's branch, "
+                       "then run this again — unless the PR has entered the merge queue by then: never push to it "
+                       "there. A commit that is more than a rebase is reviewed first (`bb nido:review:loop`).")))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   land!

@@ -18,6 +18,8 @@
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try (with-redefs [core/nido-root (constantly (str tmp))
+                       ;; GitHub holds no PR a test has not said it does
+                       nido.github.client/merge-state (constantly {:status :ok :merge :none})
                        ;; the working copy here is this repository's: no test of a verb reviews it
                        tasks.nido-envision/review-first! (constantly nil)]
            (cstate/ensure-dirs!) (f tmp))
@@ -450,6 +452,47 @@
                     :words "land REFUSED · the copy conflicts with origin's main\nHow to clear it:\njj rebase -b @ -d main@origin"}
                    (last (steps)))
                 "a :push-main refusal is recorded, in bb nido:land's words, of no PR")))))))
+
+(deftest a-landing-under-way-is-not-made-again
+  ;; [a-landing-under-way-is-not-made-again]
+  (with-tmp
+    (fn [_]
+      (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#412"}]})
+            steps #(mapv :step (ws/entries-of :brian (:id w) :landing))
+            did   (atom [])
+            land  (fn [state & [opts]]
+                    (reset! did [])
+                    (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                                  nido.github.client/merge-state      (fn [_ _] state)
+                                  nido.github.client/commit-contains? (fn [& _] {:status :ok :contains? false})
+                                  tasks.nido-envision/review-first!   (fn [_] (swap! did conj :review) nil)
+                                  nido.session.change/arc-tip         (fn [_] (swap! did conj :tip) "rebased")
+                                  nido.coordinator.lane.landing/land! (fn [& _] (swap! did conj :land)
+                                                                        {:status :ok :via :queue :pr "brian-study/brian#412"})]
+                      (task/pr-land* (or opts {}))))]
+        (land {:status :ok :merge :none})
+        (is (= [[:review :tip :land] [:submitted]] [@did (steps)]))
+        (doseq [opts [{} {:pr "412"}]]
+          (is (= {:status :ok :already :queued :pr "brian-study/brian#412" :left-out "rebased"} (land {:status :ok :merge :queued} opts)))
+          (is (= [[:tip] [:submitted]] [@did (steps)]) "nothing reviewed, landed or recorded"))
+        (testing "nor when it is only set to auto-merge and lacks the finished commit"
+          (is (= :undecided (:status (land {:status :ok :merge :auto}))))
+          (is (= [[:tip] [:submitted]] [@did (steps)]) "and that is no refusal"))
+        (testing "nor when GitHub's answer cannot be had"
+          (is (= :undecided (:status (land {:error :gh :detail "connection reset"}))))
+          (is (= [[] [:submitted]] [@did (steps)]) "and it is no refusal"))
+        (testing "a PR the queue dropped unrecorded is landed again"
+          (land {:status :ok :merge :none})
+          (is (= [[:review :tip :land] [:submitted :submitted]] [@did (steps)])))))))
+
+(deftest pr-land-says-a-landing-under-way-was-left-alone
+  (let [said (fn [m & [more]] (with-redefs [task/pr-land* (fn [_] (merge {:status :ok :already m :pr "o/r#4"} more))]
+                       (with-out-str (task/pr-land-cmd))))]
+    (doseq [m [:queued :auto :merged]]
+      (is (re-find #"o/r#4 .* already — nothing was done; push nothing to it" (said m))))
+    (is (not (str/includes? (said :queued) "NOT in this landing")))
+    (is (re-find #"finished commit c9 is NOT in this landing" (said :queued {:left-out "c9"})))
+    (is (re-find #"could not be read: cut off" (said :queued {:unread "cut off"})))))
 
 (deftest pr-land-records-every-refusal-it-throws-once-the-workstream-is-resolved
   (with-tmp
