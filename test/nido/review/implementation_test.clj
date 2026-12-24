@@ -86,6 +86,17 @@
     (is (= [] (:redefined ag)) "and it is never the change's own")
     (is (= {"canvas.a/kept" "canvas.claims.a/kept" "canvas.a/reads-moved" "canvas.claims.a/reads-moved"} (:moved ag)))))
 
+(deftest a-name-several-statements-hold-exempts-no-claim-from-the-stake
+  (let [base (reading {"canvas.claims.a/kept" "1"} (claim "canvas.claims.a/kept" :live))
+        kept (claim "canvas.a/kept" :live)
+        ag   (fn [& more] (impl/agenda base (apply reading {"canvas.a/kept" "1"} kept more) ["a"] #{"a"}))]
+    (is (= [] (:claims (ag))) "the one statement of its name is main's claim, moved")
+    (doseq [other [kept {:node "canvas.args.c/kept" :kind :justification}]]
+      (is (= [["canvas.a/kept"] {}] ((juxt :claims :moved) (ag other)))
+          "two hold it, under one id or two: the change brought it, so it is at stake"))
+    (is (= [] (:claims (ag {:node "canvas.args.c/arg⊗canvas.a/kept" :kind :obligation})))
+        "an obligation computed about it holds no name")))
+
 (deftest each-item-goes-to-the-one-actor-who-must-act
   (let [rows [(claim "judge-me" :due)
               (claim "raised" :due :why [{:because :rebutted :by ["rb-1"]}])

@@ -8,6 +8,7 @@
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.coordinator.record.trend]
             [canvas.platform.jj]
+            [canvas.review.implementation]
             [canvas.tasks.nido-envision]))
 
 (Claim the-review-runs-the-chosen-reviewer
@@ -87,5 +88,5 @@
   {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-move-exempts-only-a-name-one-statement-holds
-  "review-cmd's review reads a claim the change wrote under another id as main's claim, only moved and not the change's own, only where exactly one statement holds the claim's name in main's design and exactly one in the change's, at the same digest; a name several statements hold at either end exempts no claim, so a claim the change brought is never left off what it put at stake."
-  {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+  "agenda, which says what a review's change put at stake, reads a claim the change wrote under another id as main's claim, only moved and not the change's own, only where exactly one statement holds the claim's name in main's design and exactly one in the change's, at the same digest. Statements are counted, not their ids, and a computed obligation is none. A name several statements hold at either end exempts no claim, so a claim the change brought is never left off what it put at stake."
+  {:evidence "test" :owner canvas.review.implementation/agenda :reads [canvas.review.implementation/agenda] :kind "guarantee" :source "judged"})
