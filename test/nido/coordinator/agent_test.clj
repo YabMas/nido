@@ -506,6 +506,63 @@
           (agent/launch! (call tmp "r1" :out-file (str tmp "/l2.log")))
           (is (= [[:failed {:tokens {}}]] (take 1 @ends))))))))
 
+;; An agent that says its conversation, one message with its tokens, and a result.
+(def ^:private metered-output
+  (->> [{:type "system" :subtype "init" :session_id "conv-9"}
+        {:type "assistant" :message {:id "m1" :model "m" :content [{:type "text" :text "ok"}]
+                                     :usage {:input_tokens 11 :output_tokens 5}}}
+        {:type "result" :subtype "success" :num_turns 1 :is_error false :result "ok"}]
+       (map json/generate-string)))
+
+(defn- row-of
+  "The AccountingRow the in-process core keeps of Job `id`."
+  [id]
+  (first (filter #(= id (:job %)) (:rows (client/accounting 0 (+ 60000 (System/currentTimeMillis)) stream)))))
+
+(deftest an-end-whose-recording-throws-is-recorded-with-its-meter
+  ;; [a-one-shot-call-is-metered-however-it-ends] the Attempt ran and was read, then the core client
+  ;; threw as its end was recorded: the end is asked again, with the meter it was asked with
+  (with-home [tmp "r1"]
+    (let [real @#'agent/end-job!
+          bin  (script tmp (str/join "\n" (map #(str "echo '" % "'") metered-output)))
+          run  (fn [end!]
+                 (with-redefs [agent/end-job! end!]
+                   (let [r (agent/launch! (call tmp "r1" :bin bin :job-type :review-judge
+                                                :out-file (str tmp "/" (random-uuid) ".log")))]
+                     [r (row-of (:job r)) (Thread/interrupted)])))
+          tokens (fn [row] (:conversations row))
+          [_ whole _] (run real)]
+      (is (seq (get (tokens whole) "conv-9")) "what an end recorded at once meters")
+      (doseq [times [1 2 4]]
+        (testing (str "the client throws " times " time(s) before the core has it")
+          (let [left (atom times)
+                [r row interrupted?]
+                (run (fn [& args]
+                       (if (nat-int? (swap! left dec))
+                         (throw (ex-info "the core is restarting" {}))
+                         (apply real args))))]
+            (is (not= :not-started (:answer r)) "it ran")
+            (is (= (tokens whole) (tokens row)) "its Job ended, with the tokens of its Attempt")
+            (is (not interrupted?)))))
+      (testing "the core had it, and only its answer was lost: asked again, it is metered once"
+        (let [asked (atom 0)
+              [r row _] (run (fn [& args]
+                               (let [o (apply real args)]
+                                 (if (= 1 (swap! asked inc)) (throw (ex-info "the answer was lost" {})) o))))]
+          (is (= :succeeded (:answer r)))
+          (is (< 1 @asked))
+          (is (= (tokens whole) (tokens row)) "never the tokens twice")))
+      (testing "the client was interrupted: the end is recorded, and the interrupt kept for the caller"
+        (let [asked (atom 0)
+              [r row interrupted?]
+              (run (fn [& args]
+                     (if (= 1 (swap! asked inc))
+                       (throw (InterruptedException. "sleep interrupted"))
+                       (apply real args))))]
+          (is (not= :not-started (:answer r)))
+          (is (= (tokens whole) (tokens row)))
+          (is interrupted?))))))
+
 (deftest a-throw-before-its-output-was-read-meters-what-the-launcher-kept
   ;; [every-attempt-is-metered] nothing read the call's log before the throw, but its output was
   ;; kept: the tokens and the conversation it names are the Attempt's
