@@ -853,6 +853,43 @@
       (is (re-find #"A job of it is \w+ \(t1\): direct nothing to that unit now and wait to hear that job end" t) label)
       (is (not (re-find #"start_unit_job with rebase: true" t)) label))))
 
+(deftest a-unit-left-to-finish-its-turn-is-directed-nothing-anywhere-in-the-brief
+  ;; [rebase-waits-for-the-units-turn]: the granted landing and what the recipe owes wait too.
+  (let [add     (fn [s kind] (first (d/step s {:command :append-entry :after (d/latest-seq s)
+                                               :row {:kind kind :at "t" :ext "edn"} :content "{}"})))
+        cleared (fn [& more] (assoc (reduce add (apply rebasing-ws more) [:activated :design :design-cleared])
+                                    :grants {:merge {:by "person" :occurrence 1}}))
+        busy    {:command :start-job :job "t1" :unit "u1" :spec spec}
+        other   {:command :open-unit :unit "u2" :project "q" :goal "g" :session-cwd "/w2"}
+        items   [{:kind :landing-granted :by "person"} {:kind :unit-ready :unit "u1"}]
+        owed    [{:at :design-cleared :stage :implement :mode :working-copy}
+                 {:at :implemented :stage :review-implementation :mode :mechanical}
+                 {:at :release-candidate :stage :land :mode :release}
+                 {:at :landing-refused :stage :clear-refusal :mode :working-copy
+                  :refusal {:words "red" :in-a-row 1 :row [{:words "red"}]}}]
+        directs #"(?i)direct it now|direct the unit|direct, without asking|start its work with"
+        excepts #"None of this is directed to unit u1 now"]
+    (doseq [o owed]
+      (testing (str (:stage o))
+        (let [t (b/brief "nido/ws" (cleared busy) items o)]
+          (is (not (re-find directs t)))
+          (is (re-find #"Owed now: .*" t) "what is owed is still named")
+          (is (re-find #"not to be directed now: unit u1 has a job active" t)))
+        (testing "with another unit open, every directing line excepts the unit left alone"
+          (let [t (b/brief "nido/ws" (cleared busy other) items o)]
+            (is (some #(re-find directs %) (str/split-lines t)))
+            (doseq [line (str/split-lines t) :when (re-find directs line)]
+              (is (re-find excepts line) line))))
+        (testing "with no job active, the directions stand unqualified"
+          (let [t (b/brief "nido/ws" (cleared) items o)]
+            (is (re-find directs t))
+            (is (not (re-find excepts t)))))))
+    (testing "unread, or with the design not cleared, the recipe's lines except it too"
+      (doseq [s [(cleared busy) (reduce add (rebasing-ws busy) [:activated])]
+              line (str/split-lines (b/brief "nido/ws" s []))
+              :when (re-find #"direct each unit|Direct units through|Start a unit's next job" line)]
+        (is (re-find excepts line) line)))))
+
 (deftest no-rebase-is-said-of-a-unit-that-owes-none
   (let [t (b/brief "nido/ws" (rebasing-ws {:command :note-main-moved :project "p" :commit "c2"
                                             :observed-at 20 :holding ["u1"]}) [])]
@@ -890,7 +927,7 @@
 (deftest each-position-owing-address-findings-is-told-its-own-record
   ;; :findings-open and :review-owed share the stage, but what settles each is a different record
   (let [told (fn [at] (#'b/owed-direction {:at at :stage :address-findings :mode :working-copy
-                                           :project :nido :ws-id "ws-1"} false false))
+                                           :project :nido :ws-id "ws-1"} false false nil))
         findings (told :findings-open)
         review   (told :review-owed)]
     (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")

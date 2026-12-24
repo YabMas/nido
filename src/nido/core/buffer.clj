@@ -694,12 +694,50 @@
   (str " The workstream records no pull request, and a landing without one is refused: "
        "have the unit open it with /prepare-draft-pr first, then land."))
 
+(defn- turn-under-way
+  "The active job of `unit` its owed rebase waits for, or nil. Neither the core's own rebase nor
+   the unit's first job, which waits for this very rebase, is one."
+  [state unit]
+  (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %))
+                       (not (d/core-rebase? %))
+                       (not (and (= (str unit " first") (:id %)) (d/never-admitted? %))))
+                 (vals (:jobs state)))))
+
+(defn- left-alone
+  "The units directed nothing now [rebase-waits-for-the-units-turn]: those owing an agent's rebase
+   while a job of theirs is active. {:units ids :all? whether no other unit is open}, or nil when
+   there is none."
+  [state]
+  (when-let [ids (seq (for [{:keys [unit by]} (d/rebases-owed state)
+                            :when (and (= :agent by) (turn-under-way state unit))]
+                        unit))]
+    {:units (vec ids)
+     :all?  (every? (set ids) (map :id (filter #(= :open (:status %)) (vals (:units state)))))}))
+
+(defn- except-left-alone
+  "What a line that directs units adds while `left` (`left-alone`) names some: none of it is theirs
+   now. Empty when `left` is nil."
+  [{:keys [units]}]
+  (if (seq units)
+    (str " None of this is directed to " (str/join " or " (map #(str "unit " %) units))
+         " now: a job of it is active and its rebase comes next (said under Rebase), so where the work is that "
+         "unit's, wait to hear that job end.")
+    ""))
+
+(defn- waits-for-left-alone
+  "What stands in place of a direction when every open unit is in `left` (`left-alone`)."
+  [{:keys [units]}]
+  (str "It is not to be directed now: "
+       (str/join "; " (map #(str "unit " % " has a job active and owes a rebase after it") units))
+       " (said under Rebase). Wait to hear that job end."))
+
 (defn- describe-item
   "One line of what a conductor job has not yet heard. `refused?` says the landing stands
    refused now (`owed` at :landing-refused): a Land pressed then directs nothing of its own, since
    whether a unit lands is the refusal direction's alone (`refusal-direction`). `pr-owed?` says the
-   landing owes a pull request first (`landing-owes-pr?`)."
-  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? pr-owed?]
+   landing owes a pull request first (`landing-owes-pr?`). `left` names the units directed nothing
+   now (`left-alone`)."
+  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? pr-owed? left]
   (case kind
     :job-ended    (str "unit " unit ": job " job " ended " (name outcome)
                         (when actions-unknown? (str " — what it did is UNKNOWN; settle it (settle_unknown, key \""
@@ -710,18 +748,26 @@
     :landing-granted (str (if (= "nido" (:by item))
                             "nido granted the landing: the workstream is a slice its drain's coordinator cleared, on a drain the person made autonomous, and its landing is granted"
                             "the person pressed Land: the workstream's landing is granted")
-                          (if refused?
+                          (cond
+                            refused?
                             (str ", and the landing stands refused. "
                                  "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
                                  "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
+                            (:all? left)
+                            (str ". " (waits-for-left-alone left) " Never ask the person to press Land again")
+                            :else
                             (str ". "
                                  "Direct it now, without asking anything: start_unit_job on the open unit whose working copy holds the change, "
                                  "instructing it to run `" d/nido-cli " nido:workstream:pr:land` in that working copy — "
                                  "it lands by the procedure the project declares — and to report what it printed."
-                                 (when pr-owed? pr-first))))
+                                 (when pr-owed? pr-first)
+                                 (except-left-alone left))))
     :unit-released (str "unit " unit " was released by the person after a hold")
-    :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
-                        "start its work with start_unit_job, from what the workstream holds")
+    :unit-ready    (str "unit " unit ": its session is up"
+                        (if (some #{unit} (:units left))
+                          ", and a job of it is active: direct nothing there now, as said under Rebase"
+                          (str " and nothing has been directed there yet — "
+                               "start its work with start_unit_job, from what the workstream holds")))
     :unknown       (str "unit " unit ": unknown recorded — " key)
     :session-failed (str "unit " unit ": its session could not be brought " (if (= :up (:want item)) "up" (name (:want item)))
                          " — " (:detail item) " (retry_session once the cause is fixed)")
@@ -781,22 +827,26 @@
    With the grant held and the pipeline owing :clear-refusal (fewer than three in a row) a unit is
    directed to rebase, resolve, re-check and land again, asking the person only when it can name
    what clearing the refusal would break; otherwise the move is the person's, and no unit is
-   directed. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`)."
-  [{:keys [stage refusal]} granted? pr-owed?]
+   directed. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), and `left`
+   names the units directed nothing now (`left-alone`)."
+  [{:keys [stage refusal]} granted? pr-owed? left]
   (let [{:keys [words in-a-row row]} refusal
         n (or in-a-row 0)]
     (if (and granted? (= :clear-refusal stage))
       (str "  Owed now: clear the refused landing — at landing-refused. The landing the person granted with Land was "
            "refused (" n " in a row; at three the person is asked), in these words:\n" (quoted words) "\n"
-           "  Their Land still stands: never ask them whether to land, and it is not offered to them again. Direct, "
-           "without asking the person, the unit whose working copy holds the change to: fetch and rebase onto "
-           "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
-           "base and push it —; resolve the conflicts; run `bb nido:test` and `bb nido:land:check` (for a PR project, "
-           "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy "
-           "and report what it printed. The unit asks the person through the core instead of landing only when it "
-           "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
-           "break — naming it in the ask; anything else it clears itself."
-           (when pr-owed? pr-first))
+           "  Their Land still stands: never ask them whether to land, and it is not offered to them again. "
+           (if (:all? left)
+             (waits-for-left-alone left)
+             (str "Direct, without asking the person, the unit whose working copy holds the change to: fetch and rebase onto "
+                  "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
+                  "base and push it —; resolve the conflicts; run `bb nido:test` and `bb nido:land:check` (for a PR project, "
+                  "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy "
+                  "and report what it printed. The unit asks the person through the core instead of landing only when it "
+                  "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
+                  "break — naming it in the ask; anything else it clears itself."
+                  (when pr-owed? pr-first)
+                  (except-left-alone left))))
       (str "  Owed: the person — at landing-refused, and it is the person's to decide. "
            (if granted?
              (str "The landing the person granted was refused " n " times in a row, in these words:\n"
@@ -813,9 +863,13 @@
    state (`refusal-direction`). `granted?` says the core holds the person's :merge grant, which the
    pipeline cannot see: under it a candidate or a published change is the unit's to land, told in
    every brief until a merge spends the grant, so a landing cut off before it merged or was refused
-   is directed again. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`)."
-  [{:keys [at stage mode person held-by project ws-id]} granted? pr-owed?]
+   is directed again. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`).
+   `left` names the units directed nothing now (`left-alone`): with no other unit open, what is owed
+   is named and directed to nobody."
+  [{:keys [at stage mode person held-by project ws-id]} granted? pr-owed? left]
   (let [at   (some-> at name)
+        landing? (boolean (and granted? (= :land stage) (#{"release-candidate" "published" "land-granted"} at)))
+        directs? (boolean (and stage (or landing? (not (or person (= :release mode))))))
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it. To act once it lets go, set a watch {kind: review-claim-free} and end your job."))]
     (str
@@ -823,7 +877,14 @@
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
-       (and granted? (= :land stage) (#{"release-candidate" "published" "land-granted"} at))
+       (and directs? (:all? left))
+       (str "  Owed now: " (if landing?
+                             "the landing the person granted with Land"
+                             (name stage))
+            " — at " at ". " (waits-for-left-alone left)
+            (when landing? " Their Land still stands: never ask them to press Land again."))
+
+       landing?
        (str "  Owed now: the landing the person granted with Land — at " at ". Their Land still stands and no "
             "landing has merged under it: never ask them to press Land again. Unless a job of that unit is "
             "active — then wait to hear it end — or it owes a rebase said under Rebase, which goes first, direct the "
@@ -917,6 +978,7 @@
        :else
        (str "  Owed now: " (name stage) " (" (name mode) ") — at " at ". Direct a unit to do it; `" nido-verb
             " nido:owed` in its working copy names it."))
+     (when (and directs? (not (:all? left))) (except-left-alone left))
      held)))
 
 (defn- recipe-lines
@@ -928,6 +990,7 @@
    direction takes the place of every line but the first, which says where the recipe stands."
   [state owed]
   (let [l        (:ledger state)
+        left     (left-alone state)
         kinds    (set (map :kind l))
         recorded (filter kinds [:intent :design :design-cleared])
         lines    (cond
@@ -938,19 +1001,21 @@
           [(str "Recipe: running, and the design is NOT cleared"
                 (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
                 ". Until it is, every unit job runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
-           "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the design (/design: envisioned against what the project's design already says about the change's scope, and converged by `bb nido:review:design` until it clears)."
+           (str "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the design (/design: envisioned against what the project's design already says about the change's scope, and converged by `bb nido:review:design` until it clears)."
+                (except-left-alone left))
            "  A product question is a design question: put it to the person while designing, never after building."]
 
           :else
           ["Recipe: running, and the design is cleared: unit jobs may change code, to build what the cleared design says."
            (if owed
-             (owed-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state))
+             (owed-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state) left)
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
                   ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
                   "implementation review, `" nido-verb " nido:review:loop` in the unit's working copy, which records "
                   "the :review; then, where the project declares QA, the QA plan and a walk of it that passes. `" nido-verb
                   " nido:owed` in a unit's working copy says which is owed now."))
-           "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."])]
+           (str "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."
+                (except-left-alone left))])]
     (cond
       (not= :landing-refused (:at owed)) lines
       ;; The design reopened under a refused landing: every unit job is read-only on the code, so
@@ -960,7 +1025,7 @@
                        "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
                        "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
                        "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
-      :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state))])))
+      :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state) left)])))
 
 (defn- rebase-instructions
   "What the job started as a unit's rebase onto `project`'s main `onto` is told
@@ -996,11 +1061,7 @@
            :let [{:keys [paths words]} (get-in state [:units unit :rebase :handed-over])
                  why    (str (when (seq paths) (str " It conflicts in " (str/join ", " paths) "."))
                              (when words (str " nido's own tries kept failing: " words ".")))
-                 active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %))
-                                             (not (d/core-rebase? %))
-                                             ;; its first Job, waiting for this very rebase, is no turn under way
-                                             (not (and (= (str unit " first") (:id %)) (d/never-admitted? %))))
-                                       (vals (:jobs state))))]]
+                 active (turn-under-way state unit)]]
        (if active
          (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main." why " A job of it is "
               (name (:status active)) " (" (:id active) "): direct nothing to that unit now and wait to hear "
@@ -1059,8 +1120,9 @@
   (concat
    ["Since you last heard:"]
    (let [refused? (= :landing-refused (:at owed))
-         pr-owed? (landing-owes-pr? state)]
-     (map #(str "- " (describe-item % refused? pr-owed?)) items))
+         pr-owed? (landing-owes-pr? state)
+         left     (left-alone state)]
+     (map #(str "- " (describe-item % refused? pr-owed? left)) items))
    [""
     "Units:"]
    (for [u (sort-by :id (vals (:units state)))]
@@ -1070,7 +1132,7 @@
             (str " — UNKNOWN, to settle: " (str/join ", " (map pr-str ks))
                  (when-let [d (get-in u [:session :cwd])] (str "; its worktree is " d))))))
    (when (some (comp seq :unknowns) (vals (:units state)))
-     ["" settle-unknown-rule])
+     ["" (str settle-unknown-rule (except-left-alone (left-alone state)))])
    (rebase-lines state)
    [""]
    (recipe-lines state owed)))
@@ -1095,7 +1157,8 @@
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
-     "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
+     (str "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
+          (except-left-alone (left-alone state)))
      watch-rule
      chat-rule
      ""]
