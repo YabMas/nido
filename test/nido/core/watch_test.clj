@@ -196,7 +196,16 @@
     (testing "with no watch waiting for it, its coming up is heard by itself"
       (is (= [:unit-ready] (news (-> retried
                                      (step! {:command :withdraw-watch :watch (:id w)})
-                                     (step! up))))))))
+                                     (step! up))))))
+    (testing "a watch that lapsed before the session came up waits for nothing: the coming up is heard by itself"
+      (let [late   (+ t0 d/default-lapse-ms)
+            lapsed (step! retried {:command :fire-watch :watch (:id w) :how :lapsed :now late})]
+        (is (= [:watch-fired] (news lapsed)))
+        (is (= #{:watch-fired :unit-ready} (set (news (step! lapsed up)))))))
+    (testing "a session up at its watch's lapse, before the watch fired, is heard once, as up"
+      (let [fired (step! s {:command :fire-watch :watch (:id w) :how :lapsed :now (+ t0 d/default-lapse-ms)})]
+        (is (= [:watch-fired] (news fired)))
+        (is (= [:fired] (keep :how (vals (:inbox fired)))))))))
 
 (deftest one-readiness-watch-per-unit-session
   (testing "a retry beside an open readiness watch sets none, whoever set it"
