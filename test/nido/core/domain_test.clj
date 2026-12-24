@@ -1,6 +1,8 @@
 (ns nido.core.domain-test
   (:require [clojure.test :refer [deftest is testing]]
+            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [clojure.string :as str]
             [nido.core.domain :as d]
             [nido.core.facts :as facts]
@@ -2079,6 +2081,7 @@
         "a state with nothing to cut is the served state, no count")))
 
 (deftest who-of-a-session-is-up-is-read-off-its-members-and-its-service-jobs
+  ;; States as a core older than :serving serves them: without it, so read off the Jobs themselves.
   (let [st (fn [& {:as m}] (merge {:session-stream {:id "session:p/i"}} m))
         up d/session-members-up]
     (is (= #{"lite"} (up (st :members {"lite" {:lite? true}}))) "a member that runs no service, while it is one")
@@ -2098,6 +2101,136 @@
                        :jobs {"repl" {:status :failed :machine {:opened-at 10} :spec {:service "repl"}}
                               "pg"   {:status :running :machine {:opened-at 10} :spec {:service "pg"}}})))
         "a session's own Postgres still running never says it is up: its JVM died")))
+
+(defn- serving-scan
+  "The ids of the Jobs of Session state `st` that serve, worked out of them all: today's rule written
+   out, sharing nothing with the fold that keeps :serving."
+  [st]
+  (set (for [[id t] (:jobs st)
+             :when (and (not (#{:completed :failed :cancelled} (:status t)))
+                        (not= "pg" (str (get-in t [:spec :service])))
+                        (> (or (get-in t [:machine :opened-at]) 0) (or (:down-at st) 0)))]
+         id)))
+
+(defn- up-scan
+  "Who of Session state `st` is up, by `serving-scan`; `probe` answers for a Session with no Job."
+  [st probe]
+  (set (for [[n m] (:members st)
+             :when (cond (:lite? m)       true
+                         (seq (:jobs st)) (seq (serving-scan st))
+                         probe            (probe m)
+                         :else            false)]
+         n)))
+
+(defn- service [id svc now]
+  (assoc (service-job id) :spec {:service svc} :now now))
+
+(defn- ends [id now]
+  {:command :record-outcome :job id :attempt 1 :outcome :failed :exit {:unrecorded true} :now now})
+
+(deftest a-session-keeps-which-of-its-jobs-serve
+  (let [joined  (steps session-opened
+                       [{:command :record-session-member :name "s" :member {:nrepl-port 7001} :now 1}
+                        {:command :record-session-member :name "lite" :member {:lite? true} :now 1}])
+        up      (steps joined [(service "pg" "pg" 10) (service "repl" "repl" 11) (service "app" "app" 12)])
+        one     (steps up [(ends "repl" 20)])
+        none    (steps one [(ends "app" 21)])
+        downed  (steps up [{:command :commit-session-down :now 30}])
+        again   (steps downed [(service "repl2" "repl" 31)])]
+    (testing "a Session that never opened a Job: nothing serves, so the probe answers for its members"
+      (is (= #{} (:serving joined)))
+      (is (= #{"lite"} (d/session-members-up joined)))
+      (is (= #{"lite" "s"} (d/session-members-up joined (constantly true)))))
+    (testing "its services serve, its database does not"
+      (is (= #{"repl" "app"} (:serving up)))
+      (is (= #{"lite" "s"} (d/session-members-up up (constantly false))) "and no probe is asked"))
+    (testing "one of two ended: the other still serves"
+      (is (= #{"app"} (:serving one)))
+      (is (= #{"lite" "s"} (d/session-members-up one))))
+    (testing "its database alone left running says nobody is up"
+      (is (= #{} (:serving none)))
+      (is (= :running (get-in none [:jobs "pg" :status])))
+      (is (= #{"lite"} (d/session-members-up none (constantly true)))))
+    (testing "a down leaves nothing serving, though its Jobs have yet to end; a start after it serves"
+      (is (= #{} (:serving downed)))
+      (is (= :running (get-in downed [:jobs "app" :status])))
+      (is (= #{"repl2"} (:serving again)))
+      (is (= #{"repl2"} (:serving (steps again [(ends "app" 32)]))) "an older Job's late end takes nothing"))
+    (testing "no other stream's state holds it, whatever its Jobs do"
+      (let [ws (steps ws-born [(open-job "j" ws-owner) {:command :admit-job :job "j" :now 1001}])]
+        (is (not (contains? ws :serving)))
+        (is (not (contains? (steps ws [(assoc (ends "j" 1002) :outcome :completed)]) :serving)))))))
+
+(def ^:private gen-session-move
+  "One move on a Session, and how far the clock moved before it: not at all, forward or back."
+  (gen/tuple (gen/frequency [[5 (gen/tuple (gen/return :open) (gen/elements ["pg" "repl" "app"]))]
+                             [4 (gen/tuple (gen/return :end) gen/nat (gen/elements [:completed :failed :cancelled]))]
+                             [2 (gen/tuple (gen/return :attempt) gen/nat)]
+                             [3 (gen/tuple (gen/return :down))]
+                             [2 (gen/tuple (gen/return :join) (gen/elements ["a" "b" "c"]) gen/boolean)]
+                             [1 (gen/tuple (gen/return :leave) (gen/elements ["a" "b" "c"]))]])
+             (gen/elements [0 0 1 3 -1 -4])))
+
+(defn- session-command
+  "The command `move` is on Session state `st` at `now`, the `i`th of its history; nil when it names a
+   Job and none runs."
+  [st i [op x y] now]
+  (let [running (sort (keep (fn [[id t]] (when (= :running (:status t)) id)) (:jobs st)))
+        job     (when (and (#{:end :attempt} op) (seq running)) (nth running (mod x (count running))))]
+    (case op
+      :open    (service (str "j" i) x now)
+      :end     (when job (assoc (ends job now) :outcome y))
+      :attempt (when job {:command :record-attempt :job job :attempt 1 :enclosure (str "e" i)
+                          :bound {:session session-k} :now now})
+      :down    {:command :commit-session-down :now now}
+      :join    {:command :record-session-member :name x :member (if y {:lite? true} {:nrepl-port 7001}) :now now}
+      :leave   {:command :record-session-member-left :name x :now now})))
+
+(defn- session-met
+  "What of the clock's odd turns `command` meets on Session state `st`: a down in the millisecond a
+   serving Job opened, one at an earlier time than a serving Job's opening."
+  [st {:keys [command now]}]
+  (when (= :commit-session-down command)
+    (let [opened (map #(get-in st [:jobs % :machine :opened-at]) (serving-scan st))]
+      (cond-> #{}
+        (some #(= now %) opened) (conj :down-in-the-same-ms)
+        (some #(< now %) opened) (conj :down-after-the-clock-stepped-back)))))
+
+(defn- serving-as-scanned
+  "The property that, folding a random Session's events with `evolve` one at a time, each state holds
+   :serving, equal to `serving-scan`, and answers who is up as `up-scan` does whatever the probe says.
+   `met`, an atom, counts what `session-met` found."
+  [evolve met]
+  (let [agrees? (fn [st]
+                  (and (contains? st :serving)
+                       (= (serving-scan st) (:serving st))
+                       (= (up-scan st nil) (d/session-members-up st))
+                       (every? #(= (up-scan st %) (d/session-members-up st %))
+                               [(constantly true) (constantly false)])))]
+    (prop/for-all [moves (gen/vector gen-session-move 0 40)]
+      (loop [st session-opened, now 1000, i 0, [[move by] & more :as left] moves]
+        (if (empty? left)
+          true
+          (let [now     (+ now by)
+                command (session-command st i move now)
+                events  (when command (second (d/step st command)))
+                states  (rest (reductions evolve st events))]
+            (when (seq events)
+              (swap! met #(merge-with + % (zipmap (session-met st command) (repeat 1)))))
+            (if (every? agrees? states)
+              (recur (or (last states) st) now (inc i) more)
+              false)))))))
+
+(deftest what-serves-is-what-a-scan-of-the-jobs-finds-after-every-event
+  (let [met (atom {})
+        r   (tc/quick-check 300 (serving-as-scanned d/evolve met) :seed 20261224)]
+    (is (:pass? r) (pr-str (:smallest (:shrunk r))))
+    (is (every? #(pos? (get @met % 0)) [:down-in-the-same-ms :down-after-the-clock-stepped-back])
+        (str "the draws met both odd turns of the clock: " (pr-str @met))))
+  (testing "the property sees a Job's end that leaves it serving"
+    (let [ends-nothing (fn [st e] (cond-> (d/evolve st e)
+                                    (= :job-ended (:event e)) (assoc :serving (:serving st))))]
+      (is (not (:pass? (tc/quick-check 300 (serving-as-scanned ends-nothing (atom {})) :seed 20261224)))))))
 
 (def ^:private registry-now {:qa :browser :landing :push-main})
 

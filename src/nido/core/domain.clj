@@ -126,6 +126,9 @@
                         ; `settled-client-jobs-held` (`:jobs-settled`).
    ;; :job-seq     n    ; how many Jobs the stream has ever opened, which numbers the next one's
                         ; :started. Absent until the first.
+   ;; :serving     #{}  ; on a Session's stream alone, from its opening: the ids of its service Jobs,
+                        ; not its database's, opened after its latest down and not ended
+                        ; (`serves?`) — what `session-members-up` reads.
    ;; :settled-clients [] ; the settled client Jobs held, oldest to settle first. Absent until the first.
    :operator-asks {}    ; ask-id  -> {:id :binds #{job-id} :concerns unit-id|nil :status :content}
    :landing-order #{}   ; #{[before after]}: `after` lands only once `before` has merged
@@ -1045,8 +1048,25 @@
 (defmethod evolve :loop-opened [state {:keys [loop]}]
   (assoc state :loop loop))
 
+(def ^{:malli/schema [:set :string]} database-services
+  "The services a Session runs only to hold its sessions' data — the Postgres a session starts for
+   itself, which `session.services.postgresql` opens as service \"pg\". It answers whether the
+   session's own program does or not, so its Job never says a member is up."
+  #{"pg"})
+
+(defn- serves?
+  "Whether Job `t` of a Session last down at `down` (epoch ms, nil when it never was) says the
+   Session's serving members are up: a service Job, not its database's (`database-services`), opened
+   after that down by the times recorded on both, that has not ended."
+  [down t]
+  (and (not (contains? job-ended-statuses (:status t)))
+       (not (contains? database-services (str (get-in t [:spec :service]))))
+       (> (or (get-in t [:machine :opened-at]) 0) (or down 0))))
+
 (defmethod evolve :session-opened [state {:keys [session]}]
-  (assoc state :session-stream session))
+  ;; :serving is a Session's alone, so it starts here and not in `empty-state`: the Job events every
+  ;; stream shares keep it only where it is held.
+  (assoc state :session-stream session :serving #{}))
 
 (defmethod evolve :operator-opened [state {:keys [operator]}]
   (assoc state :operator-stream operator))
@@ -1061,7 +1081,11 @@
   ;; every down recorded before one could say so did. One that keeps it (:kept, a restart) leaves
   ;; it running on this Session, and one that names another Session leaves it running on that one,
   ;; :dirs being where it runs: what the reaper records it there by, should nobody else.
+  ;; Which Jobs serve is worked out of them all, since the times of a log written before
+  ;; `next-times` gave them may step back: a Job the log holds before this down can read as opened
+  ;; after it.
   (cond-> (assoc state :down-at at)
+    (:serving state) (assoc :serving (into #{} (keep (fn [[id t]] (when (serves? at t) id))) (:jobs state)))
     (not= :kept chat) (update :chat-ends (fnil conj []) (cond-> {:at at}
                                                                  chat (assoc :to chat)
                                                                  dirs (assoc :dirs dirs)))))
@@ -1073,29 +1097,22 @@
   (update state :chat-enclosures (fnil conj [])
           (cond-> {:enclosure enclosure :at at} moved (assoc :moved moved))))
 
-(def ^{:malli/schema [:set :string]} database-services
-  "The services a Session runs only to hold its sessions' data — the Postgres a session starts for
-   itself, which `session.services.postgresql` opens as service \"pg\". It answers whether the
-   session's own program does or not, so its Job never says a member is up."
-  #{"pg"})
-
 (defn ^{:malli/schema [:=> [:cat :map [:? ifn?]] [:set :string]]}
   session-members-up
   "The names of the members of the Session whose stream state is `state` that are up as the core
    knows it [session-members]: one that runs no service while it is a member, and one that does
-   while a service Job of its Session opened since its latest down, not its database's
-   (`database-services`), has not ended — the reaper ends
+   while a Job of its Session serves (`:serving`, which the fold keeps) — the reaper ends
    one whose program is gone. A Session that never opened a Job cannot say whether its services run
    (one brought up before they ran as Jobs): its serving members are up as `unknown-up?` answers of
    each, none when it is not given."
   ([state] (session-members-up state nil))
   ([state unknown-up?]
-   (let [down    (or (:down-at state) 0)
-         jobs    (vals (:jobs state))
-         serving (some #(and (not (contains? job-ended-statuses (:status %)))
-                             (not (contains? database-services (str (get-in % [:spec :service]))))
-                             (> (or (get-in % [:machine :opened-at]) 0) down))
-                       jobs)]
+   (let [jobs    (:jobs state)
+         serving (if-let [ids (:serving state)]
+                   (boolean (seq ids))
+                   ;; A core older than :serving serves a state without it, which this reader works
+                   ;; out of the Jobs. It goes once no such core can be read [readings arc, layer 15].
+                   (boolean (some #(serves? (:down-at state) %) (vals jobs))))]
      (into #{}
            (keep (fn [[n m]]
                    (when (cond (:lite? m)   true
@@ -1407,14 +1424,16 @@
 
 (defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher position]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
-  (assoc-in (started-next state) [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
-                               :attempt 1 :started (job-ordinal state)
-                               :review review :opener launcher
-                               :machine (cond-> {:id job :type type :owner owner :state :pending :opened-at at
-                                                 :admissions [] :attempts []
-                                                 :requests (vec requests) :timeouts (or timeouts {})}
-                                          ;; the commit that opened it, in the log's order
-                                          position (assoc :opened-pos position))}))
+  (let [t {:id job :unit nil :owner owner :type type :status :running :spec spec
+           :attempt 1 :started (job-ordinal state)
+           :review review :opener launcher
+           :machine (cond-> {:id job :type type :owner owner :state :pending :opened-at at
+                             :admissions [] :attempts []
+                             :requests (vec requests) :timeouts (or timeouts {})}
+                      ;; the commit that opened it, in the log's order
+                      position (assoc :opened-pos position))}]
+    (cond-> (assoc-in (started-next state) [:jobs job] t)
+      (and (:serving state) (serves? (:down-at state) t)) (update :serving conj job))))
 
 (defn- starved-ended
   "Job `t` with the Starved wait it was in, if any, closed at `at` into its :starved-ms — the time
@@ -1647,6 +1666,8 @@
                                             ;; the report its Attempt carried, whatever it ended as
                                             (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
                 (under-merge job outcome))
+      (:serving state) (update :serving disj job)
+
       (core-rebase? t) (rebase-tried t (rebase-outcome state t (:output e) detail) at)
 
       (and actions-unknown? unit)

@@ -4223,7 +4223,8 @@
   "Set of session names for `project` that are up — of `names` alone when given, no other session's
    liveness being asked — as the core knows it: the members of the
    project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
-   it is one, and one whose Session has a service Job running. THE liveness oracle of the surfaces: the TUI, the
+   it is one, and one whose Session has a service Job running, which the Session's own state says
+   (`:serving`), so a read works through none of its Jobs. THE liveness oracle of the surfaces: the TUI, the
    board's held rows and winding-down band, the pane's machine facts and bring-down! read this one
    fn; the session band's own mechanics read the registry. Read through the replica's copy of the
    project's Session streams (`session:<project>/…`, their own project as the store keys them), so a

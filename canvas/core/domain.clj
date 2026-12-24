@@ -4,6 +4,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.core.job :as job]
             [canvas.core.rebase :as rebase]
             [fukan.common.typing.malli]))
@@ -72,7 +73,10 @@
     {:signature [:=> [:catn [:content [:maybe :map]]] [:sequential :string]]})
   (Operation evolve
     "Fold one event into a workstream's state."
-    {:signature [:=> [:catn [:state :map] [:event :map]] :map]})
+    {:signature [:=> [:catn [:state :map] [:event :map]] :map]}
+    (Claim a-session-keeps-which-jobs-serve
+      "The state a Session's events fold to holds, as :serving after every event, exactly the ids of its service Jobs that are not its database's, were opened after its latest down by the times recorded on both, and have not ended; no other stream's state holds :serving."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation fold
     "The state a workstream's events fold to, from its first."
     {:signature [:=> [:catn [:events [:sequential :map]]] :map]})
@@ -228,9 +232,12 @@
     {:signature [:=> [:catn [:states [:map-of :string :map]]] [:sequential :map]]})
   (Operation session-members-up
     "The names of a Session's members that are up as the core knows it: one that runs no service
-     while it is a member, one that does while a service Job opened since the latest down has not
-     ended; a Session that never opened a Job answers its serving members by the probe it is given."
-    {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]})
+     while it is a member, one that does while its Session's state says a service Job serves; a
+     Session that never opened a Job answers its serving members by the probe it is given."
+    {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]}
+    (Claim up-is-read-from-what-serves
+      "session-members-up answers a member that runs services as up exactly when its Session's :serving names a Job, or, where its Session never opened one, when the probe it is given says so. It works the same answer out of the Jobs themselves only for a state without :serving, which a core older than that key serves."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation session-chat-conversations
     "The conversations the Session whose stream state it is recorded its chat running since a
      down last ended its chat or left it to another Session: those its next down's AccountingRow carries."
