@@ -505,6 +505,10 @@
     "Drop every penned workstream still at :incoming and older than `max-age-ms`, in its work
      records and in the core. Answers their ids."
     {:signature [:=> [:catn [:project :project/id] [:max-age-ms :int] [:now-ms :int]] [:vector :string]]})
+  (Operation carry-closes!
+    "Close in the core every workstream its ledger holds closed and the core still holds open, once
+     nothing on it is left to finish. Answers their ids."
+    {:signature [:=> [:catn [:project :project/id]] [:vector :string]]})
   (Operation drain-fire!
     "Carry out one fire a drain source emitted, with lane-drain reaching the core."
     {:signature [:=> [:catn [:fire :any]] :any]})

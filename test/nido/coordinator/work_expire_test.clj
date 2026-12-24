@@ -45,6 +45,23 @@
        (is (= [[id :drop]] @dropped))
        (is (= :dropped (:outcome (workstream/closure (workstream/read-ws :p id))))))))
 
+(deftest an-expiry-closes-only-what-the-core-dropped-first
+  ;; [an-expiry-is-the-core-s-drop-first]
+  (with-store
+    #(let [id      (penned!)
+           closure (fn [] (workstream/closure (workstream/read-ws :p id)))
+           asked   (atom [])
+           sweep!  (fn [decision]
+                     (with-redefs [work/core-open?    (constantly true)
+                                   work/core-resolve! (fn [_ ws-id _ _] (swap! asked conj [ws-id (closure)]) {:decision decision})]
+                       (work/expire-stale! :p 1000 (later))))]
+       (is (= [] (sweep! :core-refused)))
+       (is (nil? (closure)) "refused by the core, it stays open in both")
+       (is (= [id] (sweep! :dropped)))
+       (is (= [[id nil] [id nil]] @asked) "the core is asked before the ledger is closed")
+       (is (= [] (sweep! :dropped)))
+       (is (= 2 (count @asked)) "one its ledger holds closed is left alone"))))
+
 (deftest a-move-landing-after-the-listing-keeps-it-open-in-both
   (with-store
     #(let [id      (penned!)

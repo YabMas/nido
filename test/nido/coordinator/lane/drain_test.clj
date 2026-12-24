@@ -299,7 +299,9 @@
             (let [[s :as slices] (drain/slices (ws/read-ws p d))]
               (is (= 1 (count slices)))
               (is (= {:outcome :dropped :by :nido}
-                     (select-keys (ws/closure (ws/read-ws p (:ws-id s))) [:outcome :by]))))))))))
+                     (select-keys (ws/closure (ws/read-ws p (:ws-id s))) [:outcome :by])))
+              (is (= [true :dropped] ((juxt :closed? :closed-as) (get @(:states *core*) (:ws-id s))))
+                  "in the core as on its ledger"))))))))
 
 (deftest a-replayed-start-leaves-a-slice-whose-unit-opened-alone
   (with-tmp

@@ -439,7 +439,7 @@
           (read-ws project (:id w)))
       w)))
 
-(declare record-status! closure newest-choice)
+(declare record-status! closure newest-choice locked)
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:? [:enum :person :nido :backfill]]] :Workstream]}
   advance-stage!
@@ -551,6 +551,31 @@
                     (core-act! project ws-id {:command :close-workstream :stop? true :outcome :dismissed} #{:workstream-closed})
                     (when-not (= :dismissed (:outcome (closure w)))
                       {:format :closed :outcome :dismissed :by :person}))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map :keyword] :any]] [:maybe [:vector :map]]]}
+  carry-close!
+  "Close workstream `ws-id` in the core as its ledger already holds it closed, and answer the
+   operator asks that close withdrew, nil where this call closed nothing: only while the core holds
+   it open and `over?` — a function of its core state and the outcome the ledger names — says
+   nothing on it has still to finish, which the core decides again on the state the close commits
+   on: a job started meanwhile runs on, and a later call closes it. What is left open on it
+   ends with it. Some closes are written by the workstream's own turn, which the core cannot close
+   under without ending it, and some by a process that stopped before it told the core. Decided
+   under the ledger's append lock, so neither a restore nor a reopening is taken for such a close."
+  [project ws-id over?]
+  (locked project ws-id
+    (fn []
+      (let [{:keys [outcome]} (some-> (read-ws project ws-id) closure)
+            st (core-state project ws-id)
+            k  (client/ws-key project ws-id)]
+        (when (and outcome (not (:closed? st)) (not (:discarded? st)) (over? st outcome))
+          ;; A key of its own each time: a refusal is kept under the key it answered, and one over a
+          ;; job since ended would answer every later call.
+          (when-let [events (:events (client/command! k (str "carry-close/" k "/" (random-uuid))
+                                                      {:command :close-workstream :stop? true :when-finished? true
+                                                       :outcome outcome}))]
+            (vec (for [e events :when (= :operator-ask-withdrawn (:event e))]
+                   (get-in st [:operator-asks (:ask e)] {:id (:ask e)})))))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Workstream]}
   restore!

@@ -429,6 +429,8 @@
                 (not (:discarded? state))
                 (or (not (:closed? state)) (= :between-phases (:closed-as state))))))
 
+(declare attempt-awaited?)
+
 (def machine-ask-kinds
   "The operator-ask kinds the machine raises about itself — a failure no decision was waiting on.
    The person answering one is what recovers it, but nothing in it asks them to decide anything:
@@ -439,6 +441,20 @@
   "Whether operator ask `a` is a machine-side failure (`machine-ask-kinds`), not a question."
   [a]
   (contains? machine-ask-kinds (:kind a)))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :keyword]] :boolean]} finished-for?
+  "Whether the workstream of `state` has nothing left on it to finish, were it closed for
+   `outcome`: no job runs or is about to resume, and no cancelled one's process is still to end
+   (`attempt-awaited?`) — the close takes the session down it works in. Between phases the board still shows the person
+   what is asked, so a question to them, or a job whose call has yet to reach them, holds it too;
+   on any other close nobody is shown it, and the close withdraws it. That its conductor stopped is
+   no question (`machine-ask?`)."
+  [state outcome]
+  (let [jobs (vals (:jobs state))]
+    (and (not-any? #(or (#{:running :resolved} (:status %)) (attempt-awaited? %)) jobs)
+         (or (not= :between-phases outcome)
+             (and (every? machine-ask? (awaiting-person state))
+                  (or (boolean (:conductor-stopped? state)) (not-any? #(= :asked (:status %)) jobs)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-recorded?
   "Whether job `t`'s current Attempt has its record committed (`:record-attempt`): once it has, a
@@ -3245,13 +3261,17 @@
 ;; workstream closed already too: a close between phases leaves its running jobs to finish; with
 ;; `:settle-only? true` it closes nothing: a workstream still open is refused. `:outcome` is what the
 ;; close is for, as its ledger entry will name it, from a caller that knows: a question asked before
-;; that entry is written is then already the person's when the close is between phases.
-(defmethod decide :close-workstream [state {:keys [now stop? settle-only? outcome]}]
+;; that entry is written is then already the person's when the close is between phases. With
+;; `:when-finished? true`, a caller that means to end nothing under way is answered from the state
+;; this commits on, its own read being older than a job started since (`finished-for?`).
+(defmethod decide :close-workstream [state {:keys [now stop? settle-only? when-finished? outcome]}]
   (let [open    (for [u (vals (:units state)) :when (= :open (:status u))] (:id u))
         settled (concat (settled-by-close state now) (when stop? (stops-of state now)))]
     (cond
       (not (or (nil? outcome) (keyword? outcome))) (refuse :close-outcome-is-a-keyword :outcome outcome)
       (and settle-only? (not (:closed? state))) (refuse :workstream-not-closed)
+      (and when-finished? (:closed? state))     (refuse :workstream-closed)
+      (and when-finished? (not (finished-for? state outcome))) (refuse :work-to-finish)
       (and (:closed? state) (empty? settled)) (refuse :workstream-closed)
       (and (seq open) (not stop?))            (refuse :units-not-landed :units (vec (sort open)))
       (:closed? state)                        (apply accept settled)

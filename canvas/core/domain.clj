@@ -122,6 +122,10 @@
     "Whether an open operator ask holds a UnitOfWork still: one naming it, one naming none, or one
      binding a call of its Jobs."
     {:signature [:=> [:catn [:state :map] [:unit-id :any]] :any] :delegates [awaiting-person]})
+  (Operation finished-for?
+    "Whether nothing on a workstream is left to finish, were it closed for an outcome: no job runs
+     or is about to resume, and between phases no question waits on the person either."
+    {:signature [:=> [:catn [:state :map] [:outcome [:maybe :keyword]]] :boolean]})
   (Operation machine-ask?
     "Whether an open ask is a failure the machine raised about itself — its conductor stopped —
      rather than a question: the person's move on it is a recovery, and no surface lists it as

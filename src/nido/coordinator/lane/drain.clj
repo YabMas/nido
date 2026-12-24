@@ -1273,7 +1273,8 @@
               :when (and (= plan-seq plan)
                          (nil? (slice-session project ws-id))
                          (not (ws/shut? project ws-id)))]
-        (ws/close! project ws-id :dropped nil :nido))
+        (ws/close! project ws-id :dropped nil :nido)
+        (when (core-open? core project ws-id) ((:close! core) project ws-id :dropped)))
       (refuse! (str "No slice starts: " drain-id " is closed") :drain-closed {:ws-id drain-id :plan plan-seq})))
   ;; A drain that cannot start any slice says what it is missing before anything else is asked of
   ;; it [no-slice-without-recipe-and-census].

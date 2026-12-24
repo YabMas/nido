@@ -4271,6 +4271,29 @@
                    id)))
          vec)))
 
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :string]]}
+  carry-closes!
+  "Close in the core every workstream of `project` its ledger holds closed and the core still holds
+   open, with nothing on it left to finish (`domain/finished-for?`, `cws/carry-close!`), saying each with the
+   questions its close withdrew. One that cannot be closed now is left for a later pass, and stops
+   no other. Answers the ids closed."
+  [project]
+  (vec (for [w (cws/project-records project {:open? true})
+             :let [closed    (cws/closure w)
+                   withdrawn (when closed
+                               (try (cws/carry-close! project (:id w) domain/finished-for?)
+                                    (catch Exception e
+                                      (binding [*out* *err*]
+                                        (println (str "nido: closing " (:id w) " in the core failed — " (ex-message e))))
+                                      nil)))]
+             :when withdrawn]
+         (do (println (str "nido: closed " (name project) "/" (:id w) " in the core, as its ledger holds it: "
+                           (some-> (:outcome closed) name)
+                           (when (seq withdrawn)
+                             (str " — withdrew " (str/join ", " (for [{:keys [id content]} withdrawn]
+                                                                  (str id " " (pr-str (:question content)))))))))
+             (:id w)))))
+
 (defn- resolve-ref
   "Resolve `input` — a Notion URL, page id or BR-#### — to {:id :page-id :url :title}, or
    {:error <kw>}."

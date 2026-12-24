@@ -38,6 +38,8 @@
    [nido.platform.process]
    [nido.session.lifecycle]
    [nido.session.state]
+   [nido.boot.intake :as intake]
+   [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core]
    [nido.core.buffer]
@@ -953,6 +955,88 @@
                 (with-redefs [workstream/sessions (fn [& args] (swap! reads inc) (apply sessions args))]
                   (is (= cards (count (#'work/asking-gates :brian))))
                   (is (= cards @reads) "a settled one's sessions are not read"))))))))))
+
+(deftest a-close-only-its-ledger-holds-is-carried-to-the-core-once-nothing-runs
+  (with-tmp
+    (fn [_]
+      (let [mint    (fn [] (:id (workstream/create! :brian {:external-refs []})))
+            command (fn [id c] (is (:events (client/command! (client/ws-key :brian id) (str id "/" (random-uuid)) c))))
+            open!   (fn [id] (command id {:command :open-unit :unit "u" :project "brian" :goal "g"}))
+            run!    (fn [id] (command id {:command :start-job :job "t" :unit nil :spec {:executor :fake :instructions "i"}}))
+            closed? (fn [id] (boolean (:closed? (core-state* id))))]
+        (testing "a workstream whose own turn closed it: the turn ends as it would, then it is closed"
+          (let [id (mint)]
+            (open! id) (run! id)
+            (workstream/close! :brian id :done nil :nido)
+            (is (= [] (work/carry-closes! :brian)))
+            (is (= [:running false] [(get-in (core-state* id) [:jobs "t" :status]) (closed? id)]))
+            (command id {:command :record-outcome :job "t" :attempt 1 :outcome :completed})
+            (is (re-find (re-pattern (str "closed brian/" id " in the core, as its ledger holds it: done"))
+                         (with-out-str (is (= [id] (work/carry-closes! :brian))))))
+            (is (= [:completed true :done] [(get-in (core-state* id) [:jobs "t" :status]) (closed? id)
+                                            (:closed-as (core-state* id))]))
+            (is (= "" (with-out-str (is (= [] (work/carry-closes! :brian))))) "once, and said once")))
+        (testing "a job the core starts after the pass looked, and before it closes, runs on"
+          (let [id (mint)]
+            (workstream/close! :brian id :done nil :nido)
+            (is (nil? (workstream/carry-close! :brian id (fn [_ _] (run! id) true))))
+            (is (= [:running false] [(get-in (core-state* id) [:jobs "t" :status]) (closed? id)]))
+            (command id {:command :record-outcome :job "t" :attempt 1 :outcome :completed})
+            (is (= [id] (work/carry-closes! :brian)) "and a later pass closes it")))
+        (testing "a birth whose unit never opened"
+          (let [id (mint)]
+            (workstream/close! :brian id :dropped nil :nido)
+            (is (= [id] (work/carry-closes! :brian)))
+            (is (closed? id))))
+        (testing "one given up on its ledger alone, its conductor's stop still asking"
+          (let [id (mint)]
+            (stop-conductor! id)
+            (workstream/close! :brian id :dismissed nil :person)
+            (is (= [id] (work/carry-closes! :brian)))
+            (is (closed? id))
+            (is (not (contains? (nido.coordinator.work.core/asking :brian) id)))))
+        (testing "one settled between phases again, its conductor's stop still asking or nothing at all"
+          (let [stopped (mint) quiet (mint)]
+            (stop-conductor! stopped)
+            (open! quiet)
+            (doseq [id [stopped quiet]] (workstream/close! :brian id :between-phases))
+            (is (= #{stopped quiet} (set (work/carry-closes! :brian))))
+            (is (empty? (nido.coordinator.work.core/asking :brian)))))
+        (testing "between phases a question to the person is left to them"
+          (let [id (mint) t "conductor-conductor stopped 1"]
+            (raise-person-ask! id "conductor stopped 1" "Ship it?")
+            (workstream/close! :brian id :between-phases)
+            (is (= [] (work/carry-closes! :brian)) "told from a stop by its kind, never its name")
+            (is (contains? (nido.coordinator.work.core/asking :brian) id))
+            (command id {:command :answer-operator-ask :ask "conductor stopped 1" :answer "yes" :by :person})
+            (is (= [] (work/carry-closes! :brian)) "answered, the turn that asked is still to resume")
+            (command id {:command :resume-job :job t})
+            (command id {:command :record-outcome :job t :attempt 2 :outcome :completed})
+            (is (= [id] (work/carry-closes! :brian)))))
+        (testing "between phases a call that has yet to reach the person holds it too"
+          (let [id (mint)]
+            (run! id)
+            (command id {:command :record-outcome :job "t" :attempt 1 :outcome :asked
+                         :call {:id "call-1" :question "Which way?"}})
+            (workstream/close! :brian id :between-phases)
+            (is (= [] (work/carry-closes! :brian)))))
+        (testing "on any other close nobody is shown the question, so the close withdraws it, saying which"
+          (doseq [outcome [:dismissed :done]]
+            (let [id (mint)]
+              (raise-person-ask! id "ask-1" "Ship it?")
+              (workstream/close! :brian id outcome)
+              (is (re-find (re-pattern (str "closed brian/" id " in the core, as its ledger holds it: "
+                                            (name outcome) " — withdrew ask-1 \"Ship it\\?\""))
+                           (with-out-str (is (= [id] (work/carry-closes! :brian))))))
+              (is (= [true :withdrawn :cancelled]
+                     [(closed? id) (get-in (core-state* id) [:operator-asks "ask-1" :status])
+                      (get-in (core-state* id) [:jobs "conductor-ask-1" :status])])))))
+        (testing "one open on its ledger, or reopened since, is left open"
+          (let [open (mint) back (mint)]
+            (workstream/close! :brian back :done)
+            (workstream/reopen! :brian back :in-progress)
+            (is (= [] (work/carry-closes! :brian)))
+            (is (= [false false] (map closed? [open back])))))))))
 
 (deftest the-pane-s-gate-is-the-list-s-card
   (with-tmp
@@ -2908,6 +2992,34 @@
             (is (= :answered (:decision (work/core-resolve! :brian id :reply {:text "Yes"}))))
             (is (not= :asked (get-in (st) [:jobs "c1" :status])) "its answer reaches the job that asked")))))))
 
+(deftest the-gate-opens-the-next-phase-alike-after-a-carried-close-and-a-landing-s
+  ;; [awaiting-gate-on-the-board-gate-reopens]
+  (with-tmp
+    (fn [_]
+      (let [cmd!  (fn [id k c] (is (:events (client/command! (client/ws-key :brian id) (str id "/" k) c))))
+            stand (fn [id] (let [st (core-state* id)]
+                             [(boolean (:closed? st)) (:closed-as st) (count (:notices st))
+                              (empty? (filter #(= :open (:status %)) (vals (:units st))))]))
+            landed (landed-between-phases!)
+            round  (landed-between-phases!)]
+        (doseq [id [landed round]]
+          (cmd! id "open" {:command :open-unit :unit "u" :project "brian" :goal "g"})
+          (cmd! id "merge" {:command :record-merge :unit "u"})
+          (cmd! id "close" {:command :close-workstream :outcome :between-phases}))
+        (with-redefs [nido.coordinator.lane.start/start-ticket! (constantly nil)]
+          (work/file-findings! :brian round {:items [{:summary "A" :severity :tweak}]}))
+        (cmd! round "fix" {:command :open-unit :unit "fix" :project "brian" :goal "g"})
+        (findings/resolve! :brian round ["f1"] "commit abc")
+        (is (= [round] (work/carry-closes! :brian)))
+        (is (= [true :between-phases 0 true] (stand landed) (stand round)))
+        (doseq [id [landed round]]
+          (is (= {:decision :phase-opened :opened "the old path is removed" :phase 2 :of 2}
+                 (work/resolve-gate! :brian id :assert-gate "quiet for a week"))))
+        (is (= [false nil 1 true] (stand landed) (stand round)) "reopened, its conductor told once")
+        (is (= [] (work/carry-closes! :brian)) "and a phase under way is closed by nobody")
+        (doseq [id [landed round]]
+          (cmd! id "next" {:command :open-unit :unit "u2" :project "brian" :goal "g"}))))))
+
 (deftest restore-refuses-a-workstream-between-phases
   (with-tmp
     (fn [_]
@@ -3209,6 +3321,9 @@
             "the thread workstream files nothing itself")
         (is (= ["100.0" "100.0"] (map :thread-ts (:posted c))) "both links go into the thread")
         (is (= :done (:outcome (workstream/closure (workstream/read-ws :brian (:id ws))))))
+        (#'intake/settle-project! :brian)
+        (is (= [false true true] (map #(work/core-open? :brian (:id %)) [ws ta tb]))
+            "and is then closed in the core, its tickets' left open")
         (is (empty? (:started c)) "nothing is driven before a person accepts it")
         (is (tickets/held-by-gate? :brian "BR-4901"))))))
 

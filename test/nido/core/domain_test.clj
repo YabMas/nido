@@ -342,6 +342,30 @@
                            {:command :raise-operator-ask :ask "a1" :binds ["t1"] :content ready}))]
         (is (= :units-not-landed (refusal s {:command :close-workstream})))))))
 
+(deftest a-close-of-what-is-finished-is-refused-over-work-under-way
+  ;; [a-close-of-what-is-finished-ends-no-work]
+  (let [close     (fn [outcome] {:command :close-workstream :stop? true :when-finished? true :outcome outcome})
+        [running] (run (conj two-units {:command :start-job :job "k1" :unit nil :spec spec}))
+        [asking]  (run (conj two-units
+                             {:command :start-job :job "t2" :unit "babel" :spec spec}
+                             {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
+                             {:command :raise-operator-ask :ask "a1" :binds ["t2"] :concerns "babel" :content ready}))
+        [idle]    (run two-units)]
+    (doseq [outcome [:done :between-phases]]
+      (is (= :work-to-finish (refusal running (close outcome))) "a job that runs is never ended by it"))
+    (testing "a cancelled job holds it until its process has ended"
+      (let [[held] (run (conj two-units {:command :start-job :job "t1" :unit "brian" :spec spec}
+                              {:command :hold-unit :unit "brian"}))
+            [gone] (d/step held {:command :record-outcome :job "t1" :attempt 1 :outcome :completed})]
+        (is (= :cancelled (get-in held [:jobs "t1" :status])))
+        (is (= :work-to-finish (refusal held (close :done))))
+        (is (nil? (refusal gone (close :done))))))
+    (is (= :work-to-finish (refusal asking (close :between-phases))) "between phases a question holds it")
+    (is (nil? (refusal asking (close :done))) "any other close withdraws the question")
+    (let [[closed _ r] (d/step idle (close :done))]
+      (is (= [nil true] [r (:closed? closed)]) "open units alone do not hold it")
+      (is (= :workstream-closed (refusal closed (close :done)))))))
+
 (deftest a-close-told-to-stop-ends-what-runs-in-one-commit
   (let [at    {:now 100}
         [s]   (run (conj two-units

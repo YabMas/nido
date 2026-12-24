@@ -241,6 +241,13 @@
      then settled :dismissed on its ledger."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Workstream]
      :delegates [closure append-lock-path]})
+  (Operation carry-close!
+    "Close a workstream in the core as its ledger already holds it closed, where the core still
+     holds it open and `over?` says nothing on it has still to finish; the asks that withdrew, nil
+     where it closed nothing."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]
+                            [:over? [:=> [:cat :map :keyword] :any]]] [:maybe [:vector :map]]]
+     :delegates [read-ws closure append-lock-path]})
   (Operation restore!
     "Undo a dismissal for a person: reopened in the core, then on its ledger at :triaging."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Workstream]

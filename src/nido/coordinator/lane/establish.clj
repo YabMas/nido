@@ -196,17 +196,20 @@
 
 ;; ── the person's acts ───────────────────────────────────────────────────────
 
+(declare close-in-core!)
+
 (defn ^{:malli/schema [:=> [:cat :map :project/id [:string {:min 1}]] :workstream/id]}
   start!
   "Start an Establish workstream on a candidate pattern: its :establish birth, then its unit
    opened in the core, activated, with session-brief as its first turn. Answers its ws-id. An open
-   that throws closes the new workstream on its ledger, dropped, before the throw goes on, so no
-   workstream reads as stress-testing with no session to do it; starting again starts afresh."
+   that throws closes the new workstream, dropped, on its ledger and then in the core — where a
+   core away leaves it to `work/carry-closes!` — before the throw goes on, so no workstream reads as stress-testing with no session to do it; starting again starts afresh."
   [core project candidate]
   (let [id (est/start-establish! project candidate)]
     (try ((:open! core) project id (session-brief project id))
          (catch Throwable t
            (ws/close! project id :dropped nil :nido)
+           (try (close-in-core! core project id) (catch Exception _ nil))
            (throw t)))
     id))
 

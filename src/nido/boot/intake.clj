@@ -1041,6 +1041,14 @@ exit \"${PIPESTATUS[0]}\"")
                        (println "nido intake: expired the output of" files "finished fukan check(s),"
                                 (quot bytes (* 1024 1024)) "MB"))))))
 
+(defn- settle-project!
+  "Bring what the core holds of `project` up to its ledgers: each drain's wakes, each close only a
+   ledger holds, and each notice still owed."
+  [project]
+  (work/drain-wakes! project)
+  (work/carry-closes! project)
+  (work/renewal-wakes! project))
+
 (defn- hygiene! [now-ms]
   (expire-outputs! now-ms)
   (when (due? :reclaim now-ms (:reclaim-interval-ms defaults))
@@ -1060,7 +1068,7 @@ exit \"${PIPESTATUS[0]}\"")
     (doseq [p (registered-projects)]
       (work/expire-stale! p (:inbox-expiry-ms defaults) now-ms)))
   (when (due? :drain-wakes now-ms (:drain-wakes-interval-ms defaults))
-    (doseq [p (registered-projects)] (work/drain-wakes! p) (work/renewal-wakes! p))))
+    (doseq [p (registered-projects)] (settle-project! p))))
 
 (defonce ^:private !recipes-bound? (atom false))
 

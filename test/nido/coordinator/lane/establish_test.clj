@@ -12,6 +12,7 @@
    [nido.coordinator.record.establish :as est]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]
+   [nido.coordinator.work :as work]
    [nido.platform.project :as project]))
 
 (def ^:private p :nido)
@@ -184,7 +185,19 @@
                                   p "candidate")))
         (let [[w] (remove #(before (:id %)) (ws/project-records p))]
           (is (est/establish? w))
-          (is (= :closed-unconcluded (est/establish-position (ws/read-ws p (:id w))))))))))
+          (is (= :closed-unconcluded (est/establish-position (ws/read-ws p (:id w)))))
+          (is (true? (get-in @(:states core) [(:id w) :closed?])) "and it is closed in the core too"))))))
+
+(deftest a-start-that-fails-with-the-core-away-still-says-why-and-its-close-is-carried-later
+  (with-tmp
+    (fn [core]
+      (let [away (fn [why] (fn [& _] (throw (ex-info why {}))))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no open"
+                              (lane/start! (assoc core :open! (away "no open") :close! (away "no close")) p "candidate")))
+        (let [[w] (ws/project-records p {:open? true})]
+          (is (= :dropped (:outcome (ws/closure w))))
+          (is (= [(:id w)] (work/carry-closes! p)))
+          (is (empty? (ws/project-records p {:open? true}))))))))
 
 (defn- sh! [dir & argv]
   (let [r (apply babashka.process/shell {:dir (str dir) :out :string :err :string :continue true} argv)]
