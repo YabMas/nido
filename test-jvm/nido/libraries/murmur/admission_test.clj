@@ -605,6 +605,35 @@
                 (is (= (count tail) (dec (get-in (engine/value e) [:state :pos]))))))
             (finally (groups/close-store! g))))))))
 
+;; As the review found it: only the relation a later fact mends names x1, whose rows fail another.
+(defn target-of [{:keys [s]} {:keys [c]}] (for [r (vals c)] {:s s :target (:target r)}))
+
+(def ^:private named-by-the-mended
+  (:ok (vocab/vocabulary
+        {:base {:p {:key [:s :n] :attrs {:s :string :n :int :v :int}}
+                :q {:key [:s :n] :attrs {:s :string :n :int :v :int}}
+                :c {:key [:s :n] :attrs {:s :string :n :int :target :string}}}
+         :derived {:both {:union [:p :q] :key [:s :n]}
+                   :p-sum {:group-by {:from :p :by [:s] :agg {:total [:sum :v]}}}
+                   :one {:group [:s] :key [:s] :fn `target-of :reads {:c {:rel :c :bounded 1}}}
+                   :one-sum {:join {:left :one :right :p-sum :on [[:target :s]] :bounded {:left 64}} :key [:s :target]}}
+         :admission {:attr :s :admits `admits?} :residency {}})))
+
+(deftest a-start-goes-on-past-the-rows-of-a-key-only-a-mended-relation-names
+  (let [named (fn [n] {:op :assert :rel :c :key ["w1" n] :row {:s "w1" :n n :target "x1"}})
+        lg (log/in-memory named-by-the-mended) g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (run! #(log/append! lg %)
+            [[(row-put :p "x1" 9 3) (row-put :q "x1" 9 4) (named 1) (named 2)]
+             [(row-drop :c "w1" 2)]
+             [(row-drop :q "x1" 9)]])
+      (let [{e :ok :as r} (store/cold-start {:log lg :vocab named-by-the-mended :store g})]
+        (is (some? e) (pr-str r))
+        (when e
+          (is (= {["x1" 9] {:s "x1" :n 9 :v 3}} (:ok (engine/read-rel e :both {}))))
+          (is (= {["w1" "x1"] {:s "w1" :target "x1" :total 3}} (:ok (engine/read-rel e :one-sum {}))))))
+      (finally (groups/close-store! g)))))
+
 ;; A broadcast's row names a key away while the relation reading it is out.
 (defn lit [{:keys [s k]} {:keys [p sig]}] (for [_ (vals p)] {:s s :k k :sigs (count sig)}))
 (defn dark [_ _] [])
