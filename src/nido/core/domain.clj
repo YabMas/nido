@@ -1994,8 +1994,8 @@
    moved here or away with its chat running since a down last ended the Session's chat, as {:dirs
    :conversations :since}: the directories that session's agent runs in, and from when this
    Session's next row carries what is spent there. By the latest record of each: one that came
-   here, from when the Session it came from accounted for it, or this Session's latest down where
-   that is later; one that left counts nowhere here, its `:since` nil — the Session it left to
+   here, from when the Session it came from accounted for it, or from this Session's latest down
+   once that is after it came, an earlier one having accounted for none of it; one that left counts nowhere here, its `:since` nil — the Session it left to
    carries it — until its session is a member here again, from then on."
   [state]
   (let [down     (or (:down-at state) 0)
@@ -2007,10 +2007,11 @@
           :let [back (when to
                        (some (fn [[_ m]] (when (and (in (:worktree m)) (> (:at m) at)) (:at m)))
                              (:members state)))
-                from (if to back since)]]
+                ;; when it came to be metered here, and from when
+                [here from] (if to [back back] [at since])]]
       {:dirs          (vec dirs)
        :conversations (into recorded conversations)
-       :since         (when from (max down from))})))
+       :since         (when from (if (>= down here) down from))})))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]}
   session-chat-windows

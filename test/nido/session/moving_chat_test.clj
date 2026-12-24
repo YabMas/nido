@@ -19,6 +19,7 @@
    [nido.session.engine :as engine]
    [nido.session.engine-test]
    [nido.session.launcher :as launcher]
+   [nido.session.lifecycle :as lifecycle]
    [nido.session.service :as service]
    [nido.session.service-job :as service-job]
    [nido.session.state :as state]))
@@ -286,6 +287,22 @@
             (with-out-str (engine/stop-session! wt-a))
             (is (= [chat] (reap!)) "until the session goes down")))))))
 
+(deftest a-chat-outlives-the-dashboards-restart
+  ;; whose stop is `lifecycle/down!`, a verb of its own that names no chat
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap! removed stopped row]}]
+      (let [chat (chat! "p--ws-1")]
+        (with-redefs [lifecycle/resolve-project (constantly ["p" {:directory (str (fs/parent wt-a))}])]
+          (with-out-str (lifecycle/restart! "a" {:project "p" :path wt-a})))
+        (is (seq @stopped))
+        (is (= "p--ws-1" (engine/resolve-instance-id wt-a)))
+        (is (int? (:down-at (row "p--ws-1"))) "its down is committed")
+        (is (empty? (:chat-ends (row "p--ws-1"))) "and says, itself, that the chat runs on")
+        (is (empty? (reap!)))
+        (is (empty? @removed) "in the session home it was started in")
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)) "until the session goes down")))))
+
 (deftest a-restart-onto-another-runtime-is-a-move-its-chat-outlives
   (run-in :shared
     (fn [{:keys [wt-a chat! reap! row]}]
@@ -359,6 +376,17 @@
         (is (= #{[["/a"] 400]} (reads back)))))
     (is (= :chat-enclosure-not-held
            (:reason (nth (d/step (session-state "s") left) 2))))))
+
+(deftest a-chat-that-comes-after-a-down-is-metered-from-before-it
+  ;; from r, which stays up and accounted for it up to 100, to s, whose own latest down was at 500
+  (let [e     {:id "e" :class :session :owner {:kind :session :id "r"}}
+        s     (session-state "s" {:command :commit-session-down :now 500}
+                             {:command :open-chat-enclosure :enclosure e :now 510
+                              :moved {:since 100 :dirs ["/a"] :conversations #{"c"}}})
+        since (fn [st] (map :since (rest (d/session-chat-windows st))))]
+    (is (= [100] (since s)) "s's row at 500 carried none of it")
+    (is (= [600] (since (first (d/step s {:command :commit-session-down :now 600 :chat :kept}))))
+        "and what a down after it came accounted for is not read again")))
 
 (deftest a-chat-that-left-a-runtime-others-keep-up-is-metered-on-the-one-it-moved-to-alone
   (run-in :shared
