@@ -25,11 +25,11 @@
   {:evidence "test" :owner turn/core-turn :reads [turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim a-run-in-a-scope-of-its-own-systemd-scope
-  "Where the systemd driver encloses, a :job Enclosure is a transient systemd user slice, each process started in it runs in a scope of its own there with TasksMax=run-tasks-max (8000), and what runs in it counts against that, not against nido-core.service."
+  "Where the systemd driver encloses, a :job Enclosure is a transient systemd user slice, each process started in it runs in a scope of its own there whose TasksMax is the Enclosure's task cap — 8000 unless its maker gives another — and what runs in it counts against that, not against nido-core.service."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim no-manager-no-scope
-  "The systemd driver encloses only on Linux, and only in a process where a probe scope running `true` has exited 0 within 10s; in any other, including where systemd-run is not on PATH, no Enclosure that process makes is kernel-enforced. A process probes at most once, when it first needs a driver, and keeps the choice; an Enclosure made before its Launcher is loaded, when nothing can be probed, is made without kernel enforcement."
+  "The systemd driver encloses only on Linux, and only in a process where a probe scope running `true` has exited 0 within 10s; in any other, including where systemd-run is not on PATH, no Enclosure that process makes is kernel-enforced but one whose maker names the container driver, which the probe says nothing of [container-is-opt-in]. A process probes at most once, when it first needs a driver, and keeps the choice; an Enclosure made before its Launcher is loaded, when nothing can be probed, is made without kernel enforcement, with that same exception."
   {:evidence "test" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim no-manager-no-scope-darwin-watchdog
