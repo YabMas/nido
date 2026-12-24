@@ -562,7 +562,7 @@
         enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
         moved {:from {:session "session:p/j" :left-at 30} :dirs ["/a"] :windows [{:since 25 :conversations #{"c"}}]}
         old  (-> vocab/declaration
-                 (update-in [:base :session-down :attrs] dissoc :chat)
+                 (update-in [:base :session-down :attrs] dissoc :chat :dirs)
                  (update-in [:base :chat-enclosure :attrs] dissoc :moved))]
     (with-redefs [vocab/declaration old]
       (let [s (store/open (db-of home))]

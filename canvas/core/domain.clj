@@ -208,6 +208,15 @@
     "What the Session `to` names records of the chat it takes over from the one whose stream state
      it is — its Enclosures, the windows that one has not accounted for, and when it left — or nil."
     {:signature [:=> [:catn [:state :map] [:to :string] [:dirs [:sequential :string]]] [:maybe :map]]})
+  (Operation without-unreceived-leavings
+    "A Session's stream state without each record of a chat leaving it that the Session it names,
+     read in the states given, never received: such a move was never made, so the chat is on this
+     one's row [session-row]."
+    {:signature [:=> [:catn [:state :map] [:others [:map-of :string [:maybe :map]]]] :map]})
+  (Operation uncarried-chats
+    "The commands that record each chat a Session's down left to another on that one, where nobody
+     has: one command for the whole move, named by the Session it left and when."
+    {:signature [:=> [:catn [:states [:map-of :string :map]]] [:sequential :map]]})
   (Operation session-members-up
     "The names of a Session's members that are up as the core knows it: one that runs no service
      while it is a member, one that does while a service Job opened since the latest down has not

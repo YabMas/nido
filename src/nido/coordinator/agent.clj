@@ -926,13 +926,16 @@
    `:chat` says what becomes of the chat, in the same commit [session-enclosure]: nothing ends it;
    :kept leaves it running, for a restart of the same Session; and the Session it moves to, as
    {:session :project :instance-id}, leaves it running there, that Session recorded first, so a
-   move whose destination cannot be recorded commits no down."
-  [{:keys [session measured chat]}]
+   move whose destination cannot be recorded commits no down. `:dirs`, where that chat runs, are
+   committed with it, so the reaper records the chat there where its mover, having died or lost
+   the core since, did not."
+  [{:keys [session measured chat dirs]}]
   (or (when (map? chat) (not-reached (open-session! chat)))
       (let [o (client/command! session (str "down/" session "/" (random-uuid))
                                (cond-> {:command :commit-session-down}
                                  measured (assoc :measured measured)
-                                 chat     (assoc :chat (if (map? chat) (:session chat) chat))))]
+                                 chat     (assoc :chat (if (map? chat) (:session chat) chat))
+                                 (and (map? chat) (seq dirs)) (assoc :dirs (vec dirs))))]
         (or (not-reached o) {:answer :committed :session session}))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
@@ -941,9 +944,13 @@
    runs in `:dirs`: its `:enclosures` and the `:windows` that one has not accounted for, which are
    what the chat is metered from here [session-row]. `:left-at` is when a down left it to `:to`;
    where none did, that Session staying up for others, the leaving is recorded there first, so its
-   next row carries none of the chat, and nothing is recorded here unless it was. Where it then could
-   not be recorded here, that Session is told the chat is its own still. The move is named by the
-   Session it left and when, so one recorded here already is read as recorded and changes nothing.
+   next row carries none of the chat, and nothing is recorded here unless it was. All its Enclosures
+   are recorded here in one commit, so a move is recorded whole or not at all. One not recorded here
+   leaves the chat that Session's own: a leaving nobody received counts for nothing
+   (`nido.core.domain/without-unreceived-leavings`), so nothing is to be undone there, where an undoing
+   could stand beside a record whose answer alone was lost. Such a record is looked for before the
+   move is called not made. The move is named by the Session it left and when, so one recorded here
+   already is read as recorded and changes nothing.
    Answers, a value and never thrown, :recorded — with none to take over too — the core's refusal,
    or that it was not reached."
   [{:keys [from to dirs enclosures windows left-at]}]
@@ -955,19 +962,24 @@
                                              {:command :open-chat-enclosure :enclosure (peek (vec enclosures))
                                               :moved (assoc moved :to k)})]
                       (or (not-reached o) {:left-at (:at (first (:events o)))}))))
-        moved   (assoc moved :from {:session from :left-at (or left-at (:left-at left))})
-        record! (fn [k enc]
-                  (let [o (client/command! k (str "chat-enclosure/" k "/" (:id enc) "/" (random-uuid)) ; one may come back
-                                           {:command :open-chat-enclosure :enclosure enc :moved moved})]
+        origin  {:session from :left-at (or left-at (:left-at left))}
+        here?   (fn [] (let [came (into #{} (comp (filter #(= origin (get-in % [:moved :from])))
+                                                  (map (comp :id :enclosure)))
+                                        (get-in (client/state k) [:state :chat-enclosures]))]
+                         (every? (comp came :id) enclosures)))
+        record! (fn []
+                  (let [o (client/command! k (str "chat-enclosure/" k "/" (:id (first enclosures)) "/" (random-uuid)) ; one may come back
+                                           {:command :open-chat-enclosure :enclosure (first enclosures)
+                                            :beside (vec (rest enclosures)) :moved (assoc moved :from origin)})]
                     (when-not (= :chat-already-carried (get-in o [:refused :reason]))
-                      (not-reached o))))]
+                      (when-let [failed (not-reached o)]
+                        (when-not (and (= :unreachable (:answer failed)) (here?))
+                          failed)))))]
     (cond
       (empty? enclosures) {:answer :recorded}
       (:answer left)      left
       :else (or (when left-at (not-reached (open-session! to)))
-                (when-let [failed (some #(record! k %) enclosures)]
-                  (when-not left-at (record! from (peek (vec enclosures))))
-                  failed)
+                (record!)
                 {:answer :recorded}))))
 
 ;; ── a chat's Enclosure and conversations ─────────────────────────────────────

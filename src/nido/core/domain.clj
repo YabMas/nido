@@ -941,14 +941,17 @@
 (defmethod evolve :operator-day-accounted [state {:keys [day]}]
   (update state :operator-days (fnil conj #{}) day))
 
-(defmethod evolve :session-down [state {:keys [at chat]}]
+(defmethod evolve :session-down [state {:keys [at chat dirs]}]
   ;; The Session's latest down. It ends nothing here: the reaper ends every service Job opened
   ;; before it, and its Enclosure [service-launch-unawaited]; the Session's Owner stays held, so
   ;; its next bring-up opens Jobs under it again. A down that says nothing of the chat ends it, as
   ;; every down recorded before one could say so did. One that keeps it (:kept, a restart) leaves
-  ;; it running on this Session, and one that names another Session leaves it running on that one.
+  ;; it running on this Session, and one that names another Session leaves it running on that one,
+  ;; :dirs being where it runs: what the reaper records it there by, should nobody else.
   (cond-> (assoc state :down-at at)
-    (not= :kept chat) (update :chat-ends (fnil conj []) (cond-> {:at at} chat (assoc :to chat)))))
+    (not= :kept chat) (update :chat-ends (fnil conj []) (cond-> {:at at}
+                                                                 chat (assoc :to chat)
+                                                                 dirs (assoc :dirs dirs)))))
 
 (defmethod evolve :chat-enclosure-opened [state {:keys [enclosure at moved]}]
   ;; Every chat Enclosure the Session opened, kept so the reaper ends each one opened before a
@@ -1927,16 +1930,18 @@
     :else (accept {:event :operator-opened
                    :operator (cond-> (select-keys operator [:id]) now (assoc :at now))})))
 
-(defmethod decide :commit-session-down [state {:keys [now chat]}]
+(defmethod decide :commit-session-down [state {:keys [now chat dirs]}]
   ;; `chat` says what becomes of the Session's chat: nil ends it, :kept leaves it running through
-  ;; a restart, and another Session's id leaves it running there, all in the one commit.
+  ;; a restart, and another Session's id leaves it running there, in `dirs`, all in the one commit.
   (cond
     (not (:session-stream state)) (refuse :not-a-session)
     (nil? now)                    (refuse :down-needs-a-clock)
     (not (or (nil? chat) (= :kept chat)
              (and (string? chat) (seq chat) (not= chat (get-in state [:session-stream :id])))))
     (refuse :down-chat-unreadable)
-    :else (accept (cond-> {:event :session-down :at now} chat (assoc :chat chat)))))
+    :else (accept (cond-> {:event :session-down :at now}
+                    chat                              (assoc :chat chat)
+                    (and (string? chat) (seq dirs)) (assoc :dirs (vec dirs))))))
 
 (defn- chat-since
   "When the Session whose stream state is `state` last stopped holding a chat, by a down that ended
@@ -2104,7 +2109,59 @@
                                :began         (max (apply min (map :at held)) (or joined 0))}])
                 :left-at (when down? (:at (peek ends)))})))))
 
-(defmethod decide :open-chat-enclosure [state {:keys [enclosure now moved]}]
+(defn ^{:malli/schema [:=> [:cat :map [:map-of :string [:maybe :map]]] :map]}
+  without-unreceived-leavings
+  "Session state `state` without each leaving of a chat that the Session it left to, read in `others`
+   by its key, never recorded: its mover lost the core, was refused, or died between the two, and the
+   session never left, so the chat is this one's still and on its row [session-row]."
+  [state others]
+  (let [sid   (get-in state [:session-stream :id])
+        lost? (fn [{:keys [at moved]}]
+                (and (:to moved)
+                     (not-any? #(and (= {:session sid :left-at at} (get-in % [:moved :from]))
+                                     (= (set (:dirs moved)) (set (get-in % [:moved :dirs]))))
+                               (:chat-enclosures (get others (:to moved))))))]
+    (cond-> state
+      (some (comp :to :moved) (:chat-enclosures state))
+      (update :chat-enclosures #(filterv (complement lost?) %)))))
+
+(defn- as-left
+  "Session state `st` as the down `end` that left its chat to another Session left it: what it
+   recorded since says nothing of that chat."
+  [st {:keys [at] :as end}]
+  (let [until (fn [ms] (filterv #(<= (:at %) at) ms))]
+    (-> st
+        (assoc :down-at at :chat-ends (conj (filterv #(< (:at %) at) (:chat-ends st)) end))
+        (update :chat-enclosures until)
+        (update :members (fn [ms] (into {} (filter (fn [[_ m]] (<= (or (:at m) 0) at))) ms))))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map]] [:sequential :map]]}
+  uncarried-chats
+  "The commands, {:key :ws :command}, recording each chat a down of a Session of `states` left to
+   another Session on that one, where it is not recorded yet [session-enclosure] [session-row]: its
+   mover records it right after the down, and one that died or lost the core in between never does.
+   What each records is what its mover would, named by the same move, so whichever lands first is the
+   one. None once the Session it was left to had a down that ended or left what it held since, which
+   is why whoever commits a down of that Session makes them first."
+  [states]
+  (for [[k st] states
+        :when (:session-stream st)
+        {:keys [at to dirs] :as end} (:chat-ends st)
+        :let [dest (get states to)
+              from {:session k :left-at at}]
+        :when (and to (seq dirs) (:session-stream dest)
+                   (not-any? #(>= (:at %) at) (:chat-ends dest)))
+        :let [{:keys [enclosures windows]} (session-chat-to-carry
+                                            (as-left (without-unreceived-leavings st states) end) to dirs)
+              carried (into #{} (keep #(when (= from (get-in % [:moved :from])) (get-in % [:enclosure :id])))
+                            (:chat-enclosures dest))]
+        :when (not-every? (comp carried :id) enclosures)]
+    {:key (str "chat-enclosure/" to "/" (:id (first enclosures)) "/" k "/" at) :ws to
+     :command {:command :open-chat-enclosure :enclosure (first enclosures) :beside (vec (rest enclosures))
+               :completing? true
+               :moved {:from from :dirs (vec dirs) :windows (vec windows)}}}))
+
+(defmethod decide :open-chat-enclosure [state {:keys [enclosure beside now moved completing?]}]
   ;; A Session's chat runs in one Enclosure of its own per bring-up, owned by the Session; a second
   ;; opened before its next down is refused, naming the one that stands. One that came with a chat
   ;; from another Session (`moved`) is that one's by its owner, and stands beside any other. It is
@@ -2113,16 +2170,24 @@
   ;; one session's may come again. The same move recorded twice is refused, and changes nothing.
   ;; One naming the Session a chat left to (`moved`'s :to) opens nothing: it records that the chat run
   ;; in those directories, in an Enclosure this Session holds for others still, is that one's now.
+  ;; One `completing?` a move whose mover did not record it here is refused once a down here ended
+  ;; or left what this Session held since: recorded after it, a chat that ended would be held again.
+  ;; A chat that comes in several Enclosures names the others `beside` the first: all are recorded in
+  ;; the one commit, or none is, so no move is ever half made.
   (let [sid  (get-in state [:session-stream :id])
         {:keys [to from dirs windows]} moved
-        came (fn [e] [(get-in e [:enclosure :id]) (get-in e [:moved :from]) (set (get-in e [:moved :dirs]))])]
+        came (fn [e] [(get-in e [:enclosure :id]) (get-in e [:moved :from]) (set (get-in e [:moved :dirs]))])
+        encs (into [enclosure] beside)
+        carried? (fn [enc] (some #(= (came {:enclosure enc :moved moved}) (came %)) (:chat-enclosures state)))]
     (cond
       (not sid)   (refuse :not-a-session)
       (nil? now)  (refuse :chat-enclosure-needs-a-clock)
-      (not (and (map? enclosure) (string? (:id enclosure)) (= :session (:class enclosure))
-                (if moved
-                  (= :session (get-in enclosure [:owner :kind]))
-                  (= {:kind :session :id sid} (:owner enclosure)))))
+      (not (and (or (empty? beside) (and moved (not to)))
+                (every? #(and (map? %) (string? (:id %)) (= :session (:class %))
+                              (if moved
+                                (= :session (get-in % [:owner :kind]))
+                                (= {:kind :session :id sid} (:owner %))))
+                        encs)))
       (refuse :chat-enclosure-not-the-sessions)
       (and to (or (not (string? to)) (= to sid)))
       (refuse :chat-enclosure-left-to-no-session)
@@ -2132,13 +2197,16 @@
       (refuse :chat-enclosure-moved-from-no-session)
       (and moved (not (and (seq dirs) (seq windows) (every? (comp int? :since) windows))))
       (refuse :chat-enclosure-moved-from-no-time)
-      (and moved (not to) (some #(= (came {:enclosure enclosure :moved moved}) (came %))
-                                (:chat-enclosures state)))
+      (and moved (not to) (every? carried? encs))
       (refuse :chat-already-carried :from from)
+      (and completing? from (>= (chat-since state) (:left-at from)))
+      (refuse :chat-ended-since :from from)
       (and (not moved) (session-chat-enclosure state))
       (refuse :chat-enclosure-open :enclosure (session-chat-enclosure state))
-      :else (accept (cond-> {:event :chat-enclosure-opened :enclosure enclosure :at now}
-                      moved (assoc :moved (select-keys moved [:from :to :dirs :windows])))))))
+      :else (apply accept
+                   (for [enc encs :when (not (and moved (not to) (carried? enc)))]
+                     (cond-> {:event :chat-enclosure-opened :enclosure enc :at now}
+                       moved (assoc :moved (select-keys moved [:from :to :dirs :windows]))))))))
 
 (def ^:private member-keys
   "What a Session records of each session it carries: nido's own decisions about it — its

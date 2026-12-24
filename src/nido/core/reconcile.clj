@@ -358,8 +358,10 @@
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
    A chat's Enclosure is ended the same way once each Session that recorded it has a down
    committed since that neither keeps the chat nor leaves it to another, and nothing is committed
-   of it. The ports kept for a chat that outlived the runtime they were (`:chat-ports`) are let go
-   of, through `:free-ports!`, on every pass that reads each of its Enclosures as holding no process.
+   of its end. A chat a down left to another Session is recorded there where its mover did not
+   (`nido.core.domain/uncarried-chats`). The ports kept for a chat that outlived the runtime they were
+   (`:chat-ports`) are let go of, through `:free-ports!`, on every pass that reads each of its
+   Enclosures as holding no process.
 
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
@@ -455,6 +457,9 @@
                                                 (if (int? code) {:code code} {:unrecorded true}))
                                sample enc)))))))
       (doseq [envelope (unstarted-service-jobs (states))]
+        (await! (submit envelope)))
+      ;; A chat left to another Session whose mover did not record it there.
+      (doseq [envelope (d/uncarried-chats (states))]
         (await! (submit envelope)))
       ;; A Session's chat Enclosures, from the same reading: each one no Session holds any more
       ;; is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its

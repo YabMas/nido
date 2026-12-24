@@ -546,8 +546,7 @@
 (defn- carry-chat!
   "Record the chat the session in `project-dir` ran on runtime `from` on `to`'s Session, which it
    moves to. After a down that left it to `to` (`stays?` false), what it could not record is said,
-   never thrown: the chat runs on either way, and only what it spends from here is missing from
-   `to`'s row. Where `from` stays up for others, its record on `to` is all that keeps the chat when
+   never thrown: that down committed all the record needs, and the core's reaper makes it from there. Where `from` stays up for others, its record on `to` is all that keeps the chat when
    `from` goes down later, so this throws, before the session has left, unless it was recorded.
    Answers the Enclosures it runs in."
   [project-name from to project-dir session-name stays?]
@@ -558,8 +557,8 @@
         (throw (ex-info (str "The session's chat was not recorded on " to ", so the session stays on "
                              from ": " (or (some-> (:reason a) name) (:cause a) (pr-str a)))
                         {:reason :chat-not-carried :from from :to to :answer a})))
-      (println (str "warning: the session's chat was not recorded on " to ", so its tokens are not"
-                    " metered there: " (or (some-> (:reason a) name) (:cause a) (pr-str a)))))
+      (println (str "warning: the session's chat was not recorded on " to ", which the core"
+                    " does itself once it runs: " (or (some-> (:reason a) name) (:cause a) (pr-str a)))))
     (:chats a)))
 
 (defn- no-session?

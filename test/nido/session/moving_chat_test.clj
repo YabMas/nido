@@ -63,7 +63,8 @@
                   :row   (fn [i] (get (states) (client/session-key "p" i)))
                   :reap! (fn []
                            (let [ended (atom [])]
-                             (reconcile/reap! {:states states :submit (constantly nil)
+                             (reconcile/reap! {:states states
+                                               :submit (fn [{:keys [key ws command]}] (client/command! ws key command))
                                                :alive? (constantly true)
                                                :live    (fn [] {:live @running})
                                                :members (fn [id] {:members (if (@running id) [1] [])})
@@ -330,7 +331,8 @@
             (is (= both (:members (state/read-session "p--ws-1"))))
             (is (some #(and (or (nil? (:dirs %)) (some #{wt-a} (:dirs %)))
                             (not (contains? (:but-dirs %) wt-a)))
-                      (d/session-chat-windows (row "p--ws-1")))
+                      (d/session-chat-windows
+                       (d/without-unreceived-leavings (row "p--ws-1") {to (row "p--ws-2")})))
                 "and its chat is metered there still")
             (testing "and made again it moves, its chat outliving the runtime it left"
               (move! wt-a)
@@ -338,6 +340,150 @@
               (is (empty? (reap!)))
               (with-out-str (engine/stop-session! wt-a))
               (is (= [chat] (reap!))))))))))
+
+(deftest a-move-whose-chat-was-not-recorded-where-it-went-is-completed-by-the-reaper
+  ;; the core is lost right after the down that left the chat to the other Session
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap! row]}]
+      (let [chat (chat! "p--ws-1") command! client/command!
+            to   (client/session-key "p" "p--ws-2")
+            came #(filter :moved (:chat-enclosures (row "p--ws-2")))]
+        (service-job/record-chat-conversation! ["p" "p--ws-1"] "conv")
+        (with-redefs [client/command! (fn [k key c]
+                                        (if (and (= k to) (= :open-chat-enclosure (:command c)))
+                                          {:unavailable {:message "no core"}}
+                                          (command! k key c)))]
+          (move! wt-a))
+        (is (= "p--ws-2" (engine/resolve-instance-id wt-a)))
+        (is (empty? (came)))
+        (is (empty? (reap!)) "the chat runs on")
+        (is (= [[chat (:down-at (row "p--ws-1"))]]
+               (map (juxt (comp :id :enclosure) #(get-in % [:moved :from :left-at])) (came))))
+        (let [w (last (d/session-chat-windows (row "p--ws-2")))]
+          (is (= [(:down-at (row "p--ws-1")) #{"conv"}] ((juxt :since :conversations) w))
+              "metered there from when the other accounted for it")
+          (is (some #{wt-a} (:dirs w))))
+        (testing "once, whoever records it again"
+          (reap!)
+          (service-job/carry-chat! "p" "p--ws-1" "p--ws-2" [wt-a (str (state/session-home-dir "p" "a"))])
+          (is (= 1 (count (came)))))
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)) "and it ends with the Session it moved to")
+        (is (= 1 (count (came))) "which records it no more")
+        (is (= :chat-ended-since
+               (:reason (nth (d/step (row "p--ws-2")
+                                     {:command :open-chat-enclosure :completing? true :now 9e15
+                                      :enclosure (:enclosure (first (came)))
+                                      :moved {:from {:session "session:p/other" :left-at 1} :dirs ["/a"]
+                                              :windows [{:since 1}]}}) 2))))))))
+
+(deftest a-chat-is-on-the-row-of-the-session-it-moved-to-though-that-one-is-down-before-the-reaper-ran
+  ;; the core is lost right after the down that left the chat, and answers again for the next one
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap! row]}]
+      (let [chat (chat! "p--ws-1") command! client/command! rows (atom [])
+            to   (client/session-key "p" "p--ws-2")]
+        (service-job/record-chat-conversation! ["p" "p--ws-1"] "conv")
+        (with-redefs [client/command! (fn [k key c]
+                                        (if (and (= k to) (= :open-chat-enclosure (:command c)))
+                                          {:unavailable {:message "no core"}}
+                                          (command! k key c)))]
+          (move! wt-a)
+          (testing "a down that cannot record it is not committed"
+            (is (= :unreachable (:answer (service-job/commit-down! "p" "p--ws-2" [wt-a]))))
+            (is (nil? (:down-at (row "p--ws-2"))))))
+        (let [left (:down-at (row "p--ws-1"))]
+          (with-redefs [sample/dir-conversations       (fn [_ dirs since & _]
+                                                         (if (and (= left since) (some #{wt-a} dirs))
+                                                           {"conv" {"m" {:input 7}}} {}))
+                        sample/dir-codex-conversations (constantly {})
+                        client/command! (fn [k key c]
+                                          (when (= :commit-session-down (:command c))
+                                            (swap! rows conj (get-in c [:measured :conversations])))
+                                          (command! k key c))]
+            (with-out-str (engine/stop-session! wt-a)))
+          (is (= [{"conv" {"m" {:input 7}}}] @rows) "what it spent since it left is on that down's row"))
+        (is (= [chat] (reap!)))))))
+
+(deftest a-chat-in-several-enclosures-moves-whole-or-not-at-all
+  (doseq [fails [:refused :answer-lost]]
+    (testing fails
+      (run-in :shared
+        (fn [{:keys [row]}]
+          (let [from (client/session-key "p" "p--ws-1") to (client/session-key "p" "p--ws-2")
+                enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
+                command! client/command!
+                opened #(service-job/chat-enclosure "p" %)
+                own  (opened "p--ws-1")
+                _    (command! from "came" {:command :open-chat-enclosure :enclosure (enc "e2" "session:p/r")
+                                            :moved {:from {:session "session:p/r" :left-at 1} :dirs ["/r"]
+                                                    :windows [{:since 1}]}})
+                came #(filter :moved (:chat-enclosures (row "p--ws-2")))
+                in-a? (fn [k others]
+                        (boolean (some #(and (or (nil? (:dirs %)) (some #{"/a"} (:dirs %)))
+                                             (not (contains? (:but-dirs %) "/a")))
+                                       (d/session-chat-windows
+                                        (d/without-unreceived-leavings (row k) others)))))
+                a    (with-redefs [client/command!
+                                   (fn [k key c]
+                                     (if (and (= k to) (= :open-chat-enclosure (:command c)))
+                                       (case fails
+                                         :refused     {:refused {:reason :no}}
+                                         :answer-lost (do (command! k key c) {:unavailable {:message "lost"}}))
+                                       (command! k key c)))]
+                       (service-job/carry-chat! "p" "p--ws-1" "p--ws-2" ["/a"]))]
+            (if (= :refused fails)
+              (do (is (= :core-refused (:answer a)))
+                  (is (empty? (came)))
+                  (is (in-a? "p--ws-1" {to (row "p--ws-2")}) "it is the chat of the one it is on still"))
+              (do (is (= :recorded (:answer a)) "found recorded, though the answer was lost")
+                  (is (= #{(:id own) "e2"} (set (map (comp :id :enclosure) (came)))))
+                  (is (= 1 (count (distinct (map :at (came))))) "in one commit")
+                  (is (not (in-a? "p--ws-1" {to (row "p--ws-2")})) "and metered on the one it went to alone")))))))))
+
+(deftest a-chat-in-several-enclosures-its-mover-never-recorded-is-one-command
+  (let [step (fn [st c] (let [[st2 _ r] (d/step st c)] (is (nil? (:refused r)) (pr-str r)) st2))
+        a "session:p/a" b "session:p/b"
+        opened #(step d/empty-state {:command :open-session :session {:id % :project "p" :instance-id %}})
+        enc  (fn [id s] {:id id :class :session :owner {:kind :session :id s}})
+        from (-> (opened a)
+                 (step {:command :open-chat-enclosure :enclosure (enc "e1" a) :now 10})
+                 (step {:command :open-chat-enclosure :enclosure (enc "e2" "session:p/r") :now 11
+                        :moved {:from {:session "session:p/r" :left-at 9} :dirs ["/r"] :windows [{:since 5}]}})
+                 (step {:command :commit-session-down :now 20 :chat b :dirs ["/a"]}))
+        owed (d/uncarried-chats {a from b (opened b)})]
+    (is (= [b] (map :ws owed)))
+    (let [to (step (opened b) (assoc (:command (first owed)) :now 30))]
+      (is (= [["e1" 30] ["e2" 30]] (map (juxt (comp :id :enclosure) :at) (:chat-enclosures to))))
+      (is (empty? (d/uncarried-chats {a from b to})) "owed no more once recorded"))
+    (is (empty? (d/uncarried-chats {a from b (step (opened b) {:command :commit-session-down :now 25})}))
+        "nor to a Session whose chat ended since")))
+
+(deftest a-leaving-nobody-received-leaves-the-chat-on-the-row-of-the-session-it-is-on
+  ;; the core is lost right after the leaving is recorded, so neither the arrival nor its undoing is
+  (run-in :shared
+    (fn [{:keys [wt-a wt-b chat! reap! row]}]
+      (let [chat (chat! "p--ws-1") command! client/command! lost (atom false)
+            reads (atom [])]
+        (service-job/record-chat-conversation! ["p" "p--ws-1"] "conv")
+        (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+        (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                               :project-dir (str wt-a "-checkout") :members {wt-a "a" wt-b "b"}))
+        (with-redefs [client/command! (fn [k key c]
+                                        (if @lost
+                                          {:unavailable {:message "no core"}}
+                                          (let [o (command! k key c)]
+                                            (when (get-in c [:moved :to]) (reset! lost true))
+                                            o)))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"chat was not recorded" (move! wt-a))))
+        (is (= "p--ws-1" (engine/resolve-instance-id wt-a)))
+        (is (some #(get-in % [:moved :to]) (:chat-enclosures (row "p--ws-1"))))
+        (with-out-str (engine/stop-session! wt-b))
+        (with-redefs [sample/dir-conversations       (fn [_ dirs & _] (swap! reads conj dirs) {})
+                      sample/dir-codex-conversations (constantly {})]
+          (with-out-str (engine/stop-session! wt-a)))
+        (is (= 1 (count (filter #(some #{wt-a} %) @reads))) "its down meters the chat, once")
+        (is (= [chat] (reap!)) "and ends it")))))
 
 (deftest a-chat-outlives-the-dashboards-restart
   ;; whose stop is `lifecycle/down!`, a verb of its own that names no chat

@@ -28,6 +28,7 @@
     (doseq [e [{:event :session-down :at 5}
                {:event :session-down :at 5 :chat :kept}
                {:event :session-down :at 5 :chat "session:p/j"}
+               {:event :session-down :at 5 :chat "session:p/j" :dirs ["/a"]}
                {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}}
                {:event :chat-enclosure-opened :at 5 :enclosure {:id "e"}
                 :moved {:from {:session "s" :left-at 4} :dirs ["/a"] :windows [{:since 3 :conversations #{"c"}}]}}]]

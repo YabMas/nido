@@ -223,7 +223,7 @@
       :watch-fired     [[:watch {:watch (:watch e) :op :fired :how (:how e) :observed (:observed e)}]]
 
       ;; Session and operator streams
-      :session-down [[:session-down {:at (:at e) :chat (:chat e)}]]
+      :session-down [[:session-down {:at (:at e) :chat (:chat e) :dirs (:dirs e)}]]
       :session-accounted nil
       :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e) :moved (:moved e)}]]
       :chat-conversation-recorded [[:chat-conversation {:conversation (:conversation e) :at (:at e)}]]
