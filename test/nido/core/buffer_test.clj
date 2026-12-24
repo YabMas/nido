@@ -843,6 +843,33 @@
   (let [t (b/brief "nido/ws" (rebasing-ws {:command :note-main-moved :project "p" :commit "c2" :observed-at 20 :holding []}) [])]
     (is (not (re-find #"Rebase:|owes a rebase" t)))))
 
+(deftest a-refused-landing-directs-no-rebase-the-core-owes
+  ;; [core-owed-rebase-directs-nobody]: clearing the refusal is directed without the rebase
+  (let [newer   {:command :note-main-moved :project "p" :commit "c2" :observed-at 20 :holding []}
+        other   {:command :open-unit :unit "u2" :project "q" :goal "g" :session-cwd "/w2"}
+        refused {:at :landing-refused :stage :clear-refusal :mode :working-copy
+                 :refusal {:words "main moved" :in-a-row 1 :row [{:words "main moved"}]}}
+        said    (fn [& more]
+                  (let [s (assoc (apply rebasing-ws more) :grants {:merge {:by "person" :occurrence 1}})]
+                    [(d/rebases-owed s) (b/brief "nido/ws" s [] refused)]))
+        rebases #"jj rebase|fetch and rebase|rebase its branch"
+        nidos   #"nido itself brings unit u1 onto the moved main: never direct a rebase there"]
+    (testing "the only open unit is the core's to rebase"
+      (let [[owed t] (said newer)]
+        (is (= [["u1" :core]] (map (juxt :unit :by) owed)))
+        (is (not (re-find rebases t)))
+        (is (re-find nidos t))
+        (is (re-find #"entry_kind: rebased, after: \d+" t) "a rebase the core makes wakes nobody, so it is watched")
+        (is (re-find #"nido:workstream:pr:land` again" t) "the refusal is still cleared and landed again")))
+    (testing "beside a unit whose rebase is not the core's, only the core's is excepted"
+      (let [[_ t] (said newer other)]
+        (is (re-find rebases t))
+        (is (re-find nidos t))))
+    (testing "with none the core's, nothing is excepted"
+      (let [[_ t] (said)]
+        (is (re-find rebases t))
+        (is (not (re-find #"nido itself brings" t)))))))
+
 (deftest a-unit-whose-turn-is-active-is-left-to-finish-it
   (doseq [[label more] [["running" [{:command :start-job :job "t1" :unit "u1" :spec spec}]]
                         ["asked"   [{:command :start-job :job "t1" :unit "u1" :spec spec}

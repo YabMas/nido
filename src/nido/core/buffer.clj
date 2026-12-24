@@ -820,6 +820,28 @@
   [words]
   (str/join "\n" (map #(str "      " %) (str/split-lines (str words)))))
 
+(defn- core-rebased
+  "The open units whose rebase the core owes, which nobody is directed to make
+   [core-owed-rebase-directs-nobody]: {:units ids :all? whether every open unit that `left`
+   (`left-alone`) does not name is one, :seq the ledger's newest entry}, or nil when there is none."
+  [state left]
+  (when-let [ids (seq (keep #(when (= :core (:by %)) (:unit %)) (d/rebases-owed state)))]
+    {:units (vec ids)
+     :all?  (every? (into (set ids) (:units left))
+                    (map :id (filter #(= :open (:status %)) (vals (:units state)))))
+     :seq   (d/latest-seq state)}))
+
+(defn- except-core-rebased
+  "What the refusal direction adds while `core` (`core-rebased`) names units: their rebase is
+   nido's, and a refusal only that rebase clears is waited for with a watch, since a rebase the core
+   makes wakes nobody."
+  [{:keys [units] after :seq}]
+  (when (seq units)
+    (str " nido itself brings " (str/join " and " (map #(str "unit " %) units)) " onto the moved main: never direct "
+         "a rebase there, whatever the refusal's words say, and tell that unit to make none. Where only that rebase "
+         "can clear the refusal, direct nothing there yet: set a watch {kind: entry, entry_kind: rebased, after: "
+         after "} and end your job. You also hear it if nido cannot make the rebase.")))
+
 (defn- refusal-direction
   "What the conductor is told at :landing-refused, from `owed`'s :refusal (its :words, :in-a-row
    and :row) and whether the core holds the person's :merge grant (`granted?`). The refusal's words
@@ -827,9 +849,10 @@
    With the grant held and the pipeline owing :clear-refusal (fewer than three in a row) a unit is
    directed to rebase, resolve, re-check and land again, asking the person only when it can name
    what clearing the refusal would break; otherwise the move is the person's, and no unit is
-   directed. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), and `left`
-   names the units directed nothing now (`left-alone`)."
-  [{:keys [stage refusal]} granted? pr-owed? left]
+   directed. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), `left`
+   names the units directed nothing now (`left-alone`), and `core` those whose rebase is the core's
+   (`core-rebased`): the rebase is no step of what they are directed to."
+  [{:keys [stage refusal]} granted? pr-owed? left core]
   (let [{:keys [words in-a-row row]} refusal
         n (or in-a-row 0)]
     (if (and granted? (= :clear-refusal stage))
@@ -838,14 +861,19 @@
            "  Their Land still stands: never ask them whether to land, and it is not offered to them again. "
            (if (:all? left)
              (waits-for-left-alone left)
-             (str "Direct, without asking the person, the unit whose working copy holds the change to: fetch and rebase onto "
-                  "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
-                  "base and push it —; resolve the conflicts; run `bb nido:test` and `bb nido:land:check` (for a PR project, "
+             (str "Direct, without asking the person, the unit whose working copy holds the change to: "
+                  (if (:all? core)
+                    "clear what the refusal names, short of a rebase — for a PR, push its branch —; "
+                    (str "fetch and rebase onto "
+                         "main@origin (`jj git fetch`, then `jj rebase -b @ -d main@origin`) — for a PR, rebase its branch onto its "
+                         "base and push it —; resolve the conflicts; "))
+                  "run `bb nido:test` and `bb nido:land:check` (for a PR project, "
                   "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy "
                   "and report what it printed. The unit asks the person through the core instead of landing only when it "
                   "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
                   "break — naming it in the ask; anything else it clears itself."
                   (when pr-owed? pr-first)
+                  (except-core-rebased core)
                   (except-left-alone left))))
       (str "  Owed: the person — at landing-refused, and it is the person's to decide. "
            (if granted?
@@ -1025,7 +1053,8 @@
                        "  The refusal is worked only once the design clears: direct no unit to rebase, resolve or land it "
                        "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
                        "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
-      :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state) left)])))
+      :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state)
+                                                left (core-rebased state left))])))
 
 (defn- rebase-instructions
   "What the job started as a unit's rebase onto `project`'s main `onto` is told
