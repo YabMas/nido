@@ -50,7 +50,24 @@
                  "gh api -XPUT repos/o/r/pulls/1/merge"
                  "gh api graphql -Fquery=@q.graphql"
                  "gh api \"$ENDPOINT\" -X POST"]]
-      (is (= [{:kind :gh-pr :verb "api"}] (gate/acts cmd "/s")) cmd))
+      (is (= [{:kind :gh-pr :verb "api"}] (map #(dissoc % :unread?) (gate/acts cmd "/s"))) cmd))
+    (testing "one it cannot read says so, and one it can does not"
+      (is (= [true] (map :unread? (gate/acts "gh api graphql -F query=@q.graphql" "/s"))))
+      (is (= [true] (map :unread? (gate/acts "gh api graphql -f query=\"$q\"" "/s"))))
+      (is (= [nil] (map :unread? (gate/acts "gh api -X PUT repos/o/r/pulls/1/merge" "/s")))))
+    (testing "a word it can read in part is read that far"
+      (doseq [cmd ["gh api -X PUT \"repos/o/r/pulls/$n/merge\""
+                   "gh api graphql -f query=\"mutation{mergePullRequest(input:{pullRequestId:\\\"$ID\\\"}){clientMutationId}}\""
+                   "gh api graphql -f query=\"{viewer{login}} $MORE\" -f operationName=M"
+                   "gh api \"$FLAGS\" graphql -f query='{viewer{login}}'"
+                   "gh api repos/o/r/pulls/1/merge -X \"$METHOD\""]]
+        (is (= ["api"] (map :verb (gate/acts cmd "/s"))) cmd))
+      (doseq [cmd ["gh api graphql -f query='{repository(owner:\"o\",name:\"r\"){mergeQueue(branch:\"main\"){entries{totalCount}}}}'"
+                   "gh api graphql -f query='query($n:Int!){repository(owner:\"o\",name:\"r\"){pullRequest(number:$n){merged}}}' -F n=\"$n\" --jq \"$filter\""
+                   "gh api graphql -f query=\"{repository(owner:\\\"o\\\",name:\\\"r\\\"){pullRequest(number:$n){isInMergeQueue}}}\""
+                   "gh api \"repos/o/r/actions/runs/$id/jobs?per_page=100\" --jq '.jobs[]'"
+                   "gh api -X PATCH repos/o/r/pulls/7 -F body=@$D/body.md"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
     (doseq [cmd ["gh api repos/o/r/pulls/1" "gh api repos/o/r/pulls -f draft=false -f title=t"
                  "gh api -X POST repos/o/r/issues/1/comments -f body=x"
                  "gh api graphql -f query='{ viewer { login } }'"]]
@@ -60,10 +77,27 @@
            (gate/acts "bb --config /n/bb.edn nido:design:approve :design-seq 4" "/s")))
     (is (= ["/t/b" nil] (map :dir (gate/acts "cd ../b && bb nido:workstream:pr:land :pr 7; cd \"$D\" && nido workstream:pr:land :pr 7" "/t/a")))
         "in the directory it runs in — nil when a `cd` left it unknown")
-    (is (= [nil] (map :dir (gate/acts "cd ../b && (cd ../a); bb nido:workstream:pr:land :pr 7" "/t/a")))
-        "a subshell's cd does not outlast it, and the gate reads no such scope: the directory is unknown")
+    (is (= ["/t/b" "/t/c" "/t/b"]
+           (map :dir (gate/acts (str "cd ../b && bb nido:workstream:show; (cd ../c; bb nido:workstream:show); "
+                                     "D=$(cd /x && date); bb nido:workstream:pr:land :pr 7")
+                                "/t/a")))
+        "a `cd` in a subshell or a substitution moves only what runs inside it")
     (is (= [nil] (map :dir (gate/acts "pushd ../b && bb nido:workstream:pr:land :pr 7" "/t/a"))))
     (is (= ["nido:workstream:close"] (map :task (gate/acts "nido workstream:close" "/s")))))
+  (testing "a redirection is no word of the command it stands in"
+    (doseq [r [" 2>&1" " > \"$L\" 2>&1" " >$L 2>&1" " </dev/null &> /tmp/l" " >>/tmp/l 2>>\"$E\"" " 2>&1 | tee \"$L\""]]
+      (is (= [{:kind :nido-task :task "nido:workstream:pr:land" :args [":pr" "7"] :dir "/s"}]
+             (gate/acts (str "bb nido:workstream:pr:land :pr 7" r) "/s"))
+          r))
+    (is (= [{:kind :gh-pr :verb "merge"}] (gate/acts "gh pr > /tmp/l merge 12" "/s")) "and hides none that follows it")
+    (is (= [{:kind :push :dir "/s" :args ["git" "push" "-b" "x"]}] (gate/checks "jj git push -b x 2>&1 | tail -3" "/s"))
+        "so a push whose output is redirected is still judged"))
+  (testing "a command substituted inside a quoted word, or in backticks, is run"
+    (doseq [cmd ["out=\"$(gh pr merge 12 2>&1)\"" "echo \"done: $(echo \")\"; gh pr merge 12)\"" "out=`gh pr merge 12`"]]
+      (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts cmd "/s")) cmd))
+    (is (not-any? #{{:kind :gh-pr :verb "merge"}}
+                  (gate/acts "cat > n.md <<'EOF'\nrun `gh pr merge 12`\nEOF" "/s"))
+        "and one a quoted heredoc only writes down is not"))
   (testing "a push is no act"
     (is (= [] (gate/acts "jj git push -b main" "/s")))
     (is (= [] (gate/acts "git push origin HEAD:main" "/s"))))
@@ -212,6 +246,23 @@
           (is (nil? (gate/verdict (bash dir "jj log"))))
           (is (nil? (gate/verdict {:tool_name "Edit" :cwd dir :tool_input {}})))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-gate-that-cannot-run-blocks-only-a-core-turn
+  (let [hook (-> (gate/with-gate {}) :hooks :PreToolUse first :hooks first :command)]
+    (fs/with-temp-dir [d {}]
+      (let [bin (str (fs/create-dirs (fs/path d "bin")))
+            run (fn [bb-exit env command]
+                  (spit (str (fs/path bin "bb")) (str "#!/bin/sh\ncat >/dev/null\nexit " bb-exit "\n"))
+                  (fs/set-posix-file-permissions (fs/path bin "bb") "rwxr-xr-x")
+                  (:exit (p/sh {:in (json/generate-string {:tool_input {:command command}})
+                                :extra-env (merge {"NIDO_CORE_WS" "" "NIDO_CORE_WORK" "" "PATH" (str bin ":" (System/getenv "PATH"))} env)}
+                               "sh" "-c" hook)))]
+        (doseq [env [{"NIDO_CORE_WS" "p/ws"} {"NIDO_CORE_WORK" "work:p/r"}]]
+          (is (= 2 (run 1 env "gh pr merge 1")) "a gate that crashed")
+          (is (= 2 (run 2 env "gh pr merge 1")) "a gate that refused")
+          (is (= 0 (run 0 env "gh pr merge 1")) "a gate that admitted")
+          (is (= 0 (run 1 env "ls")) "a command it is not started for"))
+        (is (= 1 (run 1 {} "gh pr merge 1")) "in a person's session it fails open")))))
 
 (deftest verdict-fails-open
   (let [tmp (repo-copy! "Remove the note")]

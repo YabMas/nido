@@ -17,6 +17,11 @@
     "The `gate-cmd` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [gate/verdict refusal]})
+  (Operation settings-cmd
+    "Print the settings document that installs the gate, which the core asks for once at start and
+     writes into the settings of every run."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [gate/settings-json]})
   (Operation refusal
     "Why a command must not run, or nil: a person's act — an intent, a design grant, a triage
      acceptance, a phase gate, an answer, a landing, a PR merge or a close — run in a turn the core

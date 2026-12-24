@@ -3,7 +3,9 @@
    workstream's core state admits it; a turn the core does not run is the person's."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.string :as str]
             [nido.coordinator.record.workstream :as ws]
+            [nido.coordinator.work.core :as wcore]
             [nido.test.fake-core :as fake-core]
             [tasks.nido-commit-gate :as gate]))
 
@@ -42,11 +44,39 @@
             (is (some? (gate/refusal (bash land out) unit-env)) "a link out of it is another directory")
             (is (some? (gate/refusal (bash (str "cd out && " land) *wt*) unit-env)))
             (is (some? (gate/refusal (bash (str "cd gone && " land) *wt*) unit-env)) "nor one it cannot resolve")))
+        (testing "a granted landing is admitted however its output is kept"
+          (is (nil? (gate/refusal (bash (str "L=$(mktemp); " land " >\"$L\" 2>&1; rc=$?; cat \"$L\"") *wt*) unit-env))))
+        (testing "one the gate cannot match to the grant is told how to run it, not to ask again"
+          (let [why (gate/refusal (bash (str "cd \"$D\" && " land) *wt*) unit-env)]
+            (is (re-find #"Do not ask them again" why))
+            (is (str/includes? why *wt*))))
         (testing "the conductor is granted nothing, and a raw merge is never granted"
           (is (some? (gate/refusal (bash land *wt*) conductor-env)))
           (is (re-find #"even under their grant" (gate/refusal (bash "gh pr merge 12" *wt*) unit-env))))
         (testing "pushing is not a person's act"
           (is (nil? (gate/refusal (bash "jj git push -b feat" *wt*) conductor-env))))))))
+
+(deftest a-core-that-does-not-answer-admits-no-persons-act
+  ;; the host lets a command run once its hook times out, so the gate answers before that
+  (with-redefs [wcore/state (fn [_ _] (Thread/sleep 60000))
+                gate/core-wait-ms 200]
+    (let [env {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}
+          t   (System/currentTimeMillis)]
+      (is (re-find #"core did not answer" (or (gate/refusal (bash land "/x") env) "")))
+      (is (< (- (System/currentTimeMillis) t) 10000))
+      (is (nil? (gate/refusal (bash "bb nido:session:status" "/x") env)) "and holds up nothing else"))))
+
+(deftest a-gh-call-the-gate-cannot-read-says-how-to-write-it
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}])
+      (let [why #(or (gate/refusal (bash "gh api graphql -f query=\"$q\"" *wt*) %) "")
+            env {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}]
+        (is (re-find #"in the command itself" (why env)))
+        (is (re-find #"in the command itself" (why {"NIDO_CORE_WORK" "work:brian/r"})))
+        (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
+        (is (re-find #"(?s)nido:workstream:pr:land.*in the command itself" (why env))
+            "and, under a grant, how it lands")))))
 
 (deftest a-drains-mode-is-never-set-from-a-turn
   ;; [drain-mode-is-the-persons]: the mode verb is a person's task, refused from a drain's

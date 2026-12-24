@@ -81,10 +81,11 @@
   "What a person's act `act` — one of commit-gate/acts — is, as a phrase, or nil. Pushing and
    opening or readying a PR are not a person's act; merging one is, and so is passing word on
    with a grant."
-  [{:keys [kind verb task args]}]
+  [{:keys [kind verb task args] :as act}]
   (case kind
     :gh-pr     (cond (= "merge" verb) "gh pr merge"
                      (= :unread verb) "a gh command whose verb the gate cannot read, which may merge a pull request"
+                     (and (= "api" verb) (:unread? act)) "a gh api call the gate cannot read, which may merge a pull request"
                      (= "api" verb)   "a gh api write that may merge a pull request")
     :nido-task (cond (person-tasks task) task
                      (and (generic-appends task) (appends-kind? person-kinds args)) (str task " of a person's kind")
@@ -148,6 +149,22 @@
 
          :else false)))))
 
+(def ^:private readable
+  "What an agent is told of a call the gate could not read."
+  (str "If it only reads, write it so the gate can see that: the path, the method and the GraphQL query "
+       "in the command itself, not in a variable or a file."))
+
+(def ^:private core-wait-ms
+  "How long the gate waits on the core for one command, whatever it asks. The host lets a command run when its hook
+   outlasts the hook's timeout, so the gate must have answered well before that."
+  15000)
+
+(defn- in-time
+  "What `f`, which asks the core, answers, or nil when it throws or has not answered by `end`, in
+   epoch ms: a read of the core has no bound of its own."
+  [end f]
+  (deref (future (try (f) (catch Throwable _ nil))) (max 0 (- end (System/currentTimeMillis))) nil))
+
 (defn ^{:malli/schema [:=> [:cat :map [:? [:maybe :map]]] [:maybe :string]]}
   refusal
   "Why a Bash command must not run, or nil: a person's act — an intent, an answer, a landing, a PR
@@ -155,7 +172,8 @@
    command to do, unless an unspent grant in that workstream's core state admits it (`granted?`).
    In a background run's turn, which has no workstream, only what `never-a-runs?` names is refused.
    A turn the core does not run is the person's, and its acts are allowed. `env` is the hook's
-   environment (default the process's). Fails open when the core cannot be read."
+   environment (default the process's). A core that does not answer within `core-wait-ms` admits
+   nothing: the person's act waits, and every other command runs, since none asks the core."
   ([input] (refusal input nil))
   ([{:keys [tool_name tool_input cwd]} env]
    (let [env (or env (into {} (System/getenv)))
@@ -167,22 +185,49 @@
                                   "person instead, with nido's ask tool: say what they need to do and why."))
              [p ws-id] (when k (wcore/split-key k))]
          (if ws-id
-           (let [state (delay (try (wcore/state p ws-id) (catch Exception _ nil)))
+           (let [end   (+ (System/currentTimeMillis) core-wait-ms)
+                 state (delay (in-time end #(wcore/state p ws-id)))
                  turn  (delay {:project p :ws-id ws-id :unit (get env "NIDO_CORE_UNIT") :state @state})]
              (when-let [[a act] (some #(when-let [phrase (persons-act %)]
-                                         (when-not (and @state (granted? @turn %)) [% phrase]))
+                                         (when-not (and @state (in-time end (fn [] (granted? @turn %)))) [% phrase]))
                                       acts)]
-               (if (and (landing-act? a) (contains? (:grants @state) :merge))
+               (cond
+                 (nil? @state)
+                 (str "Blocked: " act " is the person's to do, and nido's core did not answer whether they "
+                      "granted it. Nothing was refused for good: run the command again in a minute. If the "
+                      "core still does not answer, end the turn and say so.")
+
+                 (and (contains? (:grants @state) :merge) (landing-act? a))
                  (str "Blocked: " act " is the person's to do, even under their grant. The grant they "
                       "gave lands this workstream by its project's declared procedure through `bb "
-                      "--config <nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
-                 (ask act))))
+                      "--config <nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy."
+                      (when (:unread? a) (str " " readable)))
+
+                 (:unread? a) (str "Blocked: " act ". " readable " If it merges, that is the person's to do: ask them.")
+
+                 (and (contains? (:grants @state) :merge) (= "nido:workstream:pr:land" (:task a))
+                      (get env "NIDO_CORE_UNIT"))
+                 (str "Blocked: the person granted this landing, but the gate cannot tell that this command "
+                      "is it. Do not ask them again. Run `bb --config <nido>/bb.edn nido:workstream:pr:land` "
+                      "from the unit's working copy, "
+                      (get-in @state [:units (get env "NIDO_CORE_UNIT") :session :cwd])
+                      ", with any argument written out rather than in a variable.")
+
+                 :else (ask act))))
            (when run
-             (some #(when (never-a-runs? %) (some-> (persons-act %) ask)) acts))))))))
+             (some #(when (never-a-runs? %) (when-let [act (persons-act %)]
+                                               (cond-> (ask act) (:unread? %) (str " " readable)))) acts))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  settings-cmd
+  "Print the settings document that installs the gate (`nido.session.commit-gate/settings-json`):
+   what the core writes into the settings of every run it starts, which loads no local settings."
+  [& _args]
+  (println (gate/settings-json)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   gate-cmd [& _args]
-  (if-let [reason (when-let [in (hook-input)] (or (gate/verdict in) (refusal in)))]
+  (if-let [reason (when-let [in (hook-input)] (or (refusal in) (gate/verdict in)))]
     (do (binding [*out* *err*] (println reason))
         (System/exit 2))
     (System/exit 0)))

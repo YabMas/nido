@@ -41,31 +41,50 @@
 
    Enough of sh to find a `jj git push` or `gh pr` and read its arguments:
    single and double quotes, backslash escapes, and `&&`, `||`, `;`, `|`, `&`
-   and newlines as separators. A word holding a command substitution, a
-   backtick or a heredoc is returned as `:opaque`, because its value is decided
-   when the shell runs it and the gate cannot know it."
+   and newlines as separators, with `(` and `)` as the separators :open and :close, since what a
+   `cd` between them does ends there. A word holding a command substitution, a
+   backtick or a heredoc is returned as `{:text t}` — `t` as written, quotes removed — because its
+   value is decided when the shell runs it and the gate cannot know it (`plain`). A redirection — its descriptor, its
+   operator and the word it names — is no word of the command, as it is none to the program, and
+   is left out."
   [s]
   (let [n (count s)]
     (loop [i 0, cur nil, opaque? false, out []]
-      (let [flush (fn [out] (if cur (conj out (if opaque? :opaque cur)) out))]
+      ;; :redirect in `out` holds the place of the word a redirection names, dropped with it.
+      (let [flush (fn [out]
+                    (cond (nil? cur)                out
+                          (= :redirect (peek out))  (pop out)
+                          :else                     (conj out (if opaque? {:text cur} cur))))
+            sep   (fn [out t] (let [out (flush out)] (conj (if (= :redirect (peek out)) (pop out) out) t)))]
         (if (>= i n)
-          (flush out)
+          (let [out (flush out)] (if (= :redirect (peek out)) (pop out) out))
           (let [c (.charAt ^String s i)
                 nxt (when (< (inc i) n) (.charAt ^String s (inc i)))]
             (cond
               (Character/isWhitespace c)
               (if (= c \newline)
-                (recur (inc i) nil false (conj (flush out) :sep))
+                (recur (inc i) nil false (sep out :sep))
                 (recur (inc i) nil false (flush out)))
 
               (or (and (= c \&) (= nxt \&)) (and (= c \|) (= nxt \|)))
-              (recur (+ i 2) nil false (conj (flush out) :sep))
+              (recur (+ i 2) nil false (sep out :sep))
+
+              ;; `&>f` and `&>>f`: both outputs redirected, not a command put in the background
+              (and (= c \&) (= nxt \>))
+              (recur (inc i) nil false (flush out))
 
               (#{\; \| \& \( \)} c)
-              (recur (inc i) nil false (conj (flush out) :sep))
+              (recur (inc i) nil false (sep out ({\( :open \) :close} c :sep)))
 
               (and (= c \<) (= nxt \<))
               (recur (+ i 2) (str cur) true out)
+
+              ;; `<(…)` and `>(…)` run a command and stand as a word; any other `<` or `>` redirects
+              (and (#{\< \>} c) (not= nxt \())
+              (let [out (if (and cur (not opaque?) (re-matches #"\d+" cur)) out (flush out))
+                    out (if (= :redirect (peek out)) out (conj out :redirect))
+                    j   (+ i (cond (#{\> \& \|} nxt) 2 :else 1))]
+                (recur j nil false out))
 
               (= c \')
               (let [end (str/index-of s "'" (inc i))]
@@ -95,12 +114,27 @@
               :else
               (recur (inc i) (str cur c) opaque? out))))))))
 
-(defn- segments
-  "The simple commands of a tokenized line, in order, each a vector of words."
+(defn- plain
+  "`words` with each the gate cannot read as :opaque: how every reader but `gh-api-pr-merge` takes
+   them."
+  [words]
+  (mapv #(if (map? %) :opaque %) words))
+
+(def ^:private separators #{:sep :open :close})
+
+(defn- scoped-segments
+  "The simple commands of a tokenized line, in order, each a vector of words, with :open and
+   :close standing between them where a subshell or a substitution begins and ends."
   [tokens]
-  (->> (partition-by #(= :sep %) tokens)
-       (remove #(= [:sep] (distinct %)))
-       (map vec)))
+  (->> (partition-by #(if (separators %) % :word) tokens)
+       (mapcat #(cond (= :sep (first %))        nil
+                      (separators (first %))    %
+                      :else                     [(vec %)]))))
+
+(defn- segments
+  "The simple commands of a tokenized line, in order, each a vector of `plain` words."
+  [tokens]
+  (map plain (remove keyword? (scoped-segments tokens))))
 
 (defn- strip-prefix
   "A simple command without its leading `VAR=value` assignments and `command`."
@@ -526,22 +560,82 @@
 
 ;; ── acts another gate judges ──────────────────────────────────────────────
 
+(def ^:private gh-api-valued
+  "The options of `gh api` taking a value that decides nothing about what the call writes."
+  #{"-q" "--jq" "-H" "--header" "-t" "--template" "--cache" "-p" "--preview" "--hostname"})
+
+(defn- gh-api-call
+  "`gh api`'s `args` — words, one the gate cannot read as `{:text t}` — as `{:method m :fields [w …]
+   :input? b :operands [w …] :unsure? b}`: `m` upper-cased, :unread where the gate cannot read it,
+   nil when none is given. `:unsure?` when a word may be any option: one the gate cannot read whose
+   written text does not begin as something else."
+  [args]
+  (let [text   #(if (map? %) (:text %) %)
+        ;; what stands before the first substitution: known whatever the shell makes of the rest
+        lead   #(if (map? %) (re-find #"^[^$`]*" (:text %)) %)
+        method #(if (map? %) :unread (some-> % str/upper-case))
+        after  (fn [w n] (if (map? w) {:text (subs (:text w) n)} (subs w n)))]
+    (loop [[a & more] args, out {:fields [] :operands []}]
+      (if (nil? a)
+        out
+        (let [l (lead a)
+              joined (re-find #"^(?:-[fFX]=?(?=.)|--(?:field|raw-field|method|input)=)" (text a))]
+          (cond
+            (#{"-X" "--method"} a)                        (recur (rest more) (assoc out :method (method (first more))))
+            (#{"-f" "-F" "--field" "--raw-field"} a)      (recur (rest more) (update out :fields conj (or (first more) "")))
+            (= "--input" a)                               (recur (rest more) (assoc out :input? true))
+            (gh-api-valued a)                             (recur (rest more) out)
+            (and joined (str/starts-with? l joined))
+            (let [v (after a (count joined))]
+              (recur more (cond (re-find #"^(-X|--method)" joined) (assoc out :method (method v))
+                                (= "--input=" joined)              (assoc out :input? true)
+                                :else                              (update out :fields conj v))))
+            (and (map? a) (or (= "" l) (re-matches #"-[^=]*" l))) (recur more (-> out (assoc :unsure? true) (update :operands conj a)))
+            (str/starts-with? l "-")                      (recur more out)
+            :else                                         (recur more (update out :operands conj a))))))))
+
+(defn- merging-document?
+  "Whether `fields` may send GitHub a GraphQL document that merges a pull request or puts one in a
+   merge queue. A document changes nothing without a `mutation`. One the gate can read only in part
+   may hold one, unless it opens as a query: an anonymous query is the only operation its document
+   may hold, and which of several runs is named by an `operationName`."
+  [fields]
+  (let [text  #(if (map? %) (:text %) %)
+        named (some #(str/starts-with? (text %) "operationName") fields)]
+    (boolean
+     (or (some (fn [f]
+                 (let [t (text f)]
+                   (cond
+                     (re-find #"^[^=]*=@" t) true
+                     (string? f)             false
+                     ;; which field it is, is itself decided by the shell
+                     (not (re-find #"^[A-Za-z_\[\]]+=" t)) true
+                     (not (str/starts-with? t "query=")) false
+                     :else (or named (str/includes? t "mutation")
+                               (not (re-find #"^query=\s*(\{|query\b)" t))))))
+               fields)
+         (and (some #(str/includes? (text %) "mutation") fields)
+              (some #(re-find #"(?i)merge|enqueue" (text %)) fields))))))
+
 (defn- gh-api-pr-merge
-  "`{:verb \"api\"}` when `words` are a `gh api` call that writes (`writes?`) and may merge a pull
-   request — a `pulls/<n>/merge` path, a GraphQL query naming a merge or a merge-queue enqueue
-   (`enqueuePullRequest`) or whose body the gate cannot read (one read from a file or stdin, by
-   `--input` or a field's `@`), or any call with a word the
-   gate cannot read, which may stand for either; else nil. Any other write to a pull request opens
-   or edits it, which is not a merge."
+  "`{:verb \"api\"}` when `words` are a `gh api` call that writes and may merge a pull request, else
+   nil; with `:unread? true` when it may only because the gate cannot read a word of it. It writes by a method other than GET, a field, an input, or a word that may be any of these
+   (`gh-api-call`). It may merge by a `pulls/<n>/merge` path or one the gate cannot read, a GraphQL
+   document that merges (`merging-document?`) or is read from a file or stdin, or a word the gate
+   cannot tell from an option. Any other write to a pull request opens or edits it, which is not a
+   merge."
   [words]
-  (when (and (= "gh" (first words)) (= "api" (first (command-path (rest words)))))
-    (let [args (without-path (rest words) ["api"])]
-      (when (and (writes? :api args)
-                 (or (some #{:opaque} args)
-                     (some #(re-find #"pulls/[^/\s]+/merge" %) args)
-                     (and (some #(re-find #"(?i)(^|/)graphql/?$" %) args)
-                          (some #(re-find #"(?i)merge|enqueue|=@|^@|^--input" %) args))))
-        {:verb "api"}))))
+  (when (and (= "gh" (first words)) (= "api" (first (command-path (plain (rest words))))))
+    (let [{:keys [method fields input? operands unsure?]} (gh-api-call (without-path (rest words) ["api"]))
+          text #(if (map? %) (:text %) %)]
+      (when (or unsure?
+                (and (or input? (and method (not= "GET" method)) (and (seq fields) (not= "GET" method)))
+                     (if (some #(re-find #"(?i)(^|/)graphql/?$" (text %)) operands)
+                       (or input? (merging-document? fields))
+                       (some #(or (map? %) (re-find #"pulls/[^/\s]+/merge" %)) operands))))
+        (cond-> {:verb "api"}
+          (or unsure? input? (= :unread method) (some map? (concat fields operands))
+              (some #(re-find #"^[^=]*=@" (text %)) fields)) (assoc :unread? true))))))
 
 (defn- nido-task
   "`{:task t :args [word …]}` when `words` run a nido task — `bb … nido:<verb>` or the `nido`
@@ -567,16 +661,17 @@
         (and (= "pr" sub) (string? verb))       {:verb verb}))))
 
 (def ^:private act-readers
-  "Every act `acts` reads, as the words naming it and the reader of a simple command's words — run
+  "Every act `acts` reads, as the words naming it and the reader of a simple command's words, as
+   `tokenize` gives them — run
    in a directory, nil when a `cd` left it unknown — answering the act or nil. The one list: what
    `acts` reads, what it reads a later word or a shell's command line for, and what the installed
    hook starts the gate for are all read off it, so an act added here is read and reached at once."
   [{:words ["gh" "pr"]
-    :read  (fn [words _] (some-> (gh-pr words) (assoc :kind :gh-pr)))}
+    :read  (fn [words _] (some-> (gh-pr (plain words)) (assoc :kind :gh-pr)))}
    {:words ["gh" "api"]
     :read  (fn [words _] (some-> (gh-api-pr-merge words) (assoc :kind :gh-pr)))}
    {:words ["nido" ":"]
-    :read  (fn [words dir] (some-> (nido-task words) (assoc :kind :nido-task :dir dir)))}])
+    :read  (fn [words dir] (some-> (nido-task (plain words)) (assoc :kind :nido-task :dir dir)))}])
 
 (def ^:private act-named
   "Whether a word names, as text, an act `act-readers` reads: its words in order."
@@ -586,23 +681,62 @@
                                          words))))]
     (fn [w] (and (string? w) (boolean (some #(re-find % w) res))))))
 
+(defn- quoted-substitutions
+  "The command lines a shell command runs in backticks, or in a `$(…)` inside double quotes, which
+   `tokenize` reads as part of one word: `x=\"$(cmd)\"` runs `cmd` as surely as `cmd` alone. Text in single quotes
+   runs nothing, nor does a heredoc's whose delimiter is quoted."
+  [command]
+  (let [^String s (str/replace command #"<<-?\s*(['\"])(\w+)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2(?=\n|$)|$)" "$3")
+        n (count s)]
+    (loop [i 0, quote nil, out []]
+      (if (>= i n)
+        out
+        (let [c (.charAt s i)]
+          (cond
+            (and (= c \\) (not= quote \')) (recur (+ i 2) quote out)
+            (and (= c \') (nil? quote))     (recur (inc i) \' out)
+            (and (= c \') (= quote \'))     (recur (inc i) nil out)
+            (and (= c \") (not= quote \'))  (recur (inc i) (when (nil? quote) \") out)
+            (and (= quote \") (= c \$) (< (inc i) n) (= \( (.charAt s (inc i))))
+            ;; the matching `)`, parentheses counted outside the quotes the substitution holds
+            (let [end (loop [j (+ i 2), depth 1, q nil]
+                        (if (>= j n)
+                          n
+                          (let [d (.charAt s j)]
+                            (cond
+                              (and (= d \\) (not= q \')) (recur (+ j 2) depth q)
+                              q                          (recur (inc j) depth (when (not= d q) q))
+                              (#{\' \"} d)               (recur (inc j) depth d)
+                              (= d \()                   (recur (inc j) (inc depth) q)
+                              (= d \))                   (if (= 1 depth) j (recur (inc j) (dec depth) q))
+                              :else                      (recur (inc j) depth q)))))]
+              (recur (inc end) quote (conj out (subs s (min n (+ i 2)) (min n end)))))
+            (and (= c \`) (not= quote \'))
+            (let [end (or (str/index-of s "`" (inc i)) n)]
+              (recur (inc end) quote (conj out (subs s (inc i) end))))
+            :else (recur (inc i) quote out)))))))
+
 (defn- acts*
   "`acts`, in a directory nil when a `cd` left it unknown — as a command line handed to a shell is
-   read, in whatever directory its own line left. A line with a `(` may hold a subshell, whose `cd`
-   does not outlast it, and segments carry no such scope: there any `cd` leaves the directory
-   unknown, as `pushd` and `popd` always do."
+   read, in whatever directory its own line left. A `cd` in a subshell or a substitution moves only
+   what runs inside it; `pushd` and `popd` leave the directory unknown. A command line substituted
+   inside a quoted word is read too, in `cwd` when the line changes directory nowhere."
   [command cwd]
-  (loop [[ws & more] (map strip-prefix (segments (tokenize command)))
+  (loop [[ws & more] (map #(if (keyword? %) % (strip-prefix %)) (scoped-segments (tokenize command)))
          dir cwd
-         out []]
-    (if (nil? ws)
-      out
-      (if (#{"cd" "pushd" "popd"} (first ws))
+         outer ()
+         out (into [] (mapcat #(acts* % (when-not (re-find #"\b(cd|pushd|popd)\b" command) cwd)))
+                   (quoted-substitutions command))]
+    (cond
+      (nil? ws)      out
+      (= :open ws)   (recur more dir (conj outer dir) out)
+      (= :close ws)  (recur more (first outer) (rest outer) out)
+      (#{"cd" "pushd" "popd"} (first ws))
         (let [to (second ws)]
-          (recur more (when (and dir (= "cd" (first ws)) (not (str/includes? command "("))
-                                 (string? to) (not= "-" to))
+          (recur more (when (and dir (= "cd" (first ws)) (string? to) (not= "-" to))
                         (str (fs/normalize (fs/path dir (str/replace to #"^~(?=/|$)" (System/getProperty "user.home"))))))
-                 out))
+                 outer out))
+      :else
         (let [direct (fn [words] (some #((:read %) words dir) act-readers))
               ;; The program wherever it stands: a wrapper (`nice`, `env`, `xargs` …) runs it as
               ;; surely as the shell does.
@@ -614,15 +748,15 @@
               ;; Anything else naming one of these past the first word runs it through something
               ;; the gate does not read.
               hidden (when-not (or act (seq inner)) (some act-named (rest ws)))]
-          (recur more dir
+          (recur more dir outer
                  (cond-> (into (cond-> out act (conj act)) inner)
-                   hidden (conj (unread "it runs through a wrapper or a shell the gate does not read")))))))))
+                   hidden (conj (unread "it runs through a wrapper or a shell the gate does not read"))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] [:vector :map]]}
   acts
   "What a Bash command run in `cwd` would do that a caller judges on its own terms, in order — one
    act per reader of `act-readers`: `{:kind :gh-pr :verb v}` for each `gh pr <verb>`, and
-   `{:kind :gh-pr :verb \"api\"}` for each `gh api` write that may merge a pull request
+   `{:kind :gh-pr :verb \"api\"}` (`:unread? true` when it may only be one) for each `gh api` write that may merge a pull request
    (`gh-api-pr-merge`); `{:kind :nido-task :task t :args [word …] :dir d}` for each nido task it
    runs, `d` the directory it runs in — nil when a `cd` left it unknown; and
    `{:kind :unread :what <why>}` for each of these it cannot read: a later word naming one, unless
@@ -710,11 +844,15 @@
    and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every
    other Bash call costs a `tr` and a shell `case`, and no bb start. The gate runs against the
-   session's clutch."
+   session's clutch. The host blocks on exit 2 alone, so in a turn the core runs a gate that could
+   not run blocks the command; in a person's session it lets it through."
   []
   (str "i=$(cat); case \"$(printf '%s' \"$i\" | tr -d \"\\\\\\\\'\\\"\")\" in "
        (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns)) ") "
-       "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate ;; esac"))
+       "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate; r=$?; "
+       "if [ $r != 0 ] && [ $r != 2 ] && [ -n \"$NIDO_CORE_WS$NIDO_CORE_WORK\" ]; then "
+       "echo \"Blocked: nido's commit gate could not run (exit $r), so nothing checked this command. "
+       "Say so and end the turn.\" >&2; exit 2; fi; exit $r ;; esac"))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   with-gate
@@ -729,6 +867,6 @@
 (defn ^{:malli/schema [:=> [:cat] :string]}
   settings-json
   "The gate alone as a settings document, for claude's `--settings` on a launch
-   that does not start in a session home."
+   that loads no session's local settings: every run the core starts."
   []
   (json/generate-string (with-gate {})))

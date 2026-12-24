@@ -27,7 +27,8 @@
     {:signature [:=> [:catn [:command :string] [:cwd :string]] [:vector :map]]})
   (Operation acts
     "What a Bash command would do that a caller refuses on its own terms, beside what it would
-     publish: each `gh pr` verb by name, each `gh api` write that may merge a pull request, and
+     publish: each `gh pr` verb by name, each `gh api` write that may merge a pull request, marked when it may
+     only because a word of it cannot be read, and
      each nido task it runs by name — and, as publications does, each part it cannot read, named as
      such. A push is none. What it reads is one list, which the installed hook's prefilter is read
      off too, over the text with its quotes and backslashes removed as the parse removes them."
@@ -62,6 +63,7 @@
     {:signature [:=> [:catn [:settings :map]] :map]
      :delegates [clutch/child-env clutch/shell-env]})
   (Operation settings-json
-    "The gate alone as a settings document, for `--settings` on a launch outside a session home."
+    "The gate alone as a settings document, for `--settings` on a launch that loads no
+     session's local settings: every run the core starts."
     {:signature [:=> [:catn] :string]
      :delegates [with-gate]}))
