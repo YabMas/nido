@@ -166,16 +166,18 @@
   (let [row (fn [v] {:usage {:cpu-pct {:value v :partial true}}})]
     (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check [])) "its JobType's static figure")
     (is (= {:resource "cpu" :amount 100} (job/cpu-request "review-judge" [])) "any other type: one core")
-    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [900 900 900 900])))
+    (is (= {:resource "cpu" :amount 400} (job/cpu-request :test-suite (mapv row [900 900 900 900])))
         "four readings are too few")
-    (is (= {:resource "cpu" :amount 384} (job/cpu-request :fukan-check (mapv row (range 290 390))))
+    (is (= {:resource "cpu" :amount 484} (job/cpu-request :test-suite (mapv row (range 390 490))))
         "the 95th percentile of the peaks, partial as every macOS reading is")
-    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [10 20 30 40 50])))
+    (is (= {:resource "cpu" :amount 400} (job/cpu-request :test-suite (mapv row [10 20 30 40 50])))
         "readings below the static figure never lower it: a partial peak is a lower bound")
     (is (= {:resource "cpu" :amount 200} (job/cpu-request :agent (mapv row (range 300 500))))
         "an agent requests its static figure whatever its peaks: it holds it through its model waits")
     (is (= {:resource "cpu" :amount 200} (job/cpu-request "review-fixer" (mapv row (range 300 500))))
-        "a review fixer, named by a string, likewise")))
+        "a review fixer, named by a string, likewise")
+    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row (range 800 1000))))
+        "a fukan check too: its peak is a short burst of a run that uses far less")))
 
 (deftest an-admission-the-gate-no-longer-covers-is-given-back-and-stops-its-budget
   ;; [waiting-spends-no-wall-clock-turn] [budget-counts-admitted-time]: an admitted Job whose

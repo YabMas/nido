@@ -370,9 +370,10 @@
   (let [reads (atom 0)
         row   (fn [t v] {:type t :usage {:cpu-pct {:value v :partial true}}})
         of    (#'nido.core.release/measured-cpu
-               (fn [_ _] (swap! reads inc) (into (mapv #(row :fukan-check %) [500 510 520 530 540])
+               (fn [_ _] (swap! reads inc) (into (mapcat #(vector (row :test-suite %) (row :fukan-check %)) [500 510 520 530 540])
                                                  [(row :agent 900)])))]
-    (is (= 540 (of :fukan-check)) "five partial peaks raise it to their 95th percentile")
+    (is (= 540 (of :test-suite)) "five partial peaks raise it to their 95th percentile")
+    (is (= 300 (of :fukan-check)) "a fukan check keeps its static figure whatever its peaks")
     (is (= 200 (of :agent)) "one row is too few: the static figure")
     (is (= 100 (of :board-title)) "a type with no rows: the default")
     (is (= 1 @reads) "the rows are read once for every type")))

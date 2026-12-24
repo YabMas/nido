@@ -325,8 +325,11 @@
    spends most of its run waiting on its model, and it holds its reservation for the whole run, so
    a peak reached while it built would reserve those cores through every wait. The gate already
    admits on the host's measured load, which covers such a burst while it happens, and what an
-   agent starts as a Job of its own — a test suite, a fukan check — holds a lease of its own."
-  #{:agent :review-fixer})
+   agent starts as a Job of its own — a test suite, a fukan check — holds a lease of its own.
+   A fukan check reads its sources in several runs side by side, a burst of up to ten cores in a
+   run that keeps about two busy: reserving that burst throughout would leave room for one check
+   on a machine that runs four."
+  #{:agent :review-fixer :fukan-check})
 
 (defn ^{:malli/schema [:=> [:cat [:or :keyword :string] [:sequential :map]] :Request]}
   cpu-request
