@@ -366,12 +366,19 @@
           (is (nil? r))
           (is (= :cancelled (get-in s3 [:jobs j :status])))
           (is (not (d/attempt-awaited? (get-in s3 [:jobs j])))))))
-    (testing "told to stop on a workstream closed already, it settles what waits and stops nothing"
-      (let [[s3 _ r] (d/step (d/evolve s {:event :workstream-closed}) (merge at {:command :close-workstream :stop? true}))]
-        (is (nil? r))
+    (testing "on a workstream closed already, a plain close settles what waits, and one told to stop stops what runs too"
+      (let [closed   (reduce d/evolve s [{:event :unit-merged :unit "brian"} {:event :unit-merged :unit "babel"}
+                                         {:event :workstream-closed :outcome :between-phases}])
+            [s3 _ r] (d/step closed (merge at {:command :close-workstream}))
+            [s4 es r2] (d/step s3 (merge at {:command :close-workstream :stop? true :outcome :dismissed}))]
+        (is (= [nil nil] [r r2]))
         (is (empty? (d/awaiting-person s3)))
         (is (= {"t1" :running "k1" :running "t2" :cancelled} (update-vals (:jobs s3) :status)))
-        (is (= :workstream-closed (refusal s3 {:command :close-workstream :stop? true})) "nothing waits any more")))
+        (is (= :workstream-closed (refusal s3 {:command :close-workstream})) "nothing waits any more")
+        (is (= {"t1" :cancelled "k1" :cancelled "t2" :cancelled} (update-vals (:jobs s4) :status)))
+        (is (every? #(d/attempt-awaited? (get-in s4 [:jobs %])) ["t1" "k1"]) "the runner ends their processes")
+        (is (not-any? #(= :workstream-closed (:event %)) es) "it is not closed twice")
+        (is (= :workstream-closed (refusal s4 {:command :close-workstream :stop? true})) "nothing runs any more")))
     (is (= :workstream-not-closed (refusal s {:command :close-workstream :settle-only? true}))
         "one told only to settle never closes an open workstream")))
 

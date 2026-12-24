@@ -2902,13 +2902,14 @@
 
 ;; Accepted on a closed workstream too while something on it still waits on the person — one closed
 ;; before a close settled its asks — and then settles that alone. With `:stop? true`, a person
-;; giving the work up, what is still under way is stopped in the same commit instead of refused; with
+;; giving the work up, what is still under way is stopped in the same commit instead of refused, on a
+;; workstream closed already too: a close between phases leaves its running jobs to finish; with
 ;; `:settle-only? true` it closes nothing: a workstream still open is refused. `:outcome` is what the
 ;; close is for, as its ledger entry will name it, from a caller that knows: a question asked before
 ;; that entry is written is then already the person's when the close is between phases.
 (defmethod decide :close-workstream [state {:keys [now stop? settle-only? outcome]}]
   (let [open    (for [u (vals (:units state)) :when (= :open (:status u))] (:id u))
-        settled (concat (settled-by-close state now) (when (and stop? (not (:closed? state))) (stops-of state now)))]
+        settled (concat (settled-by-close state now) (when stop? (stops-of state now)))]
     (cond
       (not (or (nil? outcome) (keyword? outcome))) (refuse :close-outcome-is-a-keyword :outcome outcome)
       (and settle-only? (not (:closed? state))) (refuse :workstream-not-closed)

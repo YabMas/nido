@@ -36,7 +36,10 @@
      {:name workstream/no-work-in-flight :doc "None of its units is open and none of its jobs is active." :params [?w]
       :refusal :work-in-flight
       :holds [(not [?u :unit-of-work/workstream ?w] [?u :unit-of-work/status :open])
-              (not [?j :job/id _] (job/active ?j))]}]
+              (not [?j :job/id _] (job/active ?j))]}
+     {:name workstream/something-to-give-up :doc "It is open, or a job of it is still active." :params [?w]
+      :refusal :workstream-closed
+      :holds [(or-join [?w] [?w :workstream/closed? false] (and [?j :job/id _] (job/active ?j)))]}]
     :lexicon/actions
     [{:name :workstream/create
       :doc "The person records a workstream for a project."
@@ -66,6 +69,25 @@
                 [:for-each [[?a :operator-ask/status :open]] [:move ?a :operator-ask/status [:open :withdrawn]]]]
       :enacts {:command :close-workstream}}
 
+     {:name :workstream/dismiss
+      :doc "The person gives the work up: every job still active is cancelled, every open unit's goal retracted and every open ask withdrawn, on a workstream closed already as on an open one, which is closed with it. That it also quiets what the conductor had not heard is not declared: an inbox item here carries no mark of it."
+      :by :person
+      :input [[:w ?w [:ref :workstream]]]
+      :requires [(workstream/something-to-give-up ?w)]
+      :cases [{:case "it is open: it closes, and what is under way stops"
+               :where [[?w :workstream/closed? false]]
+               :moves {?w {:workstream/closed? [false true]}}
+               :effects [[:for-each [[?x :watch/id _]] [:delete ?x :watch]]
+                         [:for-each [[?r :job/status :running]] [:move ?r :job/status [:running :cancelled]]]
+                         [:for-each [[?j :job/status :asked]] [:move ?j :job/status [:asked :cancelled]] [:retract ?j :job/call]]
+                         [:for-each [[?k :job/status :resolved]] [:move ?k :job/status [:resolved :cancelled]]]
+                         [:for-each [[?a :operator-ask/status :open]] [:move ?a :operator-ask/status [:open :withdrawn]]]
+                         [:for-each [[?u :unit-of-work/status :open]] [:move ?u :unit-of-work/status [:open :retracted]]]]}
+              {:case "it is closed and a job of it still runs: the job is cancelled"
+               :where [[?w :workstream/closed? true]]
+               :effects [[:for-each [[?r :job/status :running]] [:move ?r :job/status [:running :cancelled]]]]}]
+      :enacts {:command :close-workstream :const {:stop? true}}}
+
      {:name :workstream/reopen
       :doc "Control reopens a closed workstream when work arrives for it again: a later fire on its ref, or a findings round filed on it."
       :by :control
@@ -92,6 +114,18 @@
             [:workstream/close {:w "ws"}]
             [:unit-of-work/open {:w "ws" :u "u2" :project "p1" :goal "go"} :refused :workstream-closed]]
     :then [[["ws" :workstream/closed? true]] [["u1" :unit-of-work/status :retracted]]]})
+
+(def dismissed
+  '{:lexicon/scenario "a dismissal stops what still runs, on a workstream closed already too"
+    :steps [[:workstream/create {:w "ws" :project :nido}]
+            [:job/start-conductor-turn {:j "k1" :w "ws"}]
+            [:workstream/close {:w "ws"}]
+            [:workstream/dismiss {:w "ws"}]
+            [:workstream/dismiss {:w "ws"} :refused :workstream-closed]
+            [:workstream/reopen {:w "ws"}]
+            [:job/start-conductor-turn {:j "k2" :w "ws"}]
+            [:workstream/dismiss {:w "ws"}]]
+    :then [[["ws" :workstream/closed? true]] [["k1" :job/status :cancelled]] [["k2" :job/status :cancelled]]]})
 
 (def reopened
   '{:lexicon/scenario "a closed workstream is reopened, and work starts in it again"

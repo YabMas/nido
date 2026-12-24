@@ -36,7 +36,7 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim a-close-leaves-nothing-waiting-on-an-answer
-  "An accepted :close-workstream command withdraws, in its own commit, every open operator ask of the workstream and cancels every job of it that waits on an answer or to be resumed, puts no answer of the person's in the inbox, and lifts a conductor's stop with the ask that raised it; a job that asks once its workstream is closed for good is cancelled and raises no ask, what it asked kept in its outcome's detail. On a workstream closed already the command is accepted only while something of that is left to settle, and settles that alone."
+  "An accepted :close-workstream command withdraws, in its own commit, every open operator ask of the workstream and cancels every job of it that waits on an answer or to be resumed, puts no answer of the person's in the inbox, and lifts a conductor's stop with the ask that raised it; a job that asks once its workstream is closed for good is cancelled and raises no ask, what it asked kept in its outcome's detail. On a workstream closed already the command is accepted only while something of that is left to settle, or, told to stop, while a job of it still runs [a-close-that-stops-is-one-commit], and settles that alone."
   {:evidence "test" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim a-question-between-phases-reaches-the-person
@@ -60,7 +60,7 @@
   {:evidence "test" :owner canvas.coordinator.work/file-findings! :reads [canvas.coordinator.work/file-findings!] :kind "guarantee" :source "judged"})
 
 (Claim a-close-that-stops-is-one-commit
-  "A :close-workstream command told to stop is never refused over open units: in the commit that closes the workstream it cancels every running job of its units and of its conductor, each read as a store cancel whose Attempt's exit is still awaited, so the runner ends its process, and retracts every open unit's goal. Told nothing, a close is refused while a unit is open and changes nothing."
+  "A :close-workstream command told to stop is never refused over open units: in the commit that closes the workstream it cancels every running job of its units and of its conductor, each read as a store cancel whose Attempt's exit is still awaited, so the runner ends its process, and retracts every open unit's goal. On a workstream closed already, which a close between phases leaves its running jobs, one told to stop cancels those in its commit and closes nothing again. Told nothing, a close is refused while a unit is open and changes nothing."
   {:evidence "test" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim dismiss-and-restore-agree-with-the-core

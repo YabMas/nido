@@ -2879,6 +2879,20 @@
               (is (= :withdrawn (get-in (st) [:operator-asks "a1" :status])))
               (is (= :cancelled (get-in (st) [:jobs "c1" :status])) "nothing waits on an answer nobody can give"))))))))
 
+(deftest a-dismissal-between-phases-stops-the-turn-still-running
+  ;; [dismiss-and-restore-agree-with-the-core]
+  (with-tmp
+    (fn [_]
+      (let [id   (landed-between-phases!)
+            cmd! (fn [k c] (is (:events (client/command! (client/ws-key :brian id) (str id "/" k) c))))
+            job  #(get-in (core-state* id) [:jobs "k1" :status])]
+        (cmd! "turn" {:command :start-job :job "k1" :unit nil :spec {:instructions "x"}})
+        (cmd! "close" {:command :close-workstream :outcome :between-phases})
+        (is (= :running (job)) "closed between phases, its turn runs on")
+        (is (= {:decision :dismissed} (work/dismiss! :brian id)))
+        (is (= :cancelled (job)))
+        (is (= :dismissed (:outcome (workstream/closure (workstream/read-ws :brian id)))))))))
+
 (deftest a-question-open-between-phases-outlives-the-gate
   ;; [a-question-between-phases-reaches-the-person]
   (with-tmp
