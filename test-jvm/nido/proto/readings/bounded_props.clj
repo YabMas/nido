@@ -24,6 +24,7 @@
    restricted log and compares it with the batch. A seed passes when every comparison agrees and
    every path was taken at least once over the seeds (`run`)."
   (:require [clojure.string :as str]
+            [nido.core.streams :as streams]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.log :as mlog]
             [nido.libraries.murmur.vocab :as mv]
@@ -127,6 +128,11 @@
     :board {:group [:ws] :key [:ws] :fn `board-row
             :reads {:s {:rel :st :bounded 1} :p {:rel :claim-progress :bounded 64} :n {:rel :notes :bounded 1}}}}})
 
+(defn- kind-read?
+  "This vocabulary's own admission: workstreams and journals."
+  [ws]
+  (contains? #{:workstream :journal} (streams/kind ws)))
+
 (defn end-fact [f row]
   (case f
     :life (case (:how row) :closed :end :reopened :reopen nil)
@@ -224,7 +230,7 @@
                         (fn [from limit] (let [m (- @cap from)] (if (pos? m) (rd from (if limit (min limit m) m)) [])))))
         store (gs/open (str dir "/store-" seed ".db"))
         snapshot? (even? seed)
-        h (b/host {:raw-log raw :vocab vocab :store store :kinds #{:workstream :journal} :snapshot? snapshot?
+        h (b/host {:raw-log raw :vocab vocab :store store :read? kind-read? :snapshot? snapshot?
                    :idle-ms (* 12 3600000) :db-path db :families families :end-fact end-fact})
         r (java.util.Random. (+ 7919 seed))
         disagreements (atom [])
@@ -237,7 +243,7 @@
                                          :when (= :claim (:rel c))]
                                      (get-in c [:row :loop])))
                         op? (>= pos (quot n 2))]
-                    (fn [ws] (or (contains? #{:workstream :journal} (b/stream-kind ws))
+                    (fn [ws] (or (kind-read? ws)
                                  (= late ws)
                                  (contains? named ws)
                                  (and op? (= operator ws))))))

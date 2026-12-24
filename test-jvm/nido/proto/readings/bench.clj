@@ -9,8 +9,8 @@
    (`nido.proto.readings.measure`) and `holds` the start-failure holds (`nido.proto.readings.holds`).
 
    `run :home <copy> [:at <pos> …] [:out <file>]`
-   1. Step 1 — the engine over nido's vocabulary as declared (`nido.core.vocab/declaration`), to the
-      head: wall time, per-position cost, heap after GC, whether its snapshot is representable, and
+   1. Step 1 — the engine over nido's vocabulary with every stream derived (`rv/every-stream`), to
+      the head: wall time, per-position cost, heap after GC, whether its snapshot is representable, and
       its :ws-state accumulator against `nido.core.store/state` for every stream.
    2. Step 2 — the R1 slice (`nido.proto.readings.vocab`) read through the discard rule, the R2
       readings (`nido.proto.readings.deep`: standing per design, `pipeline/of` and `status`, the
@@ -293,10 +293,10 @@
 (defn- generic-path [path] (mapv #(if (or (string? %) (number? %)) '_ %) path))
 
 (defn step-1
-  "The engine over nido's declared vocabulary on the copy at `home`, to the head, against the
+  "The engine over nido's vocabulary, every stream derived (`rv/every-stream`), on the copy at `home`, to the head, against the
    store's states."
   [home head]
-  (let [vocab (checked cv/declaration)
+  (let [vocab (checked rv/every-stream)
         cap (atom 0) last-ws (atom nil)
         {:keys [log blobs]} (open-log home vocab cap last-ws)
         _ (println "step 1: heap before" (heap-mb) "MB")

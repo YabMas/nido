@@ -7,7 +7,7 @@
    (`host`), for every other step:
 
    - F9, derive only what is read. Which streams are held is a predicate over base rows alone —
-     the stream id's kind (`stream-kind`) — never over a derived relation. A fact of a stream the
+     the stream id's kind (`nido.core.streams/read?`) — never over a derived relation. A fact of a stream the
      predicate does not admit is dropped as the host reads its transaction, so its base rows, its
      union rows and its fold are never held; the stream is listed in the directory as :unread. A
      base relation no derived relation reads is never held at all (`:tx-meta`). A stream that
@@ -37,46 +37,12 @@
 
    Every stream is resident, evicted or unread, and the bench reads which from the directory, so
    eviction is decided by facts and by the log's clock alone."
-  (:require [clojure.string :as str]
+  (:require [nido.core.streams :as streams]
             [nido.core.vocab :as cv]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.log :as mlog]
             [nido.proto.readings.fact-select :as fs]
             [nido.proto.readings.groupstore :as gs]))
-
-;; ── F9: which streams are read, from base rows alone ─────────────────────────
-
-(defn stream-kind
-  "The kind of stream `ws` is, read off its id: :workstream (`<project>/ws-…`), :loop, :journal,
-   :session, :work (a unit of work), :operator, :core, or :other."
-  [ws]
-  (cond
-    (not (string? ws)) :other
-    (str/starts-with? ws "loop:") :loop
-    (str/starts-with? ws "journal:") :journal
-    (str/starts-with? ws "session:") :session
-    (str/starts-with? ws "work:") :work
-    (str/starts-with? ws "operator:") :operator
-    (str/starts-with? ws "core:") :core
-    (re-find #"^[^:/]+/ws-" ws) :workstream
-    :else :other))
-
-(def read-kinds
-  "The kinds of stream the declared readings read (r5 §3.2): every workstream, loop, journal and
-   session stream. Nothing reads the operator stream, the core's release stream or a unit of
-   work's stream: their facts are dropped as read."
-  #{:workstream :loop :journal :session})
-
-;; ── F6: end facts ────────────────────────────────────────────────────────────
-
-(defn end-fact
-  "What base row `row` of family `f` says of its stream's lifecycle: :end (a workstream closed or
-   discarded, a loop ended), :reopen (a workstream reopened), or nil."
-  [f row]
-  (case f
-    :ws-lifecycle (case (:how row) (:closed :discarded) :end :reopened :reopen nil)
-    :loop-ended :end
-    nil))
 
 ;; ── the declaration as the host runs it ──────────────────────────────────────
 
@@ -158,18 +124,20 @@
 (defn host
   "A bounded host around engine-to-be over the log `raw-log` (a Murmur log whose :storage :read
    answers the copy's transactions), under the checked vocabulary `vocab` (declared with
-   `pass-through`). Options: :store (a `groupstore`), :kinds (the stream kinds read, `read-kinds`),
+   `pass-through`). Options: :store (a `groupstore`), :read? (whether a stream is read, by its
+   key; the vocabulary's own admission, `streams/read?`),
    :idle-ms (the idle tier; nil for none), :evict? (whether the tiers evict at all), :snapshot?
    (whether every flush writes every dirty group, for a restart from the store — the guard's),
    :db-path (the log's database, which a lazy recompute reads a stream's facts from), :families
-   (the facts `:fact` unions, family → attributes; the core's) and :end-fact (`end-fact`).
+   (the facts `:fact` unions, family → attributes; the core's) and :end-fact (what a fact says of its
+   stream's life; `streams/ends`).
    The host's log is `raw-log` with every transaction rewritten as the host reads it (`rewrite`)."
-  [{:keys [raw-log vocab store kinds idle-ms evict? snapshot? db-path families] end-rule :end-fact
-    :or {kinds read-kinds evict? true}}]
-  (let [h {:vocab vocab :store store :kinds kinds :idle-ms idle-ms :evict? evict? :snapshot? snapshot?
+  [{:keys [raw-log vocab store read? idle-ms evict? snapshot? db-path families end-fact]
+    :or {read? streams/read? evict? true end-fact streams/ends}}]
+  (let [h {:vocab vocab :store store :read? read? :idle-ms idle-ms :evict? evict? :snapshot? snapshot?
            :db-path db-path
            :families (set (keys (or families cv/families)))
-           :end-fact (or end-rule end-fact)
+           :end-fact end-fact
            :held (held-base vocab)
            :consumed (consumed-only vocab)
            :evictable? (memoize (fn [rel sattrs] (evictable? vocab rel sattrs)))
@@ -206,7 +174,7 @@
   "Whether the host derives stream `ws`: its kind is read, it was admitted by name, or a slice read
    named it before it held any fact."
   [h ws]
-  (or (contains? (:kinds h) (stream-kind ws)) (contains? @(:admitted h) ws) (contains? @(:named h) ws)))
+  (or ((:read? h) ws) (contains? @(:admitted h) ws) (contains? @(:named h) ws)))
 
 (defn rewrite
   "Transaction `tx` as the host's engine reads it: a fact of a stream not admitted dropped (F9);
@@ -246,7 +214,7 @@
    reads; answers those it newly noted."
   [h vals]
   (let [dir @(:dir h)
-        new (filter #(and (string? %) (not (contains? dir %)) (not (contains? (:kinds h) (stream-kind %)))
+        new (filter #(and (string? %) (not (contains? dir %)) (not ((:read? h) %))
                           (not (contains? @(:named h) %)))
                     vals)]
     (when (seq new) (swap! (:named h) into new))
@@ -354,7 +322,7 @@
   (let [d @(:dir h)]
     {:streams (count d)
      :by-state (frequencies (map :st (vals d)))
-     :by-kind-state (frequencies (map (fn [[ws {:keys [st]}]] [(stream-kind ws) st]) d))
+     :by-kind-state (frequencies (map (fn [[ws {:keys [st]}]] [(streams/kind ws) st]) d))
      :ended-resident (count (filter (fn [[_ d]] (and (= :resident (:st d)) (:ended? d))) d))}))
 
 (defn- stored-group

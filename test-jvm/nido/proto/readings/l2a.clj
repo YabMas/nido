@@ -23,6 +23,7 @@
   (:require [clojure.pprint :as pprint]
             [clojure.string :as str]
             [nido.core.fold :as fold]
+            [nido.core.streams :as streams]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.across :as across]
@@ -58,11 +59,11 @@
 
 (defn host-on
   "A bounded host over the copy `home` up to nothing yet, with its store beside the copy."
-  [home {:keys [idle-days posts kinds]}]
+  [home {:keys [idle-days posts]}]
   (let [vocab (checked (b/pass-through across/declaration))
         {:keys [log cap fetch]} (open home vocab posts)
         store (gs/open (str home "-l2a-store-" (System/currentTimeMillis) ".db"))
-        h (b/host {:raw-log log :vocab vocab :store store :kinds (or kinds b/read-kinds)
+        h (b/host {:raw-log log :vocab vocab :store store
                    :idle-ms (when idle-days (long (* idle-days 86400000)))
                    :db-path (str home "/core/murmur.db")})]
     (assoc h :cap cap :fetch fetch)))
@@ -196,7 +197,7 @@
       (when check?
         ;; keyed reads of evicted workstreams: each a fault-in on read
         (let [evicted (->> @(:dir h)
-                           (filter (fn [[ws {:keys [st]}]] (and (= :evicted st) (= :workstream (b/stream-kind ws)))))
+                           (filter (fn [[ws {:keys [st]}]] (and (= :evicted st) (= :workstream (streams/kind ws)))))
                            (map key) sort (take 50))
               diffs (with-fetch fetch
                       (vec (for [ws evicted

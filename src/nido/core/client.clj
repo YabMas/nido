@@ -16,6 +16,7 @@
             [nido.core.api :as api]
             [nido.core.local :as local]
             [nido.core.release :as release]
+            [nido.core.streams :as streams]
             [nido.platform.core :as core]))
 
 ;; ── addressing ───────────────────────────────────────────────────────────────
@@ -25,31 +26,27 @@
   [project ws-id]
   (str (name project) "/" ws-id))
 
-(def ^:private unit-of-work-prefix "work:")
-
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} unit-of-work-key
   "The core's name for UnitOfWork `id` of `project` that has no workstream — one fire of a :run?
    trigger. What precedes its slash is `work:<project>`, which is no project: every read of a
    project's workstreams passes it by."
   [project id]
-  (str unit-of-work-prefix (name project) "/" id))
+  (str streams/unit-of-work-prefix (name project) "/" id))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} unit-of-work-key?
   "Whether `k` names a UnitOfWork with no workstream rather than a workstream."
   [k]
-  (str/starts-with? (str k) unit-of-work-prefix))
-
-(def ^:private journal-prefix "journal:")
+  (str/starts-with? (str k) streams/unit-of-work-prefix))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} journal-key
   "The core's name for journal `jname` of `project`: `journal:<project>/<name>`, which no read of a
    project's workstreams or units of work returns."
   [project jname]
-  (str journal-prefix (name project) "/" jname))
+  (str streams/journal-prefix (name project) "/" jname))
 
 (def loop-prefix
   "What every review loop's core key starts with (`loop-key`)."
-  "loop:")
+  streams/loop-prefix)
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} loop-key
   "The core's name for review loop `run-id` of `project`: `loop:<project>/<run-id>`, which no read
@@ -62,40 +59,36 @@
   [k]
   (str/starts-with? (str k) loop-prefix))
 
-(def ^:private session-prefix "session:")
-
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} session-key
   "The core's name for the Session that runtime `instance-id` of `project` is: `session:<project>/<instance-id>`,
    the stream holding its service Jobs and its downs, which no read of a project's workstreams,
    units of work, journals or loops returns. It is also the id of that Session's Owner."
   [project instance-id]
-  (str session-prefix (name project) "/" instance-id))
+  (str streams/session-prefix (name project) "/" instance-id))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} session-key?
   "Whether `k` names a Session."
   [k]
-  (str/starts-with? (str k) session-prefix))
-
-(def ^:private operator-stream "operator:clutch")
+  (str/starts-with? (str k) streams/session-prefix))
 
 (defn ^{:malli/schema [:=> [:cat] :string]} operator-key
   "The core's name for its clutch's operator — one per core store, so one per clutch: the stream
    holding the Jobs a person's verb run in no Job opens, which no read of a project's workstreams,
    units of work, journals, loops or Sessions returns. It is also the id of the :operator Owner."
   []
-  operator-stream)
+  streams/operator-stream)
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} operator-key?
   "Whether `k` names its clutch's operator."
   [k]
-  (= operator-stream (str k)))
+  (= streams/operator-stream (str k)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
   "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal, a loop, a
    Session nor its clutch's operator."
   [k]
   (not (or (unit-of-work-key? k) (loop-key? k) (session-key? k) (operator-key? k)
-           (str/starts-with? (str k) journal-prefix))))
+           (str/starts-with? (str k) streams/journal-prefix))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :string]]]} split-key
   "[project ws-id] of a core workstream key, or nil when it is not one — a UnitOfWork's or a journal's
@@ -446,7 +439,7 @@
    `nido.core.domain/summary` — identity under :unit-of-work, :status, :detail — or `Unavailable`."
   [project]
   (let [prefix (unit-of-work-key project "")
-        r (request! {:op :summaries :project (str unit-of-work-prefix (name project))})]
+        r (request! {:op :summaries :project (str streams/unit-of-work-prefix (name project))})]
     (if (unavailable? r)
       r
       {:units-of-work (into {} (map (fn [[k sm]] [(subs k (count prefix)) sm])) (:summaries r))})))
@@ -587,8 +580,8 @@
   [k key record after]
   (let [o (command! k key {:command :append-record :record record :after after})]
     (if (and (= :not-a-record-stream (get-in o [:refused :reason]))
-             (str/starts-with? k journal-prefix))
-      (let [[project jname] (str/split (subs k (count journal-prefix)) #"/" 2)]
+             (str/starts-with? k streams/journal-prefix))
+      (let [[project jname] (str/split (subs k (count streams/journal-prefix)) #"/" 2)]
         (command! k (str "open/" k) {:command :open-journal :journal {:project project :name jname}})
         ;; Under a key of its own: `key` answers the refusal it committed, every time it is asked.
         (command! k (str key "/opened") {:command :append-record :record record :after after}))

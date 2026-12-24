@@ -16,13 +16,14 @@
      any other difference is unexplained (exit 1)."
   (:require [clojure.pprint :as pprint]
             [nido.core.fold :as fold]
+            [nido.core.streams :as streams]
+            [nido.core.vocab :as cv]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
             [nido.libraries.murmur.parse :as blobcache]
-            [nido.proto.readings.bounded :as b]
             [nido.proto.readings.fact-select :as fact-select]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.l2a :as l2a]
@@ -31,23 +32,10 @@
             [nido.proto.readings.vocab :as rv])
   (:import (java.lang.management ManagementFactory)))
 
-(defn read-stream?
-  "The admission predicate: the stream kinds the declared readings read (`bounded/read-kinds`)."
-  [ws]
-  (contains? b/read-kinds (b/stream-kind ws)))
-
-(defn clock
-  "A transaction's commit time: its :tx-meta's :at."
-  [changes]
-  (some #(when (= :tx-meta (:rel %)) (get-in % [:row :at])) changes))
-
 (def declaration
-  "R3's declaration with the library's admission over the stream key, and its residency: a stream
-   leaves memory once its end fact lands (`bounded/end-fact`) or after 7 days of the log's clock
-   with no fact."
-  (assoc across/declaration
-         :admission {:attr :ws :admits `read-stream?}
-         :residency {:ends `b/end-fact :clock `clock :idle-ms (* 7 86400000)}))
+  "R3's declaration under the core's own admission and residency (`nido.core.vocab/declaration`):
+   which streams are derived, and when one leaves memory."
+  (merge across/declaration (select-keys cv/declaration [:admission :residency])))
 
 (defn- checked [decl]
   (let [r (mv/vocabulary decl)] (or (:ok r) (throw (ex-info (str "refused: " (pr-str r)) r)))))
@@ -159,7 +147,7 @@
     (engine/sweep! (:e lib))
     (when check?
       ;; keyed reads of 50 evicted workstreams' board rows: each a fault-in on read
-      (let [ev (->> (:evicted (:state (engine/value (:e lib)))) (filter #(= :workstream (b/stream-kind %))) sort (take 50))
+      (let [ev (->> (:evicted (:state (engine/value (:e lib)))) (filter #(= :workstream (streams/kind %))) sort (take 50))
             diffs (binding [fold/*fetch* (:fetch lib) rv/*fetch* (:fetch lib) group/*undeclared* nil]
                     (vec (for [ws ev :when (not= (engine/read-rel (:e lib) :board-row {:ws ws}) (engine/read-rel (:e plain) :board-row {:ws ws}))] ws)))]
         (swap! res assoc :keyed-reads {:read (count ev) :differ diffs})

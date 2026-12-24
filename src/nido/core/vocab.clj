@@ -16,6 +16,10 @@
    command it committed, its stream, when it committed, and, for a transaction the migration
    wrote, the last position in `core.db` it was translated from.
 
+   An engine over the log derives the streams the readings read and lets one leave memory once it
+   ended or was idle for a week (`nido.core.streams`), so a whole read of `:ws-state` answers those
+   streams only.
+
    A value too large to hold in a row — an entry's content, a record's body, a job's spec — is a
    :blob, kept as the EDN its value prints as (`blob-bytes`). A path the core reads is a :path,
    kept as written: relative to the clutch's home when under it, absolute otherwise; `path-under`
@@ -23,7 +27,8 @@
    old store wrote (`nido.platform.clutch/home-refs`)."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [nido.core.fold :as fold]))
+            [nido.core.fold :as fold]
+            [nido.core.streams :as streams]))
 
 (def ^:private stream-key
   ;; :f names the row's family, so the union of the families says what each row is
@@ -114,6 +119,10 @@
     ;; accumulator, a subscriber the head
     :ws-state {:group [:ws] :key [:ws] :reads {:facts {:rel :fact}}
                :fold {:init nil :add `fold/add :extract `fold/head :order `fold/order}}}
+   ;; which streams an engine over the log derives, and when one leaves its memory; the log itself
+   ;; holds every stream whatever they say
+   :admission {:attr :ws :admits `streams/read?}
+   :residency {:ends `streams/ends :clock `streams/clock :idle-ms (* 7 24 60 60 1000)}
    :path-resolver `path-under})
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :string]} path-under

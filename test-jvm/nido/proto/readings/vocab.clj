@@ -510,9 +510,14 @@
    :owed-blocker :owed-blocker-live :owed-blocker-ops :owed-blocker-ops-live
    :unspent-grants :unspent-grants-live})
 
+(def every-stream
+  "The core's declaration without its admission and residency: every stream derived and held in
+   memory, as the readings are compared with today's over every stream."
+  (dissoc cv/declaration :admission :residency))
+
 (def declaration
-  "The core's declaration with the slice beside it, :ws-state replaced."
-  (update cv/declaration :derived merge slice))
+  "The core's declaration with the slice beside it, :ws-state replaced, and every stream derived."
+  (update every-stream :derived merge slice))
 
 (def relations
   "The slice's relations, in the order the report lists them."

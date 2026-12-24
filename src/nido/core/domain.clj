@@ -69,7 +69,8 @@
             [nido.core.job :as job]
             [nido.core.landing :as landing]
             [nido.core.policy :as policy]
-            [nido.core.rebase :as rebase]))
+            [nido.core.rebase :as rebase]
+            [nido.core.streams :as streams]))
 
 ;; ── the state ────────────────────────────────────────────────────────────────
 
@@ -3039,7 +3040,7 @@
   "The core's name for its own record of the release it runs: a stream outside every workstream,
    holding only `:running-release`, which the core records each time it starts. It names no
    project, so no project's read returns it."
-  "core:release")
+  streams/release-stream)
 
 (defmethod decide :record-running-release [state {:keys [release stream]}]
   (cond

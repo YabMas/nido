@@ -113,6 +113,7 @@
             [canvas.core.readings :as core-readings]
             [canvas.core.release :as core-release]
             [canvas.core.store :as core-store]
+            [canvas.core.streams :as core-streams]
             [canvas.core.turn :as core-turn]
             [canvas.core.writer :as core-writer]
             [canvas.design.check :as design-check]
@@ -309,6 +310,7 @@
             core-reconcile/core-reconcile
             core-release/core-release
             core-store/core-store
+            core-streams/core-streams
             core-turn/core-turn
             core-writer/core-writer
             design-check/design-check
