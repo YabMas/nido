@@ -60,8 +60,9 @@
    [nido.coordinator.reading.ledger :as ledger]))
 
 (def weighs
-  "The entry kinds each reading weighs the content of — what its caller hands it, parsed, beside the
-   ledger's index rows, whose kinds and seqs it reads whatever they are."
+  "The entry kinds each reading `nido.coordinator.record.standing` fetches for weighs the content of —
+   what it is handed, parsed, beside the ledger's index rows, whose kinds and seqs it reads whatever
+   they are."
   {:of-design             #{:retraction :design-approved :baseline :design-verdict :intent :design-cleared}
    :survey-predates-merge #{:baseline}
    :proceeding-decision   #{:design-decision}
@@ -74,8 +75,7 @@
    :ever-chose?           #{:stage-set :reopened}
    :restored-at           #{:closed}
    :verdict               #{:closed :triage-accepted}
-   :person-started-at     #{:stage-set :reopened}
-   :qa*                   #{:qa-plan :qa-walk}})
+   :person-started-at     #{:stage-set :reopened}})
 
 (defn- span-seqs
   "The seqs of the entries in the ledger's current span, what `readable` reads within."

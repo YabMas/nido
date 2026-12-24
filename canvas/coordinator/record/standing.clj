@@ -5,7 +5,6 @@
             [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.reading.standing :as reading :refer [Standing]]
             [canvas.coordinator.record.entry :as entry]
-            [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.workstream :as workstream]
             [fukan.common.typing.malli]))
 
@@ -122,25 +121,6 @@
      build-kinds names — or nil: what a review is judged after and a QA walk observes."
     {:signature [:=> [:catn [:w :any]] [:maybe :map]]
      :delegates [reading/newest-build]})
-  (Operation qa-yardstick
-    "What a workstream's QA plan cites and the QA reading counts plans by: for a slice, its
-     batch, as {:batch {:plan p}}; for every other workstream its governing design, as
-     {:design {:seq n}} — or nil when it has neither. A slice's yardstick is
-     never a :design, and nothing is written on its ledger to make one."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :map]]
-     :delegates [reading/qa-yardstick]})
-  (Operation qa*
-    "The QA reading over a workstream's current span and QA yardstick, told by its caller
-     whether the project declares :qa: its state — :off, :not-applicable, :owed, :failed or :passed
-     — the newest plan citing that yardstick it stands on, with that plan's surface, the
-     plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any] [:yardstick [:maybe :map]]
-                        [:declared? :any]] :map]
-     :delegates [reading/qa* workstream/entries-of]})
-  (Operation qa
-    "The QA reading, reading the workstream's current span and QA yardstick itself."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:declared? :any]] :map]
-     :delegates [qa* qa-yardstick generation/current-span]})
   (Claim standing-has-one-derivation
-    "Whether a design, a baseline or an intent stands, which findings are open, where a stage choice holds, which verdict waits and how the QA reads are each derived once, in reading-standing, from the ledger handed to it; record-standing's operation of the same name fetches that ledger — the index rows and every parsed entry of the kinds the reading weighs — and answers what the reading answers for it; a test asserts the two equal over the same ledgers."
+    "Whether a design, a baseline or an intent stands, which findings are open, where a stage choice holds, which verdict waits and how the QA reads are each derived once, in reading-standing, from the ledger handed to it; record-standing's operation of the same name, which each of these but the QA reading has, fetches that ledger — the index rows and every parsed entry of the kinds the reading weighs — and answers what the reading answers for it; a test asserts the two equal over the same ledgers."
     {:evidence "test" :kind "guarantee" :source "judged"}))

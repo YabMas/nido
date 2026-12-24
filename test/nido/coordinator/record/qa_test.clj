@@ -8,6 +8,7 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.platform.core :as core]
+   [nido.coordinator.reading.pipeline :as reading]
    [nido.coordinator.report :as report]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.history :as history]
@@ -35,6 +36,11 @@
                     ws/recipe-binding  as-declared-now]
         (f tmp))
       (finally (fs/delete-tree tmp)))))
+
+(defn- qa-reading
+  "The QA reading of workstream `id`, told whether its project declares :qa."
+  [id declared?]
+  (reading/qa (entry/ledger-of :brian id (ws/read-ws :brian id)) {:qa (when declared? :browser)}))
 
 (def a-baseline
   {:format :baseline :strata [] :intent {:seq 1}
@@ -175,7 +181,7 @@
     (fn [_]
       (let [[id add!] (ledger)
             d  (designed! add!)
-            r  #(standing/qa :brian id true)]
+            r  #(qa-reading id true)]
         (build! add! d)
         (let [p (history/append-past-the-refusal! :brian id :qa-plan (pre-roles-plan d))]
           (testing "its QA reading is what it was: owed, standing on that plan"
@@ -284,15 +290,15 @@
     (fn [_]
       (let [[id add!] (ledger)
             d  (designed! add!)
-            r  #(standing/qa :brian id true)]
+            r  #(qa-reading id true)]
         (testing "a project that declares no :qa reads :off, plan or none"
-          (is (= :off (:state (standing/qa :brian id false)))))
+          (is (= :off (:state (qa-reading id false)))))
         (testing "no plan citing the governing design: owed, and no plan named"
           (is (= {:state :owed :walks [] :earlier []} (r))))
         (build! add! d)
         (let [p1 (add! :qa-plan (product-plan d))]
           (is (= {:state :owed :plan p1 :surface :product :walks [] :earlier []} (r)))
-          (is (= p1 (:plan (standing/qa :brian id false))) "even :off stands on the newest plan")
+          (is (= p1 (:plan (qa-reading id false))) "even :off stands on the newest plan")
           (let [w1 (add! :qa-walk (walk p1 [["open" :pass] ["check" :fail]]))
                 w2 (do (is (= {:state :failed :plan p1 :surface :product :walks [w1] :earlier []} (r)))
                        (add! :qa-walk (walk p1 [["open" :pass] ["check" :pass]])))]
@@ -334,11 +340,10 @@
     (fn [_]
       (let [[id add!] (ledger)
             d     (designed! add!)
-            r     #(standing/qa :brian id true)
+            r     #(qa-reading id true)
             lose  (fn [lost f]
-                    (let [orig ws/entries-of]
-                      (with-redefs [ws/entries-of (fn [& args]
-                                                    (remove #(contains? lost (:seq %)) (apply orig args)))]
+                    (let [orig entry/parsed]
+                      (with-redefs [entry/parsed (fn [w n] (when-not (contains? lost n) (orig w n)))]
                         (f))))]
         (build! add! d)
         (let [p1 (add! :qa-plan (product-plan d))
@@ -358,14 +363,14 @@
                            (is (:indeterminate? q)))))
           (is (some? n))
           (testing "undeclared, it reads :off all the same"
-            (lose #{p2} #(is (= :off (:state (standing/qa :brian id false)))))))))))
+            (lose #{p2} #(is (= :off (:state (qa-reading id false)))))))))))
 
 (deftest the-qa-reading-fails-closed-on-an-entry-with-no-content
   (with-tmp
     (fn [_]
       (let [[id add!] (ledger)
             d     (designed! add!)
-            r     #(standing/qa :brian id true)
+            r     #(qa-reading id true)
             blank (fn [lost f]
                     (let [orig entry/text]
                       (reset! @#'entry/parsed-cache {})

@@ -2,7 +2,7 @@
   "Whether a record still holds, answered for a workstream the core holds.
 
    What standing IS — what unseats a design, a baseline or a goal, what clears one, what a findings
-   round owes, where a choice of stage still holds, what a workstream's QA reads as — is derived by
+   round owes, where a choice of stage still holds — is derived by
    `nido.coordinator.reading.standing`, a pure reading of a ledger it is handed. Here that ledger
    is fetched: the workstream's index rows and the entries of the kinds the reading names
    (`reading/weighs`), each parsed through the read contract. Nothing is decided here and nothing is
@@ -13,7 +13,6 @@
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.standing :as reading]
    [nido.coordinator.record.entry :as entry]
-   [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]))
 
 (defn- ledger-of
@@ -186,7 +185,7 @@
   [project ws-id w]
   (reading/newest-findings (whole-ledger-of project ws-id w :newest-findings)))
 
-;; ── QA: the plan the change is walked against, and what its walks say ───────────────────────
+;; ── what was built ──────────────────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   newest-build
@@ -194,32 +193,3 @@
    built (`reading/newest-build`)."
   [w]
   (reading/newest-build (ledger/handed (:project w) (:id w) (:entries w) {})))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :map]]}
-  qa-yardstick
-  "What workstream `ws-id`'s QA plans cite and its QA reading counts them by, given its whole
-   ledger `w`: for a drain slice its batch, {:batch {:plan p}} — the plan it was started from — so
-   a newer recipe version, method under the same claim, withdraws nothing; for every other
-   workstream its governing design, {:design {:seq n}}; nil when it has neither. A slice's yardstick
-   is never a :design, and nothing is written on its ledger to make one: `governing-design` still
-   reads its own ledger alone."
-  [project ws-id w]
-  (reading/qa-yardstick (read-ledger-of project ws-id w)))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:maybe :map] :any] :map]}
-  qa*
-  "The QA reading of workstream `ws-id`, given its current span `w`, its QA yardstick `yardstick`
-   (`qa-yardstick`, or nil) and whether its project declares :qa — `declared?`, which the caller
-   reads off the registry: {:state s :plan <seq> :surface :product|:none :walks [<seq> …]
-   :earlier [<seq> …]}, as `reading/qa*` derives it."
-  [project ws-id w yardstick declared?]
-  (reading/qa* (whole-ledger-of project ws-id w :qa*) yardstick declared?))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :map]}
-  qa
-  "The QA reading of workstream `ws-id` as `qa*` answers it, reading the workstream's current
-   span and QA yardstick itself; `declared?` is whether its project declares :qa."
-  [project ws-id declared?]
-  (let [whole (ws/read-ws project ws-id)
-        w     (some-> whole (update :entries generation/current-span))]
-    (qa* project ws-id (or w {:entries []}) (when whole (qa-yardstick project ws-id whole)) declared?)))

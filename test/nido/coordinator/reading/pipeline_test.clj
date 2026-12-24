@@ -100,7 +100,6 @@
            :goal-amendment    (mapv #(said (ws/goal-amendment w %)) goals)}
     w (assoc :activated?                    (said (pipeline/activated? w))
              :implementation-review-passed? (said (pipeline/implementation-review-passed? w))
-             :qa-yardstick                  (said (standing/qa-yardstick project id w))
              :establish-position            (said (establish/establish-position w)))))
 
 (defn- readings
@@ -120,7 +119,6 @@
            :goal-amendment    (mapv #(said (goals/amendment l %)) goals)}
     w (assoc :activated?                    (said (reading/activated? l))
              :implementation-review-passed? (said (reading/implementation-review-passed? l))
-             :qa-yardstick                  (said (standing-reading/qa-yardstick l))
              :establish-position            (said (establish-reading/establish-position l)))))
 
 (defn- agree!

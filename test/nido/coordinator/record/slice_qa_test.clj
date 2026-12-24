@@ -7,7 +7,9 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.reading.standing :as reading]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.qa-test :as qt]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
@@ -49,7 +51,9 @@
 
 (defn- refusal [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
 
-(defn- yardstick [ws-id] (standing/qa-yardstick p ws-id (ws/read-ws p ws-id)))
+(defn- yardstick
+  ([ws-id] (yardstick p ws-id))
+  ([project ws-id] (reading/qa-yardstick (entry/ledger-of project ws-id (ws/read-ws project ws-id)))))
 
 (deftest the-yardstick-is-chosen-by-class
   (qt/with-tmp
@@ -64,9 +68,9 @@
             (is (= {:batch {:plan plan}} (yardstick slice))))))
       (testing "any other workstream's yardstick is its governing design, and nil while it has none"
         (let [[id add!] (qt/ledger)]
-          (is (nil? (standing/qa-yardstick :brian id (ws/read-ws :brian id))))
+          (is (nil? (yardstick :brian id)))
           (let [d (qt/designed! add!)]
-            (is (= {:design {:seq d}} (standing/qa-yardstick :brian id (ws/read-ws :brian id))))
+            (is (= {:design {:seq d}} (yardstick :brian id)))
             (is (= d (:seq (standing/governing-design :brian id))))))))))
 
 (deftest a-plan-cites-exactly-the-yardstick-its-reading-counts

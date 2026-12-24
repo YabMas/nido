@@ -8,7 +8,6 @@
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.standing :as reading]
    [nido.coordinator.record.entry :as entry]
-   [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.history :as history]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
@@ -51,8 +50,6 @@
   [id]
   (let [w      (ws/read-ws :brian id)
         l      (handed id)
-        span   (update w :entries generation/current-span)
-        l-span (handed id (:entries span))
         seen   (atom #{})
         same!  (fn [nm wrapper pure]
                  (is (= wrapper pure) (str nm " over " (mapv :kind (:entries w))))
@@ -79,9 +76,6 @@
     (same! :verdict (said (standing/verdict :brian id w)) (said (reading/verdict l)))
     (same! :person-started-at (said (standing/person-started-at w)) (said (reading/person-started-at l)))
     (same! :newest-build (said (standing/newest-build w)) (said (reading/newest-build l)))
-    (doseq [declared? [true false]]
-      (let [y (standing/qa-yardstick :brian id w)]
-        (same! :qa* (said (standing/qa* :brian id span y declared?)) (said (reading/qa* l-span y declared?)))))
     @seen))
 
 (def ^:private a-baseline
@@ -151,7 +145,7 @@
   (with-tmp
     (fn []
       (doseq [kind [:retraction :design-verdict :baseline :intent :findings :findings-resolved
-                    :design-decision :qa-plan :stage-set :closed :reopened]]
+                    :design-decision :stage-set :closed :reopened]]
         (testing (name kind)
           (let [[id _] (written! (butlast an-arc))
                 n      (some #(when (= kind (:kind %)) (:seq %)) (:entries (ws/read-ws :brian id)))]

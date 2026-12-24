@@ -48,7 +48,7 @@
                  [:=> [:catn [:w :any] [:reviews :any]] :boolean]]
      :delegates [reading/implementation-review-passed?]})
   (Operation qa
-    "A workstream's QA reading, the one record-standing answers, told whether its project declares
+    "A workstream's QA reading, the one reading-pipeline answers, told whether its project declares
      :qa as the registry says beside the landing declaration."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [reading/qa workstream/read-ws workstream/recipe-binding]})
