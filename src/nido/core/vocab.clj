@@ -22,12 +22,12 @@
 
    A value too large to hold in a row — an entry's content, a record's body, a job's spec — is a
    :blob, kept as the EDN its value prints as (`blob-bytes`). A path the core reads is a :path,
-   kept as written: relative to the clutch's home when under it, absolute otherwise; `path-under`
-   resolves one for a reader. A path inside a map or a blob keeps the {:home-relative …} form the
-   old store wrote (`nido.platform.clutch/home-refs`)."
+   kept as written: relative to the clutch's home when under it, absolute otherwise;
+   `nido.core.path/path-under` resolves one for a reader. A path inside a map or a blob keeps the
+   {:home-relative …} form the old store wrote (`nido.platform.clutch/home-refs`)."
   (:require [clojure.edn :as edn]
-            [clojure.string :as str]
             [nido.core.fold :as fold]
+            [nido.core.path :as path]
             [nido.core.streams :as streams]))
 
 (def ^:private stream-key
@@ -127,15 +127,7 @@
    ;; holds every stream whatever they say
    :admission {:attr :ws :admits `streams/read?}
    :residency {:ends `streams/ends :clock `streams/clock :idle-ms (* 7 24 60 60 1000)}
-   :path-resolver `path-under})
-
-(defn ^{:malli/schema [:=> [:cat :map :string] :string]} path-under
-  "Path `p` as the log keeps it, read by a reader of the clutch whose home is (:home ctx): a
-   relative path under that home (\".\" the home itself), an absolute one as written."
-  [{:keys [home]} p]
-  (cond (str/starts-with? p "/") p
-        (= "." p) (str home)
-        :else (str home "/" p)))
+   :path-resolver `path/path-under})
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]} kept-path
   "A path as a :path attribute keeps it, from the value the old store wrote: {:home-relative r}

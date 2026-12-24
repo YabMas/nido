@@ -104,6 +104,7 @@
             [canvas.core.facts :as core-facts]
             [canvas.core.fold :as core-fold]
             [canvas.core.landing :as core-landing]
+            [canvas.core.path :as core-path]
             [canvas.core.vocab :as core-vocab]
             [canvas.domain.model :as domain-model]
             [canvas.core.provision :as core-provision]
@@ -303,6 +304,7 @@
             core-facts/core-facts
             core-fold/core-fold
             core-landing/core-landing
+            core-path/core-path
             core-vocab/core-vocab
             domain-model/domain-model
             core-provision/core-provision

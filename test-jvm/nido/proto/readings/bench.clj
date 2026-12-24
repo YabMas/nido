@@ -54,6 +54,7 @@
             [nido.core.domain :as d]
             [nido.core.fold :as fold]
             [nido.core.store :as store]
+            [nido.core.path :as path]
             [nido.core.vocab :as cv]
             [nido.libraries.murmur.blob :as blob]
             [nido.libraries.murmur.engine :as engine]
@@ -262,10 +263,10 @@
 
 (defn- resolved
   "The engine's value `a`, which it holds as the log keeps it, read as the store reads it under
-   `home`: a string through the vocabulary's path resolver (`cv/path-under`), then every
+   `home`: a string through the vocabulary's path resolver (`path/path-under`), then every
    {:home-relative …} and rehomed path through `clutch/resolve-home-refs` — the store's `readable`."
   [home rehome a]
-  (clutch/resolve-home-refs home (if (string? a) (cv/path-under {:home home} a) a) rehome))
+  (clutch/resolve-home-refs home (if (string? a) (path/path-under {:home home} a) a) rehome))
 
 (defn- path-diff?
   "Whether a leaf disagreement is only a path the store resolved under the copy's home and the

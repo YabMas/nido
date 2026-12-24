@@ -5,12 +5,9 @@
             [fukan.common.typing.malli]))
 
 (Module core-vocab
-  "nido's vocabulary on Murmur: every family of facts the log holds, and how a path in them is read.
+  "nido's vocabulary on Murmur: every family of facts the log holds, and how a path in them is kept.
 
    HIDES how one fact is laid out as a row and how a large value is kept apart from it."
-  (Operation path-under
-    "The absolute path a kept path names under a home."
-    {:signature [:=> [:catn [:home :map] [:path :string]] :string]})
   (Operation kept-path
     "A path as the log keeps it; nil stays nil."
     {:signature [:=> [:catn [:v :any]] [:maybe :string]]})
