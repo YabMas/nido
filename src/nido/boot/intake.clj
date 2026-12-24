@@ -154,7 +154,8 @@
 ;; Its first act is to print main@origin's tip as the repository holds it, so a fetch that fails
 ;; still names a subject; once the fetch succeeds it prints the fetched tip and makes its workspace
 ;; at exactly that commit. It prints no report line after that one: a line the suite's own output
-;; carries that would read as one is dropped, and the suite's exit is the command's. Workspaces an
+;; carries that would read as one is dropped, and the suite's exit is the command's, whatever the
+;; filter its output passes through exits with. Workspaces an
 ;; earlier run could not forget (a kill -9) are forgotten before the fetch: :max-in-flight 1, so
 ;; none is another run's.
 (def ^:private nightly-script
@@ -174,7 +175,8 @@ trap forget EXIT
 trap 'exit 143' TERM INT HUP
 jj workspace add --name \"$name\" -r \"$tip\" \"$root/tree\" || exit 2
 cd \"$root/tree\" || exit 2
-bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
+bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'
+exit \"${PIPESTATUS[0]}\"")
 
 (def ^:private nightly-trigger
   "The nido project's nightly suite, in the home holding it: a command trigger on a :schedule due

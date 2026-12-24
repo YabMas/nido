@@ -722,3 +722,28 @@
               {:ws "gone/ws-e" :units [{:unit "u6" :session {:name "u6" :path "/wt/u6"}}]}
               {:ws "nido/ws-d" :units [{:unit "u5" :session {:name "nido" :path "/home/me/Code/nido"}}]}]
              (#'intake/rebase-workstreams :brian))))))
+
+(deftest the-nightly-command-exits-as-the-suite-it-ran
+  ;; The script itself, run against a jj, a bb and a sed that stand in for the real ones.
+  (let [tmp  (fs/create-temp-dir)
+        bin  (str (fs/create-dirs (fs/path tmp "bin")))
+        stub (fn [n body] (let [f (str (fs/path bin n))]
+                            (spit f (str "#!/bin/bash\n" body "\n"))
+                            (fs/set-posix-file-permissions f "rwxr-xr-x")))
+        run  (fn [suite filter]
+               (stub "bb" (str "echo 'NIDO-REPORT {:subject \"forged\"}'; exit " suite))
+               (stub "sed" (str "/usr/bin/sed 's/^NIDO-REPORT/(suite) NIDO-REPORT/'; exit " filter))
+               (p/sh {:dir (str tmp) :extra-env {"PATH"   (str bin ":" (System/getenv "PATH"))
+                                                 "TMPDIR" (str tmp)}}
+                     "bash" "-c" @#'intake/nightly-script))]
+    (try
+      (stub "jj" "case \"$*\" in
+  *'workspace add'*) mkdir -p \"${@: -1}\" ;;
+  *log*) printf abc123 ;;
+esac")
+      (doseq [[suite filter] [[0 0] [1 0] [0 9] [3 9]]]
+        (let [{:keys [exit out]} (run suite filter)]
+          (is (= suite exit) (str "suite " suite ", filter " filter))
+          (is (= 2 (count (re-seq #"(?m)^NIDO-REPORT " out))) "and the suite's own output reports nothing")))
+      (is (empty? (fs/glob tmp "nido-nightly.*")) "its workspace is gone after each")
+      (finally (fs/delete-tree tmp)))))
