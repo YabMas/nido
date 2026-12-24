@@ -40,6 +40,22 @@
              (catch Exception _ nil)))
       {}))
 
+(defn- held-elsewhere
+  "Those of the chat Enclosures `ids`, held on Session `session` before a down of it that ended its
+   chat, that another Session holds still, as one does a chat that moved there while this one stayed
+   up: that chat runs on [session-enclosure]. `st` is this Session's state before the down. All of
+   them where a Session that may hold one could not be read: what is kept for a chat that has ended
+   is let go of by the reaper, and what is let go of under one that runs is not had back."
+  [session st ids]
+  (loop [todo (domain/session-chat-others st) seen #{session} held #{}]
+    (if-let [k (first (remove seen todo))]
+      (let [other (try (:state (client/state k)) (catch Exception _ nil))]
+        (if (nil? other)
+          (vec ids)
+          (recur (into (set (remove seen todo)) (domain/session-chat-others other)) (conj seen k)
+                 (into held (map :id) (domain/session-chat-enclosures other)))))
+      (filterv held ids))))
+
 (declare command-runner)
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
@@ -54,13 +70,19 @@
                                    {:command :record-outcome :job job :attempt 1 :outcome :failed
                                     :detail {:reason :not-started :because (str why)}}))
    :down        (fn [{:keys [session dirs chat]}]
-                  (let [chats (some-> (:state (client/state session)) domain/session-chat-enclosures)
+                  (let [st    (:state (client/state session))
+                        chats (mapv :id (some-> st domain/session-chat-enclosures))
                         a (agent/commit-session-down!
                            {:session session :chat chat
                             :measured {:conversations (chat-conversations session dirs)}})]
-                    ;; which Enclosures the chat it kept, or ended, ran in
+                    ;; which Enclosures the chat it kept, or ended, ran in, and which of them a
+                    ;; down that ended it leaves running, held by another Session
                     (cond-> a
-                      (and (= :committed (:answer a)) (seq chats)) (assoc :chats (mapv :id chats)))))
+                      (and (= :committed (:answer a)) (seq chats))
+                      (merge {:chats chats}
+                             (when (nil? chat)
+                               (when-let [held (seq (held-elsewhere session st chats))]
+                                 {:held (vec held)}))))))
    ;; read after the down that left the chat to `to`, or while `from` stays up for others, which
    ;; then holds the chat's Enclosure still and is told the chat run in `dirs` is no longer its own
    :carry-chat  (fn [{:keys [from to dirs]}]

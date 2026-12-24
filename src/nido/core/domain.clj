@@ -1968,6 +1968,19 @@
   (mapv :enclosure (held-chats state)))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
+  session-chat-others
+  "The other Sessions a chat of the Session whose stream state is `state` ever came from or left to:
+   the owner of each chat Enclosure recorded on it, where every such chat began, and each Session
+   one left to. Followed from Session to Session they reach every one that may hold a chat of this
+   one's, since each move is recorded where it left."
+  [state]
+  (disj (into #{} (remove nil?)
+              (concat (mapcat (fn [{:keys [enclosure moved]}] [(get-in enclosure [:owner :id]) (:to moved)])
+                              (:chat-enclosures state))
+                      (map :to (:chat-ends state))))
+        (get-in state [:session-stream :id])))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
   session-chat-conversations
   "The conversations the Session whose stream state is `state` recorded its chat running since a
    down last ended its chat or left it to another Session: those its next down's AccountingRow

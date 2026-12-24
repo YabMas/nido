@@ -195,6 +195,10 @@
     "Every Enclosure the Session whose stream state it is holds a chat in now: its own, and any
      that came with a chat from another Session."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation session-chat-others
+    "The other Sessions a chat of the Session whose stream state it is ever came from or left to:
+     followed from one to the next they reach every Session that may hold a chat of its."
+    {:signature [:=> [:catn [:state :map]] [:set :string]]})
   (Operation session-chat-windows
     "What the next down of the Session whose stream state it is meters its chat from: which
      conversations, in which directories, from when — its own chat's from its latest down, and each

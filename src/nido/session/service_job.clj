@@ -28,8 +28,9 @@
      :fail        (fn [session job why]) -> records a handed Job whose Attempt never started failed
      :down        (fn [{:session :dirs :chat}]) -> the job-client's DownCommitted, its chat metered
                   over the directories `:dirs`; committed, it names under :chats the Enclosures of
-                  the chat it held, which `:chat` ends, keeps or leaves to another Session
-                  (`commit-down!`)
+                  the chat it held, which `:chat` ends, keeps or leaves to another Session, and
+                  under :held those of them one that ends it leaves running, since another Session
+                  holds them still (`commit-down!`)
      :carry-chat  (fn [{:from :to :dirs}]) -> the job-client's answer recording on Session `:to`
                   the chat it takes over from Session `:from`, naming under :chats the Enclosures
                   that chat runs in (`carry-chat!`)

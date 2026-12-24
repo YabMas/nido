@@ -78,6 +78,24 @@
       (is (= #{[:claude ["/b"] 1000] [:codex ["/b"] 1000] [:claude ["/a"] 1990] [:codex ["/a"] 1990]}
              (set @reads))))))
 
+(deftest a-chat-another-session-holds-is-found-however-many-moves-away
+  ;; from r to s to t, r and s kept up by others until each has its own plain down
+  (let [e      {:id "e" :owner {:kind :session :id "r"}}
+        left   (fn [to] {:enclosure e :at 20 :moved {:to to :dirs ["/a"]}})
+        came   {:enclosure e :at 10 :moved {:since 5 :dirs ["/a"]}}
+        r      {:session-stream {:id "r"} :chat-enclosures [{:enclosure e :at 1} (left "s")]}
+        s      {:session-stream {:id "s"} :chat-enclosures [came (left "t")]}
+        t      {:session-stream {:id "t"} :chat-enclosures [came]}
+        down   (fn [st] (assoc st :down-at 99 :chat-ends [{:at 99}]))
+        held   (fn [k st states] (with-redefs [client/state (fn [k] (get states k {:unavailable {}}))]
+                                   (#'jobs/held-elsewhere k st ["e"])))
+        states (fn [& sts] (into {} (map (fn [st] [(get-in st [:session-stream :id]) {:state st}])) sts))]
+    (is (= ["e"] (held "r" r (states (down s) t))) "through s, which is down")
+    (is (= ["e"] (held "t" t (states r (down s)))) "and back where it began")
+    (is (= [] (held "t" t (states (down r) (down s)))) "held nowhere once each had its down")
+    (is (= ["e"] (held "t" t (states (down r)))) "a Session not read may hold it")
+    (is (= [] (held "r" (update r :chat-enclosures pop) {})) "a chat that never moved asks nobody")))
+
 (deftest an-unmeasured-fukan-check-requests-the-8-gib-it-is-capped-at
   ;; [request-is-the-kinds-peak] end to end: the cap the check names is the one its opener opens its
   ;; Job with, the core keeps on its Request, the dispatcher asks for and the real gate decides on.

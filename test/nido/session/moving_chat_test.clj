@@ -194,6 +194,26 @@
         (with-out-str (engine/start-session! wt-a {:runtime-key "ws-3" :session-name "a"}))
         (is (= [chat] (reap!)) "on another runtime, whose down could not reach it")))))
 
+(deftest the-ports-of-a-runtime-that-stops-after-a-chat-left-it-are-kept-for-that-chat
+  ;; a moves away while b keeps the runtime up; then b's own down stops it
+  (run-in :shared
+    (fn [{:keys [wt-a wt-b chat! reap!]}]
+      (let [chat (chat! "p--ws-1")
+            port (hold-port! "p--ws-1" 4100)]
+        (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1" :session-name "b"})
+        (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                               :project-dir (str wt-a "-checkout")
+                                               :members {wt-a "a" wt-b "b"}))
+        (move! wt-a)
+        (is (= "p--ws-1" (proc/port-holder port)) "the runtime's own while it is up")
+        (with-out-str (engine/stop-session! wt-b))
+        (is (empty? (reap!)) "a's chat runs on")
+        (is (= [{:owner (str "chat:" chat) :chats [chat]}] (proc/chat-ports)) "and its ports are nobody else's")
+        (is (= (str "chat:" chat) (proc/port-holder port)))
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)))
+        (is (nil? (proc/port-holder port)) "until it ends")))))
+
 (defn- join! [wt-b]
   (with-out-str
     (engine/start-session! wt-b {:runtime-key "ws-1" :session-name "b"

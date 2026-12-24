@@ -555,23 +555,38 @@
                     " metered there: " (or (some-> (:reason a) name) (:cause a) (pr-str a)))))
     (:chats a)))
 
-(defn- end-moved-chat!
-  "End the chat the session in `project-dir`, on no runtime, was left running by a move whose
-   start failed: a down is committed on the Session it was left to (`state/chat-runtime`), unless
-   that runtime runs, for other sessions."
-  [project-dir]
-  (when-let [{:keys [runtime session]} (state/chat-runtime project-dir)]
-    (when-not (state/read-session runtime)
-      (let [project (resolve-project-name project-dir)]
-        (service-job/commit-down! project runtime (session-chat-dirs project project-dir session))))
-    (state/forget-chat-runtime! project-dir)))
-
 (defn- no-session?
   "Whether down answer `down` shows the runtime's Session holds no Job: no job port is bound, which
    every service Job's start needs; no project names it; or the core holds no such Session."
   [down]
   (or (#{:no-port :no-session} (:answer down))
       (and (= :core-refused (:answer down)) (= :not-a-session (:reason down)))))
+
+(defn- not-committed
+  "What is thrown for a down of runtime `instance-id` the core did not commit: `why` that matters."
+  [instance-id down why]
+  (ex-info (str "Runtime " instance-id "'s down was not committed, so " why ": "
+                (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
+           {:reason :down-not-committed :instance-id instance-id :down down}))
+
+(defn- let-go-of-ports!
+  "Release the ports held for runtime `instance-id`, which has stopped, but for those a chat that
+   runs on may still name, held for it instead: the chat in the Enclosures `chats`."
+  [instance-id chats]
+  (when (seq chats) (proc/keep-ports-for-chat! instance-id chats #{}))
+  (proc/release-ports! instance-id))
+
+(defn- end-moved-chat!
+  "End the chat the session in `project-dir`, on no runtime, was left running by a move whose
+   start failed: a down is committed on the Session it was left to (`state/chat-runtime`), unless
+   that runtime runs, for other sessions. Answers the down, if it made one."
+  [project-dir]
+  (when-let [{:keys [runtime session]} (state/chat-runtime project-dir)]
+    (let [down (when-not (state/read-session runtime)
+                 (let [project (resolve-project-name project-dir)]
+                   (service-job/commit-down! project runtime (session-chat-dirs project project-dir session))))]
+      (state/forget-chat-runtime! project-dir)
+      down)))
 
 (defn- runs-service-job?
   "Whether runtime `session` (instance `instance-id`) may run a service Job of its Session: a saved
@@ -618,7 +633,8 @@
 
    `chat` says what becomes of the Session's chat (`service-job/commit-down!`), and a stop that
    keeps one keeps the runtime's ports held for it: under the runtime's own name for a restart,
-   which comes up on them again, and for the chat when it leaves. Answers what the down did, nil
+   which comes up on them again, and for the chat when it leaves. A stop that ends the Session's
+   chat holds them too for a chat of it another Session holds still. Answers what the down did, nil
    where it had none to commit."
   ([session instance-id] (stop-services! session instance-id nil))
   ([session instance-id chat]
@@ -641,16 +657,15 @@
                       (map second))
         down (when instance-id
                (service-job/commit-down! (:project-name session) instance-id (chat-dirs session) chat))
-        kept (when chat (seq (:chats down)))]
+        ;; The chats that run on: those a move or a restart keeps, or those of sessions that left
+        ;; while others kept the runtime up, held now where they went.
+        runs-on (if chat (:chats down) (:held down))]
     (when (and instance-id
                (not= :committed (:answer down))
                (not (no-session? down))
                ;; a move its chat outlives must know that chat is left to its destination
                (or (:to chat) (runs-service-job? session instance-id ordered)))
-      (throw (ex-info (str "Runtime " instance-id "'s down was not committed, so none of its"
-                           " services is stopped: "
-                           (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
-                      {:reason :down-not-committed :instance-id instance-id :down down})))
+      (throw (not-committed instance-id down "none of its services is stopped")))
     (doseq [svc-def (reverse ordered)]
       (let [svc-name    (:name svc-def)
             saved-state (get (:service-states session) svc-name)
@@ -667,8 +682,8 @@
            (catch Exception e
              (println (str "warning: error releasing " instance-id "'s shared-cluster claim: "
                            (ex-message e)))))
-      (try (cond (not kept) (proc/release-ports! instance-id)
-                 (:to chat) (proc/keep-ports-for-chat! instance-id kept #{}))
+      (try (when-not (and (= :kept chat) (seq runs-on))
+             (let-go-of-ports! instance-id runs-on))
            (catch Exception e
              (println (str "warning: error releasing " instance-id "'s ports: " (ex-message e))))))
     down)))
@@ -1416,8 +1431,7 @@
             chats    (:chats (stop (when keep? :kept)))
             dropped? (and keep? own? (not (fs/exists? data)))]
         (when dropped?
-          (end-moved-chat! project-dir)
-          (proc/release-ports! instance-id))
+          (let-go-of-ports! instance-id (:held (end-moved-chat! project-dir))))
         (when (and (seq chats) (or dropped? (not keep?))) (println chat-ended-note))
         (when (and keep? (not dropped?)) chats)))))
 
