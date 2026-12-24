@@ -1721,33 +1721,61 @@
   {:pos (:pos state) :rel :engine :rule :unavailable
    :why "the engine is halted; it steps nothing until restarted"})
 
-(defn ^{:malli/schema [:=> [:cat :any] StepResult]}
+(defn- admit-ahead!
+  "Admit the keys reads had named at or before the engine's position that a start stopped short of
+   (`:named-ahead`, by the position each was named at: `replay-to!`). Answers nil, or the Failure
+   admitting them met, which leaves them to be admitted by whoever steps next."
+  [{:keys [db] :as engine}]
+  (when-let [ahead (seq (get-in @db [:state :named-ahead]))]
+    (let [pos (get-in @db [:state :pos])
+          due (into {} (filter #(<= (val %) pos)) ahead)]
+      (when (seq due)
+        (try
+          (admit! engine (vec (keys due)))
+          (swap! db update :state
+                 (fn [st] (let [left (apply dissoc (:named-ahead st) (keys due))]
+                            (if (seq left) (assoc st :named-ahead left) (dissoc st :named-ahead)))))
+          nil
+          (catch clojure.lang.ExceptionInfo e
+            (or (failure-of e pos :engine) (throw e))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:? :map]] StepResult]}
   step!
-  "Apply the transactions after the engine's position, one position at a time, answering the
-   derived deltas each position emitted, stamped with it — `{:pos p :deltas {rel delta}
-   :repaired n}` — or the failed position, relation and rule beside the positions applied before
+  "Apply the transactions after the engine's position, one position at a time — at most
+   `(:limit opts)` of them, where given: a host that folds a long log in batches flushes, sweeps and
+   ticks its guard between them — answering the derived deltas each position emitted, stamped with
+   it — `{:pos p :deltas {rel delta} :repaired n}` — or the failed position, relation and rule beside the positions applied before
    it. Each position is published whole: the engine is at the last position that applied. A
    restart's pending rebuild runs first (`settle!`), the positions it caught up over answered as
-   the steps they are."
-  [engine]
-  (locking (:lock engine)
-    (let [{f :failed caught-up :applied :or {caught-up []}} (run-pending! engine true)]
-    (cond
-      f {:failed f :applied caught-up}
-      (:halted (:state @(:db engine)))
-      {:failed (halted-failure (:state @(:db engine))) :applied []}
-      :else
-    (loop [applied caught-up]
-      (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]) {:limit 256})]
-        (if (empty? txs)
-          {:ok applied}
-          (let [r (reduce (fn [applied tx]
-                            (let [[v out] (apply-one engine @(:db engine) tx)]
-                              (if v
-                                (do (publish-value! engine v) (conj applied out))
-                                (reduced {:failed out :applied applied}))))
-                          applied txs)]
-            (if (map? r) r (recur r))))))))))
+   the steps they are, and no part of the limit."
+  ([engine] (step! engine {}))
+  ([engine {:keys [limit]}]
+   (locking (:lock engine)
+     (let [{f :failed caught-up :applied :or {caught-up []}} (run-pending! engine true)]
+       (cond
+         f {:failed f :applied caught-up}
+         (:halted (:state @(:db engine)))
+         {:failed (halted-failure (:state @(:db engine))) :applied []}
+         :else
+         (loop [applied caught-up left limit]
+           (let [unnamed (admit-ahead! engine)
+                 txs (when-not unnamed
+                       (log/read-from (:log engine) (get-in @(:db engine) [:state :pos])
+                                      {:limit (if left (max 0 (min 256 left)) 256)}))]
+             (cond
+               unnamed {:failed unnamed :applied applied}
+               (empty? txs) {:ok applied}
+               :else
+               (let [r (reduce (fn [applied tx]
+                                 (let [[v out] (apply-one engine @(:db engine) tx)]
+                                   (if v
+                                     (do (publish-value! engine v)
+                                         (if-let [f (admit-ahead! engine)]
+                                           (reduced {:failed f :applied (conj applied out)})
+                                           (conj applied out)))
+                                     (reduced {:failed out :applied applied}))))
+                               applied txs)]
+                 (if (map? r) r (recur r (when left (- left (count txs))))))))))))))
 
 (defn- batch-to!
   "`batch!` over the transactions up to the position `to`, or over every one when it is nil."
@@ -1765,7 +1793,8 @@
         :else
         (let [[v out] (apply-one engine @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs)) :txs txs})]
           (if v
-            (do (publish-value! engine v) {:ok [out]})
+            (do (publish-value! engine v)
+                (if-let [f (admit-ahead! engine)] {:failed f :applied [out]} {:ok [out]}))
             {:failed out :applied []}))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] StepResult]}
@@ -2041,7 +2070,8 @@
    every position is a step whatever the vocabulary, and the first that fails ends it, the engine
    left at the position before. `note` is called
    with what each position emitted, once it is published, and with nil once named keys were
-   admitted. Answers nil, or the Failure."
+   admitted. A key named past where this stops — at `to`, or at a failure — is left to the steps
+   after it, which admit it at that position (`admit-ahead!`). Answers nil, or the Failure."
   [{:keys [db] :as engine} to named note & [stepped?]]
   (let [vocab (:vocab @db)
         pos #(get-in @db [:state :pos])
@@ -2078,7 +2108,11 @@
                        (let [[v out] (past-failure engine to named-at)]
                          (if v (do (publish-value! engine v) (note out) (recur)) out))))
                    :else (let [{:keys [ok failed]} (batch-to! engine to)] (run! note ok) failed))]
-      (or failed (admit-named! named)))))
+      (if (or failed to)
+        (let [ahead (into {} (filter #(< (pos) (val %))) named)]
+          (when (seq ahead) (swap! db assoc-in [:state :named-ahead] ahead))
+          failed)
+        (admit-named! named)))))
 
 (defn- cold-away-noted
   "State `state` with :cold-away holding what the tiers of the relations `computed` — about to be
@@ -2493,8 +2527,11 @@
    relation is replaced at the next flush. A relation the policies maintain and
    the cut's did not counts as under another declaration while keys are away; a stored group of one
    they do not maintain whose key is away is dropped, to be computed when read. Answers `{:ok engine :from pos}` — 0 when folded whole —
-   or `{:failed f}`. With `(:to opts)`, a position at or after the cut, the log is folded up to it
-   and the rest left to be stepped."
+   or `{:failed f}`. With `(:to opts)` the log is folded up to that position and
+   the rest left to be stepped: nothing of it where the cut is at that position or past it, so with 0
+   the engine starts at the cut, or at 0 where the store holds none it can use, and a host steps the
+   rest in batches (`step!`) whatever the store held; a key named past there is admitted as the steps
+   reach the position it was named at."
   [{:keys [log vocab policies store to]}]
   (let [meta (groups/meta-of store)
         dir (or (:dir meta) {})

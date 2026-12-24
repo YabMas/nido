@@ -237,9 +237,10 @@
      or the failure."
     {:signature [:=> [:catn [:engine :any]] :any]})
   (Operation step!
-    "Apply the transactions after the engine's position, answering the derived deltas each
-     position emitted, stamped with it, or the failed position, relation and rule."
-    {:signature [:=> [:catn [:engine :any]] StepResult]})
+    "Apply the transactions after the engine's position, at most as many as the options' :limit
+     where given, answering the derived deltas each position emitted, stamped with it, or the
+     failed position, relation and rule."
+    {:signature [:=> [:catn [:engine :any] [:opts [:? :map]]] StepResult]})
   (Operation fold-accumulator
     "The accumulator of a maintained fold's group at an engine value, read whole: for a host that
      reads a group whole, where extracting it as rows would cost its size at every step."
@@ -322,7 +323,8 @@
     "An engine started from its per-group store's last cut: what must be resident read back, every
      other key left in the store to be faulted in, the log after the cut folded as one batch; a
      store under another declaration of a resident relation or a base relation cleared and the
-     whole log folded."
+     whole log folded. Given a position to fold to, the rest is left to be stepped, a cut at or past
+     it folding nothing."
     {:signature [:=> [:catn [:opts :map]] :map]}))
 
 (Module murmur-guard

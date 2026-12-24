@@ -792,9 +792,111 @@
       (is (pos? (:restart acts 0)))
       (is (empty? bad) (str "seed " s ": " (pr-str (take 3 bad)))))))
 
-(defn board-row-v2 [g reads] (map #(assoc % :v2 true) (board-row g reads)))
-
 (defn- store-in-tmp [] (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db")))
+
+;; ── a fold in batches ────────────────────────────────────────────────────────
+;; A host folds a long log a bounded number of positions at a time, and may be killed between any
+;; two batches: what it held since its last flush is gone, and the next start goes on from the cut
+;; without catching up (`:to 0`).
+
+(def ^:private idle-sooner
+  "`resident` under another :residency: a store cut under one is of no use to the other, and is cleared."
+  (:ok (vocab/vocabulary (assoc decl :admission {:attr :ws :admits `read-kind?}
+                                :residency {:ends `ends :clock `clock :idle-ms (* 6 3600000)}))))
+
+(defn- in-batches
+  "The log of `seed` folded in batches of random size, flushed, swept, evicted and killed at random
+   between them, each start under one of `vocabs`, until the end is reached under `resident`: the
+   engine, what it did, and the keys reads named with the position each was named at."
+  [seed lg n vocabs]
+  (let [r (java.util.Random. (+ 104729 seed))
+        g (store-in-tmp)
+        start (fn [v] (store/cold-start {:log lg :vocab v :store g :to 0}))
+        did (atom {})
+        named (atom {})
+        note! (fn [k] (swap! did update k (fnil inc 0)))]
+    (loop [v resident e (:ok (start resident))]
+      (let [before (:pos (:state (engine/value e)))
+            limit (inc (.nextInt r 23))
+            {:keys [ok failed]} (engine/step! e {:limit limit})
+            pos (:pos (:state (engine/value e)))]
+        (when failed (throw (ex-info "a batch failed" failed)))
+        (assert (= (range (inc before) (inc pos)) (map :pos ok)) "each position is answered once, in order")
+        (assert (= pos (min n (+ before limit))) "a batch is as long as it was asked to be")
+        (assert (every? (fn [[k at]] (or (< pos at) (contains? (:admitted (:state (engine/value e))) k))) @named)
+                "a key a read named is read from the position it was named at on, whatever was killed since")
+        ;; a read names a key once: what it named outlives the kill
+        (doseq [[k at] {late 1 operator (quot n 2)} :when (and (>= pos at) (not (contains? @named k)))]
+          (swap! named assoc k pos)
+          (engine/admit! e [k]))
+        (let [x (.nextInt r 100)]
+          (when (< x 40) (note! :flush) (engine/flush! e))
+          (when (< 30 x 50) (note! :sweep) (engine/sweep! e))
+          (when (< 45 x 60)
+            (note! :evict)
+            (engine/evict! e (vec (take 3 (shuffle (keys (:dir (:state (engine/value e)))))))))
+          (cond
+            (and (= pos n) (= v resident)) {:engine e :store g :did @did :named @named}
+            (or (= pos n) (< 70 x))
+            (let [v (if (= pos n) resident (nth vocabs (.nextInt r (count vocabs))))
+                  {e2 :ok from :from failed :failed} (start v)]
+              (when failed (throw (ex-info "a start failed" failed)))
+              (note! :kill)
+              (when (< from pos) (note! :lost))
+              (when (some #(< from %) (vals @named)) (note! :named-ahead))
+              (assert (= from (:pos (:state (engine/value e2)))) "a start to 0 catches nothing up")
+              (recur v e2))
+            :else (recur v e)))))))
+
+(defn- in-one-run
+  "The log folded by one engine that never stopped, each key named at the position `named` gives."
+  [lg n named]
+  (let [e (engine/engine {:log lg :vocab resident :store (store-in-tmp)})
+        at (group-by val named)]
+    (doseq [pos (range 1 (inc n))]
+      (engine/step! e {:limit 1})
+      (when-let [ks (seq (map key (get at pos)))] (engine/admit! e (vec ks))))
+    e))
+
+(defn- batches-differ
+  "What a fold of `seed`'s log in batches under `vocabs` ends with that one run does not, and what it did."
+  [seed n vocabs]
+  (let [lg (log/in-memory resident)
+        _ (doseq [cs (generate seed n)] (log/append! lg cs))
+        {e :engine :keys [did named] g :store} (in-batches seed lg n vocabs)
+        one (in-one-run lg n named)
+        kept (fn [e] (select-keys (:state (engine/value e)) [:pos :dir :admitted :clock]))
+        differ (fn [a b] (vec (for [k (keys a) :when (not= (get a k) (get b k))] k)))
+        ended (into (differ (rows-of one) (rows-of e)) (differ (kept one) (kept e)))]
+    ;; and steps on as it does: from what it holds, and from what a flush of it left
+    (engine/flush! e)
+    (let [again (:ok (store/cold-start {:log lg :vocab resident :store g :to 0}))]
+      (doseq [cs (drop n (generate seed (+ n 20)))] (log/append! lg cs))
+      (run! engine/step! [one e])
+      (run! (fn [_] (engine/step! again {:limit 5})) (range 4))
+      {:did did :differ (-> ended (into (differ (rows-of one) (rows-of e))) (into (differ (rows-of one) (rows-of again))))})))
+
+(deftest a-fold-in-batches-killed-anywhere-and-resumed-ends-as-one-run
+  (doseq [[label vocabs seeds] [["under one declaration" [resident] (range 60 72)]
+                                ["restarted under moved relations" [resident (bumped :board 2) (bumped :st 2) (bumped :proj-main 2)] (range 72 84)]
+                                ["its store cleared by another residency" [resident idle-sooner] (range 84 96)]]]
+    (testing label
+      (let [rs (vec (for [s seeds] (assoc (batches-differ s 240 vocabs) :seed s)))
+            did (apply merge-with + (map :did rs))]
+        (is (every? #(pos? (get did % 0)) [:flush :sweep :evict :kill :lost :named-ahead]) (pr-str did))
+        (doseq [{:keys [seed differ]} rs]
+          (is (= [] differ) (str "seed " seed)))))))
+
+(deftest a-bounded-step-emits-what-an-unbounded-one-does
+  (doseq [seed (range 96 100)]
+    (let [lg (log/in-memory resident)
+          _ (doseq [cs (generate seed 120)] (log/append! lg cs))
+          whole (:ok (engine/step! (engine/engine {:log lg :vocab resident :store (store-in-tmp)})))
+          e (engine/engine {:log lg :vocab resident :store (store-in-tmp)})]
+      (is (= {:ok []} (engine/step! e {:limit 0})))
+      (is (= whole (vec (mapcat :ok (take-while (comp seq :ok) (repeatedly #(engine/step! e {:limit 7}))))))))))
+
+(defn board-row-v2 [g reads] (map #(assoc % :v2 true) (board-row g reads)))
 
 (deftest a-running-rebuild-and-a-restart-rebuild-of-one-redefinition-agree
   (doseq [[label d2] [["a relation that must stay resident" (assoc-in decl [:derived :board :fn] `board-row-v2)]
