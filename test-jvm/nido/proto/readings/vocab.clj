@@ -192,11 +192,12 @@
 
 (defn- job-view
   "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `wcore/position` and
-   `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase."
+   `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase, and whether the core
+   makes it (`d/core-rebase?`, which its executor and JobType say)."
   [j]
   (cond-> (select-keys j [:id :unit :owner :status :attempt :exited :machine :stuck :started
                           :ended-under-merge? :merge-occurrence])
-    (get-in j [:spec :rebase-onto]) (assoc :spec {:rebase-onto (get-in j [:spec :rebase-onto])})))
+    (get-in j [:spec :rebase-onto]) (assoc :spec (select-keys (:spec j) [:rebase-onto :executor :job-type]))))
 
 (defn- conductor-turn? [j] (and (nil? (:unit j)) (nil? (:owner j))))
 
@@ -225,8 +226,10 @@
    every Job not ended or whose Attempt's end is still awaited (`d/attempt-awaited?` — what `d/activity` and its stuck reading
    ask of); every Job that ended under the merge grant held now (`ws/units`'s :landing-failed?);
    the conductor turns that failed or were cancelled since one last did not, with how each ended,
-   and that one (`stopped-turns`, `work/conductor-failures`); and, of each unit, its newest Job and
-   its newest that is not a rebase (whether a unit has run at all, `wcore/position`, and whether its first Job is owed, `d/first-jobs-owed`)."
+   and that one (`stopped-turns`, `work/conductor-failures`); and, of each unit, its newest Job, its
+   newest that is not the core's rebase (whether a unit has run at all, `wcore/position`) and its
+   newest that is no rebase, the core's or an agent's (whether its first Job is owed,
+   `d/first-jobs-owed`)."
   [st]
   (let [jobs (vals (:jobs st))
         occ (get-in st [:grants :merge :occurrence])
@@ -235,7 +238,8 @@
               (filter #(or (not (d/job-ended-statuses (:status %))) (d/attempt-awaited? %)) jobs)
               (filter #(and occ (:ended-under-merge? %) (= occ (:merge-occurrence %))) jobs)
               (for [[_ js] (group-by :unit (filter :unit jobs))
-                    j [(newest js) (newest (remove #(get-in % [:spec :rebase-onto]) js))]
+                    j [(newest js) (newest (remove d/core-rebase? js))
+                       (newest (remove #(get-in % [:spec :rebase-onto]) js))]
                     :when j]
                 j))
         {:keys [run before]} (stopped-turns jobs)]
@@ -551,7 +555,8 @@
               (filter #(or (not (d/job-ended-statuses (get-in % [:job :status]))) (:awaited %)) jobs)
               (filter #(and occ (get-in % [:job :ended-under-merge?]) (= occ (get-in % [:job :merge-occurrence]))) jobs)
               (for [[_ js] (group-by (comp :unit :job) (filter (comp :unit :job) jobs))
-                    j [(newest js) (newest (remove #(get-in % [:job :spec :rebase-onto]) js))]
+                    j [(newest js) (newest (remove (comp d/core-rebase? :job) js))
+                       (newest (remove #(get-in % [:job :spec :rebase-onto]) js))]
                     :when j]
                 j))
         {:keys [run before]} (stopped-turns (map :job jobs))]
