@@ -39,7 +39,7 @@
   {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
 
 (Claim down-reaches-the-record-after-down-committed
-  "stop-session! stops a runtime's services for a Session's down only once that down is committed [service-launch-unawaited], unless the down's answer shows the runtime's Session holds no Job, or none of the runtime's services runs as a service Job: then nothing the core holds waits on the down, and the services are stopped whether or not it committed."
+  "stop-session! stops a runtime's services for a Session's down only once that down is committed [service-launch-unawaited], unless the down's answer shows the runtime's Session holds no Job, or none of the runtime's services runs as a service Job: then nothing the core holds waits on the down, and the services are stopped whether or not it committed. A move the session's chat outlives is no such case, whatever the services run as: its down is what leaves the chat to the Session it moves to, so where that answer does not show there is no such Session, nothing is stopped until it is committed."
   {:evidence "test" :owner session-engine :reads [stop-session! session-engine] :kind "guarantee" :source "judged"})
 
 (Claim destroy-keeps-a-live-record
