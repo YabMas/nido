@@ -11,7 +11,6 @@
             [canvas.metrology.store :as store]
             [canvas.coordinator.daemon.collector :as collector]
             [canvas.platform.launch :as launch]
-            [canvas.coordinator.record.turns :as rturns]
             [canvas.review.passes :as passes]
             [canvas.coordinator.agent :as cagent]
             [canvas.coordinator.view.spend :as vs]
@@ -48,10 +47,6 @@
 (Claim tokens-only-from-the-store
   "Every token figure in a SpendModel is summed from the AccountingRows gather reads, each conversation's tokens in one row's figures alone. A row's tokens are metered from its conversation's transcript, by the count the store's agent series is sampled with, where the host holds one and what the Attempt spent can be read from it; else, a read that failed among them, they are what the executor reported of the call [every-attempt-is-metered] [session-row] [operator-day-row]."
   {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendModel] :kind "guarantee" :source "judged"})
-
-(Claim turns-name-their-conversation
-  "turns answers every Job the core executes, each naming the stream it belongs to — a workstream's Job its workstream, a Job of a trigger's UnitOfWork with no workstream that UnitOfWork and its trigger, and never both — and its UnitOfWork (nil for a Dispose Job), status or outcome, the conversation its executor ran it in, and each Attempt's launch time, last write and whether it ended asking, reading the core's state through core-client and what was kept of each Attempt through platform-launch's kept-record."
-  {:evidence "round" :owner rturns/turns :reads [rturns/turns] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded
   "launch! opens each attempt it is handed as a Job of its own, whose AccountingRow names the loop, round, review role and attempt (first, retry, relaunch or stand-in) it was handed and the conversation its provider started; a launch handed no loop launch names no loop."

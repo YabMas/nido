@@ -48,7 +48,7 @@
    the forks refused it say so — is reported :failed {:reason :resource-exhausted}, as is a start
    the host refused; the domain retries those later rather than counting them.
 
-   The launcher's Job id for an Attempt is `<stream key>/<job id>`, as record-turns reads it."
+   The launcher's Job id for an Attempt is `<stream key>/<job id>`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.edn :as edn]

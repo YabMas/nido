@@ -54,7 +54,6 @@
             [canvas.coordinator.record.standing :as coordinator-record-standing]
             [canvas.coordinator.record.tickets :as coordinator-record-tickets]
             [canvas.coordinator.record.trend :as coordinator-record-trend]
-            [canvas.coordinator.record.turns :as coordinator-record-turns]
             [canvas.coordinator.record.workstream :as coordinator-record-workstream]
             [canvas.coordinator.report :as coordinator-report]
             [canvas.coordinator.report.ask :as coordinator-report-ask]
@@ -237,7 +236,6 @@
             coordinator-record-standing/record-standing
             coordinator-record-tickets/record-tickets
             coordinator-record-trend/record-trend
-            coordinator-record-turns/record-turns
             coordinator-record-workstream/record-workstream
             coordinator-report/coordinator-report
             coordinator-report-ask/report-ask
