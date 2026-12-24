@@ -146,11 +146,30 @@
   (try (= 0 (:exit (launch/call! (vec argv) {:timeout-ms 120000 :err :out :env env})))
        (catch Exception _ false)))
 
+(defn- commit-gate-argv [nido-dir bb-bin]
+  [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:commit:gate:settings"])
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:maybe :string]] [:maybe :map]]} commit-gate-hooks
+  "The hook entries that put nido's commit gate on a run, by event, as `nido:commit:gate:settings`
+   of nido checkout `nido-dir` prints them, run with `bb-bin` (bb on the PATH when nil); nil when it
+   fails or prints none. The gate is the session band's, which the core may not require, so it is
+   asked of nido's own verb. A run loads no local settings, so the gate a session's directory holds
+   never reaches it: a core without these entries would run every turn ungated."
+  [nido-dir bb-bin]
+  (try
+    (let [r (launch/call! (commit-gate-argv nido-dir bb-bin) {:timeout-ms 120000 :env (clutch/child-env)})
+          h (when (= 0 (:exit r))
+              (:hooks ((requiring-resolve 'clojure.data.json/read-str) (str (:out r)) :key-fn keyword)))]
+      (when (seq (:PreToolUse h)) h))
+    (catch Exception _ nil)))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] [:maybe :string]] :map]} gate-probes
   "The probes the gate of a core run from nido checkout `nido-dir` asks, as {what argv}: the
-   check of each provider that runs Turns and the session verb, run with `bb-bin` (bb on the PATH when nil)."
+   check of each provider that runs Turns, the session verb and the verb that prints the commit
+   gate's settings, run with `bb-bin` (bb on the PATH when nil)."
   [nido-dir bb-bin]
   (assoc ((requiring-resolve 'nido.executor.registry/probes))
+         :commit-gate (commit-gate-argv nido-dir bb-bin)
          :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
                         "nido:session:provision" ":check" "true"]))
 
@@ -172,6 +191,36 @@
            {:problem :not-on-path :what what :command (first argv)}))))
 
 ;; ── a start ──────────────────────────────────────────────────────────────────
+
+(defn- start-gate
+  "What a start comes to: `{:refused problems}` when the gate found `problems` or, asked by
+   `read-hooks`, nido's own checkout gives no commit gate to put on the runs; else `{:hooks h}`. A
+   nil `read-hooks` is a core handed its executors, which carry what their maker gave them."
+  [problems read-hooks]
+  (if (seq problems)
+    {:refused problems}
+    (let [hooks (when read-hooks (read-hooks))]
+      (if (and read-hooks (nil? hooks))
+        {:refused [{:problem :no-commit-gate}]}
+        {:hooks hooks}))))
+
+(def ^:private refusal-line "gate refused:")
+
+(defn- core-log [ps] (io/file (:core ps) "core.log"))
+
+(defn- start-refusal
+  "What the core said in its log, from byte `from` on, of why it would not serve, or nil."
+  [ps from]
+  (try
+    (with-open [f (java.io.RandomAccessFile. (core-log ps) "r")]
+      (let [b (byte-array (max 0 (- (.length f) from)))]
+        (.seek f from)
+        (.readFully f b)
+        (some->> (str/split-lines (String. b "UTF-8"))
+                 (filter #(str/includes? % refusal-line))
+                 last
+                 (re-find (re-pattern (str refusal-line ".*"))))))
+    (catch Exception _ nil)))
 
 (defn- operator-recorded!
   "Record its clutch's :operator Owner in store `s`, under nido home `home`, once — by a writer
@@ -760,10 +809,10 @@
                  turn is given; the conductor tools run from this release, not from it
      :bb-bin     bb's path
      :executors  {kw executor}; default every executor `nido.executor.registry` installs
-     :probes     {what argv} the gate runs; default the check of each provider that runs Turns and the
-                 session verb
+     :probes     {what argv} the gate runs; default `gate-probes`
      :wake-cap   see nido.core.buffer/start
-   Exits 3 without binding the socket when the gate refuses."
+   Exits 3 without binding the socket when the gate refuses, or when the commit gate every run
+   carries (`commit-gate-hooks`) cannot be read."
   [{:keys [home rev nido-dir bb-bin executors probes wake-cap] :as opts}]
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
@@ -776,9 +825,10 @@
         ;; — the gate's probes the first [owned-before-it-exists].
         _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
         probes (or probes (gate-probes nido-dir bb-bin))
-        refused (gate s {:probes probes})]
+        {:keys [refused hooks]} (start-gate (gate s {:probes probes})
+                                            (when-not executors #(commit-gate-hooks nido-dir bb-bin)))]
     (when (seq refused)
-      (log "gate refused:" (pr-str refused))
+      (log refusal-line (pr-str refused))
       ((req 'nido.core.store/close) s)
       (System/exit 3))
     (let [parts (atom nil)
@@ -814,6 +864,7 @@
           ;; The images a relay names are read from the core's image store at launch.
           executors (or executors ((req 'nido.executor.registry/executors)
                                    {:add-dirs (when nido-dir [nido-dir])
+                                    :hooks hooks
                                     :image #((req 'nido.core.images/fetch) (:images ps) %)}))
           runner ((req 'nido.core.turn/start)
                   {:root (:turns ps) :executors executors :submit submit
@@ -1318,7 +1369,8 @@
     (if (:refused plan)
       plan
       (let [{:keys [new rebuild?]} plan
-            stopped? (try (stop!) true (catch Exception e (message e)))]
+            stopped? (try (stop!) true (catch Exception e (message e)))
+            logged   (.length ^java.io.File (core-log ps))]
         (if (string? stopped?)
           {:refused (str "stopping the core failed: " stopped?)}
           (let [why (try
@@ -1330,7 +1382,8 @@
                       (start!)
                       (if (serving? (assoc ps :rev rev) timeout-ms)
                         (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
-                        (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"))
+                        (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"
+                             (some->> (start-refusal ps logged) (str ": its "))))
                       (catch Exception e (str "release " rev ": " (message e))))]
             (if-not why
               {:live rev}
@@ -1437,5 +1490,6 @@
     "gate"    (let [ps (paths)
                     s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
                 (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
-                (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]}}))
+                (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]
+                                         :commit-gate (commit-gate-argv a nil)}}))
                 ((requiring-resolve 'nido.core.store/close) s))))

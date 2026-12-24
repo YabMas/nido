@@ -7,8 +7,12 @@
             [canvas.session.commit-gate :refer [session-commit-gate verdict checks push-range commit-msg-hook
                                                 with-gate settings-json]]
             [canvas.session.briefing :refer [session-launcher session-briefing read-project-briefing]]
+            [canvas.tasks.nido-commit-gate :refer [refusal]]
             [canvas.tasks.nido-work :refer [nido-work]]
-            [canvas.coordinator.agent :refer [launch!]]))
+            [canvas.coordinator.agent :refer [launch!]]
+            [canvas.core.executor-claude :refer [executor-claude]]
+            [canvas.core.release :refer [core-release]]
+            [canvas.review.implementation]))
 
 (Claim rejected-push-is-blocked
   "For a `jj git push` the gate runs the project's executable commit-msg hook over every described commit the push would publish — as jj reports it for the same arguments with --dry-run: reachable from a ref it would add or move and from no remote ref, whatever selected those refs — and a non-zero exit blocks the command with a reason carrying the hook's own output."
@@ -27,16 +31,36 @@
   {:evidence "test" :owner session-commit-gate :reads [commit-msg-hook verdict] :kind "guarantee" :source "judged"})
 
 (Claim gate-fails-open
-  "A part of a command the gate cannot read (a substitution, an unknown directory), a jj or hook that cannot answer within its timeout, and any throw each let the command through."
+  "As a check of commit messages the gate fails open: a part of a command it cannot read (a substitution, an unknown directory), a jj or hook that cannot answer within its timeout, and any throw each let the command through."
   {:evidence "round" :owner session-commit-gate :reads [verdict checks] :kind "guarantee" :source "judged"})
+
+(Claim unanswered-gate-admits-no-persons-act
+  "In a turn the core runs, a person's act runs only on an answer that admits it: refusal answers within a bound well short of the one the host puts on the hook, past which the host would let the command run, and refuses the act when the core has not said by then what is granted."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
+(Claim gate-that-cannot-run-blocks-a-core-turn
+  "The installed hook blocks the command it was started for when the gate itself could not run in a turn the core runs; in a person's session it lets the command through."
+  {:evidence "test" :owner with-gate :reads [with-gate] :kind "guarantee" :source "judged"})
 
 (Claim titles-judged-like-commits
   "A `gh pr create` or `gh pr edit` with a literal title is judged by the same hook as a commit description — the one git itself would run there, a relative core.hooksPath read from the top of the working tree — whatever the project's merge strategy."
   {:evidence "test" :owner session-commit-gate :reads [checks verdict] :kind "guarantee" :source "judged"})
 
 (Claim gate-reaches-every-claude-launch
-  "Every claude nido starts for a session agent carries the gate: the launch baseline written into a nido session home or worktree holds it in that directory's settings.local.json, from which a claude started there loads it."
+  "Every claude a person starts in a nido session carries the gate: the launch baseline written into a session home or worktree holds it in that directory's settings.local.json, from which a claude started there loads it. A claude the core starts loads no such file: its turns carry the gate by [core-serves-only-with-the-gate] and [runs-carry-the-hooks-given], the review's fixer by [fixer-is-gated]. A codex a person starts in a session carries no gate."
   {:evidence "round" :owner session-launcher :reads [canvas.session.briefing/ensure-worktree-baseline! canvas.session.briefing/write-artifacts!] :kind "guarantee" :source "judged"})
+
+(Claim core-serves-only-with-the-gate
+  "The core reads the commit gate's hooks from nido's own verb once at its start and gives them to the executor its runs are launched with; a core that cannot read them does not serve, and logs that as why."
+  {:evidence "test" :owner core-release :reads [canvas.core.release/run! canvas.core.release/commit-gate-hooks] :kind "guarantee" :source "judged"})
+
+(Claim runs-carry-the-hooks-given
+  "Every claude run, resumed or not, is launched with the hooks its executor was given in the settings written for that run, and a one-shot call with an open shell with the hooks its caller gave it."
+  {:evidence "test" :owner executor-claude :reads [canvas.core.executor-claude/executor canvas.core.executor-claude/call-argv] :kind "guarantee" :source "judged"})
+
+(Claim fixer-is-gated
+  "The review's fixer, whose shell is open, is launched with the commit gate."
+  {:evidence "test" :owner canvas.review.implementation/fix! :reads [canvas.review.implementation/fix!] :kind "guarantee" :source "judged"})
 
 (Claim briefing-defers-subject-form
   "The description doctrine in every briefing defers the subject's form to the project's convention, giving its own form only for a project that states none; brian's project briefing names docs/guidelines/commits.md."

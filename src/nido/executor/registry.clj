@@ -42,7 +42,7 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   executors
   "Every installed Turn executor by its keyword, each built from the core's `opts` — :add-dirs,
-   the directories every run can reach, and :image, (fn [digest]) reading an image a spec names —
+   the directories every run can reach, :hooks, the hook entries every run carries, and :image, (fn [digest]) reading an image a spec names —
    and, under :command, the command executor, which runs a Job's declared argv and no agent: no
    provider, so no agent a call may name and no probe to answer."
   [opts]

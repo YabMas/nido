@@ -329,7 +329,9 @@
       (is (= "true" (sh! wt "jj" "log" "--no-graph" "-r" "@" "-T" "empty && description == \"\""))
           "the working copy is a blank commit, which jj abandons once the working copy leaves it")
       (let [r (impl/fix! {:worktree wt :dir dir :change {:files ["src/sim/board.clj"]}
-                          :launch (fn [_]
+                          :launch (fn [call]
+                                    (is (= [:full "Bash"] [(:tools call) (get-in call [:hooks :PreToolUse 0 :matcher])])
+                                        "its open shell is under nido's commit gate")
                                     (spit (str (fs/path wt "src" "sim" "board.clj"))
                                           (str/replace (slurp (str (fs/path wt "src" "sim" "board.clj"))) "\"run \"" "\"run: \""))
                                     (spit (str (fs/path wt "src" "sim" "other.clj")) "(ns sim.other)\n(defn- x [] 99)\n")

@@ -548,6 +548,7 @@
      :tools          :full (default), :none, :read-only or :confined — see the adapter; with
                      :readable dirs, :writable dirs, :writable-files, :commands (prefixes) and
                      :exact-commands
+     :hooks          the hook entries a :full call carries, by event
      :model          a tier (:light, :strong) or a model's name from configuration
      :session-id     the resume handle, recorded under or — :resume? — continued
      :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is

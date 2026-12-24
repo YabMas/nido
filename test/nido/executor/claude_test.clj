@@ -62,6 +62,25 @@
         (is (not-any? #{"--add-dir"} (argv {} 1))))
       (finally (fs/delete-tree dir)))))
 
+(deftest every-run-carries-the-hooks-it-was-given
+  ;; A run loads no local settings, so nido's commit gate — which a session's directory holds only
+  ;; there — reaches it only through the settings the executor writes.
+  (let [dir (str (fs/create-temp-dir))]
+    (try
+      (spit (str (fs/path dir "claude-session-id")) "sid")
+      (let [gate  {:matcher "Bash" :hooks [{:type "command" :command "the-gate"}]}
+            hooks (fn [opts attempt spec]
+                    (let [{:keys [files argv]} ((:launch (claude/executor (merge {:src "/src"} opts)))
+                                                {:job-dir dir :dir dir :attempt attempt :spec (merge {:instructions "i"} spec)})]
+                      (is (= "user,project" (second (drop-while #(not= "--setting-sources" %) argv))))
+                      (:hooks (json/read-str (get files (str (fs/path dir "settings.json"))) :key-fn keyword))))]
+        (doseq [attempt [1 2], spec [{} {:read-only? true :cwd "/w"} {:ask? false}]
+                :let [own (hooks {} attempt spec)
+                      all (hooks {:hooks {:PreToolUse [gate]}} attempt spec)]]
+          (is (= (conj (:PreToolUse own) gate) (:PreToolUse all)) "beside every hook of the executor's own")
+          (is (= (:Stop own) (:Stop all)))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-read-only-turn-may-not-edit-its-working-copy
   (let [dir (str (fs/create-temp-dir))]
     (try
@@ -268,6 +287,13 @@
 (deftest a-call-never-loads-the-local-settings-source
   (doseq [tools [nil :full :none :read-only :confined]]
     (is (= "user,project" (flag-value (argv {:tools tools}) "--setting-sources")) (str tools))))
+
+(deftest a-call-with-an-open-shell-carries-the-hooks-it-was-given
+  (let [hooks {:PreToolUse [{:matcher "Bash" :hooks [{:type "command" :command "the-gate"}]}]}
+        given (fn [call] (some-> (second (drop-while #(not= "--settings" %) (:argv (claude/call-argv (merge {:first-message "x"} call)))))
+                                 (json/read-str :key-fn keyword)))]
+    (is (= {:hooks hooks} (given {:tools :full :hooks hooks})))
+    (is (nil? (given {:tools :full})))))
 
 (deftest a-call-is-offered-no-way-to-schedule-itself-or-ask-a-dialog
   (let [args (argv {:tools :none})]

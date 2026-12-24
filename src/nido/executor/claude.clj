@@ -21,7 +21,9 @@
 
    Every run is passed the same permission policy, because `--resume` restores none: permissions
    skipped, nothing nobody could answer (AskUserQuestion, ScheduleWakeup), and only the user's and
-   project's own settings beneath the run's. A read-only turn (`:read-only?` on its spec) has a
+   project's own settings beneath the run's. A run so loads no hook nido wrote into a session's
+   local settings; the hooks every run must carry whatever its directory — nido's commit gate — are
+   handed to the executor (`:hooks`) and written into each run's own settings. A read-only turn (`:read-only?` on its spec) has a
    second PreToolUse hook, which refuses every file-editing tool pointed into its working copy
    outside the spec's `:writable` dirs.
 
@@ -154,7 +156,7 @@
    directory (`:job-dir`), where the conversation's id is kept, the Attempt's own (`:dir`), where
    its settings, hooks' records and stdin are, and the stdout of the Attempt before it
    (`:previous-stdout`), which says whether its deferred ask is still pending to re-offer."
-  [{:keys [claude-bin bb-bin src add-dirs image] :or {claude-bin "claude" bb-bin "bb"}}
+  [{:keys [claude-bin bb-bin src add-dirs image hooks] :or {claude-bin "claude" bb-bin "bb"}}
    {:keys [job-dir dir attempt spec fresh? resolution resolved-call previous-stdout]}]
   (let [src (or src (src-dir))
         turn-dir job-dir
@@ -198,20 +200,24 @@
      :env {"CLAUDE_CODE_DISABLE_CRON" "1"
            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS" print-wait-ceiling-ms}
      :files (cond-> {settings (json/write-str
-                               {:hooks {:Stop [{:hooks [{:type "command"
-                                                         :command (str bb-bin " --classpath " src
-                                                                       " -m nido.executor.claude stop " run-dir)}]}]
-                                        :PreToolUse
-                                        (cond-> [{:matcher ask-tool-name
-                                                  :hooks [{:type "command"
-                                                           :command (str (sh-quote bb-bin) " --classpath " (sh-quote src)
-                                                                         " -m nido.executor.claude hook " (sh-quote run-dir))}]}]
-                                          (and (:read-only? spec) (:cwd spec))
-                                          (conj {:matcher file-editors
-                                                 :hooks [{:type "command"
-                                                          :command (str (sh-quote bb-bin) " --classpath " (sh-quote src)
-                                                                        " -m nido.executor.claude guard " (sh-quote (:cwd spec))
-                                                                        (str/join (map #(str " " (sh-quote %)) (:writable spec))))}]}))}})
+                               {:hooks
+                                (merge-with
+                                 into
+                                 {:Stop [{:hooks [{:type "command"
+                                                   :command (str bb-bin " --classpath " src
+                                                                 " -m nido.executor.claude stop " run-dir)}]}]
+                                  :PreToolUse
+                                  (cond-> [{:matcher ask-tool-name
+                                            :hooks [{:type "command"
+                                                     :command (str (sh-quote bb-bin) " --classpath " (sh-quote src)
+                                                                   " -m nido.executor.claude hook " (sh-quote run-dir))}]}]
+                                    (and (:read-only? spec) (:cwd spec))
+                                    (conj {:matcher file-editors
+                                           :hooks [{:type "command"
+                                                    :command (str (sh-quote bb-bin) " --classpath " (sh-quote src)
+                                                                  " -m nido.executor.claude guard " (sh-quote (:cwd spec))
+                                                                  (str/join (map #(str " " (sh-quote %)) (:writable spec))))}]}))}
+                                 hooks)})
                      ;; nido's ask tool, unless the spec says the turn has nobody to ask (`:ask?`
                      ;; false: a run's), and any MCP servers the turn's spec brings (a conductor's
                      ;; tools): MCP is no provider's, so a spec may name servers and stay neutral.
@@ -300,7 +306,9 @@
   "The Claude Code executor, for `nido.core.turn`. Options: :claude-bin, :bb-bin, :src (the source
    root the hook and ask tool run from; default, the one this namespace loaded from), :add-dirs
    (directories every run can reach, whose `.claude/skills` it loads: a turn runs in a bare
-   worktree, so nido's own skills — the ones a trigger names — reach it only this way), :image
+   worktree, so nido's own skills — the ones a trigger names — reach it only this way), :hooks
+   (hook entries by event, as a settings file states them, that every run carries beside the
+   executor's own), :image
    ((fn [digest] -> {:mime :data} or nil), which reads the images a spec names)."
   [opts]
   {:launch   (partial launch opts)
@@ -497,6 +505,8 @@
                      :read-only — reads, and a shell running only :commands; :confined — reads,
                      writes only under :writable dirs and to :writable-files, and a shell running
                      only :commands (prefixes) and :exact-commands
+     :hooks          the hook entries a :full call carries, by event, since it loads no local
+                     settings; the other profiles run no command but those they name
      :readable       dirs beyond its cwd it may read
      :model          a tier (:light, :strong) or a model's name; absent, the CLI's choice
      :session-id     the call's resume handle: recorded under it, or continued with :resume?
@@ -505,7 +515,7 @@
    baseline in its settings.local.json — nido's session event hook, the supervisor briefing — and
    none of it is this call's."
   [{:keys [first-message system-prompt schema tools readable model session-id resume? bin
-           commands] :as call}]
+           commands hooks] :as call}]
   (let [profile (or tools :full)
         prompt  (cond-> (str first-message)
                   (= :read-only profile) (str (read-only-note commands readable)))
@@ -538,6 +548,7 @@
               (and session-id (not resume?)) (into ["--session-id" session-id])
               system-prompt                (into ["--append-system-prompt" system-prompt])
               schema                       (into ["--json-schema" schema])
+              (and (= :full profile) (seq hooks)) (into ["--settings" (json/write-str {:hooks hooks})])
               (seq readable)               (into (mapcat (fn [d] ["--add-dir" d]) readable))
               ;; Last of the options: variadic, it would take whatever option followed as a rule.
               (and (= :read-only profile) (seq commands))

@@ -57,7 +57,8 @@
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
             [nido.review.envision :as ev]
-            [nido.review.launch :as launch]))
+            [nido.review.launch :as launch]
+            [nido.session.commit-gate :as commit-gate]))
 
 ;; ── the change ───────────────────────────────────────────────────────────────
 
@@ -726,6 +727,9 @@
                   (launch (cond-> {:cwd worktree :first-message (fix-prompt reading items (sort allowed) (:project ctx))
                                    :schema (json/generate-string fix-schema) :out-path (f "-out.json")
                                    :out-file (f ".log") :tools :full
+                                   ;; Its shell is open and it loads no local settings: without
+                                   ;; these it could land or merge what it repairs.
+                                   :hooks (:hooks (commit-gate/with-gate {}))
                                    :budget (str (max 1 (quot (+ (launch/budget-left-ms (launch/budget-ms! (or budget "30m"))) 999) 1000)) "s")
                                    :or-operator? true}
                             fixer-model (assoc :model fixer-model)

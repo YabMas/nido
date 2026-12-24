@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.jj :as jj]
+            [canvas.session.commit-gate :as commit-gate]
             [fukan.common.typing.malli]))
 
 (Module review-implementation
@@ -73,7 +74,8 @@
                       [:project :any]] :string]})
   (Operation fix!
     "Have the fixer repair what the change broke, in the change's own files, kept as one commit."
-    {:signature [:=> [:catn [:ctx :map] [:reading :map] [:items [:sequential :map]]] :map]})
+    {:signature [:=> [:catn [:ctx :map] [:reading :map] [:items [:sequential :map]]] :map]
+     :delegates [commit-gate/with-gate]})
   (Operation base-verdicts!
     "Whether each claim failing at the tip held where the change left main."
     {:signature [:=> [:catn [:ctx :map] [:ids [:sequential :string]] [:judge [:maybe fn?]]] :map]})

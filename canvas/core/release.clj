@@ -74,9 +74,13 @@
     {:signature [:=> [:catn [:store :any] [:checks :map]] [:sequential :map]]
      :delegates [on-path]})
   (Operation gate-probes
-    "The probes the gate of a core run from a nido checkout asks: the check of each provider that runs Turns
-     and the session verb."
+    "The probes the gate of a core run from a nido checkout asks: the check of each provider that runs Turns,
+     the session verb and the verb that prints the commit gate's settings."
     {:signature [:=> [:catn [:nido-dir [:maybe :string]] [:bb-bin [:maybe :string]]] :map]})
+  (Operation commit-gate-hooks
+    "The hook entries that put nido's commit gate on a run, as nido's own verb in the checkout
+     prints them, or nil when they cannot be read."
+    {:signature [:=> [:catn [:nido-dir [:maybe :string]] [:bb-bin [:maybe :string]]] [:maybe :map]]})
   (Operation install-release!
     "Copy a checkout's bb.edn, deps.edn, src/, resources/ and libraries/ into a named release, recording in it,
      through platform-core's mark-source!, the checkout it was copied from, and, when given, its
@@ -116,7 +120,8 @@
     {:signature [:=> [:catn [:paths :map] [:timeout-ms :int]] :boolean]})
   (Operation run!
     "Run the core daemon until the process is killed. Exits 3 without binding the socket when the
-     gate refuses, or when the old coordinator could run beside it."
+     gate refuses, when the old coordinator could run beside it, or when the commit gate every run
+     carries cannot be read; hands what it read to the executors it builds."
     {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation upgrade!
     "Make a release of a checkout live for all three of a clutch's services, or restore the one
