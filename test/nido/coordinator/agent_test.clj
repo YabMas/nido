@@ -598,11 +598,24 @@
         (is (zero? @after) "nothing is fed after the stop has answered")
         (is (= out (str fed)) "the output is handed on whole, once")))))
 
+(defn- gone?
+  "Whether process `pid` has ended, waited for as long as a loaded machine may take to end one."
+  [pid]
+  (loop [left 600]
+    (let [ph (java.lang.ProcessHandle/of pid)]
+      (cond (not (and (.isPresent ph) (.isAlive (.get ph)))) true
+            (zero? left) false
+            :else (do (Thread/sleep 100) (recur (dec left)))))))
+
 (deftest a-running-codex-that-runs-to-whitespace-is-stopped
   ;; Through the real record: the watch, not the budget, ends a reply that never stops.
   (with-home [tmp "r1"]
     (let [log (str (fs/path tmp "l.log"))
-          bin (script tmp "cat >/dev/null; printf 'exec\\nrg x\\n'; yes ' ' | tr -d '\\n'")
+          pid (str (fs/path tmp "codex.pid"))
+          ;; bounded in what it writes and how long it lives, for a run that never ends it; it
+          ;; outlives the budget and every wait below, so nothing here passes by its own end
+          bin (script tmp (str "echo $$ > " pid "; cat >/dev/null; printf 'exec\\nrg x\\n'; "
+                               "head -c 200000 /dev/zero | tr '\\0' ' '; exec sleep 120"))
           t0  (System/currentTimeMillis)
           c   {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
                :bin bin :budget "60s" :out-file log :owner owner}
@@ -611,6 +624,7 @@
       (is (= :degenerate-output (-> (report r c) :unavailable :signal)))
       (is (not (:timed-out? (report r c))))
       (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its stream, long before its budget")
+      (is (gone? (parse-long (str/trim (slurp pid)))) "its process is ended, not only the wait for it")
       (is (re-find #"^exec \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nrg x\n" (slurp log))
           "the adapter keeps each line: the exec header carries the time it was seen"))))
 

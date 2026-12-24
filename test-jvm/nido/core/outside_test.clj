@@ -280,14 +280,17 @@
     (assoc fake :outcome outcome :settled? (comp some? outcome))))
 
 (deftest an-attempt-ends-at-its-final-answer-while-what-it-left-keeps-writing
+  ;; A window run from the output's last change would stay open for as long as the writer writes: two
+  ;; minutes and more, twice what is waited here. Ending an Attempt reads its Enclosure through
+  ;; processes started one after another, which a loaded machine is slow to start.
   (with-core [{:keys [s cmd!]} {:executors {:fake answer-fake} :settle-ms 300 :check-ms 50}]
     (let [child-f (io/file (temp-dir) "child")]
       (open! cmd!)
       (cmd! "ws" {:command :start-job :job "t" :unit "u"
-                  :spec (spec (str "(while :; do echo tick; sleep 0.05; done) & echo $! > " child-f "; "
+                  :spec (spec (str "(for i in $(seq 1 2400); do echo tick; sleep 0.05; done) & echo $! > " child-f "; "
                                    "echo '{:outcome :completed :detail {:summary \"done\"}}'; wait"))})
       (try
-        (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 5000)
+        (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 60000)
             "the window runs from the answer, not from the output's last change")
         (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
         (is (await-until #(not (alive? (pid-in child-f))) 5000) "and the writer it left is ended with it")
