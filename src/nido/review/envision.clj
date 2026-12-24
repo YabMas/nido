@@ -693,14 +693,17 @@
    name exactly one statement holds at the base and exactly one at the tip, the base's one the tip
    does not hold, at the same digest. nido's Claim law keeps a Claim's name unique, but the fabric's
    other statement sorts have no such law, so a name several statements hold at either end says
-   nothing about which claim is which and exempts none; the digest says nothing about it changed."
+   nothing about which claim is which and exempts none; the digest says nothing about it changed.
+   Statements are counted as the reading lists them, whatever their id: two under one id are two.
+   An obligation is none — it is computed, its id ending in the name of the claim it is about."
   [base tip]
   (let [bd   (:digests base) td (:digests tip)
         bc   (claim-ids base) tc (claim-ids tip)
-        at-b (group-by id-name bc) at-t (group-by id-name tc)]
+        named (fn [reading] (group-by id-name (map :node (remove #(= :obligation (:kind %)) (:nodes reading)))))
+        at-b (named base) at-t (named tip)]
     (into {} (for [id (remove bc tc)
                    :let [nm (id-name id) [was & more] (get at-b nm)]
-                   :when (and was (empty? more) (= 1 (count (get at-t nm))) (not (tc was))
+                   :when (and was (bc was) (empty? more) (= 1 (count (get at-t nm))) (not (tc was))
                               (some? (get td id)) (= (get bd was) (get td id)))]
                [id was]))))
 

@@ -501,6 +501,20 @@
         "a name two tip statements hold exempts neither")
     (is (= ["canvas.platform.b/x" "canvas.platform.c/x"] (ev/own-claims base tip))
         "both are the change's own"))
+  (testing "statements are counted, never their ids"
+    (let [x    {:node "canvas.claims.a/x" :kind :claim}
+          y    {:node "canvas.platform.b/x" :kind :claim}
+          base {:nodes [x] :digests {"canvas.claims.a/x" "x"}}
+          tip  {:nodes [y] :digests {"canvas.platform.b/x" "x"}}
+          both (fn [r node] (update r :nodes conj node))]
+      (is (= {"canvas.platform.b/x" "canvas.claims.a/x"} (ev/moved-claims base tip)))
+      (is (= {} (ev/moved-claims base (both tip y))) "two tip statements under one id exempt neither")
+      (is (= {} (ev/moved-claims (both base x) tip)) "nor do two the base holds under one")
+      (is (= {} (ev/moved-claims base (both tip {:node "canvas.args.c/x" :kind :justification})))
+          "a statement of another sort holds the name too")
+      (is (= {"canvas.platform.b/x" "canvas.claims.a/x"}
+             (ev/moved-claims base (both tip {:node "canvas.args.c/arg⊗canvas.platform.b/x" :kind :obligation})))
+          "an obligation computed about the claim holds no name of its own")))
   (is (= ["sim.board/altered" "sim.board/new" "sim.board/unlinked" "sim.board/unread"]
          (ev/unaccounted-of-change
           {:flags {:unaccounted ["sim.board/old"]}
