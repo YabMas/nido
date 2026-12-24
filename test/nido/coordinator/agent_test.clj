@@ -408,6 +408,37 @@
         (is (= :failed (:state r)))
         (is (not (fs/exists? out)) "the earlier answer is cleared before the call starts")))))
 
+(deftest a-call-whose-end-cannot-be-recorded-keeps-no-answer-of-an-aborted-job
+  ;; The answer is written before the Job's end is recorded. A recording that throws leaves by the
+  ;; catch, which reads the Job's committed state: one already aborted answered nothing.
+  (with-home [tmp "r1"]
+    (let [out     (str (fs/path tmp "out.json"))
+          ev      (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
+                                         :structured_output {:findings []}})
+          end-job @#'agent/end-job!
+          written (atom [])]
+      (with-redefs [agent/end-job!      (fn [& args]
+                                          (swap! written conj (fs/exists? out))
+                                          (if (<= (count @written) 2)
+                                            (throw (ex-info "the core went away" {}))
+                                            (apply end-job args)))
+                    agent/committed-end (constantly :aborted)]
+        (let [r (agent/launch! (call tmp "r1" :schema "{}" :out-path out
+                                     :bin (script tmp (str "echo '" ev "'"))))]
+          (is (true? (first @written)) "the answer was there when its end was recorded")
+          (is (not= :succeeded (:answer r)))
+          (is (not (fs/exists? out)) "and is not left for a caller to read"))))))
+
+(deftest a-call-whose-answer-file-cannot-be-deleted-answers-a-value
+  (with-home [tmp "r1"]
+    (let [out (str (fs/path tmp "out.json"))]
+      (fs/create-dirs (fs/path out "held"))
+      (let [r (atom nil)]
+        (is (str/includes? (with-out-str (reset! r (agent/launch! (call tmp "r1" :schema "{}" :out-path out))))
+                           "could not delete the answer kept at"))
+        (is (map? @r))
+        (is (not= :succeeded (:answer @r)))))))
+
 (deftest a-fresh-log-holds-only-this-call
   (with-home [tmp "r1"]
     (let [log (str (fs/path tmp "l.log"))]

@@ -804,12 +804,8 @@
                                           (measured reading kept))
                                     ;; a completion is no success where the Job had already ended —
                                     ;; cancelled or aborted — before it was recorded: its committed
-                                    ;; state is the Job's word, and its answer is not kept where a
-                                    ;; caller would read it as one
-                                    (let [said (as-committed stream job answer outcome)]
-                                      (when (and (:out-path call) (not= :succeeded (:answer said)))
-                                        (fs/delete-if-exists (:out-path call)))
-                                      said))))))))
+                                    ;; state is the Job's word
+                                    (as-committed stream job answer outcome))))))))
                       ;; Whatever throws once the Job is open — a spec platform-launch could not
                       ;; write, a log it could not read — ends the Job and is said as a value.
                       (catch Throwable e
@@ -853,6 +849,15 @@
         (catch Throwable e
           (when (instance? InterruptedException e) (.interrupt (Thread/currentThread)))
           {:answer :unreachable :cause (str "the call threw before its Job ran: " (or (ex-message e) (str e)))}))]
+    ;; Whichever way the call ended, one that did not succeed keeps no answer where a caller would
+    ;; read it as one: it is written before the Job's end is recorded, and that recording can throw,
+    ;; or find the Job already ended otherwise [review-runs-inside-a-wall-clock].
+    ;; A file that cannot be deleted is said, never thrown: the call still answers a value.
+    (when (and (:out-path call) (not= :succeeded (:answer answer)))
+      (try (fs/delete-if-exists (:out-path call))
+           (catch Exception e
+             (println (str "warning: could not delete the answer kept at " (:out-path call) ": "
+                           (or (ex-message e) (str e)))))))
     (when loop-launch
       (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))
     answer))
