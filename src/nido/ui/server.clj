@@ -34,6 +34,7 @@
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.drain :as drain]
+            [nido.ui.forms :as forms]
             [nido.ui.live :as live]
             [nido.ui.views :as views]
             [nido.ui.view-state :as view-state]
@@ -630,12 +631,15 @@
   [project ws-id pos]
   (work/with-request-read #(sse-response (page-fragment project ws-id pos))))
 
+(defn- parse-json-text
+  "A Datastar JSON signal body, already read, as a map, or {} when absent or unparseable."
+  [raw]
+  (or (try (some-> raw (json/parse-string true)) (catch Exception _ nil)) {}))
+
 (defn- parse-json-body
   "Read a Datastar JSON signal body into a map, or {} when absent/unparseable."
   [body]
-  (try
-    (if body (json/parse-string (slurp body) true) {})
-    (catch Exception _ {})))
+  (parse-json-text (some-> body slurp)))
 
 (def ^:private valid-severities #{:blocker :tweak :nice-to-have})
 
@@ -810,7 +814,7 @@
     (work/position-carrying-action? action-id) (:entry (view-state/parse req))))
 
 (defn- decode-failure-msg
-  "Why a gate click's body was refused, in a sentence the pane can show."
+  "Why a posted body was refused, in a sentence the page it was posted from can show."
   [{:keys [failure key]}]
   (case failure
     :unparseable "the click carried no readable page state; reload the page and try again"
@@ -854,7 +858,7 @@
             ;; Read once: the body is a stream, and a second slurp of it is empty.
             raw       (some-> body slurp)
             decoded   (block/decode-action blk k raw ws-id)
-            page?     (= "workstream" (frame/page-of (try (json/parse-string (str raw) true) (catch Exception _ nil))))]
+            page?     (= "workstream" (frame/page-of (parse-json-text raw)))]
         (gate-toast-response
          project ws-id
          (if-let [fields (:ok decoded)]
@@ -878,7 +882,7 @@
       ;; and patch #pickup-result with the continuing/new report.
       (and (= 3 (count segs)) (= "workstreams" (first segs)) (= "pickup" (nth segs 1)))
       (let [project (nth segs 2)
-            input   (str/trim (str (:pickup (parse-json-body body))))
+            input   (str/trim (str (:ticket (:ok (forms/posted (forms/form :pickup) (some-> body slurp))))))
             opts    {:project project}]
         (if (str/blank? input)
           (sse-response
@@ -929,16 +933,19 @@
       (and (= 4 (count segs)) (= "workstreams" (first segs)) (= "findings" (nth segs 3)))
       (let [project (nth segs 1)
             ws-id   (nth segs 2)
-            b       (parse-json-body body)
-            items   (parse-findings-lines (:findings b))]
+            raw     (some-> body slurp)
+            {{:keys [findings staging]} :ok :as posted} (forms/posted (forms/form :findings) raw)
+            items   (parse-findings-lines findings)]
+        (when (:failure posted)
+          (println "[nido ui] findings not filed:" (decode-failure-msg posted)))
         (when (seq items)
           (try
             (work/file-findings! (keyword project) ws-id
-                                 {:items items :staging-ref (not-empty (:staging b))})
+                                 {:items items :staging-ref (not-empty staging)})
             (catch Exception e
               (println "[nido ui] work/file-findings! failed:" (ex-message e)))))
         (refresh-acted! project ws-id)
-        (ws-pane-fragment-response project ws-id nil b))
+        (ws-pane-fragment-response project ws-id nil (parse-json-text raw)))
 
       ;; POST /operations/release/update — the person's Update: bring this clutch's nido checkout
       ;; onto origin's main and run the gated upgrade from it. The only caller of update!.
@@ -1000,13 +1007,16 @@
       ;; Every drains POST carries ?scope= and answers the list under that scope.
       (= ["drains" "start"] segs)
       (let [scope   (:scope (view-state/parse req))
-            b       (parse-json-body body)
-            commit? (= "commit" (:drain_source b))
-            {:keys [refused]} (work/start-drain!
-                               (or scope (not-empty (str (:drain_project b))))
-                               {:exit                  (:drain_exit b)
-                                :established-by-ws     (when-not commit? (:drain_established_ws b))
-                                :established-by-commit (when commit? (:drain_established_commit b))})]
+            posted  (forms/posted (forms/form :drain-start) (some-> body slurp))
+            {:keys [project exit source ws commit]} (:ok posted)
+            commit? (= "commit" source)
+            {:keys [refused]} (if (:failure posted)
+                                {:refused (decode-failure-msg posted)}
+                                (work/start-drain!
+                                 (or scope (not-empty project))
+                                 {:exit                  exit
+                                  :established-by-ws     (when-not commit? ws)
+                                  :established-by-commit (when commit? commit)}))]
         (work/with-request-read
          #(sse-response (sse-fragment (views/drains-fragment (work/drains scope) refused scope)))))
 
@@ -1015,23 +1025,24 @@
       ;; that scope, naming a refusal.
       (= ["establish" "start"] segs)
       (let [scope (:scope (view-state req))
-            b     (parse-json-body body)
-            {:keys [refused]} (work/start-establish! scope {:candidate (:establish_candidate b)})]
+            posted (forms/posted (forms/form :establish-start) (some-> body slurp))
+            {:keys [refused]} (if (:failure posted)
+                                {:refused (decode-failure-msg posted)}
+                                (work/start-establish! scope {:candidate (:candidate (:ok posted))}))]
         (work/with-request-read
          #(sse-response (sse-fragment (views/establish-fragment (work/establishes scope) refused scope)))))
 
       ;; POST /establish/:project/:ws-id/:act/:seq — the person confirms or rejects (its reason
-      ;; riding the signal body, under the signal the row binds it to) an Establish workstream's
+      ;; riding the signal body) an Establish workstream's
       ;; pending proposal. Answers the Establish list under the request's scope, naming a refusal.
       (and (= 5 (count segs)) (= "establish" (first segs)) (#{"confirm" "reject"} (nth segs 3)))
       (let [[_ project ws-id act n] segs
             scope  (:scope (view-state req))
-            reason (when (= "reject" act)
-                     (get (parse-json-body body)
-                          ;; the row's `establish-reason-signal`: letters, digits and underscores
-                          (keyword (str/replace (str "esReason_" ws-id "_" n) #"[^A-Za-z0-9_]" "_"))))
-            {:keys [refused]} (work/establish-act! project ws-id (keyword act)
-                                                   (if (= "reject" act) (str n " " reason) n))]
+            posted (when (= "reject" act) (forms/posted (forms/form :establish-reject ws-id n) (some-> body slurp)))
+            {:keys [refused]} (if (:failure posted)
+                                {:refused (decode-failure-msg posted)}
+                                (work/establish-act! project ws-id (keyword act)
+                                                     (if posted (str n " " (:reason (:ok posted))) n)))]
         (work/with-request-read
          #(sse-response (sse-fragment (views/establish-fragment (work/establishes scope) refused scope)))))
 
@@ -1042,12 +1053,13 @@
       (and (#{4 5} (count segs)) (= "drains" (first segs)))
       (let [[_ project ws-id act arg] segs
             tab   (drain-tab req)
-            b     (when (= "reject" act) (parse-json-body body))
+            posted (when (= "reject" act) (forms/posted (forms/form :drain-reject arg) (some-> body slurp)))
             {:keys [refused]}
             (case act
               "census" (do (work/drain-census! (keyword project) ws-id envision/read-drain) {})
-              "reject" (work/drain-act! project ws-id :reject
-                                        (str arg " " (get b (keyword (str "drReason_" arg)))))
+              "reject" (if (:failure posted)
+                         {:refused (decode-failure-msg posted)}
+                         (work/drain-act! project ws-id :reject (str arg " " (:reason (:ok posted)))))
               (work/drain-act! project ws-id (keyword act) arg))]
         (work/with-request-read
          #(sse-response (drain-tab-events project ws-id tab refused))))

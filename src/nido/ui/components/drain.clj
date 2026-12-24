@@ -15,13 +15,15 @@
    URL of a link — `:drain-page` {:project :ws-id :tab?} and `:workstream` {:project :ws-id} —
    and the whole Datastar request of an act — `:drain-act` {:project :ws-id :tab :act :arg?} and
    `:drain-start` {:scope} — so no request is spelled here, the catalog renders it posting
-   nowhere and the dashboard renders it posting to its routes."
+   nowhere and the dashboard renders it posting to its routes. What a form
+   of it posts is declared in `nido.ui.forms`, where its controls take their names from."
   (:require [clojure.string :as str]
             [nido.coordinator.report :as report]
             [nido.coordinator.view.runs :as runs-view]
             [nido.coordinator.view.workstreams :as wsv]
             [nido.ui.components.control :as c]
-            [nido.ui.components.state :as state]))
+            [nido.ui.components.state :as state]
+            [nido.ui.forms :as forms]))
 
 (defn- ago [iso]
   (if (str/blank? (str iso)) "" (runs-view/format-age iso)))
@@ -124,7 +126,8 @@
    landed commit, with the field for the chosen one. Posts to the router's `:drain-start` for
    `scope`. Folded below the drains while any is open, open when none is."
   [router {:keys [scope projects]} open? established]
-  (let [scoped? (and scope (not= "all" scope))]
+  (let [scoped? (and scope (not= "all" scope))
+        start   (forms/form :drain-start)]
     [:details.drain-start (when open? {:open true})
      [:summary "Start a drain"]
      (c/form-section
@@ -132,24 +135,24 @@
       (if scoped?
         [:p.meta (str "in " scope)]
         (c/labelled "Project"
-                    (c/select {"data-bind" "drain_project"} (cons ["" "project…"] projects))))
+                    (c/select {"data-bind" (forms/bound start :project)} (cons ["" "project…"] projects))))
       (c/labelled "Exit criterion"
-                  (c/text-input {"data-bind" "drain_exit"
+                  (c/text-input {"data-bind" (forms/bound start :exit)
                                  :placeholder "what is true when the drain is done"}))
       (c/labelled "Established by"
-                  (c/select {"data-bind" "drain_source"}
+                  (c/select {"data-bind" (forms/bound start :source)}
                             [["ws" "a workstream"] ["commit" "a landed commit"]]))
-      [:div {"data-show" "$drain_source !== 'commit'"}
+      [:div {"data-show" (str "$" (forms/bound start :source) " !== 'commit'")}
        (if (seq established)
          (c/labelled "Established by the Establish workstream"
-                     (c/select {"data-bind" "drain_established_ws"}
+                     (c/select {"data-bind" (forms/bound start :ws)}
                                (cons ["" "workstream…"]
                                      (for [{:keys [ws-id candidate]} established]
                                        [ws-id (str candidate " — " ws-id)]))))
          [:p.meta "No Establish workstream of this project concluded its pattern established yet."])]
-      [:div {"data-show" "$drain_source === 'commit'"}
+      [:div {"data-show" (str "$" (forms/bound start :source) " === 'commit'")}
        (c/labelled "Landed commit"
-                   (c/text-input {"data-bind" "drain_established_commit" :placeholder "rev"}))]
+                   (c/text-input {"data-bind" (forms/bound start :commit) :placeholder "rev"}))]
       [:div (c/button {"data-on:click" (router :drain-start {:scope scope})}
                       "Start the drain")])]))
 
@@ -207,7 +210,7 @@
 (defn- reject-controls
   "Reject with a reason: the reason is typed into a signal held outside the polled fragment."
   [d tab n]
-  (let [s (sig "drReason" n)]
+  (let [s (forms/bound (forms/form :drain-reject n) :reason)]
     [:div.drain-reject
      (c/textarea {"data-bind" s :rows "2" :placeholder "why you reject it"})
      (c/button {"data-on:click" (drain-act d tab "reject" n)
@@ -646,7 +649,7 @@
                    (concat [(kv "drFilter" "\"\"") (kv "drText" "\"\"") (kv "drSel" "\"\"") (kv "drCounter" "false")]
                            (for [g (distinct (map :generic (:instances d)))] (kv (sig "drArea" g) "false"))
                            (for [p (:proposals d) :when (= :pending (:standing p))
-                                 x [(kv (sig "drDiff" (:seq p)) "false") (kv (sig "drReason" (:seq p)) "\"\"")]]
+                                 x [(kv (sig "drDiff" (:seq p)) "false") (kv (forms/bound (forms/form :drain-reject (:seq p)) :reason) "\"\"")]]
                              x)
                            (for [s (:slices d)
                                  x [(kv (sig "drMenu" (:ws-id s)) "false") (kv (sig "drConfirm" (:ws-id s)) "false")]]

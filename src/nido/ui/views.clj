@@ -20,6 +20,7 @@
             [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
             [nido.coordinator.work :as work]
+            [nido.ui.forms :as forms]
             [nido.ui.live :as live]))
 
 (defn- when-visible
@@ -2156,18 +2157,17 @@
 (defn- file-findings-form
   "Findings-filing form shown on a shipped (:done) workstream's pane. One finding
    per line `severity | area | summary`. @post → /workstreams/:project/:ws-id/findings,
-   which files the round (reopening the workstream) and patches #ws-pane. The
-   `findings`/`staging` signals auto-serialize into the JSON body (Datastar default)."
+   which files the round (reopening the workstream) and patches #ws-pane."
   [project ws-id]
   [:div.card
    (c/form-section
     "File staging findings"
     [:p.meta "One per line:  severity | area | summary   (severity: blocker · tweak · nice-to-have)"]
-    (c/textarea {"data-bind" "findings" :rows "5" :aria-label "Findings, one per line"
+    (c/textarea {"data-bind" (forms/bound (forms/form :findings) :findings) :rows "5" :aria-label "Findings, one per line"
                  :placeholder "blocker | Login | Save button 500s"})
-    (c/text-input {"data-bind" "staging" :aria-label "Staging ref"
+    (c/text-input {"data-bind" (forms/bound (forms/form :findings) :staging) :aria-label "Staging ref"
                    :placeholder "staging ref (optional)"})
-    [:div (c/button {"data-on:click" (str "@post('/workstreams/" project "/" ws-id "/findings')")}
+    [:div (c/button {"data-on:click" (forms/posting (forms/form :findings) (str "/workstreams/" project "/" ws-id "/findings"))}
                     "File findings & reopen")])])
 
 (defn- pane-ask
@@ -2322,12 +2322,13 @@
    empty #pickup-result the SSE response patches. Lives on the page chrome, NOT
    inside workstreams-fragment, so the 5s poll never clobbers the result."
   [project]
-  (let [post (str "@post('/workstreams/pickup/" project "')")]
+  (let [form (forms/form :pickup)
+        post (forms/posting form (str "/workstreams/pickup/" project))]
     [:div.pickup
      (c/form-section
       "Drive a ticket"
       [:div.pickup-row
-       (c/text-input {"data-bind" "pickup" :aria-label "Ticket to drive"
+       (c/text-input {"data-bind" (forms/bound form :ticket) :aria-label "Ticket to drive"
                       "data-on:keydown" (str "evt.key === 'Enter' && (" post ")")
                       :placeholder "paste Notion URL / page id / BR-#…"})
        (c/button {"data-on:click" post} "Drive →")])
@@ -3792,11 +3793,6 @@
   not-found-page []
   (shell {:title "404"} [:h1 "Not found"]))
 
-(defn- sig
-  "A page signal's name for `parts`: letters, digits and underscores only."
-  [& parts]
-  (str/replace (str/join "_" (map str parts)) #"[^A-Za-z0-9_]" "_"))
-
 (defn- post [url] (str "@post('" url "')"))
 
 ;; ---------------------------------------------------------------------------
@@ -3873,11 +3869,6 @@
 (defn- establish-scope-query [scope]
   (if (and scope (not= "all" scope)) (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8")) ""))
 
-(defn- establish-reason-signal
-  "The signal a rejection's reason is typed into, for proposal `n` of workstream `ws-id`."
-  [ws-id n]
-  (sig "esReason" ws-id n))
-
 (defn- establish-act-url [{:keys [project ws-id]} act n scope]
   (str "/establish/" project "/" ws-id "/" act "/" n (establish-scope-query scope)))
 
@@ -3907,7 +3898,8 @@
     [:div.meta ws-id]]
    (when pending
      (let [n (:seq pending)
-           r (establish-reason-signal ws-id n)]
+           reject (forms/form :establish-reject ws-id n)
+           r (forms/bound reject :reason)]
        [:div.establish-decide {:data-signals__ifmissing (str "{\"" r "\": \"\"}")}
         [:h3.drain-section-h (str "Proposal #" n)]
         (outcome-block (:proposal pending))
@@ -3916,7 +3908,7 @@
                     "data-on:click" (post (establish-act-url e "confirm" n scope))}
                    "Confirm")
          (c/textarea {"data-bind" r :rows "2" :placeholder "why you reject it"})
-         (c/button {"data-on:click" (post (establish-act-url e "reject" n scope))
+         (c/button {"data-on:click" (forms/posting reject (establish-act-url e "reject" n scope))
                     "data-attr:disabled" (str "!$" r " || !$" r ".trim()")}
                    "Reject with this reason")]]))
    (when conclusion
@@ -3950,11 +3942,13 @@
   "The Structure slice's Establish tab: the Establish list, and the start of an Establish
    workstream on a candidate pattern."
   [ctx establishes]
-  (let [scope (:scope ctx)]
+  (let [scope (:scope ctx)
+        start (forms/form :establish-start)
+        candidate (forms/bound start :candidate)]
     (shell
      (assoc ctx :active :structure :title "Establish")
      (structure-tabs scope :establish)
-     [:div.ops-col (into {:data-signals__ifmissing "{\"establish_candidate\": \"\"}"}
+     [:div.ops-col (into {:data-signals__ifmissing (str "{\"" candidate "\": \"\"}")}
                          (live/site 5 (str "/_fragment/establish" (establish-scope-query scope))))
       [:h1 "Establish"]
       [:p.meta "Each row is a session stress-testing a candidate pattern until it is invalidated or "
@@ -3963,9 +3957,9 @@
       (c/form-section
        "Stress-test a candidate pattern"
        (c/labelled "Candidate pattern"
-                   (c/textarea {"data-bind" "establish_candidate" :rows "3"
+                   (c/textarea {"data-bind" candidate :rows "3"
                                 :placeholder "the way of structuring the code you want tested"}))
        [:div (c/button {:emphasis :primary
-                        "data-on:click" (str "@post('/establish/start" (establish-scope-query scope) "')")
-                        "data-attr:disabled" "!$establish_candidate || !$establish_candidate.trim()"}
+                        "data-on:click" (forms/posting start (str "/establish/start" (establish-scope-query scope)))
+                        "data-attr:disabled" (str "!$" candidate " || !$" candidate ".trim()")}
                        "Start an Establish session")])])))

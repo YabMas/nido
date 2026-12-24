@@ -54,7 +54,7 @@
     (with-redefs [work/start-drain! (fn [p opts] (reset! called [p opts]) {:ok "d1"})
                   work/drains       (fn [_] [])]
       (post "/drains/start" "scope=brian"
-            "{\"drain_exit\":\"wrap-conn deleted\",\"drain_established_ws\":\"ws-1\",\"drain_project\":\"other\"}")
+            "{\"drain_exit\":\"wrap-conn deleted\",\"drain_source\":\"ws\",\"drain_established_ws\":\"ws-1\",\"drain_established_commit\":\"\",\"drain_project\":\"other\"}")
       (is (= ["brian" {:exit "wrap-conn deleted" :established-by-ws "ws-1" :established-by-commit nil}]
              @called)
           "a scoped page starts the drain in its scope")

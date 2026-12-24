@@ -378,6 +378,28 @@
      speaks which vocabulary, the translators and the unread claims."
     {:signature [:=> [:catn [:readings :map]] :any]}))
 
+(Module ui-forms
+  "What the forms the dashboard's pages draw outside a block post: the start of a drain and the
+   rejection of its recipe proposal, the start of an Establish session and the rejection of its
+   proposal, the pasted ticket and the staging findings.
+
+   HIDES the signal each field is typed into, and which fields a form may leave out. A page binds
+   its controls to the names a form declares and the server reads the body back by the same
+   declaration, so neither spells a field itself."
+  (Operation form
+    "A form as an action of the UI library; one drawn once per row, for the row given."
+    {:signature [:=> [:catn [:k :keyword] [:row [:* :any]]] [:vector :any]]})
+  (Operation bound "The signal a field of a form is typed into."
+    {:signature [:=> [:catn [:form [:vector :any]] [:k :keyword]] :string]})
+  (Operation posting "The expression that posts a form to a URL."
+    {:signature [:=> [:catn [:form [:vector :any]] [:url :string]] :string]
+     :delegates [lib/expression]})
+  (Operation posted
+    "What a form posted: its declared fields through the library's decoder, or the decoder's named
+     failure."
+    {:signature [:=> [:catn [:form [:vector :any]] [:body [:maybe :string]]] :map]
+     :delegates [lib/decode]}))
+
 (Module ui-components-drain
   "A drain as the person operates it, as four functions over the value `View` reads a drain as:
    `index`, the open drains one row each; `start-form`, the start of a drain; `tab`, one tab of a
@@ -656,7 +678,7 @@
   (Operation handle-request
     "One request, routed."
     {:signature [:=> [:catn [:req :map]] :map]
-     :delegates [derive-screen parse-findings-lines resolve-failure-msg
+     :delegates [derive-screen parse-findings-lines resolve-failure-msg form posted
                  work/session-recovery
                  work/with-request-read
                  structure/ensure! structure/forward
