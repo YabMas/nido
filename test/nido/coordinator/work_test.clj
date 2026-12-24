@@ -3212,6 +3212,30 @@
         (is (empty? (:started c)) "nothing is driven before a person accepts it")
         (is (tickets/held-by-gate? :brian "BR-4901"))))))
 
+(deftest a-ticket-split-off-a-thread-waits-for-a-person-while-the-threads-triage-is-open
+  (with-tmp
+    (fn [_]
+      (let [ws   (slack-thread-ws! (thread-verdict "a"))
+            unit (units/fire! :brian (:id ws) :triage-slack-threads)
+            seen (atom nil)]
+        (with-redefs [triggers/load-for-project
+                      (constantly [{:name :triage-slack-threads :skill :triage-slack
+                                    :source {:type :slack-events :emoji "owl"}}])]
+          (with-slack-stubs {:create (counting-create)
+                             ;; The link is posted once the page is a ref of the ticket's workstream.
+                             :post   (fn [_]
+                                       (reset! seen {:thread-unit-open? (boolean (some #(and (= unit (:id %)) (:open? %))
+                                                                                       (workstream/units :brian (:id ws))))
+                                                     :thread (tickets/status :brian "slack-C1-100.0")
+                                                     :status (tickets/status :brian "BR-4901")
+                                                     :gate   (tickets/gate-decision :brian "BR-4901")})
+                                       {:ok true})}
+            #(is (= :fanned-out (:decision (work/conclude! :brian (:id ws)))))))
+        (is (= {:thread-unit-open? true :thread :investigating
+                :status :awaiting-input :gate :skip-active}
+               @seen)
+            "the thread is still being triaged; the ticket's analysis already waits for a person")))))
+
 (deftest conclude-thread-re-run-completes-and-never-doubles
   (with-tmp
     (fn [_]
