@@ -18,7 +18,8 @@
    [nido.session.services.postgresql :as pg]
    [nido.session.services.process :as process]
    [nido.session.shared-pg :as shared]
-   [nido.session.state :as state])
+   [nido.session.state :as state]
+   [nido.test.ports :as ports])
   (:import
    [java.net ServerSocket Socket UnixDomainSocketAddress StandardProtocolFamily]
    [java.nio ByteBuffer]
@@ -51,20 +52,18 @@
         (catch Exception _ nil)))
     (fn [] (.close ss) (fs/delete-if-exists path))))
 
-(defn- free-port [] (with-open [s (ServerSocket. 0)] (.getLocalPort s)))
-
 (defn- fixture
   "A front over a fake runtime, its listener, and a log of what it did."
   [{:keys [idle-ms start-fails? start-ms] :or {idle-ms 60000 start-ms 0}}]
   (let [dir    (str (fs/create-temp-dir))
         sock   (str (fs/path dir "repl.sock"))
+        ss     (#'front/listen! {:kind :repl :port 0})
         cfg    {:instance-id "proj--t" :service :repl :project-name "proj" :project-dir dir
-                :nrepl-port (free-port) :apps [] :socket sock :port-file ".nrepl-port"
+                :nrepl-port (.getLocalPort ss) :apps [] :socket sock :port-file ".nrepl-port"
                 :idle-ms idle-ms}
         log    (atom [])
         server (atom nil)
-        fr     (atom {:cfg cfg :phase :absent :conns 0 :last-traffic (System/currentTimeMillis)})
-        ss     (#'front/listen! {:kind :repl :port (:nrepl-port cfg)})]
+        fr     (atom {:cfg cfg :phase :absent :conns 0 :last-traffic (System/currentTimeMillis)})]
     (future (loop [] (let [c (.accept ss)] (future (#'front/serve! fr {:kind :repl :port (:nrepl-port cfg)} c)) (recur))))
     {:cfg cfg :front fr :log log :server server :ss ss :dir dir
      :redefs {#'process/start-jvm!         (fn [c] (swap! log conj :start)
@@ -528,11 +527,16 @@
           (is (some #{[:record-held? true :failed]} @log) "and the start recorded failed under it")))
       (finally (cleanup fx)))))
 
-(defn- tcp-echo!
-  "An echo server on loopback TCP `port`, standing in for an app. Returns a fn that stops it,
-   returning once the port refuses."
+(defn- loopback
+  "A listener on loopback `port`; 0 is one the system picks."
   [port]
-  (let [ss (ServerSocket. (int port) 50 (java.net.InetAddress/getLoopbackAddress))]
+  (ServerSocket. (int port) 50 (java.net.InetAddress/getLoopbackAddress)))
+
+(defn- tcp-echo!
+  "An echo server on `ss`, a loopback listener (`loopback`), standing in for an app. Returns a fn
+   that stops it, returning once the port refuses."
+  [^ServerSocket ss]
+  (let [port (.getLocalPort ss)]
     (future
       (try
         (loop []
@@ -552,12 +556,14 @@
 
 (deftest each-app-port-waits-for-its-own-app-alone
   (let [{:keys [cfg log redefs front] :as fx} (fixture {})
-        [pa ba pb bb] (repeatedly 4 free-port)
+        a     (loopback 0)
+        app-a (tcp-echo! a)
+        ssa   (#'front/listen! {:kind :app :port 0})
+        [pa ba] [(.getLocalPort ssa) (.getLocalPort a)]
+        [pb bb] [1 2]                    ; b never runs, and nothing calls it
         cfg   (assoc cfg :apps [{:service :a :port pa :bind-port ba} {:service :b :port pb :bind-port bb}])
         _     (swap! front assoc :cfg cfg)
-        app-a (tcp-echo! ba)
         la    {:kind :app :service :a :port pa :bind-port ba}
-        ssa   (#'front/listen! la)
         ;; b's start form fails only once a's call has been answered, so a cannot have waited for it.
         a-answered (promise)]
     (future (loop [] (let [c (.accept ssa)] (future (#'front/serve! front la c)) (recur))))
@@ -649,19 +655,20 @@
 
 (deftest an-app-stopped-by-a-failed-idle-stop-is-started-again-before-its-call-is-relayed
   (let [{:keys [cfg log redefs front] :as fx} (fixture {:idle-ms 100})
-        [pa ba] (repeatedly 2 free-port)
+        ssa   (#'front/listen! {:kind :app :port 0})
+        pa    (.getLocalPort ssa)
+        ba    (ports/quiet-port)         ; closed until the app starts, and between its two runs
         cfg   (assoc cfg :apps [{:service :a :port pa :bind-port ba}])
         _     (swap! front assoc :cfg cfg)
         app   (atom nil)
-        la    {:kind :app :service :a :port pa :bind-port ba}
-        ssa   (#'front/listen! la)]
+        la    {:kind :app :service :a :port pa :bind-port ba}]
     (future (loop [] (let [c (.accept ssa)] (future (#'front/serve! front la c)) (recur))))
     (try
       (with-redefs-fn (assoc redefs
                              #'state/read-session (fn [_] {:name "t"
                                                            :service-defs [{:type :eval :name :a}]
                                                            :service-states {:a {:bind-port ba}}})
-                             #'eval-svc/start-app! (fn [& _] (reset! app (tcp-echo! ba)) (swap! log conj :app-start) true)
+                             #'eval-svc/start-app! (fn [& _] (reset! app (tcp-echo! (loopback ba))) (swap! log conj :app-start) true)
                              #'eval-svc/stop-app!  (fn [& _] (swap! log conj :app-stop) (when-let [f @app] (f) (reset! app nil)))
                              #'process/stop-jvm!   (fn [_] (throw (ex-info "cannot tell the pid's owner" {}))))
         (fn []
@@ -947,7 +954,7 @@
 
 (deftest an-app-restarted-inside-a-running-jvm-advances-first-and-gets-a-failed-advance-as-its-error
   (let [{:keys [cfg log redefs front dir] :as fx} (fixture {})
-        [pa ba] (repeatedly 2 free-port)
+        [pa ba] [1 (ports/quiet-port)]
         cfg     (assoc cfg :apps [{:service :app :port pa :bind-port ba}])
         _       (swap! front assoc :cfg cfg)
         app     (atom nil)
@@ -961,7 +968,7 @@
                                                             {:port 7450})
                              ;; The app is its server before its start is logged: a wait on the
                              ;; log then never reads the app a start has already replaced.
-                             #'eval-svc/start-app!        (fn [& _] (reset! app (tcp-echo! ba)) (swap! log conj :app-start) true))
+                             #'eval-svc/start-app!        (fn [& _] (reset! app (tcp-echo! (loopback ba))) (swap! log conj :app-start) true))
         (fn []
           (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
           (await-phase front :running)

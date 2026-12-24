@@ -23,6 +23,7 @@
    [nido.session.launcher :as launcher]
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as sstate]
+   [nido.test.ports :as ports]
    [tasks.nido-clutch :as nc]))
 
 (def ^:private set-ups
@@ -1087,8 +1088,9 @@
     (.waitFor p)
     (.pid p)))
 
-(defn- free-port []
-  (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
+(def ^:private any-port
+  "Bound, it is a free port the system picks at that moment, so no other program can take it first."
+  0)
 
 (deftest export-then-import-carries-a-clutch-to-another-machine
   (with-parent
@@ -1123,7 +1125,7 @@
         (put-file! h "run-checkouts" "w" ".git" "gitdir: /elsewhere")
         (put-file! h "run-checkouts" "w" "f" "checked out")
         (with-redefs [clutch/current           (constantly [:clutch mother])
-                      nc/dashboard-port        (constantly (free-port))
+                      nc/dashboard-port        (constantly any-port)
                       nc/services-running      (constantly [])
                       nc/running-sessions      (constantly [])
                       ;; never the host's own service manager
@@ -1176,8 +1178,7 @@
     (fn [parent]
       (let [m   (str parent "/.nido")
             c   (clutch/register! {:name "mothership" :band [8800 12799]} m)
-            port (free-port)
-            run (fn [out {:keys [running uninstall rsync]}]
+            run (fn [out {:keys [running uninstall rsync port] :or {port any-port}}]
                   (let [verbs (atom []) checks (atom running) code (atom nil)
                         text (with-out-str
                                (with-redefs [clutch/current      (constantly [:clutch c])
@@ -1215,14 +1216,36 @@
               (is (str/includes? text (str "started while it was copied: " role " ")))
               (is (empty? verbs)))))
         (testing "no dashboard can bind its port while the home is copied"
-          (let [bound (atom nil)
-                {:keys [code]} (run (str parent "/held") {:uninstall ok
-                                                          :rsync (fn [_ to _]
-                                                                   (fs/create-dirs to)
-                                                                   (reset! bound (not (process/port-free? port))))})]
+          ;; A program that asks for this very port may still take it before the export binds it, or
+          ;; once it is given back: only those two are tried again, on another port. An export that
+          ;; never gives its port back does so on every one.
+          (let [held (fn [n]
+                       (let [port  (ports/quiet-port)
+                             bound (atom nil)
+                             r     (run (str parent "/held-" n)
+                                        {:uninstall ok :port port
+                                         :rsync (fn [_ to _]
+                                                  (fs/create-dirs to)
+                                                  (reset! bound (not (process/port-free? port))))})]
+                         (assoc r :bound @bound
+                                :taken? (str/includes? (:text r) (str "port " port " cannot be held"))
+                                :given-back? (process/port-free? port))))
+                tries (take 5 (map held (iterate inc 0))) ; unchunked: one try unless it was disturbed
+                {:keys [code bound given-back?]} (or (first (filter #(and (not (:taken? %)) (:given-back? %)) tries))
+                                                     (last tries))]
             (is (nil? code))
-            (is (true? @bound))
-            (is (process/port-free? port) "and it is given back")))
+            (is (true? bound))
+            (is given-back? "and it is given back")))
+        (testing "a port something else holds refuses the export before anything is copied"
+          (with-open [holder (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
+            (let [port   (.getLocalPort holder)
+                  copied (atom false)
+                  {:keys [text code verbs]} (run (str parent "/taken") {:uninstall ok :port port
+                                                                        :rsync (fn [& _] (reset! copied true))})]
+              (is (= 1 code))
+              (is (str/includes? text (str "port " port " cannot be held")))
+              (is (false? @copied))
+              (is (empty? verbs)))))
         (testing "a service found running once the units are gone fails it"
           (let [{:keys [text code verbs]} (run (str parent "/late") {:running [[] [] [:intake]] :uninstall ok})]
             (is (= 1 code))

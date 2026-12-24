@@ -693,23 +693,29 @@
 
 (deftest an-agent-is-ended-with-the-claim-it-runs-under
   (with-home [tmp "r-claim"]
-    (let [real client/command!]
+    (let [real     client/command!
+          pid-file (str tmp "/agent.pid")
+          ;; the agent's own process: the fake takes the shell's place
+          bin      (script tmp (str "echo $$ > " pid-file ".new; mv " pid-file ".new " pid-file "; exec " fake-claude " \"$@\""))]
       (client/command! (client/ws-key :nido "ws-7") "create/ws-7"
                        {:command :create-workstream :identity {:project :nido :created-at "t"}})
-      (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      ;; The core refuses the first renewal after the agent runs, however long its start took.
+      (binding [activity/*renew-ms* 100]
         (with-redefs [client/command! (fn [k key c]
-                                        (if (= :renew-review-claim (:command c))
+                                        (if (and (= :renew-review-claim (:command c)) (fs/exists? pid-file))
                                           {:refused {:reason :claim-not-held}}
                                           (real k key c)))]
           (activity/with-claim :nido "ws-7" {:kind :diff-review :run-id "review-abc"}
             (fn []
-              (let [t0 (System/currentTimeMillis)
-                    c  (call tmp "r-claim" :env {"FAKE_CLAUDE_DELAY_MS" "30000"} :out-file (str tmp "/c.log"))
-                    r  (agent/launch! c)]
+              ;; left alone the agent answers after four minutes, inside its five-minute budget
+              (let [c (call tmp "r-claim" :bin bin :env {"FAKE_CLAUDE_HANG_MS" "240000"} :out-file (str tmp "/c.log"))
+                    r (agent/launch! c)]
                 (is (= {:ended :on-request} (:outcome r)) "an agent killed by the lapse")
                 (is (= :lapsed (:status (report r c))) "answers the lapse")
                 (is (not (:timed-out? (report r c))) "and not its budget, which it never reached")
-                (is (< (- (System/currentTimeMillis) t0) 10000)))
+                (is (gone? (parse-long (str/trim (slurp pid-file)))) "its process is ended")
+                (is (not (str/includes? (slurp (str tmp "/c.log")) "\"type\":\"result\""))
+                    "and was ended at its work, never having answered"))
               (let [r (agent/launch! (call tmp "r-claim" :out-file (str tmp "/never.log")))]
                 (is (= {:answer :core-refused :reason :review-claim-lapsed} r)
                     "a call under a lapsed claim opens nothing")
