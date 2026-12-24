@@ -85,12 +85,26 @@
                  "bb nido:drain:mode :drain ws-d :mode autonomous" "bb nido:drain:land :slice ws-s" "bb nido:establish:confirm :ws-id ws-e"
                  "bb nido:workstream:blocker:answer :answer yes :grants merge"
                  "bb nido:workstream:tell :words go :grants merge"
-                 "bb nido:workstream:entry:add :ws ws-d :kind autonomy-granted :content x"]]
+                 "bb nido:workstream:entry:add :ws ws-d :kind autonomy-granted :content x"
+                 "bb nido:workstream:entry:add :ws ws-e :kind establish-concluded :content x"]]
       (is (re-find #"person's to do" (gate/refusal (bash cmd "/x") env)) cmd))
     (testing "what a run's skill is made to do still runs"
       (doseq [cmd ["bb nido:recovery:restore" "bb nido:land" "jj git push -b fix" "gh pr create --title t"
                    "bb nido:workstream:tell :words hello"]]
         (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))))
+
+(deftest an-establish-outcome-is-confirmed-in-no-turn-nido-runs
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
+                                        {:command :give-grant :grant :merge :by "person"}
+                                        {:command :give-grant :grant :intent :by "person"}])
+      (doseq [cmd ["bb --config /n/bb.edn nido:establish:confirm :project brian :ws-id ws-1 :proposal 2"
+                   "bb nido:workstream:entry:add :project brian :ws-id ws-1 :kind establish-concluded :content x"]]
+        (doseq [env [{"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "brian/ws-1"}
+                     {"NIDO_CORE_WORK" "work:brian/run-1"}]]
+          (is (re-find #"person's to do" (or (gate/refusal (bash cmd *wt*) env) "")) (pr-str cmd env)))
+        (is (nil? (gate/refusal (bash cmd *wt*) {})) "outside every turn it is the person's")))))
 
 (deftest a-grant-admits-only-this-workstreams-own-act
   (fake-core/with-fake-core

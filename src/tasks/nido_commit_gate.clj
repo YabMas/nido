@@ -38,9 +38,10 @@
     ;; an Establish workstream's: starting it, and deciding its session's proposal
     :establish :establish-rejected :establish-concluded})
 
-(def ^:private drain-mode-kinds
-  "The ledger kinds that set a drain's mode."
-  #{:autonomy-granted :autonomy-revoked})
+(def ^:private never-a-runs-kinds
+  "The ledger kinds no background run's turn may append: those that set a drain's mode, and the
+   conclusion of an Establish workstream."
+  #{:autonomy-granted :autonomy-revoked :establish-concluded})
 
 (def ^:private person-tasks
   "The nido tasks that do a person's act on any path they can take — whatever their arguments,
@@ -106,7 +107,7 @@
   (or (= :gh-pr kind)
       (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
         "nido:workstream:send-back" "nido:establish:confirm"} task)
-      (and (generic-appends task) (appends-kind? drain-mode-kinds args))))
+      (and (generic-appends task) (appends-kind? never-a-runs-kinds args))))
 
 (defn- under?
   "Whether `dir` is `root` or a directory inside it both as written and where it really is: a path
