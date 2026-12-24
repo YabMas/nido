@@ -51,7 +51,7 @@
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged
-  "The grace launch!'s Attempt is given between being asked to stop — its clock run out, or its awaiting thread interrupted — and its tree being killed is settable by a caller through platform-launch's *kill-grace-ms*; left unset, it is 10000ms, as it was."
+  "The grace platform-launch gives launch!'s Attempt between asking it to stop — its clock run out, or its awaiting thread interrupted — and killing its tree is settable by a caller through *kill-grace-ms*; left unset, it is 10000ms, as it was. Where the Attempt's Enclosure is ended by its driver alone, its membership reconstructed from the processes still running, the driver asks and kills in platform-launch's place, after a grace of its own that is the same 10000ms and that no caller sets."
   {:evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged-gate-resolve
