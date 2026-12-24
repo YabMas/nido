@@ -1211,6 +1211,8 @@ exit \"${PIPESTATUS[0]}\"")
   [& {:keys [poll-ms] :or {poll-ms (:poll-ms defaults)}}]
   (cstate/ensure-dirs!)
   (println "nido intake: starting (poll" poll-ms "ms)")
+  ;; A merge seen, a fire, a drain's wake: what this host sends is nobody's input.
+  (core-client/send-in-background!)
   (register-sources!)
   ;; Measurement runs beside the loop on threads of its own: nothing in tick! or the halt stops it.
   (let [declared (declared-db-users)

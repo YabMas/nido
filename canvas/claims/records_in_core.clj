@@ -31,7 +31,7 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/append-entry! canvas.coordinator.record.workstream/check-entry] :kind "guarantee" :source "judged"})
 
 (Claim checks-before-the-command-core
-  "core-domain checks of an :append-entry only what it can see in the one workstream: an identity, the shape of the entry and of the recipe binding it carries, its seq, that an append made under a review claim is made by the claim's holder, and that it is not a :generation, which only its own command opens."
+  "core-domain checks of an :append-entry only what it can see in the one workstream: an identity, the shape of the entry and of the recipe binding it carries, its seq, that an append made under a review claim is made by the claim's holder, and that it is not an entry only its own command appends, as [rebase-entry-only-by-its-command] says of one such."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim entries-immutable-by-seq

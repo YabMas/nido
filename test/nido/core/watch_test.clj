@@ -115,6 +115,26 @@
       (is (= :not-its-observer (refusal s {:command :fire-watch :watch "w1" :how :fired :observer :core
                                            :observed {} :now t0}))))))
 
+(deftest an-event-heard-from-the-lapse-on-ends-its-watch-as-lapsed
+  ;; [every-watch-lapses]
+  (let [s     (watch ws {:kind :event :source "github:abc"} :lapse-ms 1000 :running-sources ["github:abc"])
+        seen  {:source "github:abc" :event-id "e1" :payload {}}
+        fire  (fn [at] {:command :fire-watch :watch "w1" :how :fired :observer :intake :observed seen :now (+ t0 at)})
+        ended (fn [at] (events-of s (fire at)))]
+    (is (= [{:event :watch-fired :watch "w1" :how :fired :observed seen}] (ended 999)) "short of its lapse it fires")
+    (is (= [{:event :watch-fired :watch "w1" :how :lapsed}] (ended 1000)) "at its lapse it has lapsed")
+    (is (= [{:event :watch-fired :watch "w1" :how :lapsed}] (ended 1001)))
+    (let [after (step! s (fire 1001))]
+      (is (= [:watch-fired] (map :kind (vals (:inbox after)))) "its waiter is woken, once")
+      (is (= :no-such-watch (refusal after {:command :fire-watch :watch "w1" :how :lapsed :now (+ t0 1002)}))))))
+
+(deftest a-watch-on-another-workstream-that-holds-at-the-lapse-fires
+  ;; [every-watch-lapses] the core decides it, over the other's state, and attests what it read
+  (let [s    (watch ws {:kind :entry :entry-kind :design-cleared :after 3 :ws "nido/ws-other"} :lapse-ms 1000)
+        seen {:ws "nido/ws-other" :pos 7}]
+    (is (= [{:event :watch-fired :watch "w1" :how :fired :observed seen}]
+           (events-of s {:command :fire-watch :watch "w1" :how :fired :observer :core :observed seen :now (+ t0 1000)})))))
+
 (deftest a-filter-operand-the-filter-cannot-test-is-refused-at-set
   (let [cmd (fn [f] {:command :set-watch :on {:kind :event :source "github:abc" :filter f}
                      :why "w" :by :conductor :now t0 :running-sources ["github:abc"]})]

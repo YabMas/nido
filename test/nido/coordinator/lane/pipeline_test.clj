@@ -15,6 +15,7 @@
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.establish :as establish]
+   [nido.coordinator.work.core :as wcore]
    [nido.platform.project :as project]))
 
 (use-fixtures :each old-records/writes-old-records)
@@ -387,10 +388,15 @@
   ;; as empty of the work as one holding none [rebase-owed-is-state]
   (with-tmp
     (fn [_]
-      (doseq [[kind body] [[:rebased {:format :rebased :unit "u1" :onto "c2"}]
-                           [:rebase-failed {:format :rebase-failed :unit "u1" :onto "c2" :reason "main is broken"}]]]
-        (let [[id add!] (ledger)]
-          (add! kind body)
+      ;; each recorded by its own command, the only way the ledger takes one
+      (doseq [[kind command] [[:rebased {:command :record-rebase}]
+                              [:rebase-failed {:command :record-rebase-failed :reason "main is broken"}]]]
+        (let [[id _] (ledger)
+              act!   (fn [c] (is (wcore/admitted? (wcore/act! :brian id c)) (str (:command c))))]
+          (act! {:command :open-unit :unit "u1" :project "brian" :goal "g"})
+          (act! {:command :note-main-moved :project "brian" :commit "c2" :observed-at 1 :holding []})
+          (act! (assoc command :unit "u1" :onto "c2" :at "2026-12-04T01:00:00Z"))
+          (is (= [kind] (map :kind (:entries (ws/read-ws :brian id)))))
           (let [r (p/of :brian id)]
             (is (= :intake (:at r)) (str kind " alone is not illegible"))
             (is (some? (:next r)))))))))

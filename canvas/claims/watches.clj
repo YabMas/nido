@@ -60,7 +60,7 @@
   {:evidence "round" :owner nido-workstream :reads [watch* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim retry-sets-watch
-  "A :retry-provision of a session its unit wants up yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up: while a readiness watch on that session is open, its firing is what the conductor hears of it, and the coming up puts no :unit-ready item of its own in the inbox; a session's failure is already heard as :session-failed. A retry of a failed stop or destroy brings nothing up, so it sets no watch. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
+  "A :retry-provision of a session its unit wants up yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the session coming up puts one item in the conductor's inbox: the firing of the readiness watch open on it, and no :unit-ready item of its own while one is. What else the inbox held then is other news, and may be heard in a wake of its own; a session's failure is already heard as :session-failed. A retry of a failed stop or destroy brings nothing up, so it sets no watch. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
   {:evidence "round" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim watched-is-not-stalled
@@ -68,7 +68,7 @@
   {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch
-  "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up is heard once, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
+  "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up puts one item in the conductor's inbox, the firing of that watch, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
   {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim withdraw-is-silent

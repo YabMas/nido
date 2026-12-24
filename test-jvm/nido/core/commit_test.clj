@@ -64,6 +64,26 @@
                (is (:refused (store/command-outcome r "k2")))
                (finally (store/close r))))))))
 
+(deftest a-repeat-in-one-batch-is-answered-as-a-later-one-is
+  ;; [commands-are-keyed]
+  (let [gate (promise) held (promise)
+        decide (fn [st c] (when (= "hold" (:unit c)) (deliver held true) (deref gate 10000 nil)) (d/step st c))]
+    (with-writer [w s db {:decide decide}]
+      (let [ws     "p/w"
+            send!  (fn [k command] (writer/submit! w {:key k :ws ws :command command}))
+            close  {:command :append-entry :after 0 :row {:kind :closed :at "t" :ext "edn"}
+                    :content "{:format :closed :outcome :done}"}]
+        (answer (send! "create" {:command :create-workstream :identity {:project :p :created-at "2026-12-24"}}))
+        (send! "hold" {:command :open-unit :unit "hold" :project "p" :goal "g"})
+        (is (deref held 10000 false) "the writer is busy, so what comes now is one batch")
+        (let [[_ again] (let [ps [(send! "c" close) (send! "c" close)]] (deliver gate true) (mapv answer ps))
+              later     (answer (send! "c" close))]
+          (is (= later again))
+          (is (= [{:event :entry-appended :row {:seq 1 :kind :closed :at "t" :ext "edn"}}] (:events later))
+              "the entry named by its kind and seq, its content left out")
+          (is (int? (:position later)))
+          (is (= 1 (count (:ledger (store/state s ws)))) "and appended once"))))))
+
 (deftest an-attempt-is-metered-under-its-own-key-alone
   ;; [every-attempt-is-metered]
   (with-writer [w s db {}]

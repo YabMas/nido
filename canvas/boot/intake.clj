@@ -1,9 +1,10 @@
 (ns canvas.boot.intake
   "Self-spec: `nido.boot.intake`, part of the core cut-over design (workstream ws-20261122-3274ad). Its
-   claims are in canvas.claims.core-cutover."
+   claims are in canvas.claims.core-cutover, but for those written inside the element they are on."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
+            [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.daemon.brakes :as brakes]
             [canvas.coordinator.lane.restore :as restore]
@@ -109,4 +110,9 @@
     "Run the intake host until the process ends: register the source plugins — the :github adapter
      given its landings reading and the Notion adapters their linked-pages reading — warn of a
      cluster home whose projects declare different :db-users, start the collector, then tick."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]}))
+    {:signature [:=> [:catn [:opts [:* :any]]] :any]}
+    (Claim intake-host-serves-no-person
+      "run! says that the intake host serves no person before it starts its loop, so what a source,
+       a fire or a pass of that host sends the core — a merge seen, for one — is no person's input
+       [background-process-sends-no-input]."
+      {:evidence "round" :kind "guarantee" :source "judged"})))

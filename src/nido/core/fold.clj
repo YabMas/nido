@@ -171,9 +171,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} row-events
   "The events row `r` (a row of `:fact`, its family in :f) records, its blobs read through
-   `*fetch*`: what a command whose facts it is answered with."
+   `*fetch*`: what a repeat of the command whose facts it is is answered with. An entry is named by
+   its row alone, its content left to be read by its seq [commands-are-keyed]."
   [r]
-  (events-of (:f r) r *fetch*))
+  (mapv #(cond-> % (= :entry-appended (:event %)) (dissoc :content)) (events-of (:f r) r *fetch*)))
 
 ;; ── applying them ────────────────────────────────────────────────────────────
 

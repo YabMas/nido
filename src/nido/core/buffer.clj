@@ -629,7 +629,7 @@
     (when fired
       (let [due (watch-due-at watch fired (if other (:state other) state) now)]
         {:key (str "buffer/watch/" ws "/" (:id watch) "/" (name (:how fired)) "/" pos
-                   (when seen (str "/" (:ws on) "@" (:pos other)))
+                   (when other (str "/" (:ws on) "@" (:pos other)))
                    (when due (str "/" due)))
          :ws ws
          :command (cond-> {:command :fire-watch :watch (:id watch) :how (:how fired)}
@@ -1204,7 +1204,6 @@
      (str "- How an ask is written and read, for every ask you raise or make:\n\n" (ask-tool/briefing) "\n")
      ask-cancels-rule
      design-run-rule
-     "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. The rework uses up a Land the person gave before it, and a merge grant written in the same message does not count for after it. When their message gives one, tell them with reply_chat that they press Land again once nido offers it after the rework, and never that the grant stands. send_back is the one record you write; units write every other."
      (str "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."

@@ -79,6 +79,25 @@
                                                   :claims {"one-path" nil}}}))
               "its own delta over it, a removal included"))))))
 
+(deftest a-childs-work-record-names-a-claim-its-parent-established
+  ;; [child-envisions-over-its-fork-delta-overlaid]
+  (with-tmp
+    (fn [_]
+      (let [child (:id (fork/fork! :brian (parent) goal))
+            names (fn [delta]
+                    (let [n (inc (count (:entries (ws/read-ws :brian child))))]
+                      (ws/append-entry! :brian child {:kind :design}
+                                        (pr-str {:format :design :envisioned true :intent {:seq 1}
+                                                 :summary "one stored total" :scope ["shop.store"]
+                                                 :serves {"store" [1]}
+                                                 :argue [{:element "store" :part 1 :premises ["stored-once"]
+                                                          :because "one write"}]
+                                                 :design delta}))
+                      (ws/design-claim-ids (ws/read-ws :brian child) n)))
+            own   {:claims {"stored-once" {:doc "A total is stored once." :owner "store" :reads ["store"]}}}]
+        (is (= #{"one-path" "stored-once"} (names own))
+            "what the parent established, beside what the child adds")))))
+
 (deftest a-design-that-does-not-stand-is-not-forked
   (with-tmp
     (fn [_]

@@ -280,7 +280,7 @@
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim overtaken-handover-is-unheard
-  "Noting a newer main takes an unheard handed-over item of that project out of the inbox."
+  "Noting a newer main, or recording a unit's rebase as made or as failed, takes every unheard handed-over rebase that no agent owes any more out of the inbox, and a conductor turn that gives back what it heard gives none such back."
   {:evidence "round" :owner domain/evolve :reads [domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim failed-try-waits-longer-each-time

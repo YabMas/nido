@@ -2683,6 +2683,10 @@
       (not= observer (observer-of on)) (refuse :not-its-observer :watch watch :observer observer
                                                :expects (observer-of on))
       (not (map? observed))            (refuse :fire-needs-an-observation :watch watch)
+      ;; What only an outside observer attests ends the watch as :fired up to its lapse; from then on
+      ;; it ends as :lapsed, whichever of the two commands is decided first [every-watch-lapses].
+      (and (not= :core observer) (>= now (:lapses-at w)))
+      (accept {:event :watch-fired :watch watch :how :lapsed})
       :else (accept {:event :watch-fired :watch watch :how :fired :observed observed}))))
 
 ;; What provision keeps of a unit's failed attempts — the backoff it waits out — is control's, like a
@@ -3293,18 +3297,28 @@
                              :concerns concerns :content content}
                       now (assoc :at now))))))
 
+(defn- stop-only-the-person-settles
+  "The refusal of a command by anyone but the person that would close the stop ask `ask`, or nil:
+   closing it lifts the conductor's stop, which only the person's own act does. A close of the
+   workstream withdraws it by its own events (`settled-by-close`)."
+  [state ask by]
+  (when (and (machine-ask? (get-in state [:operator-asks ask])) (not= :person by))
+    (refuse :stop-is-the-persons-to-settle :ask ask)))
+
 (defmethod decide :answer-operator-ask [state {:keys [ask answer by]}]
   (if (= :open (get-in state [:operator-asks ask :status]))
-    (accept (cond-> {:event :operator-ask-answered :ask ask :answer answer}
-              (= :person by) (assoc :by :person)))
+    (or (stop-only-the-person-settles state ask by)
+        (accept (cond-> {:event :operator-ask-answered :ask ask :answer answer}
+                  (= :person by) (assoc :by :person))))
     (refuse :ask-not-open :ask ask)))
 
 (defmethod decide :withdraw-operator-ask [state {:keys [ask reason by]}]
   (cond
     (not= :open (get-in state [:operator-asks ask :status])) (refuse :ask-not-open :ask ask)
     (nil? reason)                                            (refuse :withdrawal-needs-a-reason)
-    :else (accept (cond-> {:event :operator-ask-withdrawn :ask ask :reason reason}
-                    (= :person by) (assoc :by :person)))))
+    :else (or (stop-only-the-person-settles state ask by)
+              (accept (cond-> {:event :operator-ask-withdrawn :ask ask :reason reason}
+                        (= :person by) (assoc :by :person))))))
 
 (defmethod decide :raise-conductor-stop [state {:keys [ask content]}]
   (cond
@@ -3776,9 +3790,12 @@
     :else (accept {:event :conductor-woken :by (or by :person)})))
 
 (defmethod decide :append-entry [state {:keys [row] :as command}]
-  (if (= :generation (:kind row))
-    (refuse :a-generation-opens-by-its-own-command)
-    (decide-append state command)))
+  (cond
+    (= :generation (:kind row)) (refuse :a-generation-opens-by-its-own-command)
+    ;; the log keeps a rebase as its entry, so one appended without its command would move the
+    ;; unit's base with none of that command's checks [rebase-entry-only-by-its-command]
+    (#{:rebased :rebase-failed} (:kind row)) (refuse :a-rebase-is-recorded-by-its-own-command)
+    :else (decide-append state command)))
 
 ;; A review reading a generation that closes under it judges the wrong record, so the generation
 ;; is opened against the same state the claim is held in.

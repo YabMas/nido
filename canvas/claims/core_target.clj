@@ -4,6 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.core.client :refer [core-client]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.store :refer [core-store]]
             [canvas.core.writer :refer [core-writer]]
@@ -20,7 +21,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commands-are-keyed
-  "Every command core-writer decides carries a key its sender chose, and core-writer decides a key at most once: a command whose key is already committed is not decided again, and is answered with what was committed under it — its refusal as committed, or the events its transaction of the log folds back to, at that transaction's position, an entry or record among them named by its kind and seq rather than carrying its content, which a reader fetches by seq — so a sender that resends through core-api after losing its answer learns what its first sending committed, and nothing is committed twice."
+  "Every command core-writer decides carries a key its sender chose, and core-writer decides a key at most once: a command whose key is already committed is not decided again, and is answered with what was committed under it — its refusal as committed, the events its transaction of the log folds back to, at that transaction's position, or, where it changed only what control keeps and so wrote no transaction, those events as committed, an entry or record among them named by its kind and seq rather than carrying its content, which a reader fetches by seq — the same answer whether the repeat comes in the batch that committed it or later — so a sender that resends through core-api after losing its answer learns what its first sending committed, and nothing is committed twice."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commit-is-the-fold
@@ -41,7 +42,7 @@
 
 
 (Claim buffer-answers-first
-  "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed with its Job: as taken over by a hold on its unit [attach-is-a-hold], or when a clock of its Job runs out while it waits, which withdraws the operator ask binding it and resolves that ask's sibling calls with a refusal. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
+  "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed with its Job: as taken over by a hold on its unit [attach-is-a-hold], or when a clock of its Job runs out while it waits, which withdraws the operator ask binding it and resolves that ask's sibling calls with a refusal, or cancelled as its workstream closes [a-close-leaves-nothing-waiting-on-an-answer]. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim operator-ask-lives-with-its-call
@@ -61,7 +62,7 @@
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim events-before-probes
-  "A reconciler core-reconcile starts converges on the events handed to it, never polling for one, and with none handed resyncs no more often than its declared period, for the reaper a minute; what no event delivers — whether an Attempt's launcher still runs, what its Enclosure still holds — the reaper observes in such a pass and in its first, at the core's start, and nowhere else."
+  "A reconciler core-reconcile starts converges on the events handed to it, never polling for one, and with none handed resyncs no more often than its declared period. The reaper is handed none: once a minute it reads the core's committed state as it then stands, so what a commit leaves it to end or remove waits for its next pass; what no event delivers — whether an Attempt's launcher still runs, what its Enclosure still holds — the reaper observes in such a pass and in its first, at the core's start, and nowhere else."
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim idle-does-nothing
@@ -85,16 +86,20 @@
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/stop!] :kind "guarantee" :source "judged"})
 
 (Claim workstream-composes-units
-  "A workstream composes its units of work — each one goal and its argument in exactly one project, with its own turns and asks, its work records on the workstream's one ledger — and is the boundary core-domain decides every command against, so an invariant spanning units holds in the same commit that changes any unit: a unit's landing is refused while a unit it is ordered after has no recorded merge, naming that unit; the workstream closes only once every unit has merged or had its goal retracted; an operator ask binds calls from several units; a sibling's change withdraws an ask."
+  "A workstream composes its units of work — each one goal and its argument in exactly one project, with its own turns and asks, its work records on the workstream's one ledger — and is the boundary core-domain decides every command about its units against — a stream of another kind, a UnitOfWork's, a Session's, the operator's, a journal's or a review loop's, is decided against its own state and holds none of them — so an invariant spanning units holds in the same commit that changes any unit: a unit's landing is refused while a unit it is ordered after has no recorded merge, naming that unit; the workstream closes only once every unit has merged or had its goal retracted; an operator ask binds calls from several units; a sibling's change withdraws an ask."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-every-outcome
-  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once — an event a newer one of the same kind supersedes before it is heard (an older main's move, beside a newer move of the same project's main) is replaced by it, and an identical failure repeated is heard once: a conductor turn that failed or was cancelled gives back the items it heard, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
+  "Every outcome of a turn of any unit of a workstream — completed, asked, failed or cancelled, in any project — and every observed event bearing on its units, such as a merge, reaches that workstream's conductor at least once — but a move of a project's main, which wakes nobody: the core rebases its units itself [main-move-wakes-no-conductor] — and a handed-over rebase nobody owes any more [overtaken-handover-is-unheard] — and an identical failure repeated is heard once: a conductor turn that failed or was cancelled gives back the items it heard, save such a rebase, so the next conductor turn hears them again, and one that completed has heard them. core-buffer decides there what runs next on a unit: a next turn, a proposed unit for the person to grant, or an operator ask, which binds the unit's pending call where its turn asked and is otherwise its conductor turn's own ask [conductor-asks-go-to-the-person], so the person's answer reaches the conductor as that turn's resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/decisions] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background
-  "core-writer takes a command a surface sends on a person's input ahead of every background command (turn outcomes, observations, due timers) not already in the batch being committed, and a batch commits a bounded number of commands, so such input waits on at most the batch in progress and earlier input, whatever the number of workstreams or the background backlog."
+  "core-writer takes a command marked as a person's input ahead of every command not so marked — background ones, such as turn outcomes, observations and due timers — and not already in the batch being committed, and a batch commits a bounded number of commands, so such input waits on at most the batch in progress and earlier input, whatever the number of workstreams or the background backlog. Which commands carry the mark is decided where they are sent [background-process-sends-no-input]."
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
+
+(Claim background-process-sends-no-input
+  "Once a process has said that it serves no person, core-client drops the mark of a person's input from every command it sends the core, whatever the sender it shares with a surface put on it."
+  {:evidence "test" :owner core-client :reads [core-client canvas.core.client/request! canvas.core.client/send-in-background!] :kind "guarantee" :source "judged"})
 
 (Claim input-ahead-of-background-reads-never-wait
   "core-api answers reads from committed state without waiting on core-writer."
@@ -136,8 +141,12 @@
   "Every event core-domain yields is one of three: an input nido cannot recompute — a person's command, a turn's outcome, a conductor's judgement, a merge; an observation recorded as seen at a moment, which a later event ends, such as an Attempt whose process would not go when its end was asked for; or what a decision derives from the state and the events of its own transaction — a Job's admission, its AccountingRow, its settlement or its cancellation because its Owner ended — which the log keeps only where its other facts do not imply it, such as an admission committed later than the Job's opening, and which the fold otherwise derives again by the same rule, so a replay holds what the writer held. No event states a current condition as standing true."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide canvas.core.domain/fold] :kind "guarantee" :source "judged"})
 
+(Claim rebase-entry-only-by-its-command
+  "decide refuses an :append-entry of a :rebased or :rebase-failed entry: such an entry is appended only in the commit of the command that records that rebase or its failure, or the end of the core's own rebase Job, so what the fold makes of one was decided by that command."
+  {:evidence "test" :owner canvas.core.domain/decide :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
+
 (Claim events-are-inputs-legacy-import
-  "A :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it stay in the log with their content as written; core-domain's fold reads them as the legacy records they are, keeping the imported identity and, of each entry, its place in the ledger, the row its kind is indexed by, and of its content nothing but what recorded-events-fold-as-before has the fold read from any entry: the outcome a :closed entry names and the step a :landing entry records."
+  "A :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it stay in the log with their content as written; core-domain's fold reads them as the legacy records they are, keeping the imported identity and, of each entry, its place in the ledger, the row its kind is indexed by, and of its content nothing but what the fold reads from any entry: the outcome a :closed entry names, the step a :landing entry records, and the unit and main a :rebased or :rebase-failed entry names, since the log keeps a rebase as its entry [rebase-entry-only-by-its-command]."
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle

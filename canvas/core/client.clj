@@ -256,6 +256,9 @@
     "The content of named entries of a workstream's ledger, by seq, as a ReadReply."
     {:signature [:=> [:catn [:k :string] [:seqs [:sequential :int]]] ReadReply]
      :delegates [request!]})
+  (Operation send-in-background!
+    "Say that this process serves no person, so nothing it sends from here on is a person's input."
+    {:signature [:=> [:catn] :any]})
   (Operation command!
     "Send a keyed command and answer its committed outcome; a lost reply is asked for again under
      the same key, which answers what was committed rather than deciding twice. One marked a

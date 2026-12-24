@@ -40,6 +40,15 @@
   (is (= [{:event :workstream-closed}] (fold/row-events {:f :ws-lifecycle :ws "p/w" :tx 1 :i 0 :how :closed}))
       "a row an older release wrote names none"))
 
+(deftest a-repeat-names-an-entry-without-its-content
+  ;; [commands-are-keyed]
+  (doseq [k [:closed :landing :note :rebased]
+          :let [row {:f :ledger-entry :ws "p/w" :tx 1 :i 0 :seq 3 :kind k :at "t" :ext "edn" :row {} :content "digest"
+                     :step (when (= :landing k) :submitted) :unit (when (= :rebased k) "u") :onto (when (= :rebased k) "c")}
+                told (binding [fold/*fetch* {"digest" "{:format :closed :outcome :done}"}] (fold/row-events row))]]
+    (is (= {:event :entry-appended :row {:seq 3 :kind k :at "t" :ext "edn"}} (last told)))
+    (is (not-any? :content told))))
+
 (deftest a-close-is-folded-from-the-log-with-the-outcome-its-entry-names
   (let [row  {:f :ledger-entry :ws "p/w" :tx 1 :i 0 :seq 1 :kind :closed :at "t" :row {} :content "digest"}
         read (fn [content] (binding [fold/*fetch* {"digest" content}] (:state (fold/apply-row nil row))))]

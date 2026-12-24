@@ -320,6 +320,14 @@
                       {:command :reopen-workstream}])]
         (is (settled? s))
         (is (not (:conductor-stopped? s)))))
+    (testing "nobody but the person settles a stop ask, and their withdrawal lifts the stop"
+      (let [[s]  (run [{:command :raise-conductor-stop :ask "s" :content ready}])
+            gone {:command :withdraw-operator-ask :ask "s" :reason "no longer needed"}]
+        (is (= :stop-is-the-persons-to-settle (refusal s gone)))
+        (is (= :stop-is-the-persons-to-settle (refusal s {:command :answer-operator-ask :ask "s" :answer "Wake it"})))
+        (is (:conductor-stopped? s))
+        (is (not (:conductor-stopped? (first (d/step s (assoc gone :by :person))))))
+        (is (not (:conductor-stopped? (first (d/step s {:command :answer-operator-ask :ask "s" :answer "Wake it" :by :person})))))))
     (testing "a conductor turn that asks once its workstream is closed ends there"
       (let [[s] (run [{:command :start-job :job "k1" :unit nil :spec spec} {:command :close-workstream} (asked "k1" "c")])]
         (is (= :cancelled (get-in s [:jobs "k1" :status])))
@@ -1406,6 +1414,15 @@
 ;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
 ;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
 ;; grant since spent and given again.
+(deftest a-rebase-entry-is-appended-only-by-its-command
+  ;; [rebase-entry-only-by-its-command] the log keeps a rebase as its entry, so one appended by
+  ;; hand would be folded back as a rebase nobody made
+  (let [[s] (run (into [{:command :create-workstream :identity id*}] landing-unit))]
+    (doseq [k [:rebased :rebase-failed]]
+      (is (= :a-rebase-is-recorded-by-its-own-command
+             (refusal s {:command :append-entry :after 0 :row (row* k)
+                         :content (pr-str {:format k :unit "nobody" :onto "c9"})}))))))
+
 (deftest a-failed-landing-is-marked-with-the-grant-it-failed-under
   (testing "a job's mark names the occurrence of the grant held"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}

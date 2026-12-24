@@ -1234,10 +1234,15 @@
   design-claim-ids
   "The claim ids of the design at `design-seq` on `w`, as its effective model holds them — the
    design laid over the baseline it cites, what it declares broken taken out
-   (`report-model/effective`). The one set a trail record's :claims may name from. Empty when
-   `design-seq` is nil, names no design, or the design's model holds no claims."
+   (`report-model/effective`), an envisioned design's delta over what `w` inherited where it was
+   forked (`inherited-delta`): a child builds part of what its parent designed. The one set a
+   trail record's :claims may name from. Empty when `design-seq` is nil, names no design, or the
+   design's model holds no claims."
   [w design-seq]
-  (let [design (when (and w design-seq) (read-entry-at w design-seq))]
+  (let [design (when (and w design-seq) (read-entry-at w design-seq))
+        design (cond-> design
+                 (:envisioned design)
+                 (update :design #(rf/compose (inherited-delta (:project w) w) %)))]
     (if-not (= :design (:format design))
       #{}
       (let [baseline (some->> (get-in design [:baseline :seq]) (read-entry-at w))

@@ -134,3 +134,19 @@
   (is (= "brian" (client/key-project (client/unit-of-work-key :brian "r-1"))))
   (is (= "brian" (client/key-project (client/journal-key :brian "recovery"))))
   (is (nil? (client/key-project "no-slash"))))
+
+(deftest a-process-that-serves-no-person-sends-nothing-as-a-persons-input
+  ;; The intake host shares its senders with the surfaces, which mark what they send a person's.
+  (let [sent (atom [])
+        background? @#'client/background?
+        was @background?]
+    (with-redefs-fn {#'client/ask! (fn [req] (swap! sent conj (:input? req)) {:events []})}
+      (fn []
+        (try
+          (reset! background? false)
+          (client/command! "p/ws-1" "k1" {:command :close-workstream} {:input? true})
+          (client/send-in-background!)
+          (client/command! "p/ws-1" "k2" {:command :close-workstream} {:input? true})
+          (client/request! {:op :command :key "k3" :ws "p/ws-1" :command {:command :close-workstream} :input? true})
+          (is (= [true nil nil] @sent))
+          (finally (reset! background? was)))))))

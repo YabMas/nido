@@ -828,6 +828,11 @@
     (is (= {:command :fire-watch :watch "w1" :how :fired :observer :core
             :observed {:ws "p/other" :pos 77 :saw {:entry 3 :entry-kind :design-cleared}}}
            (:command f)))
+    (testing "and its lapse is keyed by where that workstream stood, though its condition did not hold there"
+      (let [lapse (fn [pos] (map :key (#'b/fires-due {"p/ws" {:state s :pos 4} "p/other" {:state d/empty-state :pos pos}}
+                                                     (+ t0 d/default-lapse-ms))))]
+        (is (= [(str "buffer/watch/p/ws/w1/lapsed/4/p/other@77/" (+ t0 d/default-lapse-ms))] (lapse 77)))
+        (is (not= (lapse 77) (lapse 78)))))
     (testing "a watch on another workstream still lapses"
       (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
         (is (= :lapsed (get-in f [:command :how])))))))
@@ -987,6 +992,30 @@
     (is (str/includes? review "nido:review:loop") "a review that owes the agent is settled, then run again")
     (is (str/includes? review "missing claim"))
     (is (not (str/includes? review ":findings-resolved")))))
+
+(deftest a-retried-session-coming-up-wakes-no-one-beside-its-watch
+  ;; [retry-sets-watch] the pass that sees the session up submits its watch's firing and then
+  ;; decides the wakes over the state before it: nothing there says the session came up, so no
+  ;; wake hears it but the one the firing owes
+  (let [up      (state-after [{:command :open-unit :unit "u" :project "p" :goal "g"}
+                              {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :failed :detail "x"}
+                              {:command :retry-provision :unit "u" :now 1}
+                              {:command :record-provision-outcome :unit "u" :attempt "a2" :want :up :outcome :done :cwd "/w"}])
+        ;; the failure was heard before the retry
+        heard   (update up :inbox (partial into {} (remove (comp #{:session-failed} :kind val))))
+        pass    (fn [state]
+                  (let [sent (atom []) fired (promise)
+                        buf (b/start (assoc opts :submit (fn [e] (swap! sent conj (get-in e [:command :command]))
+                                                           (when (= :fire-watch (get-in e [:command :command])) (deliver fired true)))))]
+                    (try (b/changed! buf [{:ws "x" :state state :pos 1}])
+                         (is (deref fired 5000 false) "the watch fires on that pass")
+                         (Thread/sleep 200)
+                         (distinct @sent)
+                         (finally (b/stop! buf)))))]
+    (is (= [:fire-watch] (pass heard)))
+    (testing "other news the inbox held is heard in a wake of its own"
+      (is (= [:fire-watch :start-job]
+             (pass (assoc-in heard [:inbox "#9 chat"] {:id "#9 chat" :kind :chat :text "hi" :message "m"})))))))
 
 (deftest wakes-are-issued-in-the-order-they-became-owed-across-the-batches-of-a-pass
   ;; [handover-wakes-are-capped] z became owed a commit before a, so under a cap of one z is

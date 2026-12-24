@@ -346,11 +346,21 @@
                   (str "the core's read socket did not answer the read (" (pr-str r) ") at " rs))
           r)))))
 
+(defonce ^{:private true :doc "Whether nothing this process sends is a person's input."} background? (atom false))
+
+(defn ^{:malli/schema [:=> [:cat] :any]} send-in-background!
+  "Say that this process serves no person: from here on nothing it sends the core is a person's
+   input, whatever a sender it shares with a surface marks its command, so it is queued behind
+   what a person sends from one."
+  []
+  (reset! background? true))
+
 (defn ^{:malli/schema [:=> [:cat CoreRequest] [:or CommandOutcome ReadReply]]} request!
   "Send `req` to the core and answer its reply, or `Unavailable` when the daemon does not answer —
    at once, or once `*restart-wait-ms*` has passed without it answering."
   [req]
-  (let [r (ask! req)]
+  (let [req (cond-> req @background? (dissoc :input?))
+        r   (ask! req)]
     (if-let [wait (and (unavailable? r) *restart-wait-ms*)]
       (let [end (+ (System/currentTimeMillis) wait)]
         (loop [r r]
@@ -482,7 +492,8 @@
   "Send `command` on workstream `k` under `key` and answer its outcome: {:events [...]},
    {:refused {...}}, {:error ...} or `Unavailable`. A reply lost on the way is asked for again
    under the same key, which answers the outcome committed under it rather than deciding the
-   command twice. With `:input? true` it is a person's, and taken ahead of background commands."
+   command twice. With `:input? true` it is a person's, and taken ahead of background commands —
+   unless this process serves no person (`send-in-background!`)."
   [k key command & [{:keys [input?]}]]
   (loop [tries 3]
     (let [o (request! (cond-> {:op :command :key key :ws k :command command} input? (assoc :input? true)))]

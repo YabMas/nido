@@ -76,7 +76,9 @@
   o)
 
 (defn ^{:malli/schema [:=> [:cat :any :string :map [:? :map]] :map]} act!
-  "Send `command` on workstream `ws-id` for a person. Answers the outcome: {:events [...]} or
+  "Send `command` on workstream `ws-id` for a person — as a person's input, unless this process
+   serves none (`client/send-in-background!`), as the intake host, which shares this with the
+   surfaces, does not. Answers the outcome: {:events [...]} or
    {:refused {...}} (or {:error ...} from the socket). Options: :key, to name the act so a retry
    is answered rather than repeated. Inside a bound write key (record-workstream's
    with-write-key) the command is keyed from that key, the workstream and the write — its kind and

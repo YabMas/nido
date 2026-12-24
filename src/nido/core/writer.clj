@@ -111,14 +111,14 @@
 
 (defn- outcome!
   "Decide `pending` against committed state and commit it, answering the outcome committed — with
-   the position its commit was given — or the one a command with its key was committed with
-   before, in this batch (`seen`) or ever. Answers the change to publish, or nil."
-  [{:keys [store decide clock]} seen {:keys [envelope answer]}]
+   the position its commit was given — or, when a command with its key was committed before, in
+   this batch or ever, what the store holds under it, so a repeat is answered the same whenever it
+   comes. Answers the change to publish, or nil."
+  [{:keys [store decide clock]} {:keys [envelope answer]}]
   (let [{:keys [key ws command]} envelope]
-    (if-let [o (or (get @seen key)
-                   ;; A key committed before is answered as it was, where its events landed too.
-                   (when-let [o (store/command-outcome store key)]
-                     (if-let [pos (store/command-position store key)] (assoc o :position pos) o)))]
+    ;; A key committed before is answered as it was, where its events landed too.
+    (if-let [o (when-let [o (store/command-outcome store key)]
+                 (if-let [pos (store/command-position store key)] (assoc o :position pos) o))]
       (do (deliver answer o) nil)
       (let [st (store/state store ws)
             srcs (when (= :set-watch (:command command)) (store/state store d/sources-stream))
@@ -129,7 +129,6 @@
             o (if refused {:refused refused} {:events (vec evs)})
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
             o (cond-> o pos (assoc :position pos))]
-        (swap! seen assoc key o)
         (deliver answer o)
         (when pos {:ws ws :pos pos :state (store/state store ws)})))))
 
@@ -139,9 +138,8 @@
    command whose decision or commit throws is answered {:error ...} and nothing is recorded under
    its key, so its sender may resend it; the others go on."
   [{:keys [publish] :as w} pendings]
-  (let [seen (atom {})
-        changed (into [] (keep (fn [p]
-                                 (try (outcome! w seen p)
+  (let [changed (into [] (keep (fn [p]
+                                 (try (outcome! w p)
                                       (catch Throwable t
                                         (report! (str "command " (pr-str (get-in p [:envelope :key])) " not committed") t)
                                         (deliver (:answer p) {:error {:message (.getMessage t) :data (ex-data t)}})
