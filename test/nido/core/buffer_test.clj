@@ -188,6 +188,43 @@
           (is (not-any? provisioning? (b/decisions opts "ws" closed 9))
               "a destroy is the reaper's to make, once nothing of the workstream runs"))))))
 
+(deftest a-conductor-s-question-without-options-reaches-the-person-as-asked
+  (let [asked  [{:command :start-job :job "k" :unit nil :spec spec}
+                {:command :record-outcome :job "k" :outcome :asked :call {:id "c" :question "What should the page say?"}}]
+        raised (fn [s] (filter #(= :raise-operator-ask (:command (:command %))) (b/decisions opts "ws" s 9)))
+        s      (state-after asked)]
+    (is (= [{:command :raise-operator-ask :ask "ask k c" :binds ["k"] :concerns nil
+             :content {:question "What should the page say?"}}]
+           (map :command (raised s))))
+    (testing "and the person's words resume its turn"
+      (let [s2 (state-after-from s [(:command (first (raised s)))
+                                    {:command :answer-operator-ask :ask "ask k c" :answer "Closed today." :by :person}])]
+        (is (= {:answered "Closed today."} (get-in s2 [:jobs "k" :resolution])))))
+    (testing "one a later conductor turn overtook is not brought up"
+      (is (empty? (raised (state-after (conj asked {:command :start-job :job "k2" :unit nil :spec spec}))))))
+    (testing "but one a resumed turn asks after a later one started is, as nothing overtook it"
+      (let [again (state-after-from s [(:command (first (raised s)))
+                                       {:command :start-job :job "k2" :unit nil :spec spec}
+                                       {:command :record-outcome :job "k2" :outcome :completed}
+                                       {:command :answer-operator-ask :ask "ask k c" :answer "Closed today." :by :person}
+                                       {:command :resume-job :job "k"}
+                                       {:command :record-outcome :job "k" :attempt 2 :outcome :asked
+                                        :call {:id "c2" :question "In which language?"}}])]
+        (is (= ["ask k c2"] (map (comp :ask :command) (raised again))))
+        (is (empty? (raised (state-after-from again [{:command :start-job :job "k3" :unit nil :spec spec}])))
+            "until a turn starts after it")))
+    (testing "closed between phases, an overtaken one is raised too: no conductor is woken to ask it again"
+      (is (= ["ask k c"] (map (comp :ask :command)
+                              (raised (assoc (state-after (conj asked {:command :start-job :job "k2" :unit nil :spec spec}))
+                                             :closed? true :closed-as :between-phases))))))
+    (testing "nor one on a workstream closed for good or discarded"
+      (is (empty? (raised (assoc s :closed? true :closed-as :done))))
+      (is (empty? (raised (assoc s :discarded? true)))))
+    (testing "a unit's is still its conductor's to dispose of"
+      (is (empty? (raised (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                                        {:command :start-job :job "t" :unit "u" :spec spec}
+                                        {:command :record-outcome :job "t" :outcome :asked :call {:id "c" :question "Go?"}}])))))))
+
 (deftest a-question-asked-between-phases-reaches-the-person
   (let [ask    {:question "Is the first phase healthy?" :explored "it landed"
                 :options [{:option "Yes" :consequence "The gate may open."} {:option "No" :consequence "It waits."}]}

@@ -122,7 +122,7 @@
   {:evidence "round" :owner core-feed :reads [core-feed canvas.core.feed/subscribe! canvas.core.feed/take!] :kind "guarantee" :source "judged"})
 
 (Claim conductor-asks-go-to-the-person
-  "An ask a conductor turn raises is never answered or returned for exploration by a conductor: core-buffer raises it as an operator ask bound to that turn's own pending call, and withdrawing that operator ask when its premise changes [operator-ask-lives-with-its-call] answers nothing the person said: it resolves the turn's call with the refusal and its reason, and the conductor turn resumes with that resolution."
+  "An ask a conductor turn raises is never answered or returned for exploration by a conductor: core-buffer raises it, as it was asked and whether or not it offers options, as an operator ask bound to that turn's own pending call — but one a later conductor turn overtook unraised, or one on a workstream closed for good [a-close-leaves-nothing-waiting-on-an-answer] — and withdrawing that operator ask when its premise changes [operator-ask-lives-with-its-call] answers nothing the person said: it resolves the turn's call with the refusal and its reason, and the conductor turn resumes with that resolution."
   {:evidence "round" :owner core-buffer :reads [core-buffer canvas.core.buffer/call-tool] :kind "guarantee" :source "judged"})
 
 (Claim operator-asks-are-decision-ready

@@ -39,7 +39,14 @@
       :params [?content]
       :where [[(get ?content :ask/question) ?q] (job/well-formed ?q)
               [(get ?content :ask/explored) ?e] (not [(blank? ?e)])
-              [(get ?content :ask/options) ?os] (not [(empty? ?os)])]}]
+              [(get ?content :ask/options) ?os] (not [(empty? ?os)])]}
+     {:name operator-ask/fit-to-put
+      :doc "it is a decision the conductor wrote, or a conductor turn's own call, put as it was asked: its question alone is held to its form"
+      :params [?js ?content]
+      :cases [{:case "one decision" :where [[(identity ?js) _] (operator-ask/decision-ready ?content)]}
+              {:case "a conductor turn's own call"
+               :where [[(identity ?js) [?j ...]] (not [?j :job/unit-of-work _])
+                       [(get ?content :ask/question) ?q] (job/well-formed ?q)]}]}]
     :lexicon/requirements
     [{:name operator-ask/open :doc "It is open." :params [?a] :refusal :ask-not-open :holds [[?a :operator-ask/status :open]]}
      {:name operator-ask/binds-a-call :doc "It binds at least one call." :params [?js] :refusal :ask-binds-no-call
@@ -55,9 +62,9 @@
      {:name operator-ask/concerns-an-open-unit :doc "It concerns no unit, or an open one." :params [?c]
       :refusal :concerns-no-open-unit
       :holds [(or [(nil? ?c)] [?c :unit-of-work/status :open])]}
-     {:name operator-ask/decision-ready :doc "It puts one decision to the person." :params [?content]
-      :refusal :ask-not-decision-ready
-      :holds [(operator-ask/decision-ready ?content)]}]
+     {:name operator-ask/fit-to-put :doc "It puts one decision to the person, or a conductor turn's own question."
+      :params [?js ?content] :refusal :ask-not-decision-ready
+      :holds [(operator-ask/fit-to-put ?js ?content)]}]
     :lexicon/actions
     [{:name :operator-ask/raise
       :doc "The conductor puts a decision to the person, binding the calls that wait on it; every running job of the units it holds still is cancelled."
@@ -67,7 +74,7 @@
       :where [[(get ?content :ask/question) ?q] [(get ?content :ask/explored) ?e] [(get ?content :ask/options) ?os]]
       :requires [(operator-ask/binds-a-call ?js) (operator-ask/binds-asked-calls ?js) (operator-ask/binds-free-calls ?js)
                  (operator-ask/conductors-call-alone ?js) (operator-ask/concerns-an-open-unit ?c)
-                 (operator-ask/decision-ready ?content)]
+                 (operator-ask/fit-to-put ?js ?content)]
       :effects [[:create ?a :operator-ask {:operator-ask/status :open :operator-ask/binds ?js :operator-ask/concerns ?c
                                            :operator-ask/question ?q :operator-ask/explored ?e :operator-ask/options ?os}]]
       :enacts {:command :raise-operator-ask :keys {:a :ask :js :binds :c :concerns :content :content}}}

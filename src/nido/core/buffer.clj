@@ -100,37 +100,54 @@
    :options [{:option "Wake it" :consequence "Its next job hears the whole inbox."}]
    :recommendation "Read why the jobs failed first, then answer to wake it."})
 
+(defn- overtaken?
+  "Whether a conductor job of `state` started after conductor job `t` last asked: the workstream has
+   gone on without what `t` asked. One that started while `t` waited on an earlier question of its
+   own overtook nothing `t` asks once resumed. A call is raised in the commit after it is asked,
+   before the next wake, so only one the core once failed to raise reads so."
+  [state t]
+  (boolean (some #(>= (:started % 0) (:asked-before t (inc (:started t 0)))) (conductor-jobs state))))
+
+(defn- calls-for-the-person
+  "The jobs whose own call the rules put to the person: a conductor's that no later one overtook —
+   and, closed between phases, every job's, a unit's and an overtaken one's too, no conductor being
+   woken there to dispose of it or to ask again. None on a workstream closed for good or discarded,
+   where nobody answers."
+  [state]
+  (let [unraised (fn [jobs] (filter #(and (= :asked (:status %)) (not (call-bound? state (:id %))))
+                                    (sort-by :id jobs)))]
+    (cond
+      (:discarded? state)                    nil
+      (not (:closed? state))                 (remove #(overtaken? state %) (unraised (conductor-jobs state)))
+      (= :between-phases (:closed-as state)) (unraised (vals (:jobs state))))))
+
 (defn- candidates
   "The commands the rules would issue for `state`, in order, before admission is checked. The
    wake is among them only when `:wakes?` is not false."
   [{:keys [max-failures wakes?] :as opts} ws state pos]
-  (let [cts (conductor-jobs state)]
-    (concat
-     ;; The conductor's own call goes to the person — and, closed between phases, a unit's too: no
-     ;; conductor is woken there to dispose of it.
-     (for [t (if (and (:closed? state) (= :between-phases (:closed-as state))) (sort-by :id (vals (:jobs state))) cts)
-           :when (and (= :asked (:status t)) (not (call-bound? state (:id t))))
-           :let [call (:call t)]]
-       {:key (str "buffer/raise/" (:id t) "/" (:id call))
-        :command {:command :raise-operator-ask
-                  :ask (str "ask " (:id t) " " (:id call))
-                  :binds [(:id t)]
-                  :concerns nil
-                  :content (select-keys call ask-tool/content-keys)}})
-     (for [t (sort-by :id (filter #(= :resolved (:status %)) (vals (:jobs state))))]
-       {:key (str "buffer/resume/" (:id t) "/" (:attempt t) "/" pos)
-        :command {:command :resume-job :job (:id t)}})
-     (when (and (>= (:conductor-failures state 0) max-failures) (not (:conductor-stopped? state)))
-       [{:key (str "buffer/stop/" pos)
-         :command {:command :raise-conductor-stop :ask (str "conductor stopped " pos)
-                   :content (stop-content max-failures)}}])
-     ;; A trigger's unit starts on its instructions once its session is up; admission refuses
-     ;; it while anything else holds the unit, and the next commit offers it again.
-     (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
-       {:key (str "buffer/first/" ws "/" unit)
-        :command {:command :start-job :job job :unit unit :spec spec}})
-     (when (and (not (false? wakes?)) (wake-owed? state max-failures))
-       (remove :withheld? [(wake opts ws state pos)])))))
+  (concat
+   (for [t (calls-for-the-person state)
+         :let [call (:call t)]]
+     {:key (str "buffer/raise/" (:id t) "/" (:id call))
+      :command {:command :raise-operator-ask
+                :ask (str "ask " (:id t) " " (:id call))
+                :binds [(:id t)]
+                :concerns nil
+                :content (select-keys call ask-tool/content-keys)}})
+   (for [t (sort-by :id (filter #(= :resolved (:status %)) (vals (:jobs state))))]
+     {:key (str "buffer/resume/" (:id t) "/" (:attempt t) "/" pos)
+      :command {:command :resume-job :job (:id t)}})
+   (when (and (>= (:conductor-failures state 0) max-failures) (not (:conductor-stopped? state)))
+     [{:key (str "buffer/stop/" pos)
+       :command {:command :raise-conductor-stop :ask (str "conductor stopped " pos)
+                 :content (stop-content max-failures)}}])
+   ;; A trigger's unit starts on its instructions once its session is up; admission refuses
+   ;; it while anything else holds the unit, and the next commit offers it again.
+   (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
+     {:key (str "buffer/first/" ws "/" unit)
+      :command {:command :start-job :job job :unit unit :spec spec}})
+   (when (and (not (false? wakes?)) (wake-owed? state max-failures))
+     (remove :withheld? [(wake opts ws state pos)]))))
 
 (defn- ^{:malli/schema [:=> [:cat :map :int] :boolean]} backing-off?
   "Whether `state`'s conductor waits out a backoff at `now` (epoch ms): its last jobs were refused

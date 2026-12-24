@@ -395,6 +395,13 @@
                  {:action :reply :label "Answer" :does "Sends your words as the answer; the conductor hears them."}
                  {:action :withdraw :label "Withdraw" :does "Takes the question back unanswered; the conductor hears that."}]})
 
+(def ^:private open-ask
+  (assoc operator-ask
+         :question "What should the page tell customers while the shop is closed?"
+         :questions [{:question "What should the page tell customers while the shop is closed?"
+                      :context ["The page is ready; only its text is missing."]
+                      :after "The text goes on the page and the change goes to review."}]))
+
 (def ^:private operator-ask-actions
   [{:id :answer-questions :label "Send answers" :kind :mutation :style :primary :notes? true}
    {:id :reply :label "Answer" :kind :resume :style :default}
@@ -524,6 +531,10 @@
               beside a choice or instead of one: what it misses, or why no option fits. The comment
               reaches the asker under this question."
       :props (card-props "ws-card-9" operator-ask operator-ask-actions)}
+     {:title "a question without options"
+      :note  "A conductor asked an open question. There is nothing to choose, so the field under the
+              question is where the answer goes."
+      :props (card-props "ws-card-10" open-ask operator-ask-actions)}
      {:title "pending"
       :note  "Its agent is running. Every choice renders with no control at all, so a poll cannot
               flip it back to a fresh button."

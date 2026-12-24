@@ -96,9 +96,11 @@
                         ; session's own to remove; terminal, never attempted again
    :jobs         {}    ; job-id -> {:id :unit (nil = conductor) :status :spec :attempt
                         ;             :call :resolution :resolved-call :ended-by :detail :stuck :exited
-                        ;             :ended-under-merge?}
+                        ;             :asked-before :ended-under-merge?}
                         ; :stuck {:attempt :reason}: the runner ended that Attempt and saw it alive past its grace
                         ; :exited n: the latest Attempt whose exit is recorded (every recorded outcome sets it)
+                        ; :asked-before n: the ordinal the next job to start had when it last asked, so
+                        ; a job started since that ask is one whose :started is n or more
                         ; :ended-under-merge? marks a unit job that ended other than completed
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`);
@@ -1511,7 +1513,8 @@
 
 (defmethod evolve :job-asked [state {:keys [job call at]}]
   (let [{:keys [unit attempt] :as t} (get-in state [:jobs job])]
-    (cond-> (-> (update-in state [:jobs job] assoc :status :asked :call call :exited attempt)
+    (cond-> (-> (update-in state [:jobs job] assoc :status :asked :call call :exited attempt
+                               :asked-before (job-ordinal state))
                 (move-in job (ended-event t :asked at)))
       unit                                    (hear-later {:kind :job-asked :unit unit :job job :attempt attempt})
       (and (nil? unit) (not (client-job? t))) conductor-settled)))
@@ -2079,12 +2082,12 @@
 
 (defn- decision-problems
   "Why `content` does not put a decision to the person, each an instruction naming its field:
-   the problems `form` finds in it (`ask-problems`), the context its answer depends on missing, or
+   the problems in its form (`ask-problems`), the context its answer depends on missing, or
    neither the options of one decision nor several questions. Empty when it does."
-  [content & [form]]
+  [content]
   (if-not (map? content)
     ["the ask has no content"]
-    (cond-> ((or form ask-problems) content)
+    (cond-> (ask-problems content)
       (str/blank? (str (:explored content)))
       (conj "`explored` is missing — the context the answer depends on")
       (and (empty? (:options content)) (empty? (:questions content)))
@@ -3535,16 +3538,13 @@
 
 (defmethod decide :raise-operator-ask [state {:keys [ask binds concerns content now]}]
   (let [jobs (map #(get-in state [:jobs %]) binds)
-        ;; A conductor's own call was judged whole when its job reported it, and a rule raises it as
-        ;; it was recorded: nobody could write it again, so one recorded before options had to say
-        ;; their consequence is still put to the person.
-        form (if (some conductor-job? jobs) question-problems ask-problems)
-        ;; Between phases no conductor writes a unit's call into a decision, so it is put to the
-        ;; person as the unit asked it: its question alone is held to its form, and one that offers
-        ;; no options is answered in words.
-        problems (if (and (:closed? state) (= :between-phases (:closed-as state)))
+        ;; A conductor's own call, and between phases a unit's, is raised by a rule: no conductor
+        ;; writes it into a decision, so it is put to the person as it was asked. Its question
+        ;; alone is held to its form, and one that offers no options is answered in words.
+        problems (if (or (some conductor-job? jobs)
+                         (and (:closed? state) (= :between-phases (:closed-as state))))
                    (question-problems content)
-                   (decision-problems content form))]
+                   (decision-problems content))]
     (cond
       (contains? (:operator-asks state) ask)        (refuse :ask-exists :ask ask)
       (empty? binds)                                (refuse :ask-binds-no-call)
