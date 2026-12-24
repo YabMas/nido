@@ -702,7 +702,8 @@
    writes nothing. The close is the landing's record for a phase gate, and appending first is
    what keeps a landing's :merged ahead of the gate that opens the next phase."
   [& args]
-  (let [[_ opts] (task-args/split-args args)
+  ;; an all-digit id, or one like 1e11…, reads as a number and would name another commit
+  (let [[_ opts] (task-args/split-args args #{:commit})
         given    (or (:cwd opts) (System/getProperty "user.dir"))
         cwd      (or (lifecycle/worktree-from-cwd given) given)
         [project ws-id] (rcwd/project+ws-from-cwd cwd)]
@@ -712,7 +713,7 @@
       (let [fetched (jj/fetch-origin! cwd)
             ;; The worktree's own tip: the nearest change at or below @ that carries content, since
             ;; a push leaves an empty working copy on top of what it pushed.
-            tip    (or (some-> (:commit opts) str)
+            tip    (or (:commit opts)
                        (change/one-commit cwd (change/tip-of "@")))
             landed (when tip (resolve-rev cwd (str tip " & ::main@origin")))
             design (landing-design project ws-id)

@@ -63,7 +63,7 @@
   "Drive the landing record with the repository and the ledger stubbed. `held?` is whether origin's
    main holds the tip, and `design` the newest design (default `a-design`; pass nil for none).
    Returns [exit-code output calls], calls being the writes in the order made."
-  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design]
+  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design args]
     :or {design a-design}}]
   (let [out   (java.io.StringWriter.)
         calls (atom [])
@@ -92,7 +92,7 @@
                                              (when append-fails? (throw (ex-info "disk full" {})))
                                              (swap! calls conj [:append entry (read-string content) same?])
                                              (or once-result {:appended "/e/0009-merged.edn"}))]
-        [(land/record ":cwd" "/wt") (str out) @calls]))))
+        [(apply land/record ":cwd" "/wt" args) (str out) @calls]))))
 
 (deftest a-landing-is-recorded-only-once-main-holds-the-tip
   (let [[code out calls] (record-run {:held? false :standing {:cleared? true}})]
@@ -156,6 +156,23 @@
     (is (= 0 code))
     (is (empty? calls) "neither closed again nor appended after its close")
     (is (str/includes? out "already closed"))))
+
+(deftest a-re-run-on-a-closed-workstream-still-has-to-show-its-landing
+  (doseq [[why case] {"main does not hold the tip" {:held? false :standing {:cleared? true}}
+                      "origin cannot be fetched"   {:held? true :standing {:cleared? true} :fetch-fails? true}
+                      "the design does not stand"  {:held? true :standing {:cleared? false}}}]
+    (let [[code out calls] (record-run (assoc case :closed? true))]
+      (is (= 1 code) why)
+      (is (str/includes? out "REFUSED") why)
+      (is (empty? calls) why))))
+
+(deftest a-commit-given-by-an-id-that-reads-as-a-number-is-recorded-as-given
+  (doseq [id ["0000012300000123000001230000012300000123"
+              "1e11111111111111111111111111111111111111"
+              "1234567890123456789012345678901234567890"]]
+    (let [[code _ calls] (record-run {:held? true :standing {:cleared? true} :args [":commit" id]})]
+      (is (= 0 code))
+      (is (= id (:commit (nth (first calls) 2)))))))
 
 (deftest a-failed-append-still-closes
   (let [[code out calls] (record-run {:held? true :standing {:cleared? true} :append-fails? true})]
