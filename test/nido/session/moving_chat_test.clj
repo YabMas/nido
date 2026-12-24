@@ -157,6 +157,43 @@
             (with-out-str (engine/stop-session! wt-b))
             (is (= [chat] (reap!)) "and both end once both runtimes went down")))))))
 
+(deftest a-new-database-where-a-session-that-moved-away-shares-the-chats-enclosure-says-the-chat-runs-on
+  ;; a and b ran on p--ws-1, their chats in one Enclosure; a moved to p--ws-2, which holds it since
+  (doseq [[how change!] {"c's join restarts b's runtime"
+                         (fn [_ wt-c] (engine/start-session! wt-c {:runtime-key "ws-1" :session-name "c"
+                                                                   :profile {:services :all :worktree {:strategy :git-worktree}}}))
+                         "b restarts, alone on its runtime"
+                         (fn [wt-b _] (engine/restart-session! wt-b {:runtime-key "ws-1" :session-name "b"}
+                                                               #(engine/stop-session! wt-b) nil))
+                         "b moves, alone on its runtime"
+                         (fn [wt-b _] (engine/start-session! wt-b {:runtime-key "ws-3" :session-name "b"}))}
+          [whose in] {"b's" :b "a's alone" :a}]
+    (testing (str how ", the chat running being " whose)
+      (run-in :shared
+        (fn [{:keys [wt-a wt-b chat! reap!]}]
+          (let [chat (chat! "p--ws-1")
+                wt-c (str (fs/path (fs/parent wt-a) "c"))
+                defs [(pg :isolated) repl {:type :process :name :extra}]]
+            (fs/create-dirs wt-c)
+            (state/upsert-registry! wt-b {:project-name "p" :instance-id "p--ws-1" :runtime-key "ws-1"
+                                          :session-name "b"})
+            (state/write-session! "p--ws-1" (assoc (state/read-session "p--ws-1")
+                                                   :project-dir (str wt-a "-checkout")
+                                                   :members {wt-a "a" wt-b "b"}))
+            (engine/write-profile-for-session! "p" "b" {:services :all :worktree {:strategy :git-worktree}})
+            (move! wt-a)
+            (with-redefs [engine/load-session-edn (constantly {:services defs})
+                          engine/read-session-edn (constantly {:services defs})
+                          enclosure/members (fn [_ id] (is (= chat id)) {:members [1]})
+                          launch/sh! (fn [_ & _]
+                                       {:exit 0 :err "" :out (str "p1\nn" (fs/canonicalize ({:a wt-a :b wt-b} in)) "\n")})]
+              (let [out (with-out-str (change! wt-b wt-c))]
+                (is (= (= :b in) (str/includes? out "still running and still uses the old database")))
+                (is (not (str/includes? out "chat was stopped")) "nothing ended it")))
+            (is (empty? (reap!)) "the Enclosure is a's still")
+            (with-out-str (engine/stop-session! wt-a))
+            (is (= [chat] (reap!)) "and ends with a's own down")))))))
+
 (deftest a-move-whose-destination-cannot-be-recorded-is-refused
   (run-in :shared
     (fn [{:keys [wt-a chat! reap! stopped]}]

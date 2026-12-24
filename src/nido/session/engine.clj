@@ -807,6 +807,21 @@
        " sessions use the runtime it left. Stop the chat and resume it; it then gets the new"
        " addresses."))
 
+(def ^:private chat-held-note
+  "What a verb that changed a runtime's database says of a chat it could not stop: a session that
+   moved away has its own in the same Enclosure still."
+  (str "A chat on this runtime is still running and still uses the old database, because stopping"
+       " it would also stop the chat of a session that moved to another runtime. Stop the chat and"
+       " resume it; it then gets the new addresses."))
+
+(defn- say-what-became!
+  "Say what became of the chats run in `dirs` whose runtime's database changed, by the `down` that
+   ended them: stopped, save in an Enclosure another Session holds still (`:held`), which nothing
+   ends while it does — there one that runs, or may, runs on, on the old database."
+  [dirs {:keys [chats held]}]
+  (when (seq (remove (set held) chats)) (println chat-ended-note))
+  (when (and (seq held) (service-job/chat-may-run-in? (vec held) dirs)) (println chat-held-note)))
+
 (defn- admission
   "What a checkout refresh of a runtime of project `project-name` serving `members` (worktree to
    session name) admits: for one on the shared cluster (`shared?`), no merged tree holding a
@@ -1303,7 +1318,7 @@
           #(let [keep? (outlives? (runtime-database existing)
                                   (database-of (:instance-id existing) defs target-shared?))
                  down  (stop-services! existing (:instance-id existing) (when keep? :kept))]
-             (when (and (not keep?) (seq (:chats down))) (println chat-ended-note))
+             (when-not keep? (say-what-became! (chat-dirs existing) down))
              (start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
                               (cond-> opts keep? (merge (kept-chat down)))
                               others (:project-dir existing) prepared)))
@@ -1358,7 +1373,7 @@
                        :else  (:chats down))]
     (cond
       (or keep? (empty? chats)) nil
-      (not stays?)              (println chat-ended-note)
+      (not stays?)              (say-what-became! (session-chat-dirs project-name project-dir session-name) down)
       (service-job/chat-may-run-in?
        chats (session-chat-dirs project-name project-dir session-name))
       (println chat-left-note))))
@@ -1463,9 +1478,12 @@
             _        (when keep? (state/note-chat-runtime! project-dir instance-id session-name))
             down     (stop (when keep? :kept))
             chats    (:chats down)
-            dropped? (and keep? own? (not (fs/exists? data)))]
-        (when dropped? (end-moved-chat! project-dir))
-        (when (and (seq chats) (or dropped? (not keep?))) (println chat-ended-note))
+            dropped? (and keep? own? (not (fs/exists? data)))
+            ;; ending the chat also lets go of the ports held for it
+            held     (:held (if dropped? (end-moved-chat! project-dir) down))]
+        (when (or dropped? (not keep?))
+          (say-what-became! (session-chat-dirs project-name project-dir session-name)
+                            {:chats chats :held held}))
         (when (and keep? (not dropped?)) (kept-chat down))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map :any [:maybe :any]] :any]}
@@ -1591,7 +1609,9 @@
                             (outlives? (runtime-database session)
                                        (database-of instance-id defs (shared-defs? defs))))
               down      (stop-services! session instance-id (when keep? :kept))
-              _         (when (and (not keep?) (seq (:chats down))) (println chat-ended-note))
+              ;; the leaver's own among them, unless it runs on where the leaver goes
+              _         (when-not keep?
+                          (say-what-became! (chat-dirs (cond-> session chat (assoc :members others))) down))
               restarted (start-services! dir (:project-name session) instance-id session-edn
                                          (cond-> {:session-name member
                                                   :profile      profile
