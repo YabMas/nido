@@ -25,8 +25,8 @@
            "; last connected " (or last-connected-at "never")))))
 
 (defn- source-health
-  "One source's health, as intake status prints it. An open breaker is said beside a connection
-   that is down, never instead of it: what happened meanwhile is not recovered."
+  "One source's health, as intake status prints it. An open breaker, or live messages that do not
+   arrive, is said beside a connection that is down, never instead of it."
   [s]
   (cond
     (= :open (:breaker s)) (str "breaker OPEN: "
@@ -35,7 +35,8 @@
     (:live-messages-missing s)
     (str "live message events are not reaching it — message " (-> s :live-messages-missing :ts)
          " was read back by catch-up while the connection was open; subscribe the Slack app's bot"
-         " to message.channels and message.groups")
+         " to message.channels and message.groups"
+         (some->> (not-connected s) (str "; ")))
     :else (or (not-connected s) "OK")))
 
 (defn- refused-dispatch-lines

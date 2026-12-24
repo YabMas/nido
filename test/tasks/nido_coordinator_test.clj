@@ -52,4 +52,9 @@
         (is (str/includes? h "breaker OPEN: auth"))
         (is (str/includes? h "not connected (closed) since 2026-12-01T10:00:00Z"))
         (is (str/includes? h "last connected 2026-12-01T09:00:00Z"))))
+    (testing "live messages not arriving is said beside the connection that is down, never instead of it"
+      (let [h (health {:live-messages-missing {:ts "1764583200.000100"} :connection down})]
+        (is (str/includes? h "live message events are not reaching it"))
+        (is (str/includes? h "not connected (closed) since 2026-12-01T10:00:00Z"))
+        (is (str/includes? h "last connected 2026-12-01T09:00:00Z"))))
     (is (= "breaker OPEN: unknown" (health {:breaker :open})))))
