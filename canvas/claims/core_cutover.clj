@@ -112,5 +112,9 @@
   {:evidence "round" :owner core-release :reads [core-release] :kind "guarantee" :source "judged"})
 
 (Claim settled-unit-session-is-stopped
-  "When a unit merges or its goal is retracted, a rule records a stop of its session and core-provision stops the session's services while keeping its working copy on disk, destroying the working copy only when its workstream closes: a stop is reversible and costs disk, a destroy is neither, and a merged unit's working copy is what a person or the conductor reads to check what landed."
+  "When a unit merges or its goal is retracted on a workstream that stays open, core-provision, once no job is active in the unit's session, stops the session's services and keeps its working copy on disk, where a person or the conductor can still read what landed. It destroys a session only where session-want wants it :destroyed."
   {:evidence "round" :owner core-provision :reads [canvas.core.provision/stopper canvas.core.provision/remover] :kind "guarantee" :source "judged"})
+
+(Claim settled-unit-session-is-stopped-until-its-stream-ends
+  "session-want wants a unit's session :destroyed only when its stream is closed or discarded, or is a UnitOfWork whose unit is over: the session of a workstream's unit is never destroyed for that unit's own end."
+  {:evidence "round" :owner canvas.core.domain/session-want :reads [canvas.core.domain/session-want] :kind "guarantee" :source "judged"})
