@@ -15,6 +15,7 @@
             [canvas.coordinator.lane.drain :refer [lane-drain]]
             [canvas.session.snapshot :refer [session-snapshot]]
             [canvas.session.chat :refer [session-chat]]
+            [canvas.tasks.nido-commit-gate :refer [refusal]]
             [canvas.ui.side-chat :refer [ui-side-chat]]
             [canvas.ui.surface :refer [ui-views ui-server structure-page establish-page drains-page]]))
 
@@ -43,8 +44,12 @@
   {:evidence "round" :owner record-establish :reads [canvas.coordinator.record.establish/establish? canvas.coordinator.record.establish/birth] :kind "guarantee" :source "judged"})
 
 (Claim outcome-proposed-then-confirmed
-  "An Establish workstream's outcome is invalidated or established, never both: its session proposes one with an :establish-proposed — invalidated carrying a counterexample, established carrying the pattern, at least one edge case, what it leverages (its own landing, further commits, or nothing new) and a census counter — and only the person's confirm writes the :establish-concluded citing it, which the commit gate refuses from every turn; a rejection records the person's reason, and an open workstream's conductor is told it once."
+  "An Establish workstream's outcome is invalidated or established, never both: its session proposes one with an :establish-proposed — invalidated carrying a counterexample, established carrying the pattern, at least one edge case, what it leverages (its own landing, further commits, or nothing new) and a census counter — and only conclude!, which the person's confirm calls, writes the :establish-concluded citing it; a rejection records the person's reason, and an open workstream's conductor is told it once."
   {:evidence "round" :owner record-establish :reads [canvas.coordinator.record.establish/propose-outcome! canvas.coordinator.record.establish/conclude! canvas.coordinator.record.establish/reject-proposal!] :kind "guarantee" :source "judged"})
+
+(Claim outcome-confirmed-in-no-turn
+  "The commit gate refuses the establish confirm verb, nido:establish:confirm, in every turn the core runs: a unit's, the conductor's and a background run's."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim outcome-proposed-then-confirmed-proposal-first
   "The guideline an Establish session is started with tells it to propose its outcome before it lands anything."
