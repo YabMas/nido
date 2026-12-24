@@ -42,6 +42,14 @@
   "send-back* hands the core the asks the conductor named in one :send-back command; when the core refuses it, send-back* answers that refusal as its value, naming it, and a send-back refused at its position check sends no command."
   {:evidence "round" :owner nido-workstream/send-back* :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
 
+(Claim a-send-back-says-land-is-pressed-again
+  "Every accepted send-back's answer says that the person presses Land after the rework, whatever the message that sent the work back grants, and that their Land is used up when it spent one."
+  {:evidence "test" :owner nido-workstream/send-back-cmd :reads [nido-workstream/send-back-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-grant-beside-rework-is-not-promised
+  "Wherever the brief tells the conductor to record a send-back, it says that a merge grant in the same message does not count for after the rework, and to tell the person so, never that the grant stands."
+  {:evidence "test" :owner buffer/brief :reads [buffer/brief] :kind "guarantee" :source "judged"})
+
 (Claim the-conductor-decides-and-records
   "The conductor that hears the person's word decides whether it sends the work back, and records that through its send_back tool before it directs any unit to the rework. Every brief of a conductor that conducts units says so, among its rules beside the rule never to ask the person whether to land — a drain's conductor, briefed by its coordinator brief in place of those rules, conducts no landing of its own, its slices landing through it — for a workstream at :release-candidate, :published or :land-granted, and says that a word which only asks a question or says to land sends nothing back. tell* and person-says! still append nothing to the ledger."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/brief] :kind "guarantee" :source "judged"})

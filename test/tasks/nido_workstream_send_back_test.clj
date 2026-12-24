@@ -94,11 +94,21 @@
                (buffer/call-tool nil "brian/ws-1" "c1" "send_back" {:words "w"} {}))
       "a conductor given no checkout says so rather than running anything"))
 
+(deftest a-send-back-says-the-person-presses-land-after-the-rework
+  ;; A grant written beside the rework is recorded nowhere, and any Land before it is used up.
+  (doseq [[spent? said] {true  "the person's Land is used up, and the person presses Land again after the rework"
+                         false "the person presses Land after the rework"}]
+    (with-redefs [task/send-back* (constantly {:sent-back 3 :from :release-candidate :withdrew [] :spent? spent?})]
+      (is (= (str "sent back from release-candidate at entry 3; " said ", whatever this message grants")
+             (str/trim (with-out-str (task/send-back-cmd ":words" "Rework it. You have my merge grant."))))))))
+
 (deftest every-brief-tells-the-conductor-to-record-a-send-back-first
   (let [brief (buffer/brief "brian/ws-1" d/empty-state [])]
     (is (re-find #"record that with send_back BEFORE you direct any unit to the rework" brief))
     (is (re-find #"A word that only asks a question, or says to land, sends nothing back" brief))
-    (is (re-find #"Never ask the person whether to land" brief)))
+    (is (re-find #"Never ask the person whether to land" brief))
+    (is (re-find #"a merge grant written in the same message does not count for after it" brief))
+    (is (re-find #"tell them with reply_chat that they press Land again .* never that the grant stands" brief)))
   (is (some #{"send_back"}
             (map :name (get-in (buffer/respond {:socket "/s" :ws "brian/ws-1" :turn "c1"}
                                                {:id 1 :method "tools/list"})

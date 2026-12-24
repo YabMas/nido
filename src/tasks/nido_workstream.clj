@@ -890,7 +890,10 @@
     (if (:sent-back r)
       (println (str "sent back from " (name (:from r)) " at entry " (:sent-back r)
                     (when (seq (:withdrew r)) (str "; withdrew " (str/join ", " (:withdrew r))))
-                    (when (:spent? r) "; the person's Land is spent")))
+                    (if (:spent? r)
+                      "; the person's Land is used up, and the person presses Land again after the rework"
+                      "; the person presses Land after the rework")
+                    ", whatever this message grants"))
       (do (binding [*out* *err*]
             (println (str "send-back REFUSED · " (pr-str r))))
           (System/exit 1)))))
