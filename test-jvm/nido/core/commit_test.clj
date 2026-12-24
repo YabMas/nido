@@ -83,7 +83,12 @@
         (is (:events o))
         (is (= [{"conv-a" {"m" {:input 4}}}] (spent)))
         (is (= {:error :meter-under-another-key} (send! "mine" end)))
-        (is (= o (send! own end)) "its own key answers what it committed")
+        ;; the repeat is read back from the log, which holds the facts of that commit and not the
+        ;; row and the settling derived from them
+        (let [again   (send! own end)
+              logged #(filter (comp #{:job-ended :attempt-metered} :event) (:events %))]
+          (is (= (:position o) (:position again)) "its own key answers what it committed, deciding nothing")
+          (is (= (logged o) (logged again))))
         (is (= [{"conv-a" {"m" {:input 4}}}] (spent)) "its tokens counted once")))))
 
 (deftest nothing-leaves-before-its-commit-is-durable
