@@ -382,6 +382,17 @@
    :conversations (or (:conversations measured) {})
    :usage         {}})
 
+(defn ^{:malli/schema [:=> [:cat :string :string :map] :boolean]}
+  stray-meter?
+  "Whether `command`, sent on stream `stream` under `key`, reports an Attempt's end with a meter
+   under another key than that Attempt's own, outcome/<stream>/<job>/<attempt>. A core takes no
+   such command: a key is decided once, so an Attempt whose meter comes under one key alone is
+   metered once, even where its Job has left the stream and nothing is held to compare with."
+  [stream key {:keys [command job attempt measured]}]
+  (and (= :record-outcome command)
+       (some? measured)
+       (not= key (str "outcome/" stream "/" job "/" attempt))))
+
 (defn ^{:malli/schema [:=> [:cat :AccountingRow :map] :AccountingRow]}
   metered-row
   "AccountingRow `row` amended by a meter that arrived after it was folded (`amendment`, a

@@ -563,6 +563,25 @@
           (is (= (tokens whole) (tokens row)))
           (is interrupted?))))))
 
+(deftest a-retired-jobs-attempt-is-metered-under-its-own-key-alone
+  ;; [every-attempt-is-metered] its stream holds none of a retired Job, so nothing there tells a
+  ;; second meter of an Attempt from a first: only the Attempt's one key does
+  (with-home [tmp "r1"]
+    (let [end!  (fn [k id measured]
+                  (client/command! stream k (cond-> {:command :record-outcome :job id :attempt 1 :outcome :failed}
+                                              measured (assoc :measured measured))))
+          own   (fn [id] (str "outcome/" stream "/" id "/1"))
+          meter {:conversation "conv-a" :tokens {"m" {:input 4}}}]
+      (doseq [i (range 101) :let [id (str "review-" i)]]
+        (client/command! stream (str "open/" id) {:command :open-job :job id :type :review :owner owner
+                                                  :budget-ms 600000 :spec {}})
+        (end! (own id) id (when (zero? i) meter)))
+      (is (nil? (job stream "review-0")) "the oldest left its stream")
+      (is (= {"conv-a" {"m" {:input 4}}} (:conversations (row-of "review-0"))))
+      (is (= {:error :meter-under-another-key} (end! "another key" "review-0" meter)))
+      (is (:events (end! (own "review-0") "review-0" meter)) "its own key answers what it committed")
+      (is (= {"conv-a" {"m" {:input 4}}} (:conversations (row-of "review-0"))) "its tokens counted once"))))
+
 (deftest a-throw-before-its-output-was-read-meters-what-the-launcher-kept
   ;; [every-attempt-is-metered] nothing read the call's log before the throw, but its output was
   ;; kept: the tokens and the conversation it names are the Attempt's

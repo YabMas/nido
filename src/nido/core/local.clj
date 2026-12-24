@@ -57,7 +57,9 @@
 (defn- decide-command
   "`c` with the command `req` decided against it, and the outcome."
   [c {:keys [key ws command]}]
-  (if-let [o (get-in c [:outcomes key])]
+  (if-let [o (or (get-in c [:outcomes key])
+                 ;; answered as the writer answers it, and recorded under no key
+                 (when (job/stray-meter? ws key command) {:error :meter-under-another-key}))]
     [c o]
     (let [st (get-in c [:states ws] d/empty-state)
           ;; Decided at this core's own clock, as the writer decides (`nido.core.writer`): a

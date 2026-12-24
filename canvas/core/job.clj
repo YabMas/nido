@@ -299,6 +299,9 @@
     "What a row spent, by model and kind: its conversations' tokens summed, with the :tokens of a
      row folded before rows named conversations."
     {:signature [:=> [:catn [:row :map]] :map]})
+  (Operation stray-meter?
+    "Whether a command sent on a stream under a key reports an Attempt's end with a meter under another key than that Attempt's own, which a core refuses."
+    {:signature [:=> [:catn [:stream :string] [:key :string] [:command :map]] :boolean]})
   (Operation metered-row
     "A row amended by an Attempt metered after it was folded: the meter's tokens added under its
      conversation, its usage the larger."

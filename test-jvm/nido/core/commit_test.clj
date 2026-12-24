@@ -64,6 +64,28 @@
                (is (:refused (store/command-outcome r "k2")))
                (finally (store/close r))))))))
 
+(deftest an-attempt-is-metered-under-its-own-key-alone
+  ;; [every-attempt-is-metered]
+  (with-writer [w s db {}]
+    (let [ws    "p/w"
+          send! (fn [k command] (answer (writer/submit! w {:key k :ws ws :command command})))
+          end   {:command :record-outcome :job "j" :attempt 1 :outcome :failed
+                 :measured {:conversation "conv-a" :tokens {"m" {:input 4}}}}
+          own   "outcome/p/w/j/1"
+          spent #(mapv :conversations (store/accounting s 0 Long/MAX_VALUE))]
+      (send! "create" {:command :create-workstream :identity {:project :p :created-at "2026-12-24"}})
+      (is (:events (send! "open" {:command :open-job :job "j" :type :review-judge :budget-ms 60000
+                                  :owner {:kind :workstream :id ws} :spec {:cwd "/w"}})))
+      (is (:events (send! "admit" {:command :admit-job :job "j"})))
+      (is (= {:error :meter-under-another-key} (send! "mine" end)))
+      (is (nil? (store/command-outcome s "mine")) "nothing is recorded under it")
+      (let [o (send! own end)]
+        (is (:events o))
+        (is (= [{"conv-a" {"m" {:input 4}}}] (spent)))
+        (is (= {:error :meter-under-another-key} (send! "mine" end)))
+        (is (= o (send! own end)) "its own key answers what it committed")
+        (is (= [{"conv-a" {"m" {:input 4}}}] (spent)) "its tokens counted once")))))
+
 (deftest nothing-leaves-before-its-commit-is-durable
   ;; The gate is observed from a second connection: when a caller is answered, and when a change
   ;; is published, another reader already sees the command committed.

@@ -11,7 +11,9 @@
 
    Keys. Every command carries the key its sender chose. A key already committed is answered
    with the outcome committed under it and is not decided again; a key repeated within one batch
-   is decided once. A refusal is an outcome too, committed under its key with no events.
+   is decided once. A refusal is an outcome too, committed under its key with no events. One key is
+   not its sender's to choose: an Attempt's end reported with its meter is taken only under that
+   Attempt's own key (`job/stray-meter?`), so no Attempt is metered twice.
 
    Failure. A command whose decision or commit throws is answered {:error ...}, nothing is
    recorded under its key, so its sender may resend it, and the batch goes on.
@@ -27,6 +29,7 @@
 
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
+            [nido.core.job :as job]
             [nido.core.policy :as policy]
             [nido.core.store :as store])
   (:import [java.util.concurrent PriorityBlockingQueue]
@@ -46,7 +49,8 @@
   (cond
     (not (and (string? key) (seq key)))     :key-missing
     (not (and (string? ws) (seq ws)))       :workstream-missing
-    (not (keyword? (:command command)))     :command-missing))
+    (not (keyword? (:command command)))     :command-missing
+    (job/stray-meter? ws key command)       :meter-under-another-key))
 
 ;; ── deciding a batch ─────────────────────────────────────────────────────────
 
