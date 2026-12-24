@@ -990,6 +990,31 @@ exit \"${PIPESTATUS[0]}\"")
           (reset! !recorded-sources ids)
           (warn "running sources not recorded in the core — " (pr-str (or (:refused o) (:error o) o))))))))
 
+(defonce ^:private !recorded-triggers (atom nil))
+
+(defn- recorded-trigger
+  "Trigger `t` as the core holds one: its name, whether it is enabled, and the cadence a :schedule
+   fires it on."
+  [{:keys [source enabled?] :as t}]
+  (cond-> {:name (name (:name t)) :enabled? (not (false? enabled?))}
+    (= :schedule (:type source)) (assoc :schedule (select-keys source [:at :on :every :zone]))))
+
+(defn- record-triggers!
+  "Record in the core the triggers `tbp` holds for each project, whenever they differ from what
+   this host last recorded, so a reader learns what is scheduled from the core and never the
+   files. Unrecorded (the core unreachable, or refusing) it is tried again on the next tick; the
+   core holding them already is recorded."
+  [tbp]
+  (let [sets (into (sorted-map) (map (fn [[p ts]] [(name p) (mapv recorded-trigger ts)])) tbp)]
+    (when (not= sets @!recorded-triggers)
+      (let [o (try (wcore/request! {:op :command :ws d/triggers-stream
+                                    :key (str "intake/triggers/" (System/currentTimeMillis) "/" (fingerprint sets))
+                                    :command {:command :record-triggers :triggers sets}})
+                   (catch Exception e {:error (ex-message e)}))]
+        (if (or (contains? o :events) (= :triggers-unchanged (get-in o [:refused :reason])))
+          (reset! !recorded-triggers sets)
+          (warn "triggers not recorded in the core — " (pr-str (or (:refused o) (:error o) o))))))))
+
 (defn- reconcile-sources! [triggers-by-project]
   (let [want (into {} (map (juxt instance-key identity)) (source-configs triggers-by-project))]
     (stop-sources! (set/difference (set (keys @!sources)) (set (keys want))) #(heartbeat! false))
@@ -1108,6 +1133,9 @@ exit \"${PIPESTATUS[0]}\"")
   (let [now-ms (System/currentTimeMillis)
         tbp    (load-all-triggers)]
     (heartbeat! (boolean (halt/read-halt-info)))
+    ;; Not intake: which triggers a project runs is so whether or not one may fire. Before the
+    ;; notices, which read what is red of them.
+    (off-the-loop :triggers #(record-triggers! tbp))
     (off-the-loop :attention #(notify-attention! now-ms))
     ;; Not intake: a failure nido kept is its own fact, recorded halted or not.
     ;; What a split handed the clutch to keep is recorded beside them, the failures it names first.

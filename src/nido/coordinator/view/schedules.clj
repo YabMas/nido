@@ -13,7 +13,8 @@
    A scheduled trigger is RED when its newest finished run failed. What a red trigger asks of the
    person is derived from its runs alone: the subject its failed run reported, and the subject of
    its newest run that completed before it, if any. It is no longer red once a later run of it
-   completes, so nothing has to be dismissed."
+   completes, so nothing has to be dismissed. Which triggers a project has scheduled, `red` reads
+   from what the intake host recorded in the core, and says when nothing is recorded."
   (:require
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.halt :as halt]
@@ -113,23 +114,27 @@
             {:schedules [] :unavailable {}}
             (sort (map keyword (keys (project/list-projects)))))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:or [:map [:red [:vector :map]]] [:map [:unknown :string]]]]}
   red
-  "The scheduled triggers of `project` that are red — whose newest finished run failed — each as
-   {:project :trigger :run-id :subject :summary :green-subject}: the failed run, its subject and
+  "{:red the scheduled triggers of `project` that are red}, or {:unknown why} while the core holds
+   no trigger set for it (`records/project-triggers`) — never then that none is red. One is red
+   when its newest finished run failed, and is given as {:project :trigger :run-id :subject :summary :green-subject}: the failed run, its subject and
    the summary its report carries, and the subject of its newest run that completed before it, nil when
    none did. Throws when the core cannot answer for the project's runs."
   [project]
-  (let [ts (scheduled-triggers project)]
-    (if (empty? ts)
-      []
+  (let [recorded (records/project-triggers project)
+        ts       (filter :schedule recorded)]
+    (cond
+      (nil? recorded) {:unknown "its scheduled triggers are not recorded in the core yet"}
+      (empty? ts)     {:red []}
+      :else
       (let [runs (records/runs project)]
-        (vec (for [t ts
-                   :let [{:keys [failed last-green]} (redness (trigger-runs runs (:name t)))]
-                   :when failed]
-               {:project       (name project)
-                :trigger       (name (:name t))
-                :run-id        (:run-id failed)
-                :subject       (:subject failed)
-                :summary       (:summary failed)
-                :green-subject (:subject last-green)}))))))
+        {:red (vec (for [t ts
+                         :let [{:keys [failed last-green]} (redness (trigger-runs runs (:name t)))]
+                         :when failed]
+                     {:project       (name project)
+                      :trigger       (:name t)
+                      :run-id        (:run-id failed)
+                      :subject       (:subject failed)
+                      :summary       (:summary failed)
+                      :green-subject (:subject last-green)}))}))))

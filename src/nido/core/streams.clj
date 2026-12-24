@@ -24,6 +24,9 @@
   "The key of the clutch's operator, one per store." "operator:clutch")
 (def ^{:malli/schema :string} release-stream
   "The key of the core's own record of the release it runs." "core:release")
+(def ^{:malli/schema :string} triggers-stream
+  "The key of the stream holding every project's triggers as the intake host loaded them."
+  "core:triggers")
 
 (def ^:private kind-of-prefix
   {"work" :unit-of-work "journal" :journal "loop" :loop "session" :session
@@ -48,7 +51,7 @@
 
 (def ^:private read-by-name
   "The core's own streams a reading reads."
-  #{release-stream})
+  #{release-stream triggers-stream})
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} read?
   "Whether the readings derive stream `k`: the vocabulary's admission. The operator's stream and the

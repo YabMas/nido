@@ -96,6 +96,7 @@
       :workstream-discarded [[:ws-lifecycle {:how :discarded}]]
       :recipe-bound [[:recipe-bound {:qa (:qa e) :landing (:landing e) :by (:by e)}]]
       :running-release-recorded [[:running-release {:release (:release e)}]]
+      :triggers-recorded [[:triggers-loaded {:project (:project e) :triggers (:triggers e)}]]
       :handed-over      [[:conductor-input {:how :handed-over :summary (:summary e)}]]
       :arrival-recorded [[:conductor-input {:how :arrived :arrival (:arrival e) :summary (:summary e)}]]
       :conductor-woken  [[:conductor-input {:how :woken :by (:by e)}]]

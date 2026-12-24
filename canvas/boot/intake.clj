@@ -84,9 +84,13 @@
      into no adapter to make it observe anything. Any other pass starts the
      sources of the merged enabled triggers — a Slack source only once clutch's claim-source! has
      made it the current clutch's, and never one it refuses — and hands phonehome again every
-     defect lane-restore's hand-off-phoned-home! finds recorded under the release the clutch runs."
+     defect lane-restore's hand-off-phoned-home! finds recorded under the release the clutch runs.
+     Halted or not, a pass records the triggers it loaded in the core when they changed."
     {:signature [:=> [:catn] :any]
-     :delegates [clutch/claim-source! restore/hand-off-phoned-home!]})
+     :delegates [clutch/claim-source! restore/hand-off-phoned-home!]}
+    (Claim a-projects-trigger-set-enters-as-a-fact
+      "tick! sends the core the triggers of every registered project, built-ins included, each by its name, its cadence where a :schedule fires it, and whether it is enabled, whenever they differ from what this host last recorded, halted or not. While they are as recorded it sends nothing."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation linked-pages
     "The linked-pages reading the intake host hands the Notion adapters at registration: the BR
      and page id of each Notion ref an open workstream of the project carries, composed from

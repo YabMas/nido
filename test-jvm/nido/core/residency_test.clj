@@ -58,7 +58,11 @@
    "operator:clutch"  [{:command :open-operator :operator {:id "operator:clutch"}}
                        (client-job "operator:clutch" :operator "check")]
    d/release-stream   [{:command :record-running-release :release "r1"}
-                       {:command :record-running-release :release "r2"}]})
+                       {:command :record-running-release :release "r2"}]
+   d/triggers-stream  [{:command :record-triggers
+                        :triggers {"nido" [{:name "nightly" :enabled? true :schedule {:at "00:00" :on #{:mon}}}]
+                                   "brian" []}}
+                       {:command :record-triggers :triggers {"brian" [{:name "triage" :enabled? false}]}}]})
 
 (def ^:private start 1000000000000)
 (def ^:private day 86400000)

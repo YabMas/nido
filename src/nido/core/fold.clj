@@ -193,6 +193,7 @@
       :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})]
       :recipe-bound      [(ev :recipe-bound {:qa (:qa r) :landing (:landing r) :by (:by r)})]
       :running-release   [(ev :running-release-recorded {:release (:release r)})]
+      :triggers-loaded   [(ev :triggers-recorded {:project (:project r) :triggers (:triggers r)})]
       :session-name      [(ev :session-named {:unit (:unit r) :name (:name r)})]
       ;; A family a newer release recorded: what it says, this release does not know, and folds
       ;; to nothing — so a release rolled back to, or a store carried to a machine running an

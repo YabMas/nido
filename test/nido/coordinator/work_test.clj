@@ -1,5 +1,6 @@
 (ns nido.coordinator.work-test
   (:require
+   [nido.boot.intake :as intake]
    [nido.test.old-records :as old-records]
    [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
@@ -65,6 +66,14 @@
         (cstate/ensure-dirs!)
         (f tmp))
       (finally (fs/delete-tree tmp)))))
+
+(defn- record-triggers!
+  "Record `project`'s triggers in the core as the intake host does on its passes."
+  [project]
+  ;; what this process recorded in another test's home is not in this one's
+  (with-redefs [intake/!recorded-triggers (atom nil)]
+    (#'intake/record-triggers! {project (triggers/effective project)}))
+  (is (some? (records/project-triggers project)) "the core holds them"))
 
 (defn- triage-report
   "A typed triage verdict for `ticket` — what a triage run leaves for a person to accept."
@@ -951,6 +960,7 @@
         (let [a (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :title "Fix the thing"}]})
               b (workstream/create! :brian {:external-refs []})]
           (is (empty? (work/all-gates)) "no open ask, no gate")
+          (record-triggers! :brian)
           (is (= {:gates [] :unavailable {}} (work/read-gates)))
           (raise-person-ask! (:id a) "ask-1" "Carry on with the rebase?")
           (let [[g :as gs] (work/all-gates)]
@@ -1011,6 +1021,7 @@
         (let [open! #(:id (workstream/create! :brian {:external-refs [{:adapter :notion :id % :title "t"}]}))
               [broken whole] [(open! "BR-9") (open! "BR-10")]
               read  #(update (work/read-gates) :gates (partial into #{} (map (juxt :ws-id :needs))))]
+          (record-triggers! :brian)
           (raise-person-ask! broken "ask-1" "Carry on with the rebase?")
           (raise-person-ask! whole "ask-2" "Carry on with the rebase?")
           (let [both {:gates #{[broken :ask] [whole :ask]} :unavailable {}}
@@ -1032,6 +1043,7 @@
                                                       :activated? true}))
               [asking broken stalled] (map open! ["BR-9" "BR-10" "BR-11"])
               read  #(update (work/read-gates) :gates (partial into #{} (map (juxt :ws-id :needs))))]
+          (record-triggers! :brian)
           (raise-person-ask! asking "ask-1" "Carry on with the rebase?")
           ;; past its intent, so an agent owes the move, on an open unit the core does nothing on
           (doseq [id [broken stalled]]
@@ -1273,7 +1285,7 @@
                   work/asking-gate        (fn [project ws-id _held] (card project ws-id))
                   work/stall-gates        (fn [project _asked] [(card project "stall")])
                   work/held-ledger-gates  (fn [project _asked] [(card project "held")])
-                  schedules/red           (fn [project] [{:project (name project) :trigger "nightly"}])]
+                  schedules/red           (fn [project] {:red [{:project (name project) :trigger "nightly"}]})]
       (let [{:keys [gates unavailable]} (work/read-gates)
             order (map (juxt :project :ws-id) gates)]
         (is (= (for [project ["nido" "brian"]
@@ -1282,6 +1294,18 @@
                order))
         (is (= {"down" "no core answers"} unavailable) "the project left out is named, with why")
         (is (= gates (work/all-gates)) "all-gates gives the same gates in the same order")))))
+
+(deftest a-project-whose-red-triggers-are-not-known-keeps-its-other-gates
+  (let [card (fn [project id] {:project (name project) :ws-id id})]
+    (with-redefs [nido.platform.project/list-projects (constantly (array-map "nido" {} "brian" {}))
+                  wcore/asking            (constantly {"ws-1" {}})
+                  work/asking-gate        (fn [project ws-id _held] (card project ws-id))
+                  work/stall-gates        (constantly [])
+                  work/held-ledger-gates  (constantly [])
+                  schedules/red           (fn [project] (if (= :nido project) {:unknown "not recorded yet"} {:red []}))]
+      (let [{:keys [gates unavailable]} (work/read-gates)]
+        (is (= [["nido" "ws-1"] ["brian" "ws-1"]] (map (juxt :project :ws-id) gates)))
+        (is (= {"nido" "not recorded yet"} unavailable) "named beside them, so it never reads as fully read")))))
 
 (deftest shared-rows-memo-does-not-outlive-its-render
   ;; Scoped, never global: the rows project the ledger on disk and nothing here
@@ -3689,6 +3713,7 @@
                     work/held-ledger-gates (fn [_ _] [])]
         (let [w  (workstream/create! :brian {:external-refs [] :activated? true})
               id (:id w)]
+          (record-triggers! :brian)
           (with-redefs [pipeline/of (constantly {:at :intent-owed :next {:stage :intent :mode :authoring}})]
             (let [row (first (filter #(= id (:ws-id %)) (work/list-workstreams :brian)))]
               (is (= :agent (pipeline/owed-by (:position row))) "an agent owes the move")

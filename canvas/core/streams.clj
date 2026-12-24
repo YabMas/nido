@@ -21,7 +21,7 @@
     {:signature [:=> [:cat :any] :boolean]
      :delegates [kind]}
     (Claim read-streams-are-named-by-kind
-      "read? admits, by a stream's key alone, every workstream's, unit of work's, review loop's, journal's and Session's stream, and the release stream by its own name. It leaves out the operator's stream and the running sources', so a whole read of :ws-state over nido's vocabulary answers the admitted streams only."
+      "read? admits, by a stream's key alone, every workstream's, unit of work's, review loop's, journal's and Session's stream, and the release and the triggers streams by their own names. It leaves out the operator's stream and the running sources', so a whole read of :ws-state over nido's vocabulary answers the admitted streams only."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation ends
     "What one fact says of its stream's life, read off its row alone: that it ended, that it is open

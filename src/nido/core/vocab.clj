@@ -102,6 +102,10 @@
    ;; what main took that no core upgrade had put the services onto, and how an upgrade went
    :landing-upgrade {:op :keyword :commit [:maybe :string] :dashboard-only [:maybe :boolean]
                      :commits [:maybe [:vector :string]] :at :any}
+   ;; one project's whole trigger set as the intake host loaded it, recorded on
+   ;; `nido.core.domain/triggers-stream` when it changed: {:name :enabled?}, and :schedule, the
+   ;; cadence, of one a :schedule fires
+   :triggers-loaded {:project :string :triggers [:vector :map]}
    ;; the session a unit's :up ran under, as the provisioner named it to the session verb
    :session-name    {:unit :string :name :string}})
 

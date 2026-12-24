@@ -208,6 +208,8 @@
                         ; empty-state's keys, and admits nothing but `:record-running-sources`.
                         ; The `release-stream`'s is {:running-release name} beside them, and
                         ; admits nothing but `:record-running-release`.
+                        ; The `triggers-stream`'s is {:project-triggers {project [trigger]}}
+                        ; beside them, and admits nothing but `:record-triggers`.
 
 (def person-input-kinds
   "The inbox items that carry a person's input. A wake for an inbox holding one is never capped."
@@ -2022,6 +2024,9 @@
 (defmethod evolve :running-release-recorded [state {:keys [release]}]
   (assoc state :running-release release))
 
+(defmethod evolve :triggers-recorded [state {:keys [project triggers]}]
+  (assoc-in state [:project-triggers project] triggers))
+
 (defmethod evolve :identity-revised [state {:keys [changes]}]
   (update state :identity
           #(reduce-kv (fn [i k v] (if (nil? v) (dissoc i k) (assoc i k v))) % changes)))
@@ -3050,6 +3055,35 @@
     (not (and (string? release) (not (str/blank? release)))) (refuse :release-needs-a-name)
     (= release (:running-release state))                     (refuse :release-unchanged)
     :else (accept {:event :running-release-recorded :release release})))
+
+(def ^{:malli/schema :string} triggers-stream
+  "The core's name for every project's triggers as the intake host loaded them: a stream outside
+   every workstream, holding only `:project-triggers`, which the intake host records when a set
+   changed. It names no project, so no project's read returns it."
+  streams/triggers-stream)
+
+(defn- recordable-trigger?
+  "Whether `t` is a trigger as `:record-triggers` takes one: its name, whether it is enabled, and
+   its cadence where a :schedule fires it."
+  [{:keys [name enabled? schedule] :as t}]
+  (and (map? t) (string? name) (not (str/blank? name)) (boolean? enabled?)
+       (or (nil? schedule) (map? schedule))))
+
+(defmethod decide :record-triggers [state {:keys [triggers stream]}]
+  (let [held    (:project-triggers state)
+        ;; a project with no triggers is recorded too: that it has none is known
+        changed (when (map? triggers)
+                  (into (sorted-map) (remove (fn [[p ts]] (= ts (get held p)))) triggers))]
+    (cond
+      (or (not= triggers-stream stream)
+          (not (or (contains? state :project-triggers) (= state empty-state))))
+      (refuse :not-the-triggers-stream)
+      (not (and (map? triggers)
+                (every? (fn [[p ts]] (and (string? p) (not (str/blank? p)) (vector? ts) (every? recordable-trigger? ts)))
+                        triggers)))
+      (refuse :triggers-need-a-project-and-names)
+      (empty? changed) (refuse :triggers-unchanged)
+      :else (apply accept (for [[p ts] changed] {:event :triggers-recorded :project p :triggers ts})))))
 
 (defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail why-kept gave-up? session-name]}]
   (let [a {:want want}]
@@ -4814,6 +4848,9 @@
                 {:reason :not-a-workstream :command (:command command)})
               (contains? state :running-release)
               (when (not= :record-running-release (:command command))
+                {:reason :not-a-workstream :command (:command command)})
+              (contains? state :project-triggers)
+              (when (not= :record-triggers (:command command))
                 {:reason :not-a-workstream :command (:command command)})
               (:session-stream state)
               (when-not (session-commands (:command command))

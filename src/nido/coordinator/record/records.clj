@@ -79,6 +79,13 @@
   []
   (:running-release (replica/state d/release-stream)))
 
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe [:vector :map]]]} project-triggers
+  "The triggers of `project` as the intake host last loaded them, built-ins included, each {:name
+   :enabled?} and its :schedule where one fires it — one state for every project, read again once a
+   set changes (`nido.core.domain/triggers-stream`) — or nil when none were recorded for it."
+  [project]
+  (get (:project-triggers (replica/state d/triggers-stream)) (name project)))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-core-restart
   "Call `f` with every core read and append made inside it waiting out a core restart rather than
    throwing on it (`nido.core.client/awaiting-restart`)."

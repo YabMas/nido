@@ -16,6 +16,7 @@
                           [(client/loop-key :nido "review-1") :loop true]
                           [(client/session-key :nido "inst-1") :session true]
                           [d/release-stream :core true]
+                          [d/triggers-stream :core true]
                           [d/sources-stream :core false]
                           [(client/operator-key) :operator false]
                           ["run:nido/r1" :other false]

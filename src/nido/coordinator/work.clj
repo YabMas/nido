@@ -1511,9 +1511,10 @@
 (declare live-session-names)
 
 (def GateReading
-  "What reading every project's gates came to: the gates of the projects the core answered for,
-   and, by project name, why each other project could not be read. A project is in exactly one of
-   them, so an unread project is never mistaken for one with nothing to ask."
+  "What reading every project's gates came to: the gates read, and, by project name, why a project's
+   were not read, or not all of them. A project whose asks the core did not answer has none in
+   :gates; one whose red scheduled triggers alone are not known has its other gates there and is
+   named beside them. So an unread project is never mistaken for one with nothing to ask."
   [:map
    [:gates [:vector :map]]
    [:unavailable [:map-of :string :string]]])
@@ -1581,11 +1582,14 @@
    reply becomes its outcome: its gates, or its key in :unavailable with the reason it could not
    be read. Last of each project's, one :system-error card per red scheduled trigger
    (`red-schedule-gate`), derived from `schedules/red` on every read and kept nowhere between
-   reads — so once a later run of it completes, its card is gone."
+   reads — so once a later run of it completes, its card is gone. While those are not known, the
+   project's other gates stand and :unavailable names it with why."
   []
   (reduce (fn [acc [pname _entry]]
-            (try (update acc :gates into (concat (project-gates pname)
-                                                 (map red-schedule-gate (schedules/red (keyword pname)))))
+            (try (let [gates (project-gates pname)
+                       {:keys [red unknown]} (schedules/red (keyword pname))]
+                   (cond-> (update acc :gates into (concat gates (map red-schedule-gate red)))
+                     unknown (assoc-in [:unavailable (name pname)] unknown)))
                  (catch Throwable t
                    (assoc-in acc [:unavailable (name pname)] (or (ex-message t) (str t))))))
           {:gates [] :unavailable {}}

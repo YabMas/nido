@@ -24,6 +24,11 @@
      records another; nothing when no core recorded one."
     {:signature [:=> [:catn] [:maybe :string]]
      :delegates [replica/state]})
+  (Operation project-triggers
+    "A project's triggers as the intake host last loaded them, built-ins included, read again once
+     a set changes; nothing when none were recorded for it."
+    {:signature [:=> [:catn [:project :project/id]] [:maybe [:vector :map]]]
+     :delegates [replica/state]})
   (Operation awaiting-core-restart
     "Call a function with every core read and append made inside it waiting out a core restart
      rather than failing on it."

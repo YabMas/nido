@@ -2279,6 +2279,25 @@
         "and the release stream takes nothing else")
     (is (= :release-needs-a-name (refusal d/empty-state (cmd "" d/release-stream))))))
 
+(deftest a-projects-triggers-are-recorded-when-its-set-changed
+  (let [t   (fn [n] {:name n :enabled? true})
+        cmd (fn [triggers stream] {:command :record-triggers :triggers triggers :stream stream})
+        k   d/triggers-stream
+        [s events r] (d/step d/empty-state (cmd {"nido" [(assoc (t "nightly") :schedule {:at "00:00"})] "brian" []} k))]
+    (is (nil? r))
+    (is (= {"nido" [{:name "nightly" :enabled? true :schedule {:at "00:00"}}] "brian" []} (:project-triggers s))
+        "a project with none is recorded as having none")
+    (is (= s (d/fold events)))
+    (is (= :triggers-unchanged (refusal s (cmd (:project-triggers s) k))))
+    (let [[s2 events2] (d/step s (cmd (assoc (:project-triggers s) "brian" [(t "triage")]) k))]
+      (is (= ["brian"] (map :project events2)) "one fact for the one that changed")
+      (is (= (assoc (:project-triggers s) "brian" [(t "triage")]) (:project-triggers s2))))
+    (is (= :not-the-triggers-stream (refusal d/empty-state (cmd {"nido" []} "nido/ws-1"))))
+    (is (= :not-a-workstream (refusal s {:command :create-workstream :identity id*}))
+        "and the triggers stream takes nothing else")
+    (doseq [bad [nil {"" []} {"nido" nil} {"nido" [{:name "x"}]} {"nido" [{:name "" :enabled? true}]}]]
+      (is (= :triggers-need-a-project-and-names (refusal d/empty-state (cmd bad k))) (pr-str bad)))))
+
 (deftest a-unit-records-the-session-its-up-ran-under
   (let [[opened] (run [{:command :create-workstream :identity id*}
                        {:command :open-unit :unit "u" :project "nido" :goal "g"}])

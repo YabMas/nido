@@ -23,6 +23,7 @@
             [canvas.session.casualties :as casualties]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.state :as sstate]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind Gate
@@ -38,9 +39,10 @@
    — so a gate cannot outlive the thing it was gating.")
 
 (Kind GateReading
-  "What reading every project's gates came to: the gates of the projects the core answered for,
-   and, by project name, why each other project could not be read. A project is in exactly one of
-   them, so an unread project is never mistaken for one with nothing to ask."
+  "What reading every project's gates came to: the gates read, and, by project name, why a project's
+   were not read, or not all of them. A project whose asks the core did not answer has none in
+   :gates; one whose red scheduled triggers alone are not known has its other gates there and is
+   named beside them. So an unread project is never mistaken for one with nothing to ask."
   [:map
    [:gates [:vector :map]]
    [:unavailable [:map-of :string :string]]])
@@ -239,7 +241,10 @@
      before it, and links to the schedules page."
     {:signature [:=> [:catn] GateReading]
      :delegates [classify-origin workstream/record-of-state board/entry board/core-gate start-failures/recoveries
-                 start-failures/running-release start-failures/held schedules/red]})
+                 start-failures/running-release start-failures/held schedules/red]}
+    (Claim unknown-red-is-said-beside-the-gates
+      "read-gates names a project in :unavailable, with why, while whether its scheduled triggers are red is not known, and still answers every other gate it read of that project."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."
     {:signature [:=> [:catn] [:vector Gate]] :delegates [read-gates]})

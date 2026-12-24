@@ -8,6 +8,9 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
+   [nido.core.domain :as d]
+   [nido.coordinator.daemon.halt :as halt]
+   [nido.coordinator.work.core :as wcore]
    [malli.core :as m]
    [nido.coordinator.daemon.halt :as halt]
    [nido.coordinator.record.state :as cstate]
@@ -802,6 +805,61 @@
                         (:running-sources (get @(:states c) nido.core.domain/sources-stream)))
               "a stopped instance is recorded as no longer running")
           (#'intake/stop-sources! (keys @@#'intake/!sources) (fn [])))))))
+
+(deftest a-changed-trigger-set-is-recorded-once
+  (with-home
+    (fn [c]
+      (let [sent    (atom [])
+            request wcore/request!
+            nightly {:name :nightly :skill :x :payload "p" :source {:type :schedule :at "00:00" :zone "UTC" :missed :skip}}
+            record! (fn [tbp] (#'intake/record-triggers! tbp))
+            held    #(:project-triggers (get @(:states c) d/triggers-stream))]
+        (reset! @#'intake/!recorded-triggers nil)
+        (try
+          (with-redefs [wcore/request! (fn [r] (swap! sent conj r) (request r))]
+            (record! {:brian [triage nightly]})
+            (is (= {"brian" [{:name "triage" :enabled? true}
+                             {:name "nightly" :enabled? true :schedule {:at "00:00" :zone "UTC"}}]}
+                   (held)))
+            (dotimes [_ 3] (record! {:brian [triage (assoc nightly :payload "another")]}))
+            (is (= 1 (count @sent)) "nothing is sent while what is recorded of them is unchanged")
+            (record! {:brian [triage (assoc nightly :enabled? false)]})
+            (is (= 2 (count @sent)))
+            (is (false? (:enabled? (second (get (held) "brian")))))
+            (testing "a host that starts again sends them once more, and the core records nothing"
+              (reset! @#'intake/!recorded-triggers nil)
+              (dotimes [_ 2] (record! {:brian [triage (assoc nightly :enabled? false)]}))
+              (is (= 3 (count @sent)))))
+          (testing "one the core did not take is sent again on the next tick"
+            (let [tries (atom 0)]
+              (with-redefs [wcore/request! (fn [_] (swap! tries inc) {:error "down"})]
+                (binding [*err* (java.io.StringWriter.)]
+                  (dotimes [_ 2] (record! {:brian []}))))
+              (is (= 2 @tries))
+              (record! {:brian []})
+              (is (= {"brian" []} (held)))))
+          (finally (reset! @#'intake/!recorded-triggers nil)))))))
+
+(deftest every-pass-records-the-triggers-halted-or-not
+  (doseq [halted [nil {:reason "test"}]]
+    (with-home
+      (fn [c]
+        (reset! @#'intake/!recorded-triggers nil)
+        (try
+          ;; the pass's other work, none of it this test's
+          (with-redefs [halt/read-halt-info         (constantly halted)
+                        intake/due?                 (constantly false)
+                        intake/notify-attention!    (fn [_])
+                        intake/bind-recipes!        (fn [])
+                        intake/end-dead-loops!      (fn [_])
+                        intake/reconcile-sources!   (fn [_])
+                        intake/dispatch-claims!     (fn [_])
+                        intake/retry-pass!          (fn [_])
+                        intake/held-pass!           (fn [_])
+                        intake/hygiene!             (fn [_])]
+            (intake/tick!)
+            (is (contains? (:project-triggers (get @(:states c) d/triggers-stream)) "brian") (pr-str halted)))
+          (finally (reset! @#'intake/!recorded-triggers nil)))))))
 
 (deftest a-project-that-works-with-notion-has-its-workstreams-tickets-followed
   ;; A ticket's status reaches its workstream through the linked pages it follows — for every

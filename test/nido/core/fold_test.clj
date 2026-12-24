@@ -18,6 +18,9 @@
       "a binding declaring no QA keeps none")
   (is (= [{:event :running-release-recorded :release "r1"}]
          (fold/row-events {:f :running-release :ws "core:release" :tx 1 :i 0 :release "r1"})))
+  (is (= [{:event :triggers-recorded :project "nido" :triggers [{:name "nightly" :enabled? true :schedule {:at "00:00"}}]}]
+         (fold/row-events {:f :triggers-loaded :ws "core:triggers" :tx 1 :i 0 :project "nido"
+                           :triggers [{:name "nightly" :enabled? true :schedule {:at "00:00"}}]})))
   (is (= [{:event :session-named :unit "u" :name "feat"}]
          (fold/row-events {:f :session-name :ws "p/w" :tx 1 :i 0 :unit "u" :name "feat"}))))
 

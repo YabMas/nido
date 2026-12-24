@@ -65,7 +65,10 @@
      why, which changes nothing."
     {:signature [:=> [:catn [:state :map] [:command :map]]
                  [:or [:map [:events [:vector :map]]] [:map [:refused :map]]]]
-     :delegates [job/transition job/fits?]})
+     :delegates [job/transition job/fits?]}
+    (Claim triggers-are-recorded-when-they-change
+      "decide admits :record-triggers on the triggers stream alone, recording the set of each project named whose set differs from the one the stream holds, and refuses it as unchanged when none does."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation ask-problems
     "What is wrong with the form of an ask's content — its question and each entry of its questions
      that breaks the question's form, each option that says no consequence — each an instruction

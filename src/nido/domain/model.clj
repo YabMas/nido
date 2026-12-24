@@ -63,11 +63,12 @@
 (def left-out
   "The core's commands no action here declares, by why."
   {:other-streams
-   {:why "admitted by a stream that is not a workstream: a UnitOfWork, a Session's, the operator's, a journal, a loop, the sources stream, the release stream, each its own aggregate, to be declared beside this one"
+   {:why "admitted by a stream that is not a workstream: a UnitOfWork, a Session's, the operator's, a journal, a loop, the sources stream, the release stream, the triggers stream, each its own aggregate, to be declared beside this one"
     :commands #{:start-unit-of-work :open-journal :open-session :open-operator :commit-session-down
                 :open-chat-enclosure :record-session-member :record-session-member-left
                 :record-chat-conversation :append-record :open-loop :account-operator-day :end-loop
-                :import-loop :record-running-sources :record-running-release :open-job}}
+                :import-loop :record-running-sources :record-running-release :record-triggers
+                :open-job}}
    :job-machine
    {:why "move a Job's machine, which a job has only when started under the writer's clock; the generated jobs start without one"
     :commands #{:admit-job :starve-job :unadmit-job :expire-job :record-attempt :record-stuck}}
