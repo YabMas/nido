@@ -514,6 +514,132 @@
                 (is (= {["w1"] {:s "w1" :total total}} (:ok (engine/read-rel start :sums {}))))))
             (finally (groups/close-store! g))))))))
 
+;; Admitting a key is met as a step is: rows its history holds may fail a relation, and a later fact
+;; mend them. :both holds one key twice for x1 from the first transaction, unseen until x1 is read.
+
+(defn named-sum [{:keys [s]} {:keys [sums]}] (for [r (vals sums)] {:s s :sum (:total r)}))
+(defn one-p [{:keys [s]} {:keys [p]}] [{:s s :n (count p)}])
+
+(def ^:private with-named
+  (:ok (vocab/vocabulary
+        (-> decl
+            (update :base merge (zipmap [:p :q :c] (repeat {:key [:s :n] :attrs {:s :string :n :int :v :int}})))
+            (update :derived assoc
+                    :both {:union [:p :q] :key [:s :n]}
+                    :sums {:group-by {:from :both :by [:s] :agg {:total [:sum :v]}}}
+                    :named-sum {:group [:s] :key [:s] :fn `named-sum :reads {:sums {:rel :sums :bounded 1}}}
+                    ;; :few fails while a stream has two :c rows; :few-named reads it, and names a key
+                    ;; whose rows fail :both, which it reads too, or by :few-target, which it does not
+                    :few {:group [:s] :key [:s] :fn `one-p :reads {:p {:rel :c :bounded 1}}}
+                    :few-claim {:join {:left :claim-target :right :few :on [[:s :s]] :bounded {:left 64}} :key [:s]}
+                    :few-sum {:join {:left :few-claim :right :named-sum :on [[:target :s]] :bounded {:left 64}} :key [:s :target]}
+                    :few-target {:join {:left :few-claim :right :target-sum :on [[:target :s]] :bounded {:left 64}}
+                                 :key [:s :target]})
+            (assoc :admission {:attr :s :admits `admits?} :residency {})))))
+
+(defn- row-put [rel s n v] {:op :assert :rel rel :key [s n] :row {:s s :n n :v v}})
+(defn- row-drop [rel s n] {:op :retract :rel rel :key [s n]})
+
+(deftest a-start-past-a-failure-met-admitting-a-key-goes-on-to-what-mends-it
+  (let [dup [(row-put :p "x1" 9 3) (row-put :q "x1" 9 4)]
+        few [(row-put :c "w1" 1 1) (row-put :c "w1" 2 1)]
+        rels (into compared [:both :sums :named-sum :few :few-claim :few-sum :few-target])
+        started (fn [txs f]
+                  (let [lg (log/in-memory with-named) g (groups/open-store (str (tmp) "/store.db"))]
+                    (try (run! #(log/append! lg %) txs)
+                         (f (store/cold-start {:log lg :vocab with-named :store g}))
+                         (finally (groups/close-store! g)))))
+        rows (fn [e] (into {} (for [rel rels] [rel (:ok (engine/read-rel e rel {}))])))
+        mend [(row-drop :q "x1" 9)]]
+    (doseq [[what txs told]
+            [["named by a relation mended, as its rows still fail another"
+              [(conj dup (ev "x1" 5 2)) (conj few (claim "w1" 4 "x1")) [(row-drop :c "w1" 2)] mend]
+              [[(row-put :p "x1" 9 3) (ev "x1" 5 2)] [(row-put :c "w1" 1 1) (claim "w1" 4 "x1")]]]
+             ["named by a step, no other relation having failed"
+              [(conj dup (ev "x1" 5 2)) [(row-put :c "w1" 1 1) (claim "w1" 4 "x1")] [(ev "w2" 6 1)] mend]
+              [[(row-put :p "x1" 9 3) (ev "x1" 5 2)] [(row-put :c "w1" 1 1) (claim "w1" 4 "x1")] [(ev "w2" 6 1)]]]
+             ["both rows gone at the end"
+              [(conj dup (ev "x1" 5 2)) (conj few (claim "w1" 4 "x1")) [(row-drop :c "w1" 2)] (conj mend (row-drop :p "x1" 9))]
+              [[(ev "x1" 5 2)] [(row-put :c "w1" 1 1) (claim "w1" 4 "x1")]]]]]
+      (testing what
+        (started txs
+          (fn [{start :ok :as r}]
+            (is (some? start) (pr-str r))
+            (when start
+              (started told
+                (fn [{twin :ok}]
+                  (is (contains? (:st (rows twin)) ["x1"]))
+                  (is (= (rows twin) (rows start))))))))))
+    (testing "one nothing mends is named at the step that met it, however many follow"
+      (started [dup [(row-put :c "w1" 1 1) (claim "w1" 4 "x1")] [(ev "w2" 6 1)] [(ev "w2" 7 1)]]
+        (fn [r] (is (= [:both :duplicate-key 2] ((juxt :rel :rule :pos) (:failed r))) (pr-str r)))))))
+
+(deftest a-start-past-a-failure-met-admitting-a-key-a-read-had-named-goes-on
+  ;; a key a read named where the definition then held, its rows over the bound the one now declares
+  (let [v (fn [bound] (:ok (vocab/vocabulary
+                            (-> decl
+                                (assoc-in [:base :p] {:key [:s :n] :attrs {:s :string :n :int :v :int}})
+                                (assoc-in [:derived :few] {:group [:s] :key [:s] :fn `one-p :reads {:p {:rel :p :bounded bound}}})
+                                (assoc :admission {:attr :s :admits `admits?} :residency {})))))
+        wide (v 3) narrow (v 1)]
+    (doseq [[what key evict? cut?] [["named, folded whole" "x1" false false]
+                                    ["named, and away at the cut" "x1" true true]
+                                    ["away at the cut under the wider bound" "w1" true true]]
+            tail [[[(row-drop :p key 2)]]
+                  [[(ev "w2" 7 1)] [(ev key 8 1)] [(row-drop :p key 1) (row-put :p key 3 1)] [(row-drop :p key 2)]]]]
+      (testing (str what ", " (count tail) " after")
+        (let [lg (log/in-memory wide) g (groups/open-store (str (tmp) "/store.db"))]
+          (try
+            (log/append! lg [(row-put :p key 1 1) (row-put :p key 2 1) (ev key 1 5)])
+            (let [e (:ok (store/cold-start {:log lg :vocab wide :store g}))]
+              (engine/admit! e [key])
+              (when cut? (engine/flush! e))
+              (when evict? (engine/evict! e [key]) (engine/flush! e)))
+            (run! #(log/append! lg %) tail)
+            (let [{e :ok :as r} (store/cold-start {:log lg :vocab narrow :store g})
+                  failed (when e (engine/settle! e))]
+              (is (some? e) (pr-str r))
+              (is (nil? failed) (pr-str failed))
+              (when (and e (nil? failed))
+                (is (= {[key] {:s key :n 1}} (:ok (engine/read-rel e :few {:s key}))))
+                (is (= (count tail) (dec (get-in (engine/value e) [:state :pos]))))))
+            (finally (groups/close-store! g))))))))
+
+;; A broadcast's row names a key away while the relation reading it is out.
+(defn lit [{:keys [s k]} {:keys [p sig]}] (for [_ (vals p)] {:s s :k k :sigs (count sig)}))
+(defn dark [_ _] [])
+
+(def ^:private with-broadcast
+  (let [own (fn [rel] {:rel rel :by [:s :k] :on [:s :k] :bounded 1})]
+    (:ok (vocab/vocabulary
+          (-> decl
+              (update :base assoc
+                      :lamp {:key [:s :n] :attrs {:s :string :n :int :k :string}}
+                      :sig {:key [:g] :attrs {:g :int :s :string}})
+              (update :derived assoc
+                      :dark {:group [:s :k] :key [:s :k] :fn `dark :reads {:c {:rel :claim :by [:s :target] :on [:s :k] :bounded 9}}}
+                      :lit {:group [:s :k] :key [:s :k] :fn `lit :tier :dark
+                            :reads {:p (own :lamp) :sig {:rel :sig :by [:s] :on [:s] :broadcast true :bounded 9}}})
+              (assoc :admission {:attr :s :admits `admits?} :residency {}))))))
+
+(deftest a-broadcast-naming-a-key-away-reaches-it-while-its-reader-is-out
+  (let [lamp (fn [s n] {:op :assert :rel :lamp :key [s n] :row {:s s :n n :k "a"}})
+        lg (log/in-memory with-broadcast) g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (log/append! lg [(lamp "w1" 1) (lamp "w2" 1)])
+      (let [e (:ok (store/cold-start {:log lg :vocab with-broadcast :store g}))]
+        (engine/flush! e)
+        (engine/evict! e ["w1"])
+        (engine/flush! e))
+      (run! #(log/append! lg %)
+            [[(lamp "w2" 2)] [{:op :assert :rel :sig :key [1] :row {:g 1 :s "w1"}}] [(row-drop :lamp "w2" 2)]])
+      (let [{e :ok :as r} (store/cold-start {:log lg :vocab with-broadcast :store g})]
+        (is (some? e) (pr-str r))
+        (when e
+          (is (= {["w1" "a"] {:s "w1" :k "a" :sigs 1} ["w2" "a"] {:s "w2" :k "a" :sigs 0}}
+                 (:ok (engine/read-rel e :lit {}))))))
+      (finally (groups/close-store! g)))))
+
 ;; Random stretches: :both and :pair fail while two inputs hold one key, :few — which :over reads,
 ;; so it goes and comes back with it — while a slice of :p is over its bound. :sums reads :both.
 
@@ -534,7 +660,7 @@
               (assoc :admission {:attr :s :admits `admits?} :residency {}))))))
 
 (def ^:private side-gen
-  (gen/tuple (gen/elements [:p :q :c :d]) (gen/elements ["w1" "w2"]) (gen/elements [1 2]) gen/boolean))
+  (gen/tuple (gen/elements [:p :q :c :d]) (gen/elements ["w1" "w2" "x1" "x2"]) (gen/elements [1 2]) gen/boolean))
 
 (def ^:private stretch-gen
   (gen/vector (gen/tuple (gen/vector fact-gen 0 2) (gen/vector side-gen 0 2)) 1 18))
@@ -547,7 +673,7 @@
                                                                {:op :assert :rel rel :key [s n] :row {:s s :n n :v (if (= :q rel) (+ 10 n) n)}}
                                                                {:op :retract :rel rel :key [s n]})]))) ) g)
         ;; the sides end as they stand save the failing ones, dropped in the last transaction
-        ends  (for [s ["w1" "w2"] [rel n] [[:q 1] [:q 2] [:d 1] [:d 2] [:p 2]]] {:op :retract :rel rel :key [s n]})
+        ends  (for [s ["w1" "w2" "x1" "x2"] [rel n] [[:q 1] [:q 2] [:d 1] [:d 2] [:p 2]]] {:op :retract :rel rel :key [s n]})
         lg (log/in-memory with-dependents) tlg (log/in-memory with-dependents)
         rels (into compared [:both :pair :sums :few :over])
         rows (fn [e] (into {} (for [rel rels] [rel (:ok (engine/read-rel e rel {}))])))
