@@ -48,7 +48,10 @@
    drivers place none."
   systemd/class-slices)
 
-(defn- systemd-host? [] (boolean ((:available? systemd/driver))))
+(defn- systemd-host?
+  "Whether systemd's driver may have enclosed on this host, whether or not it can be asked now."
+  []
+  (boolean ((:may-have-enclosed? systemd/driver))))
 
 (defn- decide-host
   "Which driver encloses on this host, probed once per process through `call`: systemd's only
@@ -171,7 +174,8 @@
 (defn- other-host-driver
   "The driver that could have enclosed on this host before the one that does now, or nil: which one
    does is decided at each start, so a host whose systemd declined once holds what the userland
-   driver made, and the other way round."
+   driver made, and the other way round. Named even where it cannot be asked now, its bus or its
+   commands gone: its reading then answers Unavailable, never nothing."
   []
   (cond (= :systemd (host-driver)) :darwin
         (systemd-host?)            :systemd))
@@ -188,9 +192,9 @@
                                              [:partial {:optional true} :string]] :Unavailable]]}
   live
   "The ids of every enclosure with a live member on this machine, any command read through `call`;
-   or that they could not be read, and why — never an empty set in its place. Every driver this
-   host can run is read — its own, the one that may have enclosed on it before (`other-host-driver`)
-   and the container runtime's when one answers. A reading its own or the container's could not make
+   or that they could not be read, and why — never an empty set in its place. Every driver that may
+   have enclosed on this host is read — its own, the one that may have before it
+   (`other-host-driver`) and the container runtime's when one answers. A reading its own or the container's could not make
    is the answer, since a partial set would read as enclosures ended. One the other could not is
    `:partial`, saying why, since a systemd that declined to enclose may never answer: none of that
    driver's (`another-drivers?`) is then read as ended for not being listed."

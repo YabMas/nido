@@ -96,8 +96,11 @@
 (defn- default-caps [class]
   (if (= :job class) {:memory (* 12 1024 1024 1024) :tasks 8000} {}))
 
+(defn- linux? []
+  (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux"))
+
 (defn- systemd-run []
-  (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
+  (when (linux?)
     (some (fn [d] (let [f (io/file d "systemd-run")] (when (.canExecute f) (str f))))
           (str/split (or (System/getenv "PATH") "") (re-pattern java.io.File/pathSeparator)))))
 
@@ -352,6 +355,9 @@
   "The operations of this driver, as the Enclosure port dispatches to them."
   {:owns?        #(boolean (re-matches id-pattern (str %)))
    :available?   available?
+   ;; Whether this driver may have enclosed on this host at some start: `available?` answers for now
+   ;; alone, and what it made outlives the bus or the systemd-run it was made through.
+   :may-have-enclosed? #(linux?)
    :probe!       probe!
    :capabilities capabilities
    :new-id       new-id

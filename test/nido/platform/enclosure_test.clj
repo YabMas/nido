@@ -3,7 +3,8 @@
    [owner-ends-enclosure-ends]."
   (:require [clojure.test :refer [deftest is testing]]
             [nido.platform.enclosure :as enclosure]
-            [nido.platform.enclosure.container :as container]))
+            [nido.platform.enclosure.container :as container]
+            [nido.platform.enclosure.systemd :as systemd]))
 
 (def ^:private darwin-id "nido-enc-job-0123456789abcdef")
 (def ^:private systemd-id "nido-jobs-job:x_0123456789abcdef.slice")
@@ -46,6 +47,23 @@
   (testing "the one enclosing here now"
     (on :systemd #(is (:unavailable (enclosure/live (answers {:ps ps-line :systemctl :silent})))))
     (on :darwin #(is (:unavailable (enclosure/live (answers {:ps :silent :systemctl unit-line})))))))
+
+(deftest a-systemd-gone-from-the-host-it-enclosed-on-is-still-asked
+  (let [live (fn [linux?]
+               (with-redefs-fn {#'enclosure/host-driver (constantly :darwin)
+                                #'systemd/linux?        (constantly linux?)
+                                #'systemd/systemd-run   (constantly nil)
+                                #'container/driver (assoc container/driver :present? (constantly false))}
+                 (fn [] (enclosure/live (fn [argv _]
+                                          (if (= "ps" (first argv))
+                                            {:exit 0 :out ps-line :err ""}
+                                            {:not-started true :message "no systemctl"}))))))]
+    (testing "its bus and its systemd-run gone, what it made is unread, not absent"
+      (let [r (live true)]
+        (is (= #{darwin-id} (:live r)))
+        (is (string? (:partial r)))))
+    (testing "a host systemd never encloses on has nothing of its to miss"
+      (is (= {:live #{darwin-id}} (live false))))))
 
 (deftest an-id-no-driver-made-is-no-other-drivers
   (is (false? (enclosure/another-drivers? "e1"))))
