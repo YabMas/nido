@@ -1994,6 +1994,14 @@
     (is (not (str/includes? html "/defer")))
     (is (not (str/includes? html "Needs you ▸")) "and points nowhere else")))
 
+(deftest the-action-bar-links-to-no-other-page
+  (let [html (str (h/html (#'views/pane-action-bar "brian" "ws-1" nil :triage [] nil nil nil false nil
+                                                   [{:id :wake :label "Wake" :kind :mutation}
+                                                    {:id :elsewhere :label "Elsewhere" :kind :link :href "/x"}])))]
+    (is (str/includes? html "/gate/wake"))
+    (is (not (str/includes? html "Elsewhere")))
+    (is (not (str/includes? html "href=")))))
+
 (deftest a-gated-workstream-answers-on-its-card-and-not-beside-it
   (let [html (gate-in-pane (two-question-gate))]
     (is (str/includes? html "class=\"qcard\""))

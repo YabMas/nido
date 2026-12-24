@@ -108,7 +108,7 @@
    free-text reply when a resume action without :input is present and an evidence box when the
    gate is asserted. `:session` labels the resume target, or is nil."
   [{:keys [part action signal] {:keys [project ws-id actions session demote-primary?]} :props}]
-  (let [buttons   (filter #(or (#{:mutation :link} (:kind %)) (:input %)) actions)
+  (let [buttons   (filter #(or (= :mutation (:kind %)) (:input %)) actions)
         free-text (some #(when (and (= :resume (:kind %)) (not (:input %))) %) actions)
         ;; "Answer" is the free text a gate offers when nobody is parked: it is recorded on the
         ;; ledger as the blocker's answer and resumes nobody, so the copy must not promise a resume.
@@ -131,9 +131,7 @@
      (when (seq buttons)
        (into [:div.actions.ask-actions]
              (for [a buttons]
-               (if (= :link (:kind a))
-                 (c/link-button {:emphasis (emphasis (:style a)) :href (:href a) :title (:title a)} (:label a))
-                 (action-button action project ws-id a)))))
+               (action-button action project ws-id a))))
      (when free-text
        [:div.reply
         (c/form-section
