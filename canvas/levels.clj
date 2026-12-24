@@ -187,6 +187,7 @@
             [canvas.ui.catalog-chat :as ui-catalog-chat]
             [canvas.ui.chat-change :as ui-chat-change]
             [canvas.ui.chat-host :as ui-chat-host]
+            [canvas.ui.held :as ui-held]
             [canvas.ui.place :as ui-place]
             [canvas.ui.presentation :as ui-presentation]
             [canvas.ui.side-chat :as ui-side-chat]
@@ -374,6 +375,7 @@
             ui-catalog-chat/ui-catalog-chat
             ui-chat-change/ui-chat-change
             ui-chat-host/ui-chat-host
+            ui-held/ui-held
             ui-place/ui-place
             ui-presentation/ui-presentation
             ui-side-chat/ui-side-chat

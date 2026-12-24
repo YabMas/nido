@@ -30,7 +30,15 @@
   {:evidence "round" :owner host-model :reads [host-model] :kind "guarantee" :source "judged"})
 
 (Claim host-read-cached-off-tick
-  "ui-server calls platform-host's read-host on the request path, for the volume ~/.nido lives on, at most once per 4 seconds, and answers every request for the Operations host card — every viewer — from a reading taken no more than 4 seconds before it; a failed or thrown read is caught and the card says the host could not be read. The card is a live glance: the Machine page it links to renders the metrology store's history, a separate reading on purpose, and never this one."
+  "ui-server answers every request for the Operations host card — every viewer — with the newest reading of the host held, for the volume ~/.nido lives on, and never reads it in the request: a request that finds the reading due starts its renewal in the background [request-never-waits-on-a-reading], and the card says when the reading was taken once it is old, and that the last refresh failed where it did [failed-renewal-is-told]; before the first reading it says it is being read, and where none ever succeeded that the host could not be read. The card is a live glance: the Machine page it links to renders the metrology store's history, a separate reading on purpose, and never this one."
+  {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+
+(Claim operations-home-goes-through-no-history
+  "No request for the Operations home or its fragment goes through every recovery, refused session destroy or landing recorded: the session-recovery card and the notices of refused destroys and of flaky tests are shown from the reading of each held. Before its first reading the card says it is being read and a notice says nothing; a notice whose newest reading failed says it could not be read. The Session recovery page reads the recoveries on its own request, so it shows what was recorded a moment before."
+  {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+
+(Claim operations-pages-measure-nothing
+  "No request for an Operations page, its fragment or the ops panel measures the host, the memory gate, the sessions' processes or the release's standing itself: each is shown from the reading held, however old, and a renewal reads the gate through its shared status, so no reading a page shows measures the CPU. The Update action's own check of the release is not a page's request: it is made when a person presses it."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim host-card-opens-its-page

@@ -10,21 +10,22 @@
   (:require [nido.core.client :as client]
             [nido.platform.admission :as admission]))
 
-(defn ^{:malli/schema [:=> [:cat]
+(defn ^{:malli/schema [:=> [:cat [:? :map]]
                        [:map {:closed true}
                         [:queues {:optional true} [:vector :map]]
                         [:unreadable {:optional true} :string]
                         [:gate :map]]]}
   now
   "The queues now: {:queues [queue …] :gate status}, each queue as `nido.core.buffer/queues` reads
-   it and the gate as `nido.platform.admission/status` does — or :unreadable, saying why, in place
-   of :queues when the core could not be read. The gate is read either way: it lives in files on
-   the machine, not in the core."
-  []
-  (let [r    (client/queues)
-        gate (admission/status)]
-    (cond
-      (client/unavailable? r) {:unreadable (str "the core did not answer: " (get-in r [:unavailable :message]))
-                               :gate gate}
-      (:error r)              {:unreadable (str "the core refused the read: " (pr-str (:error r))) :gate gate}
-      :else                   {:queues (:queues r) :gate gate})))
+   it and the gate as `gate`, the GateStatus the caller read, or with none given as
+   `nido.platform.admission/status` answers it — or :unreadable, saying why, in place of :queues
+   when the core could not be read. The gate is read either way: it lives in files on the machine,
+   not in the core."
+  ([] (now (admission/status)))
+  ([gate]
+   (let [r (client/queues)]
+     (cond
+       (client/unavailable? r) {:unreadable (str "the core did not answer: " (get-in r [:unavailable :message]))
+                                :gate gate}
+       (:error r)              {:unreadable (str "the core refused the read: " (pr-str (:error r))) :gate gate}
+       :else                   {:queues (:queues r) :gate gate}))))

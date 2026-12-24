@@ -60,7 +60,7 @@
    again in the background, how an update is started so that the dashboard it restarts does not
    end it, and where the update runs' output is kept.
 
-   Its interface: `target`, `standing`, `update!`, `last-update`."
+   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`."
   {:child [ReleaseStanding UpdateOutcome]}
   (Operation target
     "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
@@ -75,6 +75,10 @@
      it starts one in the background and answers without waiting for it."
     {:signature [:=> [:catn] ReleaseStanding]
      :delegates [target release/paths release/current-release release/release-base release/release-source jj/jj! jj/fetch-origin! jj/origin-fetch]})
+  (Operation standing-at
+    "A standing read earlier, with whether it is fresh judged at a given moment: what a surface
+     shows of one it holds."
+    {:signature [:=> [:catn [:standing ReleaseStanding] [:now :int]] ReleaseStanding]})
   (Operation update!
     "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
      newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting

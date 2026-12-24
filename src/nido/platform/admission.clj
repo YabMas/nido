@@ -463,6 +463,17 @@
       (.lock ch)
       (f))))
 
+(defn- mac? []
+  (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
+
+(defn- shared-cpu-busy
+  "The CPU reading every process on the host shares, as it was last written, however old:
+   `{:at <epoch ms> :cores n}`, or nil where there is none."
+  []
+  (try (let [r (edn/read-string (slurp (cpu-busy-file)))]
+         (when (and (map? r) (number? (:cores r)) (int? (:at r))) r))
+       (catch Exception _ nil)))
+
 (defn ^{:malli/schema [:=> [:cat :int] [:maybe :double]]}
   measured-cpu-busy
   "The CPU busy on this macOS host of `cores`, in cores, averaged over about a minute: what
@@ -475,14 +486,13 @@
    CPU-runnable work: on 2026-12-14 it read 12-19 on a 14-core host whose nido processes used 4-5
    cores, and held every fukan reading 200-260s waiting for it to fall below 10."
   [cores]
-  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+  (when (mac?)
     (try
       (with-cpu-busy-lock
        (fn []
         (let [f      (cpu-busy-file)
               now    (System/currentTimeMillis)
-              before (try (let [r (edn/read-string (slurp f))] (when (and (map? r) (number? (:cores r))) r))
-                          (catch Exception _ nil))]
+              before (shared-cpu-busy)]
           (if (and before (< (- now (long (:at before))) cpu-busy-fresh-ms))
             (double (:cores before))
             (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/usr/sbin/iostat" "-c" "2" "-w" "1")
@@ -530,23 +540,39 @@
          :load  (if (number? (:load r)) (double (:load r)) 0.0)
          :cores (if (pos-int? (:cores r)) (:cores r) (.availableProcessors (Runtime/getRuntime)))}))))
 
+(def ^:private ^:dynamic *measure-cpu?*
+  "Whether a reading of the host measures the CPU where no file gives it. `shared-status` alone
+   binds it false."
+  true)
+
+(defn- cpu-load
+  "The CPU busy of host reading `h`, in cores, as `{:load n}`, nil where nothing gives it: /proc's
+   1-minute load average where there is one; on macOS what the processors measured
+   (`measured-cpu-busy`), its load average, `average`, only if that failed — or, where no
+   measurement is to be made, the shared reading as it is, with the time it was taken, `:load-at`."
+  [h average]
+  (let [proc (get-in h [:load :one])]
+    (cond
+      proc            {:load proc}
+      *measure-cpu?*  {:load (or (measured-cpu-busy (:cores h)) average)}
+      (mac?)          (let [{:keys [cores at]} (shared-cpu-busy)] {:load cores :load-at at})
+      :else           {:load average})))
+
 (defn- ^:dynamic *read-host*
   "One reading: `{:available-bytes :pressure :processes :load :cores}` — each but `:cores` nil
    where the host will not give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc,
    or on macOS from `ps` (`read-darwin-processes`): a process container's memory is read from it. `:load` is the CPU busy, in cores: the 1-minute load average where /proc gives
-   it, the measured minute average on macOS (`measured-cpu-busy`). A gate of its own
+   it, the measured minute average on macOS (`cpu-load`). A gate of its own
    may declare its reading instead (`declared-reading`)."
   []
   (or (declared-reading (str (*root*)) (System/getenv reading-env))
       (let [h (host/read-host {:path (System/getProperty "user.home")})
             d (when-not (and (get-in h [:memory :available-bytes]) (get-in h [:load :one])) (read-darwin))]
-        {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
-         :pressure        (or (read-pressure) (:pressure d))
-         :processes       (or (:processes h) (read-darwin-processes))
-         ;; CPU busy, in cores: /proc's load average where there is one; on macOS what the
-         ;; processors measured (`measured-cpu-busy`), its load average only if that failed
-         :load            (or (get-in h [:load :one]) (measured-cpu-busy (:cores h)) (:load d))
-         :cores           (:cores h)})))
+        (merge {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
+                :pressure        (or (read-pressure) (:pressure d))
+                :processes       (or (:processes h) (read-darwin-processes))
+                :cores           (:cores h)}
+               (cpu-load h (:load d))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Records
@@ -1910,23 +1936,34 @@
    waiter, the waiters in the order they will be admitted; and `:unparsed`, the description files
    that do not parse, where there are any — read as no start, so a person can see and remove them."
   []
-  (let [{:keys [available-bytes pressure load cores]} (*read-host*)
+  (let [{:keys [available-bytes pressure load load-at cores]} (*read-host*)
         {:keys [records unparsed]} (read-descriptions)
         cap        (cpu-capacity cores)
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
                      (nil? pressure)        (conj :pressure)
-                     (nil? load)            (conj :load))]
+                     (and (nil? load) *measure-cpu?*) (conj :load))]
     (cond-> {:measured?       (empty? unmeasured)
              :pressure        pressure
              :available-bytes available-bytes
-             :cpu             {:capacity cap
-                               :load     (when load (long (Math/ceil (* 100 (double load)))))
-                               :reserved (reduce + 0 (vals (cpu-owed cap records)))}
+             :cpu             (cond-> {:capacity cap
+                                       :load     (when load (long (Math/ceil (* 100 (double load)))))
+                                       :reserved (reduce + 0 (vals (cpu-owed cap records)))}
+                                load-at (assoc :load-at load-at))
              :leases          (mapv ->lease (filter #(= :admitted (:state %)) records))
              :waiters         (mapv ->waiter (sort-by precedence (filter #(= :waiting (:state %)) records)))}
       (seq unmeasured) (assoc :unmeasured unmeasured)
       (seq unparsed)   (assoc :unparsed unparsed))))
+
+(defn ^{:malli/schema [:=> [:cat] :GateStatus]}
+  shared-status
+  "The gate now, as `status` answers it, for a reader that decides nothing by it and so measures no
+   CPU: on macOS its CPU's :load is the reading the host's processes share, as it is, however old,
+   with the time it was taken as :load-at — nil, with no :load-at, where none was ever written.
+   That is no reading the gate could not take, so it is not named :unmeasured: an admission
+   measures for itself."
+  []
+  (binding [*measure-cpu?* false] (status)))
 
 ;; ---------------------------------------------------------------------------
 ;; The census: what runs around the gate

@@ -472,6 +472,15 @@
                                          :why "read from its live members' /proc/<pid>/io"})
                               (c/figure {:state :unavailable
                                          :why "the gate keeps no history of who waited"})])}]}
+   {:name "as-of"
+    :note "When a value shown was taken, said only where it is old or could not be renewed; the
+           reason a renewal failed is its title."
+    :scenes [{:title "old, refresh failed, never read"
+              :note "A value that is current says nothing."
+              :render #(into [:div.scene-rail]
+                             [(c/as-of {:at 1798113730000 :old? true})
+                              (c/as-of {:at 1798113730000 :old? true :failed "no answer within 30 s"})
+                              (c/as-of {:at nil :failed "jj exited 1"})])}]}
    {:name "steps"
     :note "A sequence in a row, each step done, current or ahead; the current one is the page's
            current step to assistive technology."

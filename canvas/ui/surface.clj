@@ -18,6 +18,7 @@
             [canvas.integration.acp :as acp]
             [canvas.libraries.ui :as lib]
             [canvas.session.chat :as chat]
+            [canvas.ui.held :as held :refer [Taken]]
             [canvas.ui.presentation :as presentation]
             [canvas.ui.structure :as structure]
             [canvas.ui.domain :as domain]
@@ -72,7 +73,8 @@
    meter that shows a fraction (the fleet bar's fill), the sparkline that draws a series (a
    drain's census trend), the tabs that link a page's views, the stat that shows one key figure,
    the steps that show a sequence and where it stands, the chart that draws readings over time with marks (a drain's
-   burndown), the figure that shows one measured number, partial or unavailable with why, and the
+   burndown), the figure that shows one measured number, partial or unavailable with why, the words
+   that say when an old value was taken and that renewing it failed, and the
    hidden and file inputs.
 
    Its interface is one public function per kind, returning that control's hiccup over the
@@ -130,6 +132,10 @@
     "One measured number as text: whole, partial (marked, with why) or unavailable (a dash, with
      why) — so a partial figure never reads as a whole one, nor a missing one as zero."
     {:signature [:=> [:catn [:attrs :map]] :any]})
+  (Operation as-of
+    "When a value shown was taken, where it is old or could not be renewed, and that its last
+     renewal failed, with why — or nothing where neither holds."
+    {:signature [:=> [:catn [:taken :map]] :any]})
   (Operation hidden-input "A value the page's script writes and a signal reads."
     {:signature [:=> [:catn [:attrs :map]] :any]})
   (Operation file-input "The hidden file picker a visible control opens."
@@ -462,7 +468,7 @@
   (Operation fire-signal "The signal name for one field of a fire form."
     {:signature [:=> [:catn [:trigger-name :any] [:k :keyword]] :string]})
   (Operation fleet-card "What the fleet costs, and whether another session fits."
-    {:signature [:=> [:catn [:fleet [:maybe :map]] [:scope [:? [:maybe :string]]]] :any]})
+    {:signature [:=> [:catn [:fleet [:maybe :map]] [:scope [:? [:maybe :string]]] [:taken [:? [:maybe Taken]]]] :any]})
   (Operation ops-panel-fragment "The ambient ops chrome: daemon, halt, breakers — each open one saying how many fires it holds — the held fires awaiting a person's Fire or Discard ([held-fire-decided]), triggers, fleet."
     {:signature [:=> [:catn [:ctx :map]] :any] :delegates [fleet-card fire-signal]})
   (Operation shell
@@ -513,7 +519,8 @@
   (Operation operations-home-cards
     "One card per operational concern — its name, whether it needs a person, a line or two —
      read from the same values its own page renders, so a card and its page cannot disagree.
-     A concern that could not be read says so on its card rather than reading as zero; the
+     A concern that could not be read says so on its card rather than reading as zero, and a held
+     one says when it was read once it is old or could not be renewed; the
      review-queue card appears only where some project declares the grooming trigger, and the
      nido release card says whether the clutch's release is current or behind nido's main, never
      current over a fetch of origin that is not fresh. The schedules card appears only where some
@@ -522,8 +529,8 @@
      them, the operational notices — host casualties to revive — each only
      when there is one: what nido wants a person to know that is no workstream's question."
     {:signature [:=> [:catn [:recovery [:maybe :map]] [:queues [:maybe [:vector :map]]]
-                  [:notices [:maybe :map]] [:host HostModel] [:release [:maybe ReleaseStanding]]
-                  [:schedules [:maybe :map]]] :any]})
+                  [:notices [:maybe :map]] [:host [:maybe HostModel]] [:release [:maybe ReleaseStanding]]
+                  [:schedules [:maybe :map]] [:ages [:? [:maybe :map]]]] :any]})
   (Operation schedules-fragment
     "Every scheduled trigger, one row each: its project and name, its cadence and missed-fire
      policy, whether it is enabled, paused, halted or a dry run, the next fire, and the last
@@ -538,10 +545,10 @@
     "The clutch's nido release: which release runs, the main commit it contains, origin's main as
      last fetched and when, how far behind it is, how the newest update went, and — while the
      release is behind and no update runs — the action that starts one."
-    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]]] :string]})
+    {:signature [:=> [:catn [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :string]})
   (Operation release-page
     "The nido release page: release-fragment, refreshed by a poll."
-    {:signature [:=> [:catn [:ctx :map] [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]]] :any]
+    {:signature [:=> [:catn [:ctx :map] [:standing [:maybe ReleaseStanding]] [:last-update [:maybe UpdateOutcome]] [:taken [:? [:maybe Taken]]]] :any]
      :delegates [shell release-fragment]})
   (Operation review-queue-fragment
     "Each project's latest review-queue grooming: where it stands, the levers that fit that
@@ -565,27 +572,27 @@
      beside them, the top consumers by owner, the rollups, the cost of each landed change, the
      idle-resident sessions and the gate, waste and saturation — each figure as the model gives
      it, a partial or unavailable one saying why."
-    {:signature [:=> [:catn [:machine [:maybe MachineModel]]] :string]})
+    {:signature [:=> [:catn [:machine [:maybe MachineModel]] [:taken [:? [:maybe Taken]]]] :string]})
   (Operation machine-page
     "The machine on its own page: tabs for the window, kept in the URL, over the model's body."
-    {:signature [:=> [:catn [:ctx :map] [:machine [:maybe MachineModel]]] :any]
+    {:signature [:=> [:catn [:ctx :map] [:machine [:maybe MachineModel]] [:taken [:? [:maybe Taken]]]] :any]
      :delegates [shell machine-fragment]})
   (Operation queues-fragment
     "The Queues page's body: each resource of the catalogue a Job holds or waits on, those with
      waiters first, with its holders and its waiters in admission order; the machine's memory gate;
      and each JobType's queue time over the window — each as the queues read model gives it."
-    {:signature [:=> [:catn [:model :map]] :string]})
+    {:signature [:=> [:catn [:model [:maybe :map]] [:ages [:? [:maybe :map]]]] :string]})
   (Operation queues-page
     "The queues on their own page, its body polled every five seconds."
-    {:signature [:=> [:catn [:ctx :map] [:model :map]] :any]
+    {:signature [:=> [:catn [:ctx :map] [:model [:maybe :map]] [:ages [:? [:maybe :map]]]] :any]
      :delegates [shell queues-fragment]})
   (Operation spend-fragment
     "The Spend page's body: the model's sections, each partial or unavailable figure saying why."
-    {:signature [:=> [:catn [:spend [:maybe SpendModel]]] :string]})
+    {:signature [:=> [:catn [:spend [:maybe SpendModel]] [:taken [:? [:maybe Taken]]]] :string]})
   (Operation spend-page
     "Where tokens and wall clock went, on its own page under Operations: the window and subject
      kept in the URL, over the model's body."
-    {:signature [:=> [:catn [:ctx :map] [:spend [:maybe SpendModel]]] :any]
+    {:signature [:=> [:catn [:ctx :map] [:spend [:maybe SpendModel]] [:taken [:? [:maybe Taken]]]] :any]
      :delegates [shell spend-fragment]})
   (Operation recovery-page "Session recovery on its own page."
     {:signature [:=> [:catn [:ctx :map] [:recovery [:maybe :map]]] :any]
@@ -654,7 +661,8 @@
    HIDES which reads a request needs and in what scope it reads them, and how the gates and the
    side chats' unseen anchors are combined into the tally of what needs the person, by project
    and kind — counted once per request and handed to the page's chrome, which reads its counts,
-   lists and drop-down marks from it.
+   lists and drop-down marks from it — and which readings an Operations page shows are held
+   between requests, how often each is renewed and how long that may take.
 
    `read-rail-daemon` is a named seam over the daemon reading so a test can stub it."
   (Operation read-rail-daemon "The rail's daemon reading. A stubbing seam."
@@ -697,7 +705,8 @@
                  structure/ensure! structure/forward
                  domain/ensure! domain/forward
                  presentation/target presentation/forward
-                 control-release/standing control-release/update! control-release/last-update]})
+                 held/newest
+                 control-release/standing control-release/standing-at control-release/update! control-release/last-update]})
   (Operation coalesce-polls
     "Wrap a handler so concurrent requests for the same polling fragment, reading the same parts
      of the request, share one computation of its response instead of each computing it."

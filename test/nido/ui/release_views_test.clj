@@ -61,3 +61,22 @@
     (is (= "bbbbbbbbbbbb" (row read-standing)))
     (is (= "could not be read" (row (assoc read-standing :target "release/2026-12-16-2" :origin-main nil))))
     (is (= "cccccccccccc" (row (assoc read-standing :target "release/2026-12-16-2" :origin-main "cccccccccccccccc"))))))
+
+(deftest a-held-value-says-its-age-and-that-its-renewal-failed
+  (let [grid (fn [release taken]
+               (str (views/operations-home-fragment
+                     (views/operations-home-cards nil [] {} host release no-schedules {:host {:at 1 :old? false} :release taken}))))
+        now  (System/currentTimeMillis)]
+    (is (str/includes? (grid nil {:at nil}) ">reading<") "before the first value")
+    (is (not (str/includes? (grid read-standing {:at now :old? false}) "as of ")) "a value that is current says nothing")
+    (let [old (grid read-standing {:at now :old? true})]
+      (is (re-find #"as of (?:\d+ \w+ )?\d\d:\d\d:\d\d" old))
+      (is (not (str/includes? old "last refresh failed")) "merely old is not failed"))
+    (let [failed (grid read-standing {:at now :old? false :failed "jj exited 1"})]
+      (is (str/includes? failed "as of "))
+      (is (str/includes? failed "last refresh failed"))
+      (is (str/includes? failed "jj exited 1")))
+    (let [never (grid nil {:at nil :failed "jj exited 1"})]
+      (is (str/includes? never "could not be read"))
+      (is (str/includes? never "last refresh failed")))
+    (is (str/includes? (views/release-fragment read-standing nil {:at now :old? true}) "as of "))))

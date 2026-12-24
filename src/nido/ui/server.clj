@@ -35,6 +35,7 @@
             [nido.ui.components.ask :as ask]
             [nido.ui.components.drain :as drain]
             [nido.ui.forms :as forms]
+            [nido.ui.held :as held]
             [nido.ui.live :as live]
             [nido.ui.views :as views]
             [nido.ui.view-state :as view-state]
@@ -305,53 +306,64 @@
       (str (views/workstreams-fragment screen)
            (rail-status (:scope screen) (:tally screen)))))))
 
-(defn- fleet-context
-  "The fleet card's facts, or nil if they could not be gathered.
+(def ^:private live-bound-ms
+  "How long a renewal of a live reading — the host, the sessions, the queues, the release — may take
+   before it has failed: well past what its probes take on a loaded host."
+  30000)
 
-   Wrapped because this is the only entry in the ops context that shells out
-   (`lsof` twice, `ps` once, ~150ms). The panel it rides in carries halt/resume
-   and breaker-clear — the levers you reach for when something is already
-   wrong — so a memory readout that threw would take the emergency controls
-   down with it. Failing to nil costs one card.
+(defn- read-fleet
+  "The fleet card's facts, read now: `lsof` twice and `ps` once.
 
    `totals` is asked for no project on purpose: its `:typical` estimates the
    cost of an INCOMING session, and this card is not about one. Without it
    `over-budget?` reads as \"the machine is already past the line\", which is
    what ambient chrome should say."
+  [_]
+  (let [rows (fleet/snapshot)
+        t    (fleet/totals rows nil)]
+    (assoc (select-keys t [:sessions :fleet :in-use :machine])
+           :over?       (fleet/over-budget? t)
+           :signals-ok? (fleet/signals-ok? rows)
+           :candidates  (vec (fleet/candidates rows)))))
+
+(defn- fleet-context
+  "The fleet card's facts as last read and when, `[facts Taken]`, the facts nil before the first.
+
+   The panel it rides in carries halt/resume and breaker-clear — the levers you reach for when
+   something is already wrong — so no request for it waits on this reading, and one that fails
+   costs this card alone. Renewed at under the panel's 5 s poll, so each poll starts one."
   []
-  (try
-    (let [rows (fleet/snapshot)
-          t    (fleet/totals rows nil)]
-      (assoc (select-keys t [:sessions :fleet :in-use :machine])
-             :over?       (fleet/over-budget? t)
-             :signals-ok? (fleet/signals-ok? rows)
-             ;; Each candidate carries whatever its own stop is doing. Resolved at
-             ;; RENDER rather than on click: a row that cannot be acted on has to
-             ;; say so before it is pressed, not after.
-             :candidates  (mapv (fn [c]
-                                  (let [{:keys [state error-msg]}
-                                        (dev/current-app-state (:instance-id c))]
-                                    (cond-> c
-                                      (= :stopping state) (assoc :pending? true)
-                                      (= :failed state)   (assoc :error-msg error-msg))))
-                                (fleet/candidates rows))))
-    (catch Throwable _ nil)))
+  (let [[facts taken] (held/newest :fleet {:every-ms 4000 :bound-ms live-bound-ms :read read-fleet})]
+    ;; Each candidate carries whatever its own stop is doing. Resolved at
+    ;; RENDER rather than on click: a row that cannot be acted on has to
+    ;; say so before it is pressed, not after.
+    [(some-> facts
+             (update :candidates
+                     (partial mapv (fn [c]
+                                     (let [{:keys [state error-msg]}
+                                           (dev/current-app-state (:instance-id c))]
+                                       (cond-> c
+                                         (= :stopping state) (assoc :pending? true)
+                                         (= :failed state)   (assoc :error-msg error-msg)))))))
+     taken]))
 
 (defn- ops-context
   "What the ops panel shows, for a page focused on project `scope`."
   [scope]
-  {:scope    scope
-   :daemon   (read-rail-daemon)
-   :halt     (control/halt-info)
-   :fleet    (fleet-context)
-   :breakers (control/tripped-triggers)
-   :held     (try (control/held-fires) (catch Throwable _ []))
-   :triggers (into {}
-                   (for [[pname _] (project/list-projects)]
-                     [(keyword pname)
-                      (->> (control/triggers-for (keyword pname))
-                           (filter #(= :manual (-> % :source :type)))
-                           vec)]))})
+  (let [[fleet taken] (fleet-context)]
+    {:scope       scope
+     :daemon      (read-rail-daemon)
+     :halt        (control/halt-info)
+     :fleet       fleet
+     :fleet-taken taken
+     :breakers    (control/tripped-triggers)
+     :held        (try (control/held-fires) (catch Throwable _ []))
+     :triggers    (into {}
+                        (for [[pname _] (project/list-projects)]
+                          [(keyword pname)
+                           (->> (control/triggers-for (keyword pname))
+                                (filter #(= :manual (-> % :source :type)))
+                                vec)]))}))
 
 (defn- feed-position
   "The recovery feed position a request names in ?feed=, or nil for the newest."
@@ -400,61 +412,77 @@
 
 ;; ── the host ─────────────────────────────────────────────────────────────────
 
-(def ^:private host-max-age-ms
-  "How old a host reading may be when a request is answered from it. Under the home's 5 s poll, so
-   each poll sees a fresh reading, and every viewer and the page within it share one."
-  4000)
-
 (def ^:private host-rate-window-ms
   "How old the previous reading may be and still measure the coordinator's CPU share against. A
    page opened after an hour unwatched would otherwise show the hour's average as now."
   30000)
 
-(defonce ^:private host-readings
-  ;; {:read-ns <System/nanoTime of the last attempt> :current <HostReading or nil> :previous <HostReading>}
-  ;; — the last attempt and the last two reads, kept only because a CPU share is a rate. The attempt
-  ;; is timed apart from the reading, so a read that failed is served as unreadable until the
-  ;; interval passes rather than retried on every request; it is timed on the monotonic clock, so a
-  ;; wall clock set back cannot keep a reading fresh. Read on the request path, never on the
-  ;; coordinator's tick.
-  (atom nil))
+(defn- read-host-now
+  "The host read now, with the coordinator's pid and the gate's status beside it, and the reading
+   `before` holds as :previous where it is recent, because a CPU share is a rate. A gate that cannot
+   be read costs its own line, never the host's figures."
+  [before]
+  (let [pid  (try (control/coordinator-pid) (catch Throwable _ nil))
+        now  (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
+        then (:current before)]
+    {:current  now
+     :previous (when (and then (<= 0 (- (:at-ms now) (:at-ms then)) host-rate-window-ms)) then)
+     :pid      pid
+     :gate     (try (admission/shared-status) (catch Throwable _ nil))}))
 
 (defn- host-model
-  "The host card's model, from a read attempted no more than `host-max-age-ms` before — the
-   memory gate's status read with it. A read that throws costs the card its figures, never the
-   page."
+  "The host card's model from the host as last read, and when: `[HostModel Taken]`, the model nil
+   before the first. Renewed at under the home's 5 s poll, so each poll starts one."
   []
-  (let [pid (try (control/coordinator-pid) (catch Throwable _ nil))
-        {:keys [current previous gate]}
-        (locking host-readings
-          (let [{:keys [read-ns current] :as held} @host-readings
-                now-ns (System/nanoTime)
-                age-ms (when read-ns (quot (- now-ns read-ns) 1000000))]
-            (if (and age-ms (< age-ms host-max-age-ms))
-              held
-              (let [r (try (host/read-host {:path (core/nido-home) :cpu-pids (if pid #{pid} #{})})
-                           (catch Throwable _ nil))]
-                (reset! host-readings
-                        {:read-ns  now-ns
-                         :current  r
-                         :gate     (try (admission/status) (catch Throwable _ nil))
-                         :previous (when (and current (< age-ms host-rate-window-ms))
-                                     current)})))))]
-    (try (host-view/host-model current previous pid {:gate gate})
-         (catch Throwable _ {:unreadable :host}))))
+  (let [[{:keys [current previous pid gate]} taken]
+        (held/newest :host {:every-ms 4000 :bound-ms live-bound-ms :read read-host-now})]
+    [(when current
+       (try (host-view/host-model current previous pid {:gate gate})
+            (catch Throwable _ {:unreadable :host})))
+     taken]))
+
+;; ── the queues ───────────────────────────────────────────────────────────────
+
+(def ^:private cpu-reading-every-ms
+  "How often Metrology's fast pass renews the CPU reading a page takes from the gate's directory."
+  15000)
+
+(defn- queues-model
+  "The queues as last read and when, `[model ages]`: the model nil before the first, and ages the
+   page's Taken as :queues and, where the gate's CPU is the shared reading, that reading's own as
+   :cpu."
+  []
+  (let [[model taken] (held/newest :queues {:every-ms 4000 :bound-ms live-bound-ms
+                                            :read (fn [_] (queues-view/read-at (System/currentTimeMillis)
+                                                                               (admission/shared-status)))})
+        cpu-at        (get-in model [:gate :cpu :load-at])]
+    [model (cond-> {:queues taken}
+             cpu-at (assoc :cpu {:at cpu-at :old? (> (- (System/currentTimeMillis) cpu-at)
+                                                     (* 2 cpu-reading-every-ms))}))]))
+
+;; ── the release ──────────────────────────────────────────────────────────────
+
+(defn- release-standing
+  "The clutch's ReleaseStanding as last read, its freshness judged now, and when it was read:
+   `[ReleaseStanding Taken]`, the standing nil before the first."
+  []
+  (let [[standing taken] (held/newest :release {:every-ms 15000 :bound-ms live-bound-ms
+                                                :read (fn [_] (control-release/standing))})]
+    [(some-> standing (control-release/standing-at (System/currentTimeMillis))) taken]))
+
+(defn- last-update []
+  (try (control-release/last-update) (catch Throwable _ nil)))
 
 ;; ── the machine ──────────────────────────────────────────────────────────────
 
-(def ^:private machine-max-age-ms
-  "How old a window's machine model may be before a request asks for a newer one. Computing one
-   reads an hour of raw points, every series' history and every project's records, so it is
-   done at most this often per window, never on the request path."
+(def ^:private model-every-ms
+  "How old a Machine or Spend model may be before a request asks for a newer one. Computing one
+   reads an hour of raw points or a window of rows, so it is done at most this often per subject."
   60000)
 
-(defonce ^:private machine-models
-  ;; {window {:model <MachineModel> :at <epoch ms it was asked for> :computing? bool}} — the newest
-  ;; model of each window, and whether one is being computed.
-  (atom {}))
+(def ^:private model-bound-ms
+  "How long computing a Machine or Spend model may take before it has failed."
+  600000)
 
 (defn- machine-window
   "The window a request names in ?window=, the hour when it names none it knows."
@@ -468,39 +496,18 @@
   [window]
   (let [fleet (try (let [rows (fleet/snapshot)] {:readable? (fleet/signals-ok? rows) :rows rows})
                    (catch Throwable _ nil))
-        gate (try (admission/status) (catch Throwable _ nil))
+        gate (try (admission/shared-status) (catch Throwable _ nil))
         root (str (fs/path (core/nido-home) "metrology"))]
-    (try (machine-view/model (machine-view/gather root (System/currentTimeMillis) window {:fleet fleet :gate gate}))
-         (catch Throwable t {:unreadable (str "the model could not be computed: " (or (ex-message t) (.getName (class t))))}))))
+    (machine-view/model (machine-view/gather root (System/currentTimeMillis) window {:fleet fleet :gate gate}))))
 
 (defn- machine-model
-  "The newest model computed for `window`, nil before its first; asking for one older than
-   `machine-max-age-ms` starts a newer one off the request path, unless one is being computed —
-   so a window's model is computed at most once a minute, whoever asks."
+  "The newest model computed for `window` and when, `[MachineModel Taken]`, the model nil before
+   its first."
   [window]
-  (let [now (System/currentTimeMillis)
-        [before _] (swap-vals! machine-models
-                               (fn [m] (let [{:keys [at computing?]} (get m window)]
-                                         (if (or computing? (and at (< (- now at) machine-max-age-ms)))
-                                           m
-                                           (update m window assoc :at now :computing? true)))))
-        {:keys [at computing?]} (get before window)]
-    (when-not (or computing? (and at (< (- now at) machine-max-age-ms)))
-      (future
-        (let [model (compute-machine window)]
-          (swap! machine-models update window assoc :model model :computing? false))))
-    (get-in @machine-models [window :model])))
+  (held/newest [:machine window] {:every-ms model-every-ms :bound-ms model-bound-ms
+                                  :read (fn [_] (compute-machine window))}))
 
 ;; ── spend ────────────────────────────────────────────────────────────────────
-;; The Spend page reads a model computed off the request path, at most once a minute per window
-;; and subject: a request that finds it older starts one read in the background and is answered
-;; with the model it holds, or with none while the first is still being read.
-
-(def ^:private spend-max-age-ms 60000)
-
-(defonce ^:private spend-models
-  ;; {[days ws] {:at <ms the model was asked for> :model <SpendModel or nil> :reading? bool}}
-  (atom {}))
 
 (defn- spend-subject
   "The window and subject the Spend page's query asks for: `days` back from now (1 unless it
@@ -513,46 +520,56 @@
 
 (defn- spend-query [[days ws]] (str "days=" days (when ws (str "&ws=" ws))))
 
-(defn- spend-model
-  "The spend model for `subject` as last read — nil until a first read finishes — starting a read
-   in the background when the one held is older than `spend-max-age-ms` and none is running."
-  [[days ws :as subject]]
-  (let [now   (System/currentTimeMillis)
-        due?  (fn [h] (and (not (:reading? h))
-                           (or (nil? h) (> (- now (:at h 0)) spend-max-age-ms))))
-        [before _] (swap-vals! spend-models
-                               (fn [m] (if (due? (get m subject)) (assoc-in m [subject :reading?] true) m)))
-        held  (get before subject)]
-    (when (due? held)
-      (future
-        (let [m (try (spend-view/model
-                      (spend-view/gather (str (core/nido-home)) now
+(defn- compute-spend [[days ws]]
+  (let [now (System/currentTimeMillis)]
+    (spend-view/model (spend-view/gather (str (core/nido-home)) now
                                          (cond-> {:from (- now (* days 86400000)) :to now}
-                                           ws (assoc :ws ws))))
-                     (catch Throwable _ nil))]
-          (swap! spend-models assoc subject {:at now :model (or m (:model held)) :reading? false}))))
-    (:model held)))
+                                           ws (assoc :ws ws))))))
+
+(defn- spend-model
+  "The newest spend model computed for `subject` and when, `[SpendModel Taken]`, the model nil
+   before its first."
+  [subject]
+  (held/newest [:spend subject] {:every-ms model-every-ms :bound-ms model-bound-ms
+                                 :read (fn [_] (compute-spend subject))}))
 
 (defn- schedules-model
   "Every scheduled trigger as the schedules view reads it, nil when it could not be read."
   []
   (try (schedules-view/schedules) (catch Throwable _ nil)))
 
+(defn- held-of-records
+  "The reading `k` the home shows of nido's records, `read` taking it, and when it was taken. Each
+   goes through everything recorded so far, so no request takes one itself."
+  [k read]
+  (held/newest k {:every-ms 4000 :bound-ms live-bound-ms :read (fn [_] (work/with-request-read read))}))
+
+(defn- held-notices
+  "What a notice says of the list `read` answers, as last read: nothing before its first reading, nil
+   once a reading fails, which the notice says, until one succeeds."
+  [k read]
+  (let [[found {:keys [at failed]}] (held-of-records k read)]
+    (cond failed nil, at found, :else [])))
+
 (defn- operations-home-cards []
-  ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
-  ;; unreadable record costs its notice, never the page.
-  (views/operations-home-cards (session-recovery nil)
-                               (review-queues)
-                               {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
-                                :refused    (try (work/refused-sessions) (catch Throwable _ nil))
-                                :flaky      (try (work/flaky-tests) (catch Throwable _ nil))}
-                               (host-model)
-                               (try (control-release/standing) (catch Throwable _ nil))
-                               (schedules-model)))
+  (let [[host host-taken]         (host-model)
+        [release release-taken]   (release-standing)
+        [recovery recovery-taken] (held-of-records :recovery #(work/session-recovery nil))]
+    ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
+    ;; unreadable record costs its notice, never the page.
+    (views/operations-home-cards recovery
+                                 (review-queues)
+                                 {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
+                                  :refused    (held-notices :refused-sessions #(work/refused-sessions))
+                                  :flaky      (held-notices :flaky-tests #(work/flaky-tests))}
+                                 host
+                                 release
+                                 (schedules-model)
+                                 {:host host-taken :release release-taken :recovery recovery-taken})))
 
 (defn- release-fragment-response []
-  (sse-response (sse-fragment (views/release-fragment (try (control-release/standing) (catch Throwable _ nil))
-                                                      (try (control-release/last-update) (catch Throwable _ nil))))))
+  (let [[standing taken] (release-standing)]
+    (sse-response (sse-fragment (views/release-fragment standing (last-update) taken)))))
 
 (defn- operations-home-fragment-response []
   (sse-response (sse-fragment (views/operations-home-fragment (operations-home-cards)))))
@@ -1309,35 +1326,41 @@
 
       ;; GET /operations/machine?window=1h|24h|7d — what nido's work used of the machine
       ["operations" "machine"]
-      (let [w (machine-window req)]
+      (let [w               (machine-window req)
+            [machine taken] (machine-model w)]
         (html-response 200 (views/machine-page
                             (let [vs (view-state req)]
                               (assoc (rail-ctx req :operations (:scope vs) (needs-screen vs)) :window w))
-                            (machine-model w))))
+                            machine taken)))
 
       ["_fragment" "operations" "machine"]
-      (sse-response (sse-fragment (views/machine-fragment (machine-model (machine-window req)))))
+      (let [[machine taken] (machine-model (machine-window req))]
+        (sse-response (sse-fragment (views/machine-fragment machine taken))))
 
       ;; GET /operations/queues — what the factory's Jobs wait on now
       ["operations" "queues"]
-      (html-response 200 (views/queues-page
-                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
-                          (queues-view/read-at (System/currentTimeMillis))))
+      (let [[model ages] (queues-model)]
+        (html-response 200 (views/queues-page
+                            (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
+                            model ages)))
 
       ["_fragment" "operations" "queues"]
-      (sse-response (sse-fragment (views/queues-fragment (queues-view/read-at (System/currentTimeMillis)))))
+      (let [[model ages] (queues-model)]
+        (sse-response (sse-fragment (views/queues-fragment model ages))))
 
             ;; GET /operations/spend — where tokens and wall clock went
       ["operations" "spend"]
-      (let [subject (spend-subject req)]
+      (let [subject       (spend-subject req)
+            [spend taken] (spend-model subject)]
         (html-response 200 (views/spend-page
                             (let [vs (view-state req)]
                               (assoc (rail-ctx req :operations (:scope vs) (needs-screen vs))
                                      :spend-query (spend-query subject) :spend-ws (second subject)))
-                            (spend-model subject))))
+                            spend taken)))
 
       ["_fragment" "operations" "spend"]
-      (sse-response (sse-fragment (views/spend-fragment (spend-model (spend-subject req)))))
+      (let [[spend taken] (spend-model (spend-subject req))]
+        (sse-response (sse-fragment (views/spend-fragment spend taken))))
 
       ;; GET /operations/schedules — every scheduled trigger, its next fire and its last run
       ["operations" "schedules"]
@@ -1359,10 +1382,10 @@
 
       ;; GET /operations/release — the release this clutch runs, how it stands to main, its update
       ["operations" "release"]
-      (html-response 200 (views/release-page
-                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
-                          (try (control-release/standing) (catch Throwable _ nil))
-                          (try (control-release/last-update) (catch Throwable _ nil))))
+      (let [[standing taken] (release-standing)]
+        (html-response 200 (views/release-page
+                            (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
+                            standing (last-update) taken)))
 
       ["_fragment" "operations" "release"]
       (release-fragment-response)

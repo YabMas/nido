@@ -1414,6 +1414,33 @@
                                  {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")}))]
       (is (= 25.0 (:load (real-read-host))) "iostat answering nothing, the load average is read instead"))))
 
+(deftest a-status-that-decides-nothing-takes-the-shared-cpu-reading-and-measures-none
+  (when mac?
+    (let [calls (atom 0)
+          file  (str (fs/path @root "cpu-busy.reading"))
+          at    (- (System/currentTimeMillis) 3600000)]
+      (fs/create-dirs @root)
+      (fs/delete-if-exists file)
+      (with-redefs [launch/sh!                  (stub-sh (atom 71) calls)
+                    admission/declared-reading  (constantly nil)
+                    admission/*read-host*       real-read-host]
+        (let [{:keys [cpu measured? unmeasured]} (admission/shared-status)]
+          (is (nil? (:load cpu)) "no reading was ever shared: none, and never the load average")
+          (is (not (contains? cpu :load-at)))
+          (is measured? "an admission measures for itself, so the gate is not unmeasured by it")
+          (is (nil? unmeasured)))
+        (spit file (pr-str {:at at :cores 3.5 :last 3.5}))
+        (let [cpu (:cpu (admission/shared-status))]
+          (is (= 350 (:load cpu)) "the shared reading as it is, an hour old")
+          (is (= at (:load-at cpu)) "with its time"))
+        (is (zero? @calls) "neither started iostat")
+        (let [cpu (:cpu (admission/status))]
+          (is (= 1 @calls) "the gate's own status measures")
+          (is (not (contains? cpu :load-at))))
+        (spit file (pr-str {:at at :cores 3.5 :last 3.5}))
+        (admission/release! @(admit-async :light {:cpu 100}))
+        (is (< 1 @calls) "and so does an admission")))))
+
 (deftest a-fukan-check-job-is-admitted-as-the-fukan-kind
   (let [kinds (atom [])
         port  ((requiring-resolve 'nido.core.release/machine-port) (constantly nil))]

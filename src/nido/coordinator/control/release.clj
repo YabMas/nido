@@ -108,6 +108,11 @@
   (try (not-empty (jj-read dir "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
        (catch Exception _ nil)))
 
+(defn- fresh?
+  "Whether a fetch of origin that succeeded at `fetched-at` (nil when none is known) is fresh at `now`."
+  [fetched-at now]
+  (boolean (and fetched-at (<= (- now fetched-at) fresh-ms))))
+
 (defn- unreadable [part why & [rel]]
   (cond-> {:reading :unreadable :part part :why why} rel (assoc :release rel)))
 
@@ -174,8 +179,17 @@
                       {:reading :read :release rel :base base :source source :target tgt :main main
                        :origin-main (if (= "main@origin" tgt) main (origin-main source))
                        :fetched-at success
-                       :fresh (boolean (and success (<= (- (System/currentTimeMillis) success) fresh-ms)))
+                       :fresh (fresh? success (System/currentTimeMillis))
                        :behind behind})))))))))))
+
+(defn ^{:malli/schema [:=> [:cat :ReleaseStanding :int] :ReleaseStanding]}
+  standing-at
+  "`standing`, read earlier, with whether it is fresh judged at `now` (epoch ms): what a surface shows
+   of a standing it holds, so one read while the fetch was fresh does not stay current past the ten
+   minutes."
+  [{:keys [reading fetched-at] :as standing} now]
+  (cond-> standing
+    (= :read reading) (assoc :fresh (fresh? fetched-at now))))
 
 ;; ── the update ───────────────────────────────────────────────────────────────
 

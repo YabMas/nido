@@ -53,18 +53,23 @@
        (sort-by (juxt (comp empty? :waiting) :resource))
        vec))
 
-(defn ^{:malli/schema [:=> [:cat :int] :map]}
-  read-at
-  "The queues at `now` (epoch ms): {:resources :gate :queue-times :window-ms}, with :unreadable in
-   place of :resources when the core could not be read, and :times-unreadable in place of
-   :queue-times when its rows could not be; :times-left-out lists the rows that did not parse, where
-   any did not, which :queue-times does not count."
-  [now]
-  (let [{:keys [queues unreadable gate]} (queues/now)
-        rows (accounting/rows (- now window-ms) now)]
+(defn- read-from
+  "`read-at`'s answer from `standing`, the queues as `nido.coordinator.record.queues/now` read them."
+  [now {:keys [queues unreadable gate]}]
+  (let [rows (accounting/rows (- now window-ms) now)]
     (cond-> {:gate gate :window-ms window-ms}
       unreadable          (assoc :unreadable unreadable)
       queues              (assoc :resources (resources queues now))
       (:rows rows)        (assoc :queue-times (queue-times (:rows rows)))
       (:malformed rows)   (assoc :times-left-out (:malformed rows))
       (:unreadable rows)  (assoc :times-unreadable (:unreadable rows)))))
+
+(defn ^{:malli/schema [:=> [:cat :int [:? :map]] :map]}
+  read-at
+  "The queues at `now` (epoch ms): {:resources :gate :queue-times :window-ms}, with :unreadable in
+   place of :resources when the core could not be read, and :times-unreadable in place of
+   :queue-times when its rows could not be; :times-left-out lists the rows that did not parse, where
+   any did not, which :queue-times does not count. :gate is `gate`, the GateStatus the caller read,
+   or, with none given, the gate's status read now."
+  ([now] (read-from now (queues/now)))
+  ([now gate] (read-from now (queues/now gate))))

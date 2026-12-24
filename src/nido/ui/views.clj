@@ -231,7 +231,17 @@
   [scope path]
   (str "@post('" path (when scope (str "?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8"))) "')"))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:? [:maybe :string]]] :any]}
+(defn- being-read?
+  "Whether a value's first reading is still under way: its Taken names no time and no failure."
+  [{:keys [at failed] :as taken}]
+  (and (some? taken) (nil? at) (nil? failed)))
+
+(defn- as-of-line
+  "When a page's value was taken, on a line of its own, where there is anything to say of it."
+  [taken]
+  (when-let [words (c/as-of taken)] [:div.meta words]))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:? [:maybe :string]] [:? [:maybe :Taken]]] :any]}
   fleet-card
   "Fleet memory: what every live session costs together, and what is idle enough
    to reclaim.
@@ -249,13 +259,16 @@
 
    `nil` renders as unavailable rather than as an empty fleet — a probe that
    failed must not read as a machine with nothing on it. `scope` is the focused project of the
-   page it is drawn on, which its actions carry."
+   page it is drawn on, which its actions carry. `taken` is when `fleet` was read, said where it is
+   old or could not be renewed; before the first reading the card says it is reading."
   ([fleet] (fleet-card fleet nil))
-  ([{:keys [sessions in-use machine over? candidates signals-ok?] :as fleet} scope]
+  ([fleet scope] (fleet-card fleet scope nil))
+  ([{:keys [sessions in-use machine over? candidates signals-ok?] :as fleet} scope taken]
   [:div.card {:class (when over? "fleet-over")}
    [:strong "Fleet"]
+   (as-of-line taken)
    (if (nil? fleet)
-     [:div [:span.meta "unavailable"]]
+     [:div [:span.meta (if (being-read? taken) "reading" "unavailable")]]
      (let [frac (when (and in-use machine (pos? machine))
                   (min 1.0 (/ (double in-use) machine)))
            more (max 0 (- (count candidates) 3))]
@@ -309,7 +322,7 @@
    one click; placeholder-carrying → one input per {{event/*}} key, signals
    fire_<trigger>_<key>). No route of its own — lives behind the rail dot. `:scope` is the
    focused project of the page it is drawn on, which every action it posts carries."
-  [{:keys [daemon halt breakers held held-refusal triggers fleet scope]}]
+  [{:keys [daemon halt breakers held held-refusal triggers fleet fleet-taken scope]}]
   (str
    (h/html
     [:div {:id "ops-panel" :class "ops-panel"}
@@ -324,7 +337,7 @@
               (c/button {:emphasis :primary "data-on:click" (ops-post scope "/ops/resume")} "Resume"))
         (list [:span "running"]
               (c/button {:emphasis :danger "data-on:click" (ops-post scope "/ops/halt")} "Halt")))]
-     (fleet-card fleet scope)
+     (fleet-card fleet scope fleet-taken)
      [:div.card
       [:strong "Breakers"]
       (if (seq breakers)
@@ -2586,11 +2599,13 @@
   "One concern on the Operations home: its name, the one number that says
    whether it needs a person, and the line under it. `tone` colours the number —
    :you when something waits on a reader, :busy when nido is working, nil when
-   the concern asks nothing."
-  [{:keys [href title headline tone lines]}]
+   the concern asks nothing. `taken` is when a held value was read, said beneath
+   the number where it is old or could not be renewed."
+  [{:keys [href title headline tone lines taken]}]
   [:a.ops-card {:href href}
    [:div.ops-card-title title]
    [:div {:class (str "ops-card-num" (when tone (str " ops-" (name tone))))} headline]
+   (as-of-line taken)
    (for [l lines :when l] [:div.meta l])])
 
 (defn- review-queue-card
@@ -2629,11 +2644,12 @@
    that was taken still refuses — so it never claims starts go ahead."
   [host]
   (when (contains? host :gate)
-    (if-let [{:keys [measured? unmeasured leases waiters]} (:gate host)]
+    (if-let [{:keys [measured? unmeasured cpu leases waiters]} (:gate host)]
       (str "memory gate " (if measured?
                             "measured"
                             (str "unmeasured — cannot read " (str/join " or " (map name (sort unmeasured)))
                                  ", which holds no start back"))
+           (when (and cpu (nil? (:load cpu)) (not (contains? unmeasured :load))) " · CPU could not be read")
            " · " (count leases) (if (= 1 (count leases)) " lease" " leases")
            " · " (count waiters) " waiting")
       "memory gate could not be read")))
@@ -2710,17 +2726,20 @@
 (defn- host-card
   "The host card: what the machine nido runs on has left, and what nido's processes cost — a live
    glance that opens the Machine page. Toned only when a threshold in `nido.coordinator.view.host`
-   is crossed; the reasons are its headline."
-  [{:keys [unreadable need] :as host}]
+   is crossed; the reasons are its headline. `host` is nil until the first reading, `taken` when it
+   was read."
+  [{:keys [unreadable need] :as host} taken]
   (ops-card
    {:href     "/operations/machine"
     :title    "Host"
-    :headline (cond unreadable  "could not be read"
+    :taken    taken
+    :headline (cond (being-read? taken) "reading"
+                    (or (nil? host) unreadable) "could not be read"
                     need        (str/join " · " (:reasons need))
                     (:load host) (format "load %.1f / %d cores" (:one (:load host)) (:cores host))
                     :else        (str (:cores host) " cores"))
     :tone     (:tone need)
-    :lines    (when-not unreadable (host-figures host))}))
+    :lines    (when-not (or (nil? host) unreadable) (host-figures host))}))
 
 (defn- notice-card
   "An operational notice: something to know that asks no move on any workstream. Not a link —
@@ -2777,7 +2796,7 @@
 (defn- fetched-words
   "When origin was last fetched, as a person reads it: `ms` epoch millis, or nil when unknown."
   [ms]
-  (if ms (str (runs-view/format-age (str (java.time.Instant/ofEpochMilli ms))) " ago") "never"))
+  (if ms (runs-view/format-age (str (java.time.Instant/ofEpochMilli ms))) "never"))
 
 (defn- target-words
   "What a reading follows, as a person reads it: `main` for origin's main, else the release tag."
@@ -2797,13 +2816,19 @@
 
 (defn- release-card
   "The nido release card: whether the release this clutch's services run is current or behind
-   nido's main — never current over a fetch of origin that is not fresh — opening its page."
-  [standing]
+   nido's main — never current over a fetch of origin that is not fresh — opening its page.
+   `standing` is nil until its first reading, `taken` when it was read."
+  [standing taken]
   (ops-card
    {:href     "/operations/release"
     :title    "nido release"
-    :headline (if standing (release-headline standing) "could not be read")
-    :tone     (when (or (nil? standing) (not= :read (:reading standing)) (pos? (:behind standing))) :you)
+    :taken    taken
+    :headline (cond (being-read? taken) "reading"
+                    standing            (release-headline standing)
+                    :else               "could not be read")
+    :tone     (when (and (not (being-read? taken))
+                         (or (nil? standing) (not= :read (:reading standing)) (pos? (:behind standing))))
+                :you)
     :lines    (cond
                 (nil? standing) nil
                 (= :read (:reading standing)) [(:release standing)]
@@ -2849,7 +2874,8 @@
                    (str (:project r) "/" (:trigger r) " · " (schedule-next r) " · last " (schedule-outcome r)))
                  (for [[p why] unavailable] (str p ": could not be read — " why)))})))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding] [:maybe :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] [:maybe :HostModel] [:maybe :ReleaseStanding] [:maybe :map]
+                            [:? [:maybe :map]]] :any]}
   operations-home-cards
   "The card for each operational concern, read from the same values their own
    pages render — so a card and the page behind it cannot disagree about a count.
@@ -2866,16 +2892,23 @@
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
    when it could not be asked: its card says whether the clutch runs nido's main.
    `schedules` is `nido.coordinator.view.schedules/schedules`'s answer, nil when it could not be
-   read; its card appears only where some project declares a scheduled trigger."
-  [recovery queues {:keys [casualties] :as notices} host release schedules]
+   read; its card appears only where some project declares a scheduled trigger.
+   `ages`, where the host, the release and the recovery are held readings, is the Taken of each: its
+   card says \"reading\" before the first, and when the value was taken once it is old or could not be
+   renewed."
+  [recovery queues {:keys [casualties] :as notices} host release schedules & [ages]]
   (let [{:keys [needs-you recovering waiting-rec]}
         (let [c (:counts recovery)]
           {:needs-you (:needs-you c) :recovering (:recovering c) :waiting-rec (:waiting c)})]
     [(ops-card
       {:href     "/operations/recovery"
        :title    "Session recovery"
-       :headline (if recovery (str needs-you " need you") "could not be read")
-       :tone     (cond (nil? recovery)     :you
+       :taken    (:recovery ages)
+       :headline (cond (being-read? (:recovery ages)) "reading"
+                       recovery                       (str needs-you " need you")
+                       :else                          "could not be read")
+       :tone     (cond (being-read? (:recovery ages)) nil
+                       (nil? recovery)     :you
                        (pos? needs-you)    :you
                        (pos? recovering)   :busy)
        :lines    (when recovery
@@ -2888,8 +2921,8 @@
        (if (nil? queues)
          (review-queue-card [{:stage nil}])
          (review-queue-card queues)))
-     (host-card host)
-     (release-card release)
+     (host-card host (:host ages))
+     (release-card release (:release ages))
      ;; Only where something is scheduled, or where that could not be read.
      (when (or (nil? schedules) (seq (:schedules schedules)) (seq (:unavailable schedules)))
        (schedules-card schedules))
@@ -2951,20 +2984,25 @@
       :unknown    (str "How the update ended is not known: " why ".")
       nil)))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :string]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :ReleaseStanding] [:maybe :UpdateOutcome] [:? [:maybe :Taken]]] :string]}
   release-fragment
   "The clutch's nido release: which release runs, the main commit it contains, the release tag it
    follows when it follows releases, origin's main as last fetched and when, how far behind it is, how the newest update went, and — while the
    release is behind and no update runs — the action that starts one, which POSTs
-   /operations/release/update."
-  [standing last-update]
+   /operations/release/update. `standing` is nil until its first reading; `taken` is when it was
+   read, said where it is old or could not be renewed."
+  [standing last-update & [taken]]
   (let [{:keys [reading release base main origin-main source fetched-at behind part why target]} standing
         short #(when % (subs % 0 (min 12 (count %))))
         running? (= :running (:outcome last-update))]
     (str
      (h/html
       [:div {:id "release"}
+       (as-of-line taken)
        (cond
+         (being-read? taken)
+         [:p.ops-empty "Reading the release…"]
+
          (nil? standing)
          [:p.ops-empty "The release could not be read — see the dashboard log."]
 
@@ -2997,15 +3035,15 @@
                        (if (= "main" (target-words target)) "origin's main" (str "the release " target))
                        " and runs the gated core upgrade from it; a release that does not serve is rolled back and the checkout put back.")])]))))
 
-(defn ^{:malli/schema [:=> [:cat :map [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :ReleaseStanding] [:maybe :UpdateOutcome] [:? [:maybe :Taken]]] :any]}
   release-page
   "The nido release page: release-fragment, refreshed by a poll."
-  [ctx standing last-update]
+  [ctx standing last-update & [taken]]
   (shell
    (assoc ctx :active :operations :title "nido release")
    [:div.ops-col (live/site 5 "/_fragment/operations/release")
     (ops-crumb "nido release")
-    (h/raw (release-fragment standing last-update))]))
+    (h/raw (release-fragment standing last-update taken))]))
 
 ;; ── the Schedules page ───────────────────────────────────────────────────────
 
@@ -3306,18 +3344,23 @@
      (list [:h3 "Left out"]
            (for [{:keys [source why]} malformed] [:div.meta (str source " — " why)])))))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :MachineModel]] :string]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :MachineModel] [:? [:maybe :Taken]]] :string]}
   machine-fragment
   "The Machine page's body for one window, patched under #machine by its poll: the host now, its
    trends with spikes and the events beside them, the top consumers by owner, the rollups, JVMs
    and databases, the cost of each landed change, the idle-resident sessions and the gate, waste
    and saturation — each figure as the model gives it, a partial or unavailable one saying why.
-   `machine` is nil until the window's first model is computed."
-  [machine]
+   `machine` is nil until the window's first model is computed; `taken` is when it was, said
+   where it is old or could not be renewed."
+  [machine & [taken]]
   (str
    (h/html
     [:div {:id "machine"}
+     (as-of-line taken)
      (cond
+       (and (nil? machine) (:failed taken))
+       [:p.ops-empty (str "This window's model could not be computed: " (:failed taken))]
+
        (nil? machine)
        [:p.ops-empty "This window's model is being computed; it appears within a minute."]
 
@@ -3342,11 +3385,11 @@
         (saturation-section machine)
         (unattributed-section machine)))])))
 
-(defn ^{:malli/schema [:=> [:cat :map [:maybe :MachineModel]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :MachineModel] [:? [:maybe :Taken]]] :any]}
   machine-page
   "The machine on its own page: tabs for the window — 1h, 24h, 7d — kept in the URL, over the
    model's body. `ctx` carries the window under `:window`."
-  [ctx machine]
+  [ctx machine & [taken]]
   (let [w (name (or (:window ctx) (:window machine) :1h))]
     (shell
      (assoc ctx :active :operations :title "Machine")
@@ -3354,7 +3397,7 @@
       (ops-crumb "Machine")
       (c/tabs {} (for [k ["1h" "24h" "7d"]]
                    {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
-      (h/raw (machine-fragment machine))])))
+      (h/raw (machine-fragment machine taken))])))
 
 ;; ---------------------------------------------------------------------------
 ;; Queues — what the factory's Jobs wait on now. Every figure is the queues read model's
@@ -3398,32 +3441,28 @@
                  (when (:amount w) (str " · " (cores (:amount w)))))]
        [:td (queue-dur (:for-ms w))]])]])
 
-(defn ^{:malli/schema [:=> [:cat :map] :string]}
-  queues-fragment
-  "The Queues page's body, patched under #queues by its poll: each resource of the catalogue a Job
-   holds or waits on — those with waiters first — with its holders and its waiters in the order they
-   will be admitted; the machine's gate, its memory and its CPU; and how long each JobType waited to
-   start over the window, with how many rows that leaves out where any did not parse, each as the
-   read model gives it."
-  [{:keys [resources unreadable gate queue-times times-unreadable times-left-out window-ms]}]
-  (str
-   (h/html
-    [:div {:id "queues"}
+(defn- queues-body
+  "The sections of a queues `model` that was read; `cpu` is when the gate's CPU was, where it is a
+   reading of its own."
+  [{:keys [resources unreadable gate queue-times times-unreadable times-left-out window-ms]} cpu]
+  (list
      [:h3 "Catalogue"]
      (cond
        unreadable        [:p.ops-empty (str "The catalogue could not be read: " unreadable)]
        (empty? resources) [:p.ops-empty "Nothing holds or waits on any resource."]
        :else             (map queue-resource resources))
      [:h3 "Machine gate"]
-     (let [{:keys [measured? unmeasured available-bytes pressure cpu leases waiters]} gate]
+     (let [{:keys [measured? unmeasured available-bytes pressure leases waiters] gate-cpu :cpu} gate]
        (list
         [:div.meta (str "Machine-wide, every clutch · "
                         (if measured? "measured" (str "UNMEASURED — could not read " (str/join ", " (map name (sort unmeasured)))))
                         " · available " (if available-bytes (format "%.1f GiB" (/ (double available-bytes) 1073741824)) "?")
                         " · pressure " (if pressure (format "%.2f" pressure) "?")
                         " · " (count leases) " leases · " (count waiters) " waiting")]
-        [:div.meta (str "CPU · capacity " (cores (:capacity cpu)) " · load " (cores (:load cpu))
-                        " · reserved " (cores (:reserved cpu)))]
+        [:div.meta (str "CPU · capacity " (cores (:capacity gate-cpu))
+                        " · load " (if (:load gate-cpu) (cores (:load gate-cpu)) "could not be read"))
+         (when-let [words (c/as-of cpu)] (list " " words))
+         (str " · reserved " (cores (:reserved gate-cpu)))]
         (when (some :cpu leases)
           [:table [:tr [:th "lease"] [:th "kind"] [:th "cpu"] [:th "beyond its parent"] [:th "pid"]]
            (for [{:keys [id kind holder] c :cpu x :excess} leases :when c]
@@ -3442,17 +3481,35 @@
        :else
        [:table [:tr [:th "type"] [:th "jobs"] [:th "p50"] [:th "p95"] [:th "max"]]
         (for [{:keys [type jobs p50-ms p95-ms max-ms]} queue-times]
-          [:tr [:td (name type)] [:td jobs] [:td (queue-dur p50-ms)] [:td (queue-dur p95-ms)] [:td (queue-dur max-ms)]])])])))
+          [:tr [:td (name type)] [:td jobs] [:td (queue-dur p50-ms)] [:td (queue-dur p95-ms)] [:td (queue-dur max-ms)]])])))
 
-(defn ^{:malli/schema [:=> [:cat :map :map] :any]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:? [:maybe :map]]] :string]}
+  queues-fragment
+  "The Queues page's body, patched under #queues by its poll: each resource of the catalogue a Job
+   holds or waits on — those with waiters first — with its holders and its waiters in the order they
+   will be admitted; the machine's gate, its memory and its CPU; and how long each JobType waited to
+   start over the window, with how many rows that leaves out where any did not parse, each as the
+   read model gives it. `model` is nil until the first reading; `ages` is when it was taken and,
+   where the gate's CPU is a reading of its own, when that was."
+  [model & [{:keys [queues cpu]}]]
+  (str
+   (h/html
+    [:div {:id "queues"}
+     (as-of-line queues)
+     (cond
+       (being-read? queues) [:p.ops-empty "Reading the queues…"]
+       (nil? model)         [:p.ops-empty (str "The queues could not be read: " (:failed queues))]
+       :else                (queues-body model cpu))])))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map] [:? [:maybe :map]]] :any]}
   queues-page
   "The queues on their own page, polled every five seconds."
-  [ctx model]
+  [ctx model & [ages]]
   (shell
    (assoc ctx :active :operations :title "Queues")
    [:div.ops-col (live/site 5 "/_fragment/operations/queues")
     (ops-crumb "Queues")
-    (h/raw (queues-fragment model))]))
+    (h/raw (queues-fragment model ages))]))
 
 ;; ---------------------------------------------------------------------------
 ;; Spend — where tokens and wall clock went. Every figure is the spend model's
@@ -3512,19 +3569,23 @@
           (for [[k toks] (sort-by (comp str key) by)]
             (list [:div.meta (if (keyword? k) (name k) (str k))] (spend-tokens-table toks))))))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :SpendModel]] :string]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :SpendModel] [:? [:maybe :Taken]]] :string]}
   spend-fragment
   "The Spend page's body, patched under #spend by its poll: the model's sections — the operator's
    and the unattributed totals, each trigger run's under its project, each workstream's tokens by
    stage, role and Job, its wall clock and its repeated or wasted spend, every conversation, the
-   daily totals and a comparison — each partial or unavailable figure saying why. Nil while the
-   model is still being read."
-  [spend]
+   daily totals and a comparison — each partial or unavailable figure saying why. `spend` is nil
+   until its first model is computed; `taken` is when it was, said where it is old or could not be
+   renewed."
+  [spend & [taken]]
   (str
    (h/html
     [:div {:id "spend"}
+     (as-of-line taken)
      (if (nil? spend)
-       [:p.ops-empty "Reading spend… the model is computed off the request, at most once a minute."]
+       [:p.ops-empty (if-let [why (:failed taken)]
+                       (str "Spend could not be read: " why)
+                       "Reading spend… the model is computed off the request, at most once a minute.")]
        (let [{:keys [window conversations workstreams runs operator unattributed days compare unreadable]} spend]
          (list
           [:div.meta (str (spend-instant (:from window)) " → " (spend-instant (:to window))
@@ -3579,12 +3640,12 @@
 
 (def ^:private spend-windows [[1 "1 day"] [7 "7 days"] [30 "30 days"]])
 
-(defn ^{:malli/schema [:=> [:cat :map [:maybe :SpendModel]] :any]}
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :SpendModel] [:? [:maybe :Taken]]] :any]}
   spend-page
   "Where tokens and wall clock went, on its own page under Operations: the window and subject
    kept in the URL — `?days=n`, `?ws=<id>` — over the model's body. `ctx` carries the page's
    `:spend-query`, the query string its poll asks the fragment with."
-  [ctx spend]
+  [ctx spend & [taken]]
   (let [q (:spend-query ctx)]
     (shell
      (assoc ctx :active :operations :title "Spend")
@@ -3595,7 +3656,7 @@
          (c/link-button {:href (str "/operations/spend?days=" n
                                     (when-let [w (:spend-ws ctx)] (str "&ws=" w)))}
                         label))]
-      (h/raw (spend-fragment spend))])))
+      (h/raw (spend-fragment spend taken))])))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :any]}
   recovery-page

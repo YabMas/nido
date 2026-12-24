@@ -2,10 +2,21 @@
   "The fleet card's one mutation: down a single idle session."
   (:require
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.session.fleet :as fleet]
    [nido.ui.dev :as dev]
+   [nido.ui.held-fixture :as fixture]
    [nido.ui.server :as server]))
+
+(use-fixtures :each fixture/with-nothing-held)
+
+(defn- panel
+  "The ops panel once the fleet has been read."
+  []
+  (let [ask #(:body (server/handle-request {:request-method :get :uri "/_fragment/ops"}))]
+    (ask)
+    (fixture/settled! :fleet)
+    (ask)))
 
 (defn- post [uri]
   (server/handle-request {:request-method :post :uri uri
@@ -38,7 +49,7 @@
       (with-redefs [fleet/snapshot          (fn [] [row])
                     fleet/candidates        (fn [_] [row])
                     dev/current-app-state   (fn [_] {:state :stopping})]
-        (let [body (:body (server/handle-request {:request-method :get :uri "/_fragment/ops"}))]
+        (let [body (panel)]
           (is (str/includes? body "stopping"))
           (is (not (str/includes? body "/ops/fleet/brian/idle/down"))
               "no second click while the first is in flight"))))
@@ -47,7 +58,7 @@
       (with-redefs [fleet/snapshot        (fn [] [row])
                     fleet/candidates      (fn [_] [row])
                     dev/current-app-state (fn [_] {:state :failed :error-msg "pg_ctl refused"})]
-        (let [body (:body (server/handle-request {:request-method :get :uri "/_fragment/ops"}))]
+        (let [body (panel)]
           (is (str/includes? body "pg_ctl refused"))
           (is (str/includes? body "/ops/fleet/brian/idle/down")
               "the action stays retryable"))))))

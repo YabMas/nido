@@ -106,3 +106,12 @@
   (with-redefs [record/now      (constantly {:queues [] :gate {:measured? true :leases [] :waiters []}})
                 accounting/rows (constantly {:rows []})]
     (is (not (str/includes? (views/queues-fragment (view/read-at 60000)) "not counted here")))))
+
+(deftest the-page-says-when-the-gate-s-cpu-was-read
+  (let [model {:resources [] :queue-times []
+               :gate {:measured? true :cpu {:capacity 1300 :load 350 :load-at 1 :reserved 0} :leases [] :waiters []}}
+        html  #(views/queues-fragment %1 {:queues {:at 1 :old? false} :cpu %2})]
+    (is (str/includes? (html model {:at 1 :old? false}) "load 3.5 cores · reserved"))
+    (is (re-find #"load 3\.5 cores <span class=\"as-of\">as of [^<]+</span> · reserved" (html model {:at 1 :old? true})))
+    (is (str/includes? (html (update-in model [:gate :cpu] assoc :load nil) nil) "load could not be read")))
+  (is (str/includes? (views/queues-fragment nil {:queues {:at nil}}) "Reading the queues")))

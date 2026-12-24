@@ -1,16 +1,23 @@
 (ns nido.ui.server-operations-test
   (:require
    [babashka.fs :as fs]
+   [clojure.set :as set]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.control :as control]
+   [nido.coordinator.control.release :as control-release]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.view.schedules :as schedules-view]
+   [nido.coordinator.work :as work]
    [nido.platform.admission :as admission]
    [nido.platform.host :as host]
    [nido.platform.project :as project]
+   [nido.session.fleet :as fleet]
+   [nido.ui.held-fixture :as fixture]
    [nido.ui.server :as server]))
+
+(use-fixtures :each fixture/with-nothing-held)
 
 (defn- with-root
   "A throwaway root, with the daemon-health seam stubbed so the rail renders."
@@ -76,18 +83,80 @@
                     records/runs          (constantly [])]
         (is (= ["nightly-suite"] (map :trigger (:schedules (schedules-view/schedules)))))))))
 
-(deftest a-failed-host-read-is-not-retried-inside-the-interval
-  (let [readings @#'server/host-readings
-        calls    (atom 0)]
-    (reset! readings nil)
-    (try
-      (with-redefs [control/coordinator-pid (constantly nil)
-                    ;; the gate's status reads the host itself; this counts the card's reads
-                    admission/status        (constantly nil)
-                    host/read-host          (fn [_] (swap! calls inc) (throw (ex-info "boom" {})))]
-        (let [first-model (#'server/host-model)]
-          (#'server/host-model)
-          (#'server/host-model)
-          (is (= 1 @calls) "a failed read is served as unreadable until the interval passes")
-          (is (= first-model (#'server/host-model)))))
-      (finally (reset! readings nil)))))
+(def ^:private operations-uris
+  "Every Operations page and its poll, and the ops panel's: what is answered from held readings."
+  (concat (for [p ["" "/machine" "/queues" "/spend" "/release"] pre ["/operations" "/_fragment/operations"]]
+            (str pre p))
+          ["/_fragment/ops"]))
+
+(deftest no-operations-request-waits-on-a-reading-or-measures
+  (with-root
+    (fn []
+      (let [never     (promise)
+            asked     (promise)
+            requester (atom #{})
+            measured  (atom #{})
+            hung      (fn [& _] (swap! measured conj (.getId (Thread/currentThread))) (deliver asked true) @never)]
+        (with-redefs [host/read-host            hung
+                      admission/status          hung
+                      admission/shared-status   hung
+                      fleet/snapshot            hung
+                      control-release/standing  hung
+                      work/session-recovery     hung
+                      work/refused-sessions     hung
+                      work/flaky-tests          hung
+                      server/compute-machine    hung
+                      server/compute-spend      hung]
+          (doseq [uri operations-uris]
+            (let [resp (deref (future (swap! requester conj (.getId (Thread/currentThread)))
+                                      (server/handle-request {:request-method :get :uri uri :query-string "scope=nido"}))
+                              20000 ::waited)]
+              (is (= 200 (:status resp)) (str uri " answers while every reading hangs"))))
+          @asked
+          (is (empty? (set/intersection @requester @measured)) "no reading runs on a request's own thread")
+          (let [home (page "/operations")]
+            (is (= 3 (count (re-seq #">reading<" home))) "the host, the release and the recovery say they are being read")
+            (is (not (str/includes? home "Flaky tests")) "a notice not read yet says nothing"))
+          (deliver never nil))))))
+
+(deftest a-failed-host-read-keeps-the-old-figures-and-says-so
+  (with-root
+    (fn []
+      (let [reading {:at-ms (System/currentTimeMillis) :cores 7 :load nil :memory nil :disk nil :processes nil}
+            calls   (atom 0)]
+        (with-redefs [control/coordinator-pid  (constantly nil)
+                      admission/shared-status  (constantly nil)
+                      control-release/standing (constantly nil)
+                      host/read-host           (constantly reading)]
+          (page "/_fragment/operations")
+          (fixture/settled! :host)
+          (is (str/includes? (page "/_fragment/operations") "7 cores"))
+          (is (not (str/includes? (page "/_fragment/operations") "last refresh failed"))))
+        (fixture/aged! :host 4500)
+        (with-redefs [control/coordinator-pid  (constantly nil)
+                      admission/shared-status  (constantly nil)
+                      control-release/standing (constantly nil)
+                      host/read-host           (fn [_] (swap! calls inc) (throw (ex-info "boom" {})))]
+          (page "/_fragment/operations")
+          (fixture/settled! :host)
+          (let [body (page "/_fragment/operations")]
+            (is (str/includes? body "7 cores") "the figures last read stay")
+            (is (re-find #"as of [0-9:]+" body))
+            (is (str/includes? body "last refresh failed"))
+            (is (str/includes? body "boom") "with why"))
+          (is (= 1 @calls) "and it is not tried again inside the interval"))))))
+
+(deftest a-held-release-does-not-stay-current-past-its-fetch
+  (fixture/hold! :release {:reading :read :release "r" :base "a" :source "/c" :target "main@origin" :main "b"
+                           :origin-main "b" :behind 0 :fresh true
+                           :fetched-at (- (System/currentTimeMillis) (* 11 60000))})
+  (is (false? (:fresh (first (#'server/release-standing)))) "read while its fetch was fresh, judged when shown"))
+
+(deftest a-notice-that-could-not-be-read-says-so
+  (with-root
+    (fn []
+      (let [says? (fn [said] (loop [n 0]
+                               (cond (str/includes? (page "/_fragment/operations") said) true
+                                     (< n 100) (do (Thread/sleep 50) (recur (inc n))))))]
+        (with-redefs [work/flaky-tests (fn [] (throw (ex-info "the core does not answer" {})))]
+          (is (says? "Flaky tests")))))))

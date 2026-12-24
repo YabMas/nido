@@ -24,7 +24,7 @@
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim release-card-and-page
-  "The Operations home shows a nido release card — current only for a fresh reading 0 behind [standing-is-derived], otherwise N behind the target the reading names (main, or the release tag), as of when origin was last fetched while the reading is not fresh, or could not be read — linking to /operations/release, whose fragment shows the release, its base, origin's main and when it was fetched, the newest update's outcome, and the Update action only while the release is behind and no update runs."
+  "The Operations home shows a nido release card — current only for a fresh reading 0 behind [standing-is-derived], otherwise N behind the target the reading names (main, or the release tag), as of when origin was last fetched while the reading is not fresh, or could not be read — linking to /operations/release. The standing shown is the one last read, its freshness judged when it is shown, and both the card and the page say when it was read once that is old, and that the last refresh failed where it did [failed-renewal-is-told]. The page's fragment shows the release, its base, origin's main and when it was fetched, the newest update's outcome, and the Update action only while the release is behind and no update runs."
   {:evidence "round" :owner surface/ui-views :reads [surface/operations-home-cards surface/release-page surface/release-fragment] :kind "guarantee" :source "judged"})
 
 (Claim update-only-when-the-person-asks

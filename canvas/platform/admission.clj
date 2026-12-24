@@ -67,16 +67,17 @@
 
 (Kind GateCpu
   "The gate's CPU now, in centicores (100 is one core): the capacity starts are admitted into — the
-   host's cores less one — the 1-minute load average, nil where it could not be read, and what the
-   live leases reserve.
+   host's cores less one — the 1-minute load average, nil where it could not be read, with the time
+   it was taken where it is the reading the host's processes share, and what the live leases reserve.
 
    HIDES nothing — a value."
-  [:map [:capacity :int] [:load [:maybe :int]] [:reserved :int]])
+  [:map [:capacity :int] [:load [:maybe :int]] [:load-at {:optional true} :int] [:reserved :int]])
 
 (Kind GateStatus
   "The gate now: measured, carrying every reading, or unmeasured, naming exactly the readings it
    could not take (:memory, :pressure, :load) — each named reading nil, each reading taken present;
-   with its CPU, its live leases and its waiters in the order they will be admitted, and the names
+   with its CPU — whose load shared-status leaves nil, and names no unmeasured reading by it, where
+   no reading of it was ever shared — its live leases and its waiters in the order they will be admitted, and the names
    of the description files that do not parse, where there are any.
 
    HIDES nothing — a value."
@@ -298,6 +299,10 @@
     "The gate now: measured, or naming the readings it could not take, with its CPU's capacity,
      load and reservations."
     {:signature [:=> [:catn] GateStatus]})
+  (Operation shared-status
+    "The gate now, as status answers it, for a reader that decides nothing by it: it measures no
+     CPU, and takes the reading the host's processes share as it is, with its time."
+    {:signature [:=> [:catn] GateStatus]})
   (Claim admission-is-host-wide
     "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted against the one host-wide set of leases its gate protocol keeps [gate-per-protocol] (the starts a `bb nido:test` run's children make are admitted against that run's own gate instead, `NIDO_ADMISSION_ROOT`, so a test's stand-in starts neither wait behind nor hold up a real one); an Attempt the core records for a Job whose lease no longer holds — one a core before it took and lost before naming its Enclosure — is admitted before its record is committed, so it never starts unadmitted; where the gate does not admit it at once, its record is refused with nothing committed and whoever starts it starts it again later — nothing waits once its Attempt's clock runs [waiting-spends-no-wall-clock-turn]. A caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not."
     {:evidence "round" :reads [admit! wrap-command Lease] :kind "guarantee" :source "judged"})
@@ -362,8 +367,8 @@
     "On macOS a Job's process placed in a :job Enclosure runs under `nice -n 10`, never macOS's background policy. A session's service Jobs, placed in :session Enclosures, are not niced: they serve a person interactively — the app and REPL a person works against — and a lowered priority would slow what the person is waiting on."
     {:evidence "round" :reads [wrap-command platform-admission] :kind "guarantee" :source "judged"})
   (Claim macos-cpu-busy-is-measured
-    "On macOS the CPU busy the gate reads is measured, never the load average: iostat's idle share over one second, of every core, folded into a minute's decaying average (each measurement weighted 1 − e^(−Δt/60s)) that every process on the host shares from the gate's directory and measures again only once it is a few seconds old; the shared reading is never taken for a lease record. Where the measurement fails, the gate reads the load average instead; off macOS it reads the load average as before."
-    {:evidence "round" :reads [darwin-cpu-busy measured-cpu-busy platform-admission] :kind "guarantee" :source "judged"})
+    "On macOS the CPU busy the gate reads is measured, never the load average: iostat's idle share over one second, of every core, folded into a minute's decaying average (each measurement weighted 1 − e^(−Δt/60s)) that every process on the host shares from the gate's directory and measures again only once it is a few seconds old; the shared reading is never taken for a lease record. Where the measurement fails, the gate reads the load average instead; off macOS it reads the load average as before. A status asked for a page, shared-status, takes the shared reading as it is, however old, with its time, and measures nothing."
+    {:evidence "round" :reads [darwin-cpu-busy measured-cpu-busy shared-status platform-admission] :kind "guarantee" :source "judged"})
   (Rely launch-paths-are-declared
     "Every operation that reaches the process-starting primitive is declared either a launcher or a
    tool call."

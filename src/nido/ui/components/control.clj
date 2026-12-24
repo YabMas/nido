@@ -9,7 +9,8 @@
    meter that shows a fraction, the sparkline that draws a series, the tabs that link a page's
    views, the stat that shows one key figure, the steps that show a sequence and where it stands,
    the chart that draws readings over time with marks, the figure that shows one measured number
-   and whether it is whole, partial or unavailable, and the hidden and file inputs.
+   and whether it is whole, partial or unavailable, the words that say when an old value was taken
+   and that renewing it failed, and the hidden and file inputs.
 
    This is the only namespace that writes a button, input, textarea, select or meter element in
    the dashboard's markup; pages and blocks call these functions and own only the layout of the
@@ -261,6 +262,29 @@
                                  {:title (str "unavailable: " why) :aria-label (str "unavailable: " why)})
                     "—"])))
 
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  as-of
+  "When a value shown was taken, said only where a reader must know: \"as of 14:02:10\" — with its
+   day when that is not today — where it is `:old?`, and \"last refresh failed\", with why as its
+   title, where the newest attempt to take it again did (`:failed`, the reason). `:at` is epoch ms,
+   nil where no value was ever taken. Nil where there is nothing to say."
+  [{:keys [at old? failed]}]
+  (let [zone (java.time.ZoneId/systemDefault)
+        taken (when at (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli at) zone))
+        words (when (and taken (or old? failed))
+                (str "as of "
+                     (.format taken (java.time.format.DateTimeFormatter/ofPattern
+                                     (if (= (.toLocalDate taken) (java.time.LocalDate/now zone))
+                                       "HH:mm:ss"
+                                       "d MMM HH:mm:ss")
+                                     java.util.Locale/ENGLISH))))]
+    (when (or words failed)
+      [:span.as-of words
+       (when (and words failed) " · ")
+       (when failed
+         [:span.as-of-failed {:title failed :aria-label (str "last refresh failed: " failed)}
+          "last refresh failed"])])))
+
 (def ^:private step-glyph {:done "✓" :current "●" :ahead "○"})
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :any]] :any]}
@@ -446,4 +470,6 @@
         .figure-partial { color:var(--warning); cursor:help; }
         .figure-mark { font-size:var(--fs-xs); margin-left:var(--space-2); }
         .figure-unavailable { color:var(--text-faint); cursor:help; }
+        .as-of { font-size:var(--fs-xs); color:var(--text-muted); font-variant-numeric:tabular-nums; }
+        .as-of-failed { color:var(--warning); cursor:help; }
 ")
