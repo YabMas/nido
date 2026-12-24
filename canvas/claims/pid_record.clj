@@ -34,6 +34,10 @@
   "stop-session! stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names, once the core has committed the runtime's down or it is shown that its Session holds no service Job; while neither is so and the runtime may run a service Job, it stops nothing and throws, saying why [service-launch-unawaited]. A named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
   {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
 
+(Claim failed-move-keeps-its-chats-destination
+  "Where a move whose start failed left the session's chat running on the runtime it was moving to, stop-session! forgets that runtime only once the core has committed a down of its Session, or it is shown that there is no such Session or that the runtime runs for other sessions; while the down is not committed it throws, saying why, and the next stop finds the chat there still."
+  {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
+
 (Claim down-reaches-the-record-after-down-committed
   "stop-session! stops a runtime's services for a Session's down only once that down is committed [service-launch-unawaited], unless the down's answer shows the runtime's Session holds no Job, or none of the runtime's services runs as a service Job: then nothing the core holds waits on the down, and the services are stopped whether or not it committed."
   {:evidence "test" :owner session-engine :reads [stop-session! session-engine] :kind "guarantee" :source "judged"})

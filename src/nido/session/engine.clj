@@ -579,12 +579,15 @@
 (defn- end-moved-chat!
   "End the chat the session in `project-dir`, on no runtime, was left running by a move whose
    start failed: a down is committed on the Session it was left to (`state/chat-runtime`), unless
-   that runtime runs, for other sessions. Answers the down, if it made one."
+   that runtime runs, for other sessions. Throws, that Session still noted, where the down is not
+   committed, so the next stop finds the chat still. Answers the down, if it made one."
   [project-dir]
   (when-let [{:keys [runtime session]} (state/chat-runtime project-dir)]
     (let [down (when-not (state/read-session runtime)
                  (let [project (resolve-project-name project-dir)]
                    (service-job/commit-down! project runtime (session-chat-dirs project project-dir session))))]
+      (when-not (or (nil? down) (= :committed (:answer down)) (no-session? down))
+        (throw (not-committed runtime down "the session's chat, left running there, was not ended")))
       (state/forget-chat-runtime! project-dir)
       down)))
 

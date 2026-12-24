@@ -194,6 +194,24 @@
         (with-out-str (engine/start-session! wt-a {:runtime-key "ws-3" :session-name "a"}))
         (is (= [chat] (reap!)) "on another runtime, whose down could not reach it")))))
 
+(deftest a-moved-chat-a-stop-could-not-end-is-still-found-by-the-next
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap!]}]
+      (let [chat (chat! "p--ws-1") command! client/command!]
+        (with-redefs [service/start-service! (fn [& _] (throw (ex-info "no JVM" {})))]
+          (is (thrown? clojure.lang.ExceptionInfo (move! wt-a))))
+        (with-redefs [client/command! (fn [k key c]
+                                        (if (= :commit-session-down (:command c))
+                                          {:unavailable {:message "no core"}}
+                                          (command! k key c)))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"down was not committed"
+                                (with-out-str (engine/stop-session! wt-a)))))
+        (is (empty? (reap!)) "its chat runs on")
+        (is (= "p--ws-2" (:runtime (state/chat-runtime wt-a))) "and where is not forgotten")
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)))
+        (is (nil? (state/chat-runtime wt-a)))))))
+
 (deftest the-ports-of-a-runtime-that-stops-after-a-chat-left-it-are-kept-for-that-chat
   ;; a moves away while b keeps the runtime up; then b's own down stops it
   (run-in :shared
