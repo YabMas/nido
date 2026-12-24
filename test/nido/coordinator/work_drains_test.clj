@@ -3,6 +3,7 @@
    at."
   (:require
    [nido.test.drain-claim]
+   [nido.test.fake-core :as fake-core]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -64,6 +65,26 @@
         (is (= :refused (:decision (work/set-stage! :brian d :done)))
             "a drain whose exit is not observed is not closed done")))))
 
+(deftest a-drains-page-says-what-runs-on-a-slice-as-its-board-row-does
+  (with-tmp
+    (fn []
+      (fake-core/with-fake-core
+        (fn [core]
+          (let [d     (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
+                v     (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
+                c     (drain/record-census! :brian d {:recipe v :remaining 3 :due due-all})
+                s     (drain/start-slice! :brian d (drain/plan-slice! :brian d {:instances ["g@a"] :rests-on [] :census c}) :nido)
+                row   #(:doing (first (filter (comp #{s} :ws-id) (work/list-workstreams :brian))))
+                shown #(get-in (first (filter (comp #{s} :ws-id) (:slices (work/drain :brian d)))) [:doing :doing])]
+            (fake-core/seed! core :brian s
+                             [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                              {:command :start-job :job "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
+            (is (= :working (:activity (row)) (:activity (shown))) "its turn runs, and both say so")
+            (ws/close! :brian s :between-phases 1)
+            (is (= :working (:activity (row)) (:activity (shown)))
+                "its ledger waits between phases while the turn still runs, and both still say so")
+            (ws/close! :brian s :dropped)
+            (is (= nil (row) (shown)) "closed for good, neither says anything runs")))))))
 
 (deftest a-pending-proposal-places-the-drain-whatever-lands-above-it
   (with-tmp

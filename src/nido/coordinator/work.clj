@@ -708,6 +708,17 @@
                     (= :done stage))
                 (not (proposed? w)))))
 
+(defn- row-settled?
+  "Whether nothing is underway on the workstream record `w`, whose ledger's `closure` is `closure`
+   and whose core entry is `cw`: its ledger closed it, or the core did — but never one between
+   phases, whose plan goes on, nor an Establish workstream whose proposal awaits the person
+   (`proposed?`). The :closed? of the observation a board row and the drains pages both read, so
+   neither says something runs where the other says nothing does."
+  [w closure cw]
+  (boolean (and (or closure (get-in cw [:state :closed?]))
+                (not= :between-phases (:outcome closure))
+                (not (proposed? w)))))
+
 (defn- with-status
   "A spine row with its band, position and coordination.
 
@@ -742,7 +753,6 @@
          cw      (or held (core-of project ws-id))
          obs     #(act/of (observation project ws-id cw %1 %2 %3))
          between? (= :between-phases outcome)
-         settled (and closed (not between?))
          stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
          ;; An Establish workstream its own landing closed while its proposal awaits the person
          ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
@@ -789,9 +799,7 @@
                                :stage      band
                                :dismissed? false
                                :position   placed)
-                        (coordination (obs (boolean (and (not proposed?)
-                                                         (or (= :done band) settled
-                                                             (and core-closed? (not between?)))))
+                        (coordination (obs (or (= :done band) (row-settled? w closed cw))
                                            band facts)))
            (not (contains? unrendered-bands band))
            (assoc :phase (wsv/phase-progress project ws-id))))))))
@@ -5339,17 +5347,18 @@
 
 (defn- drain-observed
   "What runs on each workstream of `ws-ids` — a drain and its slices — keyed by ws-id: view-activity's
-   `of` over each one's observation, composed as a board row's :doing is (`observation`), a drain
-   and a slice sitting on the :drained band. A workstream whose reading throws reads as nothing
-   running."
+   `of` over each one's observation, composed as a board row's :doing is (`observation`, settled as
+   `row-settled?` says), a drain and a slice sitting on the :drained band. A workstream whose
+   reading throws reads as nothing running."
   [project ws-ids]
   (into {}
         (for [id ws-ids
               :let [a (try
-                        (let [w      (cws/read-ws project id)
-                              closed (some-> w cws/closure)
-                              facts  (when-not closed (pipeline/status project id))]
-                          (act/of (observation project id (core-of project id) (boolean closed) :drained facts)))
+                        (let [w       (cws/read-ws project id)
+                              cw      (core-of project id)
+                              closed? (row-settled? w (some-> w cws/closure) cw)
+                              facts   (when-not closed? (pipeline/status project id))]
+                          (act/of (observation project id cw closed? :drained facts)))
                         (catch Throwable _ nil))]]
           [id (cond-> {:engagement (or (:engagement a) :settled)}
                 (:doing a) (assoc :doing (:doing a))
