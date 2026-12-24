@@ -136,7 +136,7 @@
   kit
   "The kit instance `id` of `blk` renders with (see the namespace doc), over `props`, `ctx` and
    `router`, unchecked. A `ctx` carrying `:also` has every action send those signals beside the
-   instance's own (`action/expression`). For a block that renders one of its parts on its own — a
+   instance's own and any `:also` the action is given (`action/expression`). For a block that renders one of its parts on its own — a
    stream patching that part in place — so the part carries the names a whole render gives it;
    `render` is the way to render the whole block."
   [blk id props ctx router]
@@ -150,7 +150,9 @@
      :signal (fn [k] (names/signal scope id k))
      :action (fn
                ([k] (action/expression (get-in blk [:actions k]) router opts))
-               ([k more] (action/expression (get-in blk [:actions k]) router (merge opts more))))}))
+               ([k more] (action/expression (get-in blk [:actions k]) router
+                                            (cond-> (merge opts more)
+                                              (:also ctx) (assoc :also (into [] (distinct) (concat (:also ctx) (:also more))))))))}))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :map :map :any] :any]}
   render

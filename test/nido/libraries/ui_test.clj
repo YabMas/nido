@@ -154,6 +154,14 @@
     (is (str/includes? ((:action kit) :reply) "@post('/x/reply'"))
     (is (= "panel:p-1:root" (:id root)))))
 
+(deftest a-kit-s-every-action-sends-what-its-context-names
+  (let [{:keys [action]} (block/kit (block/block panel) "p" {:title "Hi"} {:also ["page.name"]} router)
+        sent #(second (re-find #"include: /\^(.*?)\(\\\.\|\$\)" %))]
+    (is (= "(?:panel\\.p|page\\.name)" (sent (action :reply))))
+    (is (= (sent (action :reply)) (sent (action :reply {:also []})) (sent (action :reply {:also ["page.name"]})))
+        "an action's own options never take them away")
+    (is (= "(?:panel\\.p|page\\.name|more)" (sent (action :reply {:also ["more"]}))) "they add to them")))
+
 (deftest a-block-decodes-its-own-actions
   (let [b (block/block panel)]
     (is (= {:ok {:text "x" :value "y"}}
