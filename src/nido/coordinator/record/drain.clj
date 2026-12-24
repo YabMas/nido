@@ -18,6 +18,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.report :as report]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.status-file :as status-file]
@@ -29,9 +30,11 @@
   (filter #(= kind (:kind %)) (:entries w)))
 
 (defn- entries-in
-  "Every entry of `kind` on `w`, oldest first, read and stamped with :seq/:at."
+  "Every entry of `kind` on `w`, oldest first, stamped with :seq/:at. Read off the record in hand:
+   a drain's brief folds its ledger some hundred times for each slice, and reading the workstream
+   again for every entry took it past the time the core gives a brief."
   [w kind]
-  (into [] (keep #(ws/entry-at-seq (:project w) (:id w) (:seq %))) (rows-of w kind)))
+  (entry/parsed-of w kind))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   drain?

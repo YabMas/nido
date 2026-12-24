@@ -90,6 +90,21 @@
         (is (= census (:seq (drain/newest-census (ws/read-ws p d)))))
         (is (refused? #(drain/record-census! p d {:recipe (dec version) :remaining 3 :due due-all})))))))
 
+(deftest a-record-in-hand-is-read-without-reading-the-workstream-again
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version census]} (with-recipe-and-census d)
+            w     (ws/read-ws p d)
+            reads (atom 0)
+            read-ws ws/read-ws]
+        (with-redefs [ws/read-ws (fn [& args] (swap! reads inc) (apply read-ws args))]
+          (is (= version (drain/version w)))
+          (is (= census (:seq (drain/newest-census w))))
+          (is (= [census] (map :seq (drain/censuses w))))
+          (is (empty? (drain/plans w))))
+        (is (zero? @reads) "a brief folds one record hundreds of times for each slice")))))
+
 (deftest no-slice-without-recipe-and-census
   (with-tmp
     (fn [_]

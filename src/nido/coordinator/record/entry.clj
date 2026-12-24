@@ -52,6 +52,16 @@
   (doseq [[n t] contents] (io/cache-store texts cap (text-key w n) t))
   nil)
 
+(defn- parsed-row
+  "The entry index row `row` of `w` names, parsed and stamped as `parsed` answers it."
+  [w {:keys [seq kind at]}]
+  (try (let [k (conj (text-key w seq) kind)]
+         (some-> (or (io/cache-lookup parsed-cache k)
+                     (when-let [t (text w seq)]
+                       (io/cache-store parsed-cache cap k (report/parse-event kind (edn/read-string t)))))
+                 (assoc :seq seq :at at)))
+       (catch Throwable _ nil)))
+
 (defn ^{:malli/schema [:=> [:cat :any :int] [:maybe :map]]}
   parsed
   "The entry at `seq-n` on `w` parsed through the READ contract and stamped with its :seq and :at,
@@ -60,16 +70,11 @@
    read against the index (standing's `readable`) has to see a contentless entry as missing."
   [w seq-n]
   (when-let [row (some #(when (= seq-n (:seq %)) %) (:entries w))]
-    (try (let [k (conj (text-key w seq-n) (:kind row))]
-           (some-> (or (io/cache-lookup parsed-cache k)
-                       (when-let [t (text w seq-n)]
-                         (io/cache-store parsed-cache cap k (report/parse-event (:kind row) (edn/read-string t)))))
-                   (assoc :seq (:seq row) :at (:at row))))
-         (catch Throwable _ nil))))
+    (parsed-row w row)))
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword] [:sequential :map]]}
   parsed-of
   "Every entry of `kind` on `w` as `parsed` gives it, oldest first, those it gives nil for left out."
   [w kind]
-  (into [] (keep #(parsed w (:seq %)))
+  (into [] (keep #(parsed-row w %))
         (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq))))
