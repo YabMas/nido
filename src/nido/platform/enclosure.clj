@@ -168,17 +168,36 @@
   [call enclosure-id]
   ((impl (driver-of enclosure-id) :sample) call enclosure-id))
 
-(defn ^{:malli/schema [:=> [:cat fn?] [:or [:map {:closed true} [:live [:set :string]]] :Unavailable]]}
+(defn- other-host-driver
+  "The driver that could have enclosed on this host before the one that does now, or nil: which one
+   does is decided at each start, so a host whose systemd declined once holds what the userland
+   driver made, and the other way round."
+  []
+  (cond (= :systemd (host-driver)) :darwin
+        (systemd-host?)            :systemd))
+
+(defn ^{:malli/schema [:=> [:cat :string] :boolean]}
+  another-drivers?
+  "Whether the Enclosure `id` names was made by a driver other than the one that encloses on this
+   host now, and not by the container one: what a reading of `live` that is `:partial` may miss."
+  [id]
+  (let [k (some (fn [[k d]] (when ((:owns? d) (str id)) k)) drivers)]
+    (boolean (and k (not (#{:container (host-driver)} k))))))
+
+(defn ^{:malli/schema [:=> [:cat fn?] [:or [:map {:closed true} [:live [:set :string]]
+                                             [:partial {:optional true} :string]] :Unavailable]]}
   live
   "The ids of every enclosure with a live member on this machine, any command read through `call`;
    or that they could not be read, and why — never an empty set in its place. Every driver this
-   host can run is read — its own and the container runtime's when one answers — and a reading any
-   of them could not make is the answer, since a partial set would read as enclosures ended."
+   host can run is read — its own, the one that may have enclosed on it before (`other-host-driver`)
+   and the container runtime's when one answers. A reading its own or the container's could not make
+   is the answer, since a partial set would read as enclosures ended. One the other could not is
+   `:partial`, saying why, since a systemd that declined to enclose may never answer: none of that
+   driver's (`another-drivers?`) is then read as ended for not being listed."
   [call]
-  (let [host     (host-driver)
-        readings (cond-> [((impl host :live) call)]
-                   ((:present? container/driver)) (conj ((impl :container :live) call)))]
-    (if-let [u (some #(when (:unavailable %) %) readings)]
-      u
-      {:live (into #{} (mapcat :live) readings)})))
-
+  (let [readings (cond-> [((impl (host-driver) :live) call)]
+                   ((:present? container/driver)) (conj ((impl :container :live) call)))
+        other    (when-let [k (other-host-driver)] ((impl k :live) call))]
+    (or (some #(when (:unavailable %) %) readings)
+        (cond-> {:live (into #{} (mapcat :live) (conj readings other))}
+          (:unavailable other) (assoc :partial (:why other))))))

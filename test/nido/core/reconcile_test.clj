@@ -60,6 +60,34 @@
                       :stop?    #(> (swap! n inc) 3)})
     (is (empty? @submitted) "the Job stays awaited: its processes may still run")))
 
+(deftest an-enclosure-of-the-driver-before-this-one-is-never-read-as-ended-for-want-of-an-answer
+  ;; [reap-converges] e1 is the former driver's; that driver is asked, and may stay silent
+  (let [reap (fn [st {:keys [live end]}]
+               (let [log (atom [])]
+                 (reconcile/reap! {:states (constantly {"p/ws" st})
+                                   :submit (fn [e] (swap! log conj (get-in e [:command :outcome])) nil)
+                                   :alive? (constantly false) :foreign? #{"e1"}
+                                   :live (constantly live) :sample (constantly nil) :kept (constantly nil)
+                                   :members (constantly {:unavailable true :why "silent"})
+                                   :end! (fn [id] (swap! log conj id) end) :retry-ms 1
+                                   :stop? #(throw (ex-info "waited for a driver that may never answer" {}))})
+                 @log))
+        silent {:live #{} :partial "systemctl did not answer"}
+        over   (step! (launched) {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 200})]
+    (is (= [] (reap (launched) {:live silent})) "its Job is not failed while it may still run")
+    (is (= [:failed] (reap (launched) {:live {:live #{}}})) "and is once that driver answers it lists none")
+    (is (= ["e1" :failed] (reap (launched) {:live {:live #{"e1"}} :end {:ended true}})))
+    (is (= ["e1"] (reap (launched) {:live {:live #{"e1"}} :end {:ended false :why "silent"}}))
+        "an end not confirmed is tried once a pass, and commits nothing")
+    (is (= ["e1"] (reap over {:live {:live #{"e1"}} :end {:ended true}})) "one whose Job ended is ended")
+    (testing "one this host's own driver made is decided by its own listing"
+      (let [log (atom [])]
+        (reconcile/reap! {:states (constantly {"p/ws" (launched)}) :alive? (constantly false)
+                          :submit (fn [e] (swap! log conj (get-in e [:command :outcome])) nil)
+                          :foreign? (constantly false) :live (constantly silent) :sample (constantly nil)
+                          :kept (constantly nil) :end! (constantly {:ended true}) :retry-ms 1})
+        (is (= [:failed] @log))))))
+
 (deftest a-client-job-whose-opener-is-gone-before-its-attempt-is-recorded-is-cancelled
   (let [opened   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                      (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}

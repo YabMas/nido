@@ -225,7 +225,7 @@
    or one that never came up — since an unknown Session is never read as holding nothing; :clear
    when it is no Session this store holds, or a down of it is committed since its last Job was
    opened, and one that ended its chat or left it to another Session since its last chat Enclosure
-   was, each of its Jobs has ended and no Enclosure of them, or of a chat it ended, is in
+   was, each of its Jobs has ended and no Enclosure of them, or of a chat it ended, is
    `still-live`; :owes-down when no such down is committed; else :running, its Enclosures not yet
    confirmed ended [owner-ends-state-ends] [reap-converges]."
   [states sk still-live]
@@ -253,7 +253,7 @@
   "{stream-key [unit ...]} for every stream of `states` whose Owner has ended — a workstream
    closed or discarded, a UnitOfWork over — and owes a unit's session its removal (`d/sessions-owed`
    wanting :destroyed), once every Job of it has ended and no Enclosure an Attempt of it was
-   recorded in is in `still-live`. A unit an attempt is still being made at (`in-flight?`, of
+   recorded in is `still-live`. A unit an attempt is still being made at (`in-flight?`, of
    [stream-key unit]) waits for it."
   [states still-live in-flight?]
   (into {}
@@ -268,8 +268,8 @@
 
 (defn- removable-units
   "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it runs on, as
-   its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is the ids
-   the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
+   its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is true of
+   the ids the pass's reading found live or could not ask about, less those it confirmed ended [owner-ends-state-ends]."
   [states still-live in-flight?]
   (into {}
         (for [[k units] (ended-owner-units states still-live in-flight?)
@@ -312,6 +312,8 @@
      :live      (fn []) -> the Enclosure port's `live` reading (default, through platform-launch's
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
+     :foreign?  (fn [enclosure-id]) -> whether a driver that no longer encloses on this host made it
+                (default `enclosure/another-drivers?`)
      :chat-ports  (fn []) -> [{:owner :chats}], the ports kept for a chat (`process/chat-ports`)
      :free-ports! (fn [owner]) letting go of an owner's (default `process/release-ports!`)
      :sample    (fn [enclosure-id]) -> the port's usage reading (default likewise)
@@ -363,6 +365,10 @@
    (`:chat-ports`) are let go of, through `:free-ports!`, on every pass that reads each of its
    Enclosures as holding no process.
 
+   A `live` reading that is `:partial` could not ask the driver that enclosed on this host before: the
+   pass goes on, commits and removes nothing for want of an Enclosure of that driver in it, and the
+   next one asks again. So is an end or a members reading of such an Enclosure that is not answered.
+
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
    recorded in is confirmed not live by this pass, and the Session the session came up on is down
@@ -374,9 +380,9 @@
    is posted when it adds something (`nido.core.provision/settle`): a removal done is owed nothing
    again, one a kill cut short is owed still and made again, and one that failed is made again
    after the policy's backoff."
-  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control
+  [{:keys [states submit alive? live members foreign? end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control
            chat-ports free-ports!]
-    :or {chat-ports proc/chat-ports free-ports! proc/release-ports!
+    :or {foreign? enclosure/another-drivers? chat-ports proc/chat-ports free-ports! proc/release-ports!
          alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
          stop? (constantly false) now #(System/currentTimeMillis)
          start-grace-ms (policy/of [:reaper :start-grace-ms])}}]
@@ -391,6 +397,17 @@
         members (or members #(enclosure/members launch/call! %))
         exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
+        ;; One Enclosure's reading or end, made until it answers; once only where a driver that no
+        ;; longer encloses here made it, since that one may never answer: nil leaves it to the next
+        ;; pass, nothing resting on it.
+        settled (fn [id f answered?]
+                  (if (foreign? id)
+                    (let [r (f)] (when (answered? r) r))
+                    (until-answered f answered? retry-ms stop?)))
+        ;; not listed, by a reading that could not ask the driver that made it: never read as ended
+        unread? (fn [id reading] (boolean (and (:partial reading) (foreign? id))))
+        ended!  (fn [id] (settled id #(end! id) #(true? (:ended %))))
+        read!   (fn [id] (settled id #(members id) #(not (:unavailable %))))
         sts     (states)]
     (when-let [reading (until-answered live #(not (:unavailable %)) retry-ms stop?)]
       ;; A Job whose Launcher is gone is failed only once the reading has answered and its
@@ -399,12 +416,13 @@
       ;; Its meter is what this pass sampled before ending it, else — its process gone before
       ;; any pass sampled it — the usage its launcher kept [every-attempt-is-metered].
       (doseq [[enc envelope kept-usage] (launcher-gone sts alive? kept (now))
-              :when (or (not (contains? (:live reading) enc))
-                        (until-answered #(do (when-not (contains? @retained enc)
-                                               (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
-                                                        not-empty (retain! enc)))
-                                             (end! enc))
-                                        #(true? (:ended %)) retry-ms stop?))]
+              :when (if (contains? (:live reading) enc)
+                      (settled enc #(do (when-not (contains? @retained enc)
+                                          (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
+                                                   not-empty (retain! enc)))
+                                        (end! enc))
+                               #(true? (:ended %)))
+                      (not (unread? enc reading)))]
         (await! (submit (metered-command envelope
                                          (fn [id] (when-not (contains? @retained id) {:usage kept-usage}))
                                          enc))))
@@ -418,7 +436,7 @@
         (doseq [id (sort (:live reading))
                 :let [t (get owners id)]
                 :when (and t (owner-ended? t))]
-          (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?)))
+          (ended! id)))
       ;; A Session's service Jobs, from the same reading.
       (doseq [[k t down?] (service-jobs (states))
               :let [enc   (get-in t [:launch :enclosure])
@@ -426,11 +444,11 @@
                     ;; Neither listed live nor absent from the listing decides: a driver may list
                     ;; a unit that holds no process (an active, empty slice), or miss one a
                     ;; listing raced. Its members decide, read through the port until they answer
-                    ;; [reap-converges]; nil only when this pass is stopped first.
+                    ;; [reap-converges]; nil only when this pass is stopped first, or leaves it (`settled`).
                     listed? (contains? (:live reading) enc)
                     held  (if down?
                             {:members []}
-                            (until-answered #(members enc) #(not (:unavailable %)) retry-ms stop?))
+                            (read! enc))
                     live? (boolean (seq (:members held)))]
               :when held]
         ;; What a live service's Enclosure uses is kept each pass, so its outcome carries it even
@@ -442,7 +460,7 @@
           (do (when listed? (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
               ;; Ended whether listed or not: a listing can miss one it raced, and ending one
               ;; that holds nothing answers it ended.
-              (when (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?)
+              (when (ended! enc)
                 (await! (submit (metered-command (service-outcome k t :completed {:reason :session-down} nil)
                                                  (constantly nil) enc)))))
 
@@ -466,18 +484,16 @@
       ;; meter is its Session's row, folded at the down.
       (doseq [id (downed-chat-enclosures (states))
               :when (contains? (:live reading) id)]
-        (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?))
+        (ended! id))
       ;; Read from the ports themselves, so a chat that ended while no core ran frees them too.
       (doseq [{:keys [owner chats]} (chat-ports)
-              :when (every? #(when-let [m (until-answered (fn [] (members %)) (fn [m] (not (:unavailable m)))
-                                                          retry-ms stop?)]
-                               (empty? (:members m)))
-                            chats)]
+              :when (every? #(when-let [m (read! %)] (empty? (:members m))) chats)]
         (free-ports! owner))
       ;; An ended Owner's sessions, once nothing of it runs: what this pass did not confirm ended
       ;; still holds them [owner-ends-state-ends] [reap-converges].
       (when remove!
-        (let [still-live (reduce disj (set (:live reading)) @ended)]
+        (let [still-live #(and (not (contains? @ended %))
+                               (or (contains? (:live reading) %) (unread? % reading)))]
           ;; A session whose Session is still up is brought down first: its down committed, the
           ;; passes after it end what that Session holds, and only then is it removed.
           ;; One no Session is named for is brought down the same way, and the Session the verb

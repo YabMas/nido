@@ -110,9 +110,16 @@
                  [:maybe [:map [:class [:enum :job :session :operator]]
                           [:owner [:map [:kind :keyword] [:id :string]]]
                           [:truncated {:optional true} :boolean]]]]})
+  (Operation another-drivers?
+    "Whether an Enclosure was made by a driver other than the one that encloses on this host now, and
+     not by the container one: what a `:partial` reading of `live` may miss."
+    {:signature [:=> [:catn [:id :string]] :boolean]})
   (Operation live
-    "The ids of every enclosure with a live member on this machine, any command read through `call`; or that they could not be read, and why — never an empty set in its place."
-    {:signature [:=> [:catn [:call fn?]] [:or [:map {:closed true} [:live [:set :string]]] Unavailable]]}))
+    "The ids of every enclosure with a live member on this machine, any command read through `call`;
+     or that they could not be read, and why — never an empty set in its place. Where only the driver
+     that enclosed on this host before could not be read, what the others list, with why it is
+     `:partial`."
+    {:signature [:=> [:catn [:call fn?]] [:or [:map {:closed true} [:live [:set :string]] [:partial {:optional true} :string]] Unavailable]]}))
 
 (Module enclosure-systemd
   "The Linux driver: a transient systemd user scope per enclosure, kernel-enforced caps, exact
