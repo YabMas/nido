@@ -1501,6 +1501,13 @@
                                (with-out-str (binding [*print-length* nil *print-level* nil] (pprint/pprint r))))
                 (shutdown-agents)
                 (System/exit (if (and (every? (comp zero? :disagreements) (:simulated r)) (get-in r [:on-copy :agree])) 0 1)))
+      "serving" (let [{:keys [home out]} (parse-args (rest args))
+                      home (use-home! home)
+                      r ((requiring-resolve 'nido.proto.readings.serving/on-copy) home)]
+                  (pprint/pprint r)
+                  (when out (spit-private! out (with-out-str (pprint/pprint r))))
+                  (shutdown-agents)
+                  (System/exit (if (:ok r) 0 1)))
       "repl" (let [port (some->> (second args) (re-matches #"\d+") parse-long)
                    {:keys [home]} (parse-args (drop (if port 2 1) args))]
                ;; Held apart before the first form is read: in-process core, the copy or no home.
@@ -1517,6 +1524,7 @@
           (println "       close-props [:seeds 8] [:n 40] [:out <file>]")
           (println "       clear-props [:seeds 8] [:n 40] [:out <file>]")
           (println "       slice-props [:seeds 6] [:n 30] [:out <file>]")
+          (println "       serving :home <copy> [:out <file>]")
           (println "       repl [port] [:home <copy>]")
           (System/exit 2)))
     (catch clojure.lang.ExceptionInfo e

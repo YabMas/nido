@@ -44,7 +44,8 @@
    against the core's own state, `clear-props` a slice's clearance and return against
    `drain/slice-position`, and `slice-props` a drain's open slices against `work/open-slice?`, each
    over small stores of its own (`nido.proto.readings.close-props`, `nido.proto.readings.clear-props`,
-   `nido.proto.readings.slice-props`).
+   `nido.proto.readings.slice-props`). `serving :home <copy>` compares, after every fact of the copy,
+   which of a Session's Jobs its state says serve with a scan of them (`nido.proto.readings.serving`).
 
    Examples:
      bb nido:bench:readings copy :clutch mothership
@@ -285,6 +286,7 @@
     "close-props" (run-bench! "close-props" (rest args))
     "clear-props" (run-bench! "clear-props" (rest args))
     "slice-props" (run-bench! "slice-props" (rest args))
+    "serving" (run-bench! "serving" (rest args))
     "guard" (run-guard! "nido.proto.readings.guard" (rest args))
     "guard-lib" (run-guard! "nido.proto.readings.l2b-guard" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
