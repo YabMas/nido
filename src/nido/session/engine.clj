@@ -11,6 +11,7 @@
    [nido.platform.process :as proc]
    [nido.session.agent-guidance :as agent-guidance]
    [nido.session.checkout :as checkout]
+   [nido.session.cold-starts :as cold-starts]
    [nido.session.context :as ctx]
    [nido.session.launcher :as launcher]
    [nido.session.run-link :as run-link]
@@ -324,7 +325,8 @@
    service on it a second port, the one the app binds behind the front. The JVM's own nREPL
    listens on a filesystem socket and has no port at all. An eval service on an on-demand JVM
    is also named under its :process service's `:front-apps`, which is how the front learns
-   which app port it holds."
+   which app port it holds. The :process service is marked `:on-demand`, so a service started
+   before it knows that this runtime comes up with no JVM."
   [services project-dir]
   (binding [proc/*picked-ports* (or proc/*picked-ports* (atom #{}))]
     (let [on-demand (on-demand-repls services)]
@@ -343,9 +345,10 @@
                       (assoc acc (keyword (:name svc-def)) {:port port :bind-port port})))
 
                   (contains? on-demand (:name svc-def))
-                  (assoc-in acc [(keyword (:name svc-def)) :port]
-                            (allocate-port (str project-dir "#" (name (:name svc-def)))
-                                           (or (get-in svc-def [:on-demand :port-range]) [5100 5500])))
+                  (update acc (keyword (:name svc-def)) assoc
+                          :on-demand true
+                          :port (allocate-port (str project-dir "#" (name (:name svc-def)))
+                                               (or (get-in svc-def [:on-demand :port-range]) [5100 5500])))
 
                   ;; A REPL the project's own command starts, which announces its port in a file:
                   ;; it is given one platform-process picked, as {{<service>.port}}, so its server
@@ -1441,9 +1444,21 @@
                             (admission (:project-name runtime) (shared-runtime? runtime) code
                                        (get (state/members runtime) (str project-dir)))))))))
 
+(defn- print-failed-wake!
+  "Print when and why the newest on-demand JVM start of runtime `instance-id` failed, as the
+   project's cold-start log records it; nothing when it did not fail or none was made."
+  [project-name instance-id]
+  (let [{:keys [outcome ended-at cause]}
+        (last (filter #(= instance-id (:instance-id %))
+                      (cold-starts/starts (str project-name) nil)))]
+    (when (= :failed outcome)
+      (println "  last JVM start: failed at" ended-at)
+      (println "    cause:" cause))))
+
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   session-status
-  "Show status for a project session."
+  "Show status for a project session: each service's, and, when the newest start of its on-demand
+   JVM failed, when and why."
   [project-dir]
   (let [project-name (resolve-project-name project-dir)
         instance-id (resolve-instance-id project-dir)
@@ -1468,6 +1483,7 @@
                 (println (str "  " (name svc-name) ":"))
                 (doseq [[k v] (sort-by key status)]
                   (println (str "    " (name k) ": " v)))))))
+        (print-failed-wake! (or (:project-name session) project-name) instance-id)
         (println "  state file:" (state/session-state-file instance-id))))))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}

@@ -6,6 +6,7 @@
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.io :as io]
             [canvas.platform.process :as proc]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind RegistryEntry
@@ -210,4 +211,10 @@
   (Operation remove-many-from-registry!
     "Drop several entries in ONE write. N locked updates would be correct too; one write is kept
      because removing a set of sessions is one decision, and a reader never catches it half-done."
-    {:signature [:=> [:catn [:ks [:vector :any]]] :any] :delegates [io/update-edn!]}))
+    {:signature [:=> [:catn [:ks [:vector :any]]] :any] :delegates [io/update-edn!]})
+  (Claim front-ports-are-the-sessions
+    "For an on-demand runtime, the registry entries name the front's nREPL and app ports, allocated before the runtime starts and stable for its life whether or not the JVM runs, so session-live? reads the session as up while the front answers."
+    {:evidence "round" :reads [RegistryEntry session-live?] :kind "guarantee" :source "judged"})
+  (Claim fleet-counts-running-jvm
+    "An on-demand runtime's registry entries carry the JVM's pid while it runs and none while it does not."
+    {:evidence "round" :reads [RegistryEntry update-runtime-entries!] :kind "guarantee" :source "judged"}))

@@ -1081,3 +1081,125 @@
               (is (= "Advancing shared cluster failed" (some-> (:error r) ex-message))))
             (is (= 2 (count (filter #{:app-start} @log)))))))
       (finally (some-> @app (apply [])) (cleanup fx)))))
+
+;; The connection budget of a runtime whose project declares a sleeping share.
+
+(defn- share-log
+  "`redefs` with the runtime's claim moves logged, and `admit` deciding an admission."
+  [{:keys [redefs log]} admit]
+  (assoc redefs
+         #'pg/ready-shared-for-app! (fn [_] (swap! log conj :advance))
+         #'pg/admit-awake!          (fn [_] (swap! log conj :awake) (admit))
+         #'pg/lower-asleep!         (fn [_] (swap! log conj :asleep))))
+
+(defn- moves [log] (filterv #{:awake :asleep :advance :start :stop} @log))
+
+(def ^:private figures
+  {:project-name "proj" :max-connections 100 :reserved-connections 20 :runtimes 3 :claimed 36
+   :connections 45})
+
+(deftest a-wake-is-admitted-before-the-jvm-and-an-idle-stop-lowers-the-share-after-it
+  (let [{:keys [cfg log front] :as fx} (fixture {:idle-ms 100})]
+    (try
+      (with-redefs-fn (share-log fx (constantly nil))
+        (fn []
+          (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
+          (await-phase front :running)
+          (is (= [:awake :advance :start] (moves log)))
+          (is (await-idle front))
+          (#'front/stop-idle! front)
+          (is (= [:awake :advance :start :stop :asleep] (moves log)))))
+      (finally (cleanup fx)))))
+
+(deftest a-wake-refused-on-the-budget-drops-its-caller-and-is-recorded-but-not-kept
+  (let [{:keys [cfg log front] :as fx} (fixture {})
+        full? (atom true)]
+    (try
+      (with-redefs-fn (share-log fx #(when @full? (throw (shared/refusal figures))))
+        (fn []
+          (is (nil? (call (:nrepl-port cfg) "x" 3000)) "the call is dropped, no reply")
+          (await-phase front :absent)
+          (let [[rec & more] (start-records log)]
+            (is (empty? more))
+            (is (= :failed (:outcome rec)))
+            (is (= (ex-message (shared/refusal figures)) (:cause rec))))
+          (is (not-any? #{:start :advance} @log) "no JVM was spawned, and nothing done for one")
+          (is (not-any? #(and (vector? %) (= :failure (first %))) @log)
+              "nothing is kept, so no recovery is fired")
+          (is (= :asleep (last (moves log))))
+          (testing "and the next call is a new attempt"
+            (reset! full? false)
+            (is (= "y" (call (:nrepl-port cfg) "y" 3000))))))
+      (finally (cleanup fx)))))
+
+(deftest a-refused-wake-whose-record-fails-is-written-later-and-still-not-kept
+  (let [{:keys [cfg log front] :as fx} (fixture {})
+        failing? (atom true)]
+    (try
+      (with-redefs-fn (assoc (share-log fx #(throw (shared/refusal figures)))
+                             #'cold-starts/record! (fn [e]
+                                                     (when @failing? (throw (java.io.IOException. "disk full")))
+                                                     (swap! log conj [:record e]) e))
+        (fn []
+          (is (nil? (call (:nrepl-port cfg) "x" 3000)))
+          (is (wait-until #(seq (:unrecorded @front))))
+          (await-phase front :absent)
+          (is (nil? (logged-record log)))
+          (reset! failing? false)
+          (is (= [] (#'front/write-records! front)))
+          (is (= [[:failed (ex-message (shared/refusal figures))]]
+                 (map (juxt :outcome :cause) (start-records log))))
+          (is (not-any? #(and (vector? %) (= :failure (first %))) @log)
+              "nothing is kept, so no recovery is fired")))
+      (finally (cleanup fx)))))
+
+(deftest an-unreadable-budget-is-a-failure-like-any-other
+  (let [{:keys [cfg log front] :as fx} (fixture {})]
+    (try
+      (with-redefs-fn (share-log fx #(shared/validated-budget "proj" {:session-connections 45
+                                                                      :sleeping-connections 46}))
+        (fn []
+          (call (:nrepl-port cfg) "x" 3000)
+          (await-phase front :absent)
+          (is (some #(and (vector? %) (= :failure (first %))) @log))))
+      (finally (cleanup fx)))))
+
+(deftest a-failed-start-and-a-jvm-that-exits-lower-the-share
+  (testing "a start that fails after it was admitted"
+    (let [{:keys [cfg log front] :as fx} (fixture {:start-fails? true})]
+      (try
+        (with-redefs-fn (share-log fx (constantly nil))
+          (fn []
+            (call (:nrepl-port cfg) "x" 3000)
+            (await-phase front :absent)
+            (is (= [:awake :advance :start :stop :asleep] (moves log)))))
+        (finally (cleanup fx)))))
+  (testing "a JVM that exits on its own"
+    (let [{:keys [cfg log front server] :as fx} (fixture {})]
+      (try
+        (with-redefs-fn (share-log fx (constantly nil))
+          (fn []
+            (call (:nrepl-port cfg) "x" 3000)
+            (await-phase front :running)
+            (@server) (reset! server nil)
+            (#'front/forget-dead-jvm! front)
+            (is (= :asleep (last (moves log))))))
+        (finally (cleanup fx))))))
+
+(deftest the-share-is-not-lowered-while-a-jvm-that-survived-its-stop-runs
+  (let [{:keys [cfg log front] :as fx} (fixture {:idle-ms 100})
+        alive? (atom true)]
+    (try
+      (with-redefs-fn (assoc (share-log fx (constantly nil))
+                             #'process/start-jvm! (fn [c] ((:on-spawn c) 4242)
+                                                    (throw (ex-info "Timed out waiting for repl's nREPL" {:pid 4242})))
+                             #'process/stop-jvm! (fn [_] (throw (ex-info "it survives its stop" {})))
+                             #'nido.platform.process/process-alive? (fn [_] @alive?))
+        (fn []
+          (call (:nrepl-port cfg) "x" 3000)
+          (await-phase front :absent)
+          (is (not-any? #{:asleep} @log) "it runs, answering or not, so it holds its full share")
+          (reset! alive? false)
+          (#'front/forget-dead-jvm! front)
+          (is (= :asleep (last (moves log))) "lowered once its process is gone")))
+      (finally (cleanup fx)))))

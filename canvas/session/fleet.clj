@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.session.state :as sstate]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-fleet
@@ -47,4 +48,7 @@
   (Operation occupancy
     "Whether anyone but one session's own services is in it: vacant, occupied, or unknown when a
      probe could not answer. It gates a STOP rather than a suggestion, so unknown is never vacant."
-    {:signature [:=> [:catn [:probe :map]] :keyword]}))
+    {:signature [:=> [:catn [:probe :map]] :keyword]})
+  (Claim fleet-counts-running-jvm-charge
+    "The fleet charges an on-demand session's memory only while its registry entries carry a JVM pid, so only while its JVM runs."
+    {:evidence "round" :reads [snapshot totals] :kind "guarantee" :source "judged"}))

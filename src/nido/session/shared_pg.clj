@@ -8,11 +8,12 @@
 
    It owns the cluster's connection budget too. The project declares it on its shared
    :postgresql service — :max-connections (the cluster's limit), :reserved-connections
-   (slots for nido's owner psql and operators) and :session-connections (the most one
-   runtime may open). A start of the cluster runs it with the declared limit; a running
+   (slots for nido's owner psql and operators), :session-connections (the most one
+   runtime may open) and, optionally, :sleeping-connections (the most one may open while its
+   on-demand JVM does not run). A start of the cluster runs it with the declared limit; a running
    one is never restarted to apply a changed one. A shared-mode session start is admitted
    only when the runtimes' claims, its own share and the reserve fit the limit the
-   cluster started with: validated-budget / admit! / release-claim!."
+   cluster started with: validated-budget / admit! / lower-claim! / release-claim!."
   (:refer-clojure :exclude [reset!])
   (:require
    [babashka.fs :as fs]
@@ -144,22 +145,31 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   validated-budget
   "The connection budget a shared-mode :postgresql definition declares, parsed:
-   {:max-connections :reserved-connections :session-connections}. Touches no cluster.
+   {:max-connections :reserved-connections :session-connections}, and :sleeping-connections
+   when it declares one. Touches no cluster.
    Throws, naming the field and the project, when :session-connections is not a positive
    integer — a shared-mode start never proceeds without one — or when :max-connections
    or :reserved-connections is declared as something other than a positive, respectively
-   non-negative, integer."
+   non-negative, integer, or :sleeping-connections as something other than a non-negative
+   integer no greater than :session-connections."
   [project-name service-def]
-  (let [{:keys [session-connections reserved-connections]} service-def]
+  (let [{:keys [session-connections reserved-connections sleeping-connections]} service-def]
     (when-not (pos-int? session-connections)
       (invalid-field! project-name :session-connections session-connections
                       "a positive integer: the most connections one runtime on the shared cluster may open, its pools plus its agent's tools"))
     (when-not (or (nil? reserved-connections) (nat-int? reserved-connections))
       (invalid-field! project-name :reserved-connections reserved-connections
                       "a non-negative integer"))
-    {:max-connections      (limit-of project-name service-def)
-     :reserved-connections (or reserved-connections default-reserved-connections)
-     :session-connections  session-connections}))
+    (when-not (or (nil? sleeping-connections)
+                  (and (nat-int? sleeping-connections) (<= sleeping-connections session-connections)))
+      (invalid-field! project-name :sleeping-connections sleeping-connections
+                      (str "a non-negative integer no greater than its :session-connections ("
+                           session-connections "): the most connections a runtime may open while its"
+                           " on-demand JVM does not run")))
+    (cond-> {:max-connections      (limit-of project-name service-def)
+             :reserved-connections (or reserved-connections default-reserved-connections)
+             :session-connections  session-connections}
+      sleeping-connections (assoc :sleeping-connections sleeping-connections))))
 
 (defn- conf-max-connections
   "The max_connections the last uncommented setting in the conf file at `path` sets, or nil.
@@ -321,15 +331,19 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   admit!
   "Admit runtime `instance-id` onto the project's shared cluster under `budget` (as
-   `validated-budget` answers it). Brings the cluster up first, without opening a client
+   `validated-budget` answers it) for the :connections it asks for, its :session-connections
+   when it names none. Brings the cluster up first, without opening a client
    connection. Admissions of one project are taken one at a time, so each counts the
    claims of the others. Answers as a value:
-     {:admitted figures} — the runtime now holds a claim of its :session-connections;
-     {:refused figures}  — it would take the cluster past its started-with limit.
+     {:admitted figures} — the runtime now holds a claim of the connections asked for, in place
+                           of any it held;
+     {:refused figures}  — it would take the cluster past its started-with limit; whatever
+                           claim it held, it still holds.
    figures: :project-name :max-connections (started-with) :reserved-connections
-   :runtimes :claimed :session-connections."
-  [project-name instance-id {:keys [reserved-connections session-connections] :as budget}]
-  (let [{:keys [port]} (ensure-up! project-name budget)]
+   :runtimes :claimed :connections (asked for)."
+  [project-name instance-id {:keys [reserved-connections session-connections connections] :as budget}]
+  (let [{:keys [port]} (ensure-up! project-name budget)
+        asked          (or connections session-connections)]
     (with-lock (state/shared-lock-file project-name)
       (fn []
         (let [limit (started-with-limit project-name)
@@ -341,11 +355,11 @@
                        :reserved-connections reserved-connections
                        :runtimes             runtimes
                        :claimed              (:claimed c)
-                       :session-connections  session-connections}]
-          (if (<= (+ (:claimed c) session-connections reserved-connections) limit)
+                       :connections          asked}]
+          (if (<= (+ (:claimed c) asked reserved-connections) limit)
             (do (io/write-edn! (state/shared-claims-file project-name)
                                (assoc claims instance-id
-                                      {:connections session-connections
+                                      {:connections asked
                                        :claimed-at  (core/now-iso)}))
                 {:admitted figures})
             {:refused figures}))))))
@@ -356,41 +370,62 @@
    out, and nothing that names one particular session, so every budget refusal is one
    failure cause."
   [{:keys [project-name max-connections reserved-connections runtimes claimed
-           session-connections] :as figures}]
+           connections] :as figures}]
   (ex-info (str project-name "'s shared Postgres cluster has no connection budget left for this session: "
                 "max_connections " max-connections ", reserve " reserved-connections
                 ", runtimes on it " runtimes " claiming " claimed
-                ", this session's :session-connections " session-connections
-                " — " (+ claimed session-connections reserved-connections) " > " max-connections
+                ", connections this session asks for " connections
+                " — " (+ claimed connections reserved-connections) " > " max-connections
                 ". Stop a session, or raise :max-connections on " project-name
                 "'s shared :postgresql service and restart the shared cluster "
                 "(bb nido:shared:pg:down, then bb nido:shared:pg:up).")
            (assoc figures :refused :connection-budget :reason :over-budget)))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string] :any]}
-  release-claim!
-  "Release runtime `instance-id`'s claim on the project's shared cluster. No-op when it
-   holds none. Never throws: a release that fails is a known gap the design accepts — the
-   claim stays counted until removed by hand — so it is reported, naming the file and the
-   runtime, and the stop (or the failed start's own error) goes on."
-  [project-name instance-id]
-  (let [f (state/shared-claims-file project-name)]
+(defn- change-claim!
+  "Rewrite the claim runtime `instance-id` holds on the project's shared cluster as `(f claim)`,
+   nil taking it out; no-op when it holds none or `f` answers it unchanged. Never throws: a
+   change that fails is a known gap the design accepts — the claim stays counted as it was —
+   so it is reported, naming the file and the runtime, and the stop (or the failed start's own
+   error) it is part of goes on. `doing` and `done` say the change, for the log."
+  [project-name instance-id doing done f]
+  (let [file (state/shared-claims-file project-name)]
     (try
-      (when (fs/exists? f)
+      (when (fs/exists? file)
         (with-lock (state/shared-lock-file project-name)
           (fn []
-            (let [claims (recorded-claims project-name)]
-              (when (contains? claims instance-id)
-                (io/write-edn! f (dissoc claims instance-id))
-                (core/log-step (str "Released " project-name " shared-cluster claim of "
+            (let [claims (recorded-claims project-name)
+                  claim  (get claims instance-id)
+                  claim' (when claim (f claim))]
+              (when (not= claim claim')
+                (io/write-edn! file (if claim'
+                                      (assoc claims instance-id claim')
+                                      (dissoc claims instance-id)))
+                (core/log-step (str done " " project-name " shared-cluster claim of "
                                     instance-id)))))))
       (catch Exception e
         (binding [*out* *err*]
-          (println (str "warning: could not release " instance-id "'s claim on " project-name
-                        "'s shared cluster (" (ex-message e) "). It stays counted against "
-                        "admission: delete its entry from " f " by hand "
+          (println (str "warning: could not " doing " " instance-id "'s claim on " project-name
+                        "'s shared cluster (" (ex-message e) "). It stays counted as it was "
+                        "against admission: once the runtime is stopped, delete its entry from "
+                        file " by hand if it is still there "
                         "(bb nido:shared:pg:status :project " project-name " lists the claims).")))
         nil))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :any]}
+  release-claim!
+  "Release runtime `instance-id`'s claim on the project's shared cluster. No-op when it
+   holds none. Never throws; a failure is reported (`change-claim!`)."
+  [project-name instance-id]
+  (change-claim! project-name instance-id "release" "Released" (constantly nil)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string :int] :any]}
+  lower-claim!
+  "Lower runtime `instance-id`'s claim on the project's shared cluster to `connections`. Never
+   raises one, and gives none to a runtime that holds none. Never throws; a failure is reported
+   (`change-claim!`) and leaves the claim at what it was."
+  [project-name instance-id connections]
+  (change-claim! project-name instance-id "lower" (str "Lowered to " connections " the")
+                 #(cond-> % (< connections (:connections %)) (assoc :connections connections))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :any]}
   release-claims-of!

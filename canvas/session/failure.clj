@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.clutch :as clutch]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind SessionFailure
@@ -50,7 +51,10 @@
     {:signature [:=> [:catn] [:vector :map]] :delegates [ids failure]})
   (Operation cause
     "The key two failures share when their errors differ only in paths, ports, ids and counts."
-    {:signature [:=> [:catn [:failure :map]] :string]})
+    {:signature [:=> [:catn [:failure :map]] :string]}
+    (Claim refusal-names-budget-one-cause
+      "cause gives every budget refusal of one project one cause."
+      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation of-cause?
     "Whether a failure is of a cause — a key cause answers, or the key an earlier release gave it,
      which a recovery fired then carries in its payload. The one test a persisted cause is matched

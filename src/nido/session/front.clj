@@ -20,7 +20,12 @@
    Every start is recorded in the project's cold-start log (`nido.session.cold-starts`) — one whose
    record could not be written is tried again until it is (`write-records!`) — and one that fails
    is kept under ~/.nido/failures/ as a failed session start, the connections it held
-   closed.
+   closed. One refused on the shared cluster's connection budget is recorded and closes its
+   connections the same way but is not kept: nothing is broken for session recovery to repair.
+
+   Where the project declares a sleeping share of that budget, the runtime's claim follows the
+   JVM: raised to the full share before one is spawned (`pg/admit-awake!`), lowered once none
+   runs (`pg/lower-asleep!`, from `settle-jvm!`).
 
    The front lives with its runtime: it exits when the service's stop removes its config file,
    when the runtime record it was started for goes, or when that record names another front."
@@ -175,6 +180,13 @@
                       :origin            {:kind :on-demand :port (:port start)}}
                      e)))
 
+(defn- budget-refusal?
+  "Whether a start failed with `e` because the shared cluster's connection budget had no room for
+   it — as distinct from a declaration of that budget that does not read, which is a failure."
+  [e]
+  (let [{:keys [refused reason]} (ex-data e)]
+    (and (= :connection-budget refused) (= :over-budget reason))))
+
 (declare readiness)
 
 (defn- jvm-runs?
@@ -198,7 +210,10 @@
    next byte starts it again (which retires a JVM that runs and does not answer). The one place a
    stop or a failed start sets what the front and the fleet read, so neither can say a JVM is gone
    that a stop which threw left running, nor keep a pid that is gone, nor release a client to a
-   JVM that does not answer.
+   JVM that does not answer. It is also the one place the runtime's connection claim is lowered
+   to its sleeping share, and only when no JVM runs. That is done before the group is set
+   absent, and a group already absent is settled only under the runtime's lock, so no start is
+   admitted and spawned meanwhile.
 
    A running group's readiness is each listener's own target's: an app's is its own bound port's,
    ready when that answers; the nREPL's is ready once every app on it runs, as at a start
@@ -211,6 +226,10 @@
         alive?   (jvm-runs? front pid)
         answers? (and alive? (eval-svc/jvm-answers? {:socket (:socket cfg)}))]
     (try (note-jvm! cfg (when alive? pid)) (catch Exception _ nil))
+    (when-not alive?
+      (try (some-> (state/read-session (:instance-id cfg)) pg/lower-asleep!)
+           (catch Exception e
+             (core/log-step (str "warning: could not lower the connection claim: " (ex-message e))))))
     (if answers?
       (let [ready   (readiness cfg)
             session (try (state/read-session (:instance-id cfg)) (catch Exception _ nil))
@@ -248,7 +267,8 @@
 
 (defn- fail-start!
   "Everything a failed start owes, as one outcome: undo what it made on the runtime — the JVM, if
-   it came up, and its pid — keep the failure under ~/.nido/failures/, record the start failed
+   it came up, and its pid — keep the failure under ~/.nido/failures/ unless the connection
+   budget refused it (`budget-refusal?`), record the start failed
    unless its triggering port was already ready (recorded then), and settle what the front reads
    from whether a JVM still runs (`settle-jvm!`). Run
    holding the runtime's lock, so no verb sees a half-made start or ends the front before the
@@ -259,8 +279,9 @@
     (core/log-step (str "On-demand start failed: " (ex-message e)))
     (when rollback?
       (try (process/stop-jvm! cfg) (catch Exception e2 (core/log-step (str "warning: " (ex-message e2))))))
-    (try (keep-failure! front e)
-         (catch Exception e2 (core/log-step (str "warning: could not keep the failed start: " (ex-message e2)))))
+    (when-not (budget-refusal? e)
+      (try (keep-failure! front e)
+           (catch Exception e2 (core/log-step (str "warning: could not keep the failed start: " (ex-message e2))))))
     ;; What failed after the triggering port was ready — an app, for an nREPL-triggered start —
     ;; is kept above all the same.
     (when-not (get-in @front [:start :recorded?])
@@ -311,6 +332,9 @@
           (try
                (let [session (or (state/read-session instance-id)
                                  (throw (ex-info (str "Runtime " instance-id " is not up") {:instance-id instance-id})))
+                     ;; Its connections are admitted first: a start that does not fit is refused
+                     ;; before anything is done for it.
+                     _       (pg/admit-awake! session)
                      ;; A :shared runtime's cluster is advanced to main@origin before any start
                      ;; form runs: its service's start readied it once, when the runtime came up,
                      ;; and the app's Flyway would re-run a migration main re-versioned since. An

@@ -611,6 +611,17 @@
               :source-repo ((requiring-resolve 'nido.session.engine/source-project-root) project-dir)
               :max-connections (:max-connections budget)}}))
 
+(defn- shared-service-def
+  "The :postgresql definition of running runtime `session` when it is in :shared mode, else nil.
+   The record keeps each service's definition as declared, templates unresolved; it is
+   substituted against the runtime's context first, as the runtime's start substituted it
+   before the service's start read it, so both derive from the same resolved definition."
+  [session]
+  (some #(when (= :postgresql (:type %))
+           (let [resolved (ctx/substitute (:context session) %)]
+             (when (= :shared (resolve-pg-mode resolved)) resolved)))
+        (:service-defs session)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   ready-shared-for-app!
   "Ready running runtime `session`'s database (its record, as `state/read-session` returns it) for
@@ -620,20 +631,46 @@
    — nothing. Every app start on a running runtime calls it first, under the runtime's lock: the
    app's own Flyway migrates whatever schema it finds, and the service's start ran only once,
    when the runtime came up, so a migration main re-versioned since would otherwise be re-run
-   rather than re-keyed. Throws what the advance throws; the caller's start fails with it.
-
-   The record keeps each service's definition as declared, templates unresolved; it is
-   substituted against the runtime's context first, as the runtime's start substituted it
-   before the service's start read it, so both derive from the same resolved definition."
+   rather than re-keyed. Throws what the advance throws; the caller's start fails with it."
   [session]
-  (when-let [service-def (some #(when (= :postgresql (:type %))
-                                  (let [resolved (ctx/substitute (:context session) %)]
-                                    (when (= :shared (resolve-pg-mode resolved)) resolved)))
-                               (:service-defs session))]
+  (when-let [service-def (shared-service-def session)]
     (let [project-name (:project-name session)]
       ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)
        project-name
        (:opts (shared-ready-settings project-name (:project-dir session) service-def))))))
+
+(defn- sleeping-budget
+  "The connection budget of running runtime `session` when it is on the shared cluster and its
+   project declares :sleeping-connections, else nil: only such a runtime's claim moves with its
+   on-demand JVM."
+  [session]
+  (when-let [service-def (shared-service-def session)]
+    (let [budget ((requiring-resolve 'nido.session.shared-pg/validated-budget)
+                  (:project-name session) service-def)]
+      (when (:sleeping-connections budget) budget))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  admit-awake!
+  "Admit running runtime `session` (its record, as `state/read-session` returns it) on the shared
+   cluster at its full :session-connections, before its on-demand JVM starts. Throws the budget
+   refusal when that does not fit, its claim left as it was. Nothing for a runtime that is not on
+   the shared cluster or whose project declares no :sleeping-connections: its start claimed the
+   full share."
+  [session]
+  (when-let [budget (sleeping-budget session)]
+    (when-let [figures (:refused ((requiring-resolve 'nido.session.shared-pg/admit!)
+                                  (:project-name session) (:instance-id session) budget))]
+      (throw ((requiring-resolve 'nido.session.shared-pg/refusal) figures)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  lower-asleep!
+  "Lower running runtime `session`'s claim on the shared cluster to the :sleeping-connections its
+   project declares, once its on-demand JVM is gone. Nothing for a runtime that is not on the
+   shared cluster or whose project declares none."
+  [session]
+  (when-let [budget (sleeping-budget session)]
+    ((requiring-resolve 'nido.session.shared-pg/lower-claim!)
+     (:project-name session) (:instance-id session) (:sleeping-connections budget))))
 
 (defmethod service/start-service! :postgresql
   [service-def ctx _opts]
@@ -650,29 +687,36 @@
           ;; Derived before admission: a claim, once taken, is held only by the try below,
           ;; so nothing fallible may run between admit! and it.
           {:keys [budget opts]} (shared-ready-settings project-name project-dir service-def)
-          admission    ((requiring-resolve 'nido.session.shared-pg/admit!) project-name instance-id budget)
+          ;; A runtime whose JVM waits for a first call can open only its sleeping share until
+          ;; then; its front asks for the full one before it starts the JVM (`admit-awake!`).
+          sleeping     (when (some #(and (map? %) (:on-demand %)) (vals ctx))
+                         (:sleeping-connections budget))
+          admission    ((requiring-resolve 'nido.session.shared-pg/admit!) project-name instance-id
+                        (cond-> budget sleeping (assoc :connections sleeping)))
           _            (when-let [figures (:refused admission)]
                          (throw ((requiring-resolve 'nido.session.shared-pg/refusal) figures)))
-          {:keys [port]} (try
-                           ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)
-                            project-name opts)
-                           (catch Throwable t
-                             ;; Rollback never stops the service whose start threw, so
-                             ;; the claim this start took is released here.
-                             ((requiring-resolve 'nido.session.shared-pg/release-claim!) project-name instance-id)
-                             (throw t)))
           ;; Sessions connect with the DDL-less app role when configured, so a
           ;; migration attempt fails permission-denied instead of poisoning the
           ;; shared history. Falls back to the owner creds when not configured.
           conn-user (or app-db-user db-user)
           conn-pass (or app-db-password db-password)
-          {:keys [admitted]} admission]
-      (core/log-step (str "Using shared cluster for " project-name " (port " port ")"
-                          (when app-db-user (str " as " conn-user))
-                          " — admitted " (:session-connections admitted) " connections; "
-                          (:runtimes admitted) " other runtimes claim " (:claimed admitted)
-                          " of " (:max-connections admitted) " (reserve "
-                          (:reserved-connections admitted) ")"))
+          {:keys [admitted]} admission
+          {:keys [port]} (try
+                           (let [{:keys [port] :as ready}
+                                 ((requiring-resolve 'nido.session.shared-pg/ensure-ready!)
+                                  project-name opts)]
+                             (core/log-step (str "Using shared cluster for " project-name " (port " port ")"
+                                                 (when app-db-user (str " as " conn-user))
+                                                 " — admitted " (:connections admitted) " connections; "
+                                                 (:runtimes admitted) " other runtimes claim " (:claimed admitted)
+                                                 " of " (:max-connections admitted) " (reserve "
+                                                 (:reserved-connections admitted) ")"))
+                             ready)
+                           (catch Throwable t
+                             ;; Rollback never stops the service whose start threw, so
+                             ;; the claim this start took is released here.
+                             ((requiring-resolve 'nido.session.shared-pg/release-claim!) project-name instance-id)
+                             (throw t)))]
       {:state {:mode :shared :project-name project-name :pg-port port
                :instance-id instance-id}
        :context {:port port :db-name db-name :db-user conn-user

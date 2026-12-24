@@ -5,6 +5,7 @@
    [babashka.fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.session.cold-starts :as cold-starts]
    [nido.session.engine :as engine]
    [nido.session.launcher :as launcher]
    [nido.platform.io]
@@ -151,3 +152,24 @@
       (with-redefs [state/read-session (fn [_] (rt false))]
         (is (str/includes? (launcher/live-services-prompt "brian--ws" "/wt-a") "The JVM is already warm")
             "an eager runtime's briefing is as it was")))))
+
+(deftest session-status-names-why-the-newest-jvm-start-failed
+  (let [start  (fn [id outcome at cause]
+                 (cond-> {:project "brian" :session "a" :instance-id id :port :repl
+                          :requested-at at :ended-at at :outcome outcome}
+                   cause (assoc :cause cause)))
+        refused (start "brian--a" :failed "2026-12-24T10:00:00Z" "no connection budget left")
+        out    (fn [rows]
+                 (with-redefs [nido.platform.core/nido-home (constantly (str (babashka.fs/create-temp-dir)))
+                               engine/resolve-project-name  (fn [_] "brian")
+                               engine/resolve-instance-id   (fn [_] "brian--a")
+                               state/read-session           (fn [_] {:project-name "brian"})]
+                   (run! cold-starts/record! rows)
+                   (with-out-str (engine/session-status "/wt/a"))))]
+    (let [s (out [refused (start "brian--b" :ready "2026-12-24T11:00:00Z" nil)])]
+      (is (re-find #"failed at 2026-12-24T10:00:00Z" s) "another runtime's start does not hide it")
+      (is (re-find #"cause: no connection budget left" s)))
+    (is (not (re-find #"last JVM start"
+                      (out [refused (start "brian--a" :ready "2026-12-24T12:00:00Z" nil)])))
+        "a start that came up since clears it")
+    (is (not (re-find #"last JVM start" (out []))))))

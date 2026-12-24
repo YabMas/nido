@@ -146,6 +146,7 @@
             [canvas.session.commit-gate :as session-commit-gate]
             [canvas.session.failure :as session-failure]
             [canvas.session.fleet :as session-fleet]
+            [canvas.session.front :as session-front]
             [canvas.session.lifecycle :as session-lifecycle]
             [canvas.session.misc :as session-misc]
             [canvas.session.postgres :as session-postgres]
@@ -326,6 +327,7 @@
             session-commit-gate/session-commit-gate
             session-failure/session-failure
             session-fleet/session-fleet
+            session-front/session-front
             session-lifecycle/session-lifecycle
             session-misc/bench-memory session-misc/session-reclaim
             session-postgres/services-postgresql session-postgres/session-shared-pg

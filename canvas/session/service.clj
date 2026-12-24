@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.launch :as launch]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-service
@@ -37,7 +38,10 @@
   (Operation stop-recorded!
     "Stop what one declared service left on its own record for an instance when no saved state
      names it — a start that never wrote session.edn. A type keeping no such record does nothing."
-    {:signature [:=> [:catn [:service-def :map] [:instance-id :string]] :any]}))
+    {:signature [:=> [:catn [:service-def :map] [:instance-id :string]] :any]})
+  (Claim first-call-waits-and-runs
+    "Bytes a client sends while the JVM is absent or starting are held and relayed in order once the inner port answers, after the app start form for the app port, and the replies are relayed back unchanged. So the client speaks the protocol it would speak to the JVM directly, and needs no step of its own whenever the JVM is ready within the client read timeout. A client that gives up first sees its call fail, the start goes on, and its retry is relayed like any call."
+    {:evidence "round" :kind "guarantee" :source "judged"}))
 
 ;; `nido.session.services.config-file` carries ONLY defmethods of the operations above, and
 ;; `nido.session.services.process` little more: the three functions an on-demand JVM's front

@@ -8,6 +8,7 @@
             [canvas.platform.clutch :as clutch]
             [canvas.session.commit-gate :as commit-gate]
             [canvas.session.state :as sstate :refer []]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-launcher
@@ -96,4 +97,10 @@
     "Remove a session home, first taking its hooks out of the worktree it points at. No-op when
      it is already gone."
     {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] :any]
-     :delegates [sstate/session-home-dir release-worktree-baseline!]}))
+     :delegates [sstate/session-home-dir release-worktree-baseline!]})
+  (Claim front-ports-are-the-sessions-briefing
+    "For an on-demand runtime, what an agent is told of its session — the briefing and the live-services prompt — names the front's nREPL and app ports, and never the JVM's own nREPL port or the app's bound port. Those inner ports are the runtime's own, kept in its context for its services' configuration."
+    {:evidence "round" :reads [session-briefing live-services-prompt] :kind "guarantee" :source "judged"})
+  (Claim briefing-says-first-call-waits
+    "For an on-demand runtime, the briefing names the front's nREPL port with the same `clj-nrepl-eval -p <port>` command, and says that the JVM starts on the first call, which waits for it, rather than that it is already warm."
+    {:evidence "round" :kind "guarantee" :source "judged"}))

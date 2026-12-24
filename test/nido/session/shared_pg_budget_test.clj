@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.session.engine :as engine]
    [nido.session.failure :as failure]
@@ -242,7 +243,7 @@
     (with-redefs [shared/admit!        (fn [& _] (swap! order conj :admit)
                                          {:refused {:project-name "brian" :max-connections 100
                                                     :reserved-connections 20 :runtimes 2
-                                                    :claimed 90 :session-connections 45}})
+                                                    :claimed 90 :connections 45}})
                   shared/ensure-ready! (fn [& _] (swap! order conj :ready) {:port 1})
                   engine/source-project-root (fn [_] "/x")]
       (let [e (try (#'engine/start-each!
@@ -418,6 +419,23 @@
                                      {}))))
       (is (empty? (claims dir))))))
 
+(deftest a-start-that-throws-once-the-cluster-is-ready-releases-its-claim
+  (with-cluster {:limit 1000}
+    (fn [dir]
+      (with-redefs [shared/ensure-ready! (fn [& _] {:port 7450})
+                    engine/source-project-root (fn [_] "/x")
+                    core/log-step (fn [m] (when (str/starts-with? m "Using shared cluster")
+                                            (is (seq (claims dir)) "the claim is held when it throws")
+                                            (throw (ex-info "stdout is gone" {}))))]
+        (is (thrown-with-msg?
+             clojure.lang.ExceptionInfo #"stdout is gone"
+             (service/start-service! (merge {:type :postgresql :name :pg :mode :shared
+                                             :db-name "brian"} brian-budget)
+                                     {:session {:project-name "brian" :instance-id "brian--a"
+                                                :project-dir "/tmp/wt"}}
+                                     {}))))
+      (is (empty? (claims dir))))))
+
 (deftest a-start-whose-source-resolution-throws-holds-no-claim
   (with-cluster {:limit 1000}
     (fn [dir]
@@ -438,12 +456,12 @@
 
 (def ^:private figures
   {:project-name "brian" :port 7450 :max-connections 1000 :reserved-connections 20
-   :runtimes 21 :claimed 945 :session-connections 45})
+   :runtimes 21 :claimed 945 :connections 45})
 
 (deftest a-refusal-names-every-figure-and-the-ways-out
   (let [m (ex-message (shared/refusal figures))]
     (doseq [s ["brian" "max_connections 1000" "reserve 20" "runtimes on it 21" "claiming 945"
-               ":session-connections 45" "Stop a session" "raise :max-connections"
+               "this session asks for 45" "Stop a session" "raise :max-connections"
                "restart the shared cluster"]]
       (is (str/includes? m s) s))))
 
@@ -491,3 +509,134 @@
         (is (str/includes? (str err) "claims.edn") "the warning names the file to fix by hand")
         (is (str/includes? (str err) "brian--a"))
         (is (contains? (claims dir) "brian--a") "the claim stays counted — the accepted gap")))))
+
+;; ---------------------------------------------------------------------------
+;; The sleeping share
+;; ---------------------------------------------------------------------------
+
+(def ^:private sleeping-budget
+  {:max-connections 100 :reserved-connections 20 :session-connections 45 :sleeping-connections 12})
+
+(defn- pg-def [& {:as more}]
+  (merge {:type :postgresql :name :pg :mode :shared :db-name "brian"} sleeping-budget more))
+
+(defn- runtime
+  "The record of a running runtime `instance-id` whose :postgresql service is `service-def`."
+  [instance-id service-def]
+  {:project-name "brian" :instance-id instance-id :project-dir "/tmp/wt"
+   :context {} :service-defs [{:type :process :name :repl :on-demand {}} service-def]})
+
+(defn- start-pg!
+  "The :postgresql service's start for `instance-id`, over the context the engine allocates for
+   `repl`, the runtime's :process service."
+  [instance-id service-def repl]
+  (with-redefs [shared/ensure-ready!       (fn [& _] {:port 7450})
+                engine/source-project-root (fn [_] "/x")
+                proc/find-available-port   (fn [p & _] p)]
+    (service/start-service! service-def
+                            (merge (#'engine/pre-allocate-ports [service-def repl] "/tmp/wt")
+                                   {:session {:project-name "brian" :instance-id instance-id
+                                              :project-dir "/tmp/wt"}})
+                            {})))
+
+(def ^:private on-demand-repl {:type :process :name :repl :command "clojure" :on-demand {:idle-ms 1}})
+(def ^:private eager-repl {:type :process :name :repl :command "clojure" :port-file ".nrepl-port"})
+
+(defn- held [dir] (update-vals (claims dir) :connections))
+
+(deftest an-invalid-sleeping-share-is-refused-naming-field-and-project
+  (doseq [v [-1 1.5 "12" 46]]
+    (let [e (try (shared/validated-budget "brian" (pg-def :sleeping-connections v)) nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? e) (pr-str v))
+      (is (= :sleeping-connections (:field (ex-data e))) (pr-str v))
+      (is (str/includes? (str (ex-message e)) "brian's shared :postgresql service"))))
+  (doseq [v [0 12 45]]
+    (is (= v (:sleeping-connections (shared/validated-budget "brian" (pg-def :sleeping-connections v)))))))
+
+(deftest a-start-claims-the-sleeping-share-only-with-an-on-demand-jvm-and-a-declared-share
+  (with-cluster {:limit 1000}
+    (fn [dir]
+      (start-pg! "brian--asleep" (pg-def) on-demand-repl)
+      (start-pg! "brian--eager" (pg-def) eager-repl)
+      (start-pg! "brian--undeclared" (dissoc (pg-def) :sleeping-connections) on-demand-repl)
+      (is (= {"brian--asleep" 12 "brian--eager" 45 "brian--undeclared" 45} (held dir))))))
+
+(deftest a-sleeping-start-fits-where-a-full-share-would-not
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (dotimes [i 6] (start-pg! (str "brian--" i) (pg-def) on-demand-repl))
+      (is (= 72 (reduce + (vals (held dir)))) "six at 12 beside the reserve of 20")
+      (let [e (try (start-pg! "brian--7" (pg-def) on-demand-repl) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (= :over-budget (:reason (ex-data e))))
+        (is (str/includes? (str (ex-message e)) "this session asks for 12")
+            "the refusal names what was asked, not the full share")))))
+
+(deftest a-wake-raises-the-claim-and-sleep-lowers-it
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (let [rt (runtime "brian--a" (pg-def))]
+        (start-pg! "brian--a" (pg-def) on-demand-repl)
+        (pg/admit-awake! rt)
+        (is (= {"brian--a" 45} (held dir)) "one claim, at the full share")
+        (pg/lower-asleep! rt)
+        (is (= {"brian--a" 12} (held dir)))
+        (testing "lowering only lowers, and gives no claim"
+          (shared/lower-claim! "brian" "brian--a" 30)
+          (shared/lower-claim! "brian" "brian--none" 5)
+          (is (= {"brian--a" 12} (held dir))))))))
+
+(deftest a-wake-that-does-not-fit-is-refused-and-keeps-its-claim
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (dotimes [i 4] (start-pg! (str "brian--" i) (pg-def) on-demand-repl))
+      (let [before (claims dir)
+            e      (try (pg/admit-awake! (runtime "brian--0" (pg-def))) nil
+                        (catch clojure.lang.ExceptionInfo e e))]
+        (is (= [:connection-budget :over-budget] ((juxt :refused :reason) (ex-data e)))
+            "36 + 45 + 20 = 101 > 100")
+        (is (str/includes? (str (ex-message e)) "this session asks for 45"))
+        (is (= before (claims dir)) "no claim changed")))))
+
+(deftest concurrent-wakes-never-overshoot-the-budget
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (let [ids (mapv #(str "brian--" %) (range 3))]
+        (doseq [id ids] (start-pg! id (pg-def) on-demand-repl))
+        ;; 45 + 12 + 12 + 20 = 89 fits; a second awake, 45 + 45 + 12 + 20 = 122, does not.
+        (let [go    (promise)
+              wakes (doall (for [id ids]
+                             (future @go
+                                     (try (pg/admit-awake! (runtime id (pg-def))) :awake
+                                          (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))))]
+          (deliver go true)
+          (is (= {:awake 1 :over-budget 2} (frequencies (map deref wakes))))
+          (is (= [12 12 45] (sort (vals (held dir))))))))))
+
+(deftest a-runtime-without-a-sleeping-share-has-its-claim-left-alone
+  (with-cluster {:limit 100}
+    (fn [dir]
+      (shared/admit! "brian" "brian--a" {:reserved-connections 20 :session-connections 45})
+      (let [before (claims dir)]
+        (with-redefs [shared/admit!       (fn [& _] (throw (ex-info "asked for admission" {})))
+                      shared/lower-claim! (fn [& _] (throw (ex-info "lowered a claim" {})))]
+          (doseq [d [(dissoc (pg-def) :sleeping-connections)
+                     (pg-def :mode :isolated)
+                     (pg-def :mode :clone)
+                     {:type :eval :name :app}]]
+            (is (nil? (pg/admit-awake! (runtime "brian--a" d))))
+            (is (nil? (pg/lower-asleep! (runtime "brian--a" d))))))
+        (is (= before (claims dir)))))))
+
+(deftest a-lowering-that-fails-is-reported-and-stays-counted
+  (with-cluster {:limit 1000}
+    (fn [dir]
+      (shared/admit! "brian" "brian--a" sleeping-budget)
+      (let [err (java.io.StringWriter.)]
+        (with-redefs [nido.platform.io/write-edn! (fn [& _] (throw (java.io.IOException. "disk full")))]
+          (binding [*err* err]
+            (is (nil? (shared/lower-claim! "brian" "brian--a" 12)))))
+        (is (str/includes? (str err) "claims.edn"))
+        (is (str/includes? (str err) "brian--a"))
+        (is (= {"brian--a" 45} (held dir)))))))

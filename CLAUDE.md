@@ -685,6 +685,7 @@ The `:postgresql` service is a flat config map; the same fields apply to every s
    :max-connections 1000    ; :shared — the shared cluster's limit (default 200)
    :reserved-connections 20 ; :shared — slots for nido's owner psql and operators (default 10)
    :session-connections 45  ; :shared — REQUIRED: the most one runtime may open
+   :sleeping-connections 12 ; :shared — optional: the most one may open while its :on-demand JVM is not running
    :clone-from-template true ; used only by :clone/:isolated mode
    :baseline {...}}]}        ; first-init seed; ignored in :shared mode
 ```
@@ -708,6 +709,14 @@ that doesn't fit is refused with an error naming those figures and kept under
 positive-integer `:session-connections` is refused outright. Claims live in
 `~/.nido/shared/<project>/claims.edn` and are released when nido stops the
 runtime; `bb nido:shared:pg:status` lists them.
+
+A project may also declare `:sleeping-connections` (a non-negative integer, at most
+`:session-connections`). A runtime with an `:on-demand` JVM is then admitted at that share, its
+front asks for the full share before it starts the JVM, and lowers the claim again once no JVM
+runs. A wake that doesn't fit fails at once: the call is dropped, `bb nido:session:status` and
+`bb nido:session:cold-starts` name the budget as the cause, and nothing is kept under
+`~/.nido/failures/`, so no recovery fires. Undeclared, every runtime counts at its full share.
+A runtime already up when the key is added keeps its full claim until it is restarted.
 
 ### local.edn keys (brian)
 

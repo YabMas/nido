@@ -8,6 +8,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.records :as records]
             [canvas.coordinator.source.core :as source]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module source-start-failures
@@ -177,4 +178,7 @@
   (Operation register!
     "Register this plugin with the source registry, at load time."
     {:signature [:=> [:catn] :any]
-     :delegates [source/register-source! start-instance!]}))
+     :delegates [source/register-source! start-instance!]})
+  (Claim recovers-only-kept-failures
+    "The recovery source emits a recovery only for failures session-failure keeps: a start that failed and was not kept there sets off none."
+    {:evidence "round" :kind "guarantee" :source "judged"}))

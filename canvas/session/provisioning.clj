@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.session.state :as sstate :refer []]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module session-checkout
@@ -152,6 +153,39 @@
      :delegates [resolve-instance-id sstate/read-session refresh!]})
   (Operation session-status "What a worktree's session is doing."
     {:signature [:=> [:catn [:project-dir Path]] :any]
-     :delegates [resolve-instance-id sstate/read-session]})
+     :delegates [resolve-instance-id sstate/read-session]}
+    (Claim status-names-a-refused-wake
+      "For a runtime whose newest on-demand JVM start failed, session-status prints when it failed and the cause its cold-start record holds."
+      {:evidence "round" :kind "guarantee" :source "judged"}))
   (Operation list-sessions "Every session the registry knows about."
-    {:signature [:=> [:catn] :any] :delegates [sstate/read-registry]}))
+    {:signature [:=> [:catn] :any] :delegates [sstate/read-registry]})
+  (Claim on-demand-cold-start-starts-no-jvm
+    "A cold start of an on-demand runtime starts no JVM."
+    {:evidence "round" :reads [start-session! session-engine] :kind "guarantee" :source "judged"})
+  (Claim on-demand-cold-start-starts-the-front
+    "A cold start of an on-demand runtime starts the front that holds its ports."
+    {:evidence "round" :reads [start-session! session-engine] :kind "guarantee" :source "judged"})
+  (Claim on-demand-cold-start-starts-the-rest
+    "A cold start of an on-demand runtime starts every service the project declares for it beside its JVM and the apps on that JVM."
+    {:evidence "round" :reads [start-session! session-engine] :kind "guarantee" :source "judged"})
+  (Claim jvm-absent-until-first-byte
+    "An on-demand runtime's JVM is started only when a client sends at least one byte to the front's nREPL or app port."
+    {:evidence "round" :reads [start-session! session-engine] :kind "guarantee" :source "judged"})
+  (Claim one-start-per-runtime
+    "However many clients trigger it at once, an on-demand runtime's JVM is started once. Starting and stopping it run under the runtime's lifecycle lock, so no up, down, sync or join of that runtime interleaves with them — save one stop: a front that exits and cannot take the lock within its wait stops its JVM without it, since no JVM may outlive the front that started it."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim idle-stop-preserves-session
+    "The front stops the JVM (the app's stop form, then the process) once no byte has passed through its nREPL port for the declared idle period AND no connection through either front port is open, and stops nothing else: the runtime, its registry entries and front, its test database, config file, worktree and session home all stay, and the next byte starts the JVM again."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim idle-period-declared
+    "The idle period is declared with :on-demand on the project's :process service in session.edn (brian declares 30 minutes). A :process service with no :on-demand starts its JVM in the runtime start, as before."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim every-start-timed
+    "Every on-demand JVM start that ends, ready or failed, is recorded once: one record of project, session, instance, triggering port, the instant the first byte arrived, the instant it ended, and an outcome: ready (the JVM, and for the app port the app, answered), failed (with the cause), or ready after its first client gave up. Its duration is not stored: it is read from the two instants whenever it is asked, so the two can never disagree. The records go to a per-project log outside the per-instance state, so a destroy keeps them, and a nido verb reads them back per session, each with its duration. A record whose append fails is written in full to the front's own log, kept by the front, and appended again on every tick and as the front stops, until the cold-start log holds it — once, on a line of its own, whatever a failed append left there; so only a start whose front is killed, or still cannot append as it stops, is missing from it."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim front-ends-with-runtime
+    "Every stop of an on-demand runtime (down, restart, reset, destroy, or a held unit's session) stops its JVM, if one runs, and its front. A front whose runtime record is gone exits, so no front outlives its runtime."
+    {:evidence "round" :kind "guarantee" :source "judged"})
+  (Claim claim-released-at-the-runtimes-stop
+    "Every stop of a runtime attempts to release its claim on whichever shared cluster holds one, by the runtime's id, whatever services its definitions name."
+    {:evidence "round" :kind "guarantee" :source "judged"}))
