@@ -279,7 +279,7 @@
   {:evidence "round" :owner ui-server :reads [ui-server] :kind "guarantee" :source "judged"})
 
 (Claim page-actions-answer-the-regions
-  "The dashboard answers a pane action posted from the workstream page with #ws-pane, #ws-pane-tail and #ws-ask."
+  "The dashboard answers a pane action whose posted signals name the workstream page with #ws-pane, #ws-pane-tail and #ws-ask."
   {:evidence "round" :owner ui-server :reads [ui-server] :kind "guarantee" :source "judged"})
 
 (Claim board-actions-answer-the-pane
@@ -287,7 +287,7 @@
   {:evidence "round" :owner ui-server :reads [ui-server] :kind "guarantee" :source "judged"})
 
 (Claim page-gate-toast-polls-page-fragment
-  "A gate action posted from the workstream page answers with a toast kept current from the page's fragment."
+  "A gate action whose posted signals name the workstream page answers with a toast kept current from the page's fragment."
   {:evidence "round" :owner ui-server :reads [ui-server] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-serves-frame-assets

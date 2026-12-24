@@ -12,8 +12,12 @@
   {:evidence "test" :owner ui-views :reads [workstream-page workstream-pane workstreams-page] :kind "guarantee" :source "judged"})
 
 (Claim page-is-live-through-its-own-poll
-  "On the workstream's page the pane acts through the routes the board's pane uses [pane-is-self-refreshing]; an action posted from the page, whose signals name it, answers with the page's regions — the pane that replaces #ws-pane, its tail and its Ask, which the page draws apart — rather than the board's #ws-pane alone. Its poll is the one route the page has of its own, /_fragment/workstream-page/<project>/<ws-id>, which answers with those same regions at the reader's position, read in one request read."
+  "On the workstream's page the pane acts through the routes the board's pane uses [pane-is-self-refreshing]; an action whose posted signals name the page answers with the page's regions — the pane that replaces #ws-pane, its tail and its Ask, which the page draws apart — rather than the board's #ws-pane alone. Its poll is the one route the page has of its own, /_fragment/workstream-page/<project>/<ws-id>, which answers with those same regions at the reader's position, read in one request read."
   {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request canvas.ui.surface/ui-server] :kind "guarantee" :source "judged"})
+
+(Claim page-is-live-through-its-own-poll-ask-names-its-page
+  "Every action of the ask a workstream's pane draws is rendered to send, beside its own signals, the signal that names the page it is on, so an answer given on the workstream's page posts that page's name."
+  {:evidence "round" :owner ui-views :reads [ui-views] :kind "guarantee" :source "judged"})
 
 (Claim pane-links-to-page
   "workstream-pane, for any workstream but a bare watched-view row, renders a link to /workstreams/<p>/<ws-id> in its heading on every host, and takes no argument saying which page it is drawn on."

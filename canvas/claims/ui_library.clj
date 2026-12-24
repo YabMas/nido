@@ -30,6 +30,14 @@
   "No block action handler reads a field a block posts by a literal of its own."
   {:evidence "round" :owner surface/ui-server :reads [surface/handle-request surface/ui-server] :kind "guarantee" :source "judged"})
 
+(Claim actions-are-data-sends-its-own-and-also
+  "The request an action's expression makes for one instance carries that instance's signals, the signals the caller's :also names, and no others."
+  {:evidence "round" :owner lib/expression :reads [lib/expression] :kind "guarantee" :source "judged"})
+
+(Claim actions-are-data-kit-passes-also
+  "Every action of a kit whose context carries an :also sends the signals it names."
+  {:evidence "round" :owner lib/kit :reads [lib/kit] :kind "guarantee" :source "judged"})
+
 (Claim names-derive-from-an-instance
   "Every DOM id, signal and patch target a block emits, and every patch target the server names for a block, is derived by the library from one instance id the caller gives — ids as <scope>:<id>:<part>, signals in a namespace under the instance — so two instances on one page share neither and no target is retyped."
   {:evidence "round" :owner lib/libraries-ui-names :reads [lib/part-id lib/selector lib/signal lib/signal-root] :kind "guarantee" :source "judged"})
