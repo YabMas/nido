@@ -50,6 +50,8 @@
    "cleared, another slice returned"                 [[(clears a) (clears b) (returns b)] :slice-cleared]
    "cleared, returned by a drain that is not its own" [[(clears a) (returns other-drain a)] :slice-cleared]
    "cleared by a drain that is not its own"          [[(clears other-drain a)] :slice-started]
+   "cleared by its own drain and another, returned by its own"
+   [[(clears other-drain a) (clears a) (returns a)] :slice-started]
    "cleared, its drain discarded"                    [[(clears a) (discard drain)] :slice-started]})
 
 ;; ── a history, compared ──────────────────────────────────────────────────────

@@ -239,10 +239,12 @@
 
 (defn askers
   "Today's functions whose reads their requests alone do not tell apart, each recorded as its own
-   (`group/asking-as`): whether a failed start is held, whether a drain's slice is open, and the
+   (`group/asking-as`): whether a failed start is held, where a queued change stands, whether a
+   drain's slice is open, and the
    newest record of one kind, whose request names a seq and never the kind."
   []
   {#'work/held-start? (group/asking-as :held-start @#'work/held-start?)
+   #'work/in-queue (group/asking-as :in-queue @#'work/in-queue)
    #'work/open-slice? (group/asking-as :open-slice @#'work/open-slice?)
    #'records/newest-record (let [newest @#'records/newest-record]
                              (fn [k kind] ((group/asking-as [:newest-record kind] newest) k kind)))})
@@ -251,8 +253,8 @@
   "`:board-row`'s group function: the workstream's held board row, over its `:pipeline` row (the
    status `with-status` reads for an unsettled row; a settled row short-circuits on its closure,
    `board/finished?`, and reads none), the R1 cells, the standing rows, its binding, its claim's
-   loop progress and a drain's open slices. Whether its failed start is held is the one read no
-   relation declares yet (`group/known-exception`)."
+   loop progress and a drain's open slices. Whether its failed start is held and where its queued
+   change stands are the reads no relation declares yet (`group/known-exception`)."
   [{k :ws} {:keys [live rec core ix pipeline progress open-slices] :as reads}]
   (when-let [g (workstream-of k live rec core ix)]
     (let [status (:status (first (vals pipeline)))

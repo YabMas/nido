@@ -97,33 +97,37 @@
   #{:stream-opened :ws-identity :ws-lifecycle})
 
 (def ^:private ask-families
-  "The families whose facts can open or close an operator ask: the ask's own, and a unit held,
-   which withdraws the asks concerning it (`d/evolve :unit-held`)."
-  #{:operator-ask :unit-hold})
+  "The families whose facts can open or close an operator ask: the ask's own, a unit held, which
+   withdraws the asks concerning it (`d/evolve :unit-held`), and the landing queue's, whose step asks
+   the person about a landing interrupted too often and whose withdrawal closes the ask a landing's
+   call put."
+  #{:operator-ask :unit-hold :landing-queue})
 
 (def ^:private unit-families
   "The families whose facts can move a unit, or a unit's session: every family `d/evolve` writes
    :units from (a unit opened, ended, held, an unknown, a landing, a session outcome or mark, a main
-   noted, a job that expired or ended, a UnitOfWork started) and the ledger's rebase entries, which
+   noted, a job that expired or ended, a UnitOfWork started, a step of the landing queue) and the ledger's rebase entries, which
    are folded as rebase events."
   #{:unit :unit-end :unit-hold :unknown :landing :session-outcome :session-mark :main-noted
-    :job-step :stream-opened})
+    :job-step :stream-opened :landing-queue})
 
 (def ^:private coreless-families
   "The families whose facts move nothing `core-view` reads — no unit, grant, Job, ask, inbox item,
    watch, claim, main or closure: `d/evolve` folds them into nothing it holds (a record, a loop's
-   end, a session going down, a chat's enclosure or conversation, a member, an operator's day), or,
+   end, a session going down, a chat's enclosure or conversation, a member, an operator's day, an upgrade a landing owes or one
+   paid), or,
    for a ledger entry of any kind but `unit-entry-kinds` and `closure-entry-kinds`, into the ledger
    alone."
   #{:record :loop-ended :session-down :chat-enclosure :chat-conversation :session-member
-    :operator-day :ledger-entry})
+    :operator-day :ledger-entry :landing-upgrade})
 
 (def ^:private unit-entry-kinds
   "The ledger entries whose folding moves units, and so :sessions as well as :core: a rebase and a failed rebase
    (folded as their own events, which set a unit's :base or :rebase-failed), and a :landing step —
    `d/evolve :entry-appended` marks every open unit :landing-refused-under the :merge grant held and
    adds to its :landing-refusals when the step was refused or ejected while the grant is held
-   (`landing-refused-under`). R3's first cut missed the :landing case; the bench now checks every
+   (`landing-refused-under`), and takes that mark off, and off each Job that failed under the grant,
+   when the change was submitted (`landing-submitted`). R3's first cut missed the :landing case; the bench now checks every
    position (`nido.proto.readings.bench`'s exhaustive touches check)."
   #{:rebased :rebase-failed :landing})
 
@@ -186,18 +190,24 @@
   "What the R2 readings read of a workstream's state besides its identity, ledger and Jobs, as the
    code they call reads it (`ws/units`, `ws/sessions`, `d/activity`, its `first-jobs-owed` and its
    `asks-the-person?`, which reads what a closed workstream was closed for (:closed-as),
-   `wcore/failure`, `with-status`'s watches and grants, `act/observe`'s claim) — read off the
-   code, and checked only by the bench's agreement with today's functions over the whole state."
-  [:units :grants :closed? :closed-as :operator-asks :inbox :conductor-stopped? :watches :review-claim :mains])
+   `wcore/failure`, `with-status`'s watches and grants, `act/observe`'s claim), and what the landing
+   queue is moving (:queued-landing), which `d/rebases-owed` and so `d/first-jobs-owed` read, as do the
+   row and `landing/moves-on?` — read
+   off the code, and checked only by the bench's agreement with today's functions over the whole
+   state."
+  [:units :grants :closed? :closed-as :operator-asks :inbox :conductor-stopped? :watches :review-claim :mains
+   :queued-landing])
 
 (defn- job-view
   "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `wcore/position` and
-   `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase, and whether the core
-   makes it (`d/core-rebase?`, which its executor and JobType say)."
+   `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase, whether the core
+   makes it (`d/core-rebase?`, which its executor and JobType say), and whether it runs a command
+   (`landing/moves-on?`, which tells a unit's turn waiting for its landing by it)."
   [j]
   (cond-> (select-keys j [:id :unit :owner :status :attempt :exited :machine :stuck :started
                           :ended-under-merge? :merge-occurrence])
-    (get-in j [:spec :rebase-onto]) (assoc :spec (select-keys (:spec j) [:rebase-onto :executor :job-type]))))
+    (get-in j [:spec :rebase-onto])       (assoc :spec (select-keys (:spec j) [:rebase-onto :executor :job-type]))
+    (= :command (get-in j [:spec :executor])) (assoc-in [:spec :executor] :command)))
 
 (defn- conductor-turn? [j] (and (nil? (:unit j)) (nil? (:owner j))))
 

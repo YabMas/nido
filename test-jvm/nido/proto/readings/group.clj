@@ -72,8 +72,9 @@
 (defn- held-start-read?
   "Whether core request `req` is one of the reads `work/held-start?` makes: the recovery journal of
    each project, and its stamp with those of its archives; the recovery runs, archived or not
-   (`work:`); and the release the core recorded as running."
-  [{:keys [op ws prefix project]}]
+   (`work:`); the release the core recorded as running; and which projects are registered, whose
+   records those are."
+  [{:keys [op ws prefix project what]}]
   (let [is? (fn [re s] (boolean (and s (re-matches re s))))]
     (case op
       :records   (or (is? #"journal:[^/]+/archive/|work:[^/]+/" prefix) (is? #"journal:[^/]+/recovery" ws))
@@ -81,16 +82,27 @@
                      (= d/release-stream ws))
       :state     (= d/release-stream ws)
       :summaries (is? #"work:[^/]+" project)
+      :observed  (= [:nido.coordinator.work/registered-projects] what)
       false)))
 
+(defn- in-queue-read?
+  "Whether core request `req` is one of the reads `work/in-queue` makes: which projects are
+   registered, and what the core holds of each one's streams, by a project's name alone."
+  [{:keys [op project what]}]
+  (case op
+    :observed                 (= [:nido.coordinator.work/registered-projects] what)
+    (:stamps :project-states) (boolean (and project (re-matches #"[^:/]+" project)))
+    false))
+
 (defn- known-exception
-  "The one read no relation declares yet, by name, when `read`, made by relation or reading `by`, is
-   it; else nil. :held-start: the board row asks whether a failed start is held on a nido defect,
-   which L3's layer 12 derives. Only a read made inside that question, and only one of the requests
-   it makes, is it."
+  "The read no relation declares yet, by name, when `read`, made by relation or reading `by`, is
+   one; else nil. :held-start: the board row asks whether a failed start is held on a nido defect.
+   :in-queue: it asks where its queued change stands among every project's. L3's layer 12 derives
+   both. Only a read made inside that question, and only one of the requests it makes, is it."
   [by read]
-  (when (and (= :board-row by) (= :held-start (:asked-by read)) (held-start-read? read))
-    :held-start))
+  (when (= :board-row by)
+    (cond (and (= :held-start (:asked-by read)) (held-start-read? read)) :held-start
+          (and (= :in-queue (:asked-by read)) (in-queue-read? read))     :in-queue)))
 
 (defn named
   "Read `what` — a core request or an outside input — as it is recorded when made by relation or

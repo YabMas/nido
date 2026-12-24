@@ -180,7 +180,8 @@
           :claim-progress (try* :claim-progress #(:progress (#'act/with-progress project (claims/read-live project ws-id))))
           :rebases-owed (try* :rebases-owed #(not-empty (vec (sort-by :unit (d/rebases-owed st)))))
           :claim-held (try* :claim-held #(some-> (:review-claim st) (select-keys [:loop])))}
-         :context {:mains (:mains st) :units (:units st) :closed? (boolean (:closed? st))
+         :context {:mains (:mains st) :units (:units st) :queued-landing (:queued-landing st)
+                   :closed? (boolean (:closed? st))
                    :review-claim (:review-claim st)}
          :undeclared (vec (distinct @reads))
          :threw @threw})))))

@@ -36,6 +36,7 @@
   (:require [clojure.string :as str]
             [nido.coordinator.record.drain :as dr]
             [nido.coordinator.record.workstream :as ws]
+            [nido.core.domain :as d]
             [nido.core.policy :as policy]
             [nido.proto.readings.deep :as deep]
             [nido.proto.readings.group :as group]
@@ -196,22 +197,26 @@
   "`:slice-position`: today's `drain/slice-position` of the slice, over its own ledger and core (its
    units, which its landing grants are read off) and the relations about it — its drain's mode
    (`:slice-drain-mode`, there exactly when the drain reads as a workstream), the clearances and
-   landing requests naming it, the plans its plan rests on, the batch that plan holds after its
-   drain's moves and its drain's landed slices. The drain it reads is a stand-in naming the drain: every reading of it is answered from those relations."
+   landing requests naming it that its own drain wrote (another drain's say nothing of where it
+   stands), the plans its plan rests on, the batch that plan holds after its drain's moves and its
+   drain's landed slices. The drain it reads is a stand-in naming the drain: every reading of it is
+   answered from those relations."
   [{k :ws} {:keys [live rec core ix of mode cleared requests rests moves siblings]}]
   (when-let [s (first (vals of))]
     (when-let [g (deep/workstream-of k live rec core ix)]
       (let [drain-id (id-of (:drain s))
             m (first (vals mode))
+            ;; the two relations are keyed by the slice their row names, whichever drain wrote it
+            by-its-drain (fn [rows] (filter #(= (:drain s) (:ws %)) (vals rows)))
             read-ws @#'ws/read-ws
             mine? (fn [sid] (= sid (:id g)))]
         (group/run :slice-position k (:state g) (:digests g)
                    {#'ws/read-ws (fn [p id] (if (= id drain-id)
                                               (when m {:project p :id id :entries []})
                                               (read-ws p id)))
-                    #'dr/cleared? (fn [_ sid] (and (mine? sid) (boolean (seq cleared))))
+                    #'dr/cleared? (fn [_ sid] (and (mine? sid) (boolean (seq (by-its-drain cleared)))))
                     #'dr/autonomous? (fn [_] (= :autonomous (:mode m)))
-                    #'dr/landing-requests (fn [_ sid] (if (mine? sid) (vec (sort-by :seq (vals requests))) []))
+                    #'dr/landing-requests (fn [_ sid] (if (mine? sid) (vec (sort-by :seq (by-its-drain requests))) []))
                     #'ws/slice-batch-here (fn [_ _] (batch-here rests moves))
                     #'ws/slice-unlandable (fn [_ w] (slice-unlandable w rests siblings))}
                    #(vector {:ws k :position (dr/slice-position (:project g)
@@ -269,11 +274,15 @@
 
 (defn open-unit
   "`:open-unit`: each open unit of the workstream, with the project it names (as the core holds it,
-   unnormalised), its base and its last failed rebase, and whether the workstream is closed."
+   unnormalised), what `d/rebases-owed` reads of it — its status, its base, the main the core's tries
+   were onto and whether they handed its rebase over, an agent's failed one, and the landing queue's
+   hold on the workstream — and whether the workstream is closed."
   [{k :ws} {:keys [core]}]
   (when-let [st (:state (first (vals core)))]
     (for [u (vals (:units st)) :when (= :open (:status u))]
-      {:ws k :unit (:id u) :project (:project u) :base (:base u) :rebase-failed (:rebase-failed u)
+      {:ws k :unit (:id u) :project (:project u) :status (:status u) :base (:base u)
+       :rebase (select-keys (:rebase u) [:onto :handed-over]) :rebase-failed (:rebase-failed u)
+       :queued-landing (:queued-landing st)
        :closed (boolean (:closed? st))})))
 
 (defn units-cold
@@ -283,13 +292,15 @@
   (when (some :closed (vals units)) [{:ws k :project p}]))
 
 (defn rebases-owed
-  "`:rebases-owed`: the open units of a project that owe a rebase onto the project's newest main —
-   `d/rebases-owed`'s rule, with the main the project's, not the one noted on this workstream."
+  "`:rebases-owed`: the open units of a project that owe a rebase onto the project's newest main, and
+   who owes it — `d/rebases-owed` over the units' rows, with the main the project's, not the one
+   noted on this workstream."
   [{k :ws p :project} {:keys [units main]}]
   (when-let [onto (:commit (first (vals main)))]
-    (for [u (sort-by :unit (vals units))
-          :when (and (not= onto (:base u)) (not= onto (:rebase-failed u)))]
-      {:ws k :project p :unit (:unit u) :onto onto})))
+    (for [owed (d/rebases-owed {:units (into {} (map (fn [u] [(:unit u) (assoc u :id (:unit u))])) (vals units))
+                                :mains {p {:commit onto}}
+                                :queued-landing (:queued-landing (first (vals units)))})]
+      (assoc owed :ws k))))
 
 ;; ── the review lease ─────────────────────────────────────────────────────────
 

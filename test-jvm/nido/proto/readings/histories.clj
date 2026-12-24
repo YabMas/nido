@@ -24,12 +24,19 @@
      :row {:kind kind :at "2026-01-01T00:00:00Z" :ext "edn"}}
     c))
 
+(defn decided
+  "`d/step` of a history's `n`th command, for stream `k` in state `before` (nil where it has none):
+   [state events refused]. Pure: what `walk` commits, and what a generator that chooses each command
+   by where the last one left the stream reads."
+  [before n [k command]]
+  (let [before (or before d/empty-state)]
+    (d/step before (assoc (as-sent before command) :now (+ 1000 n) :stream k))))
+
 (defn- commit!
   "Decide `command` for stream `k` of store `s`, the `n`th of its history, and commit it as the
    writer does. Answers whether it was admitted."
-  [s n [k command]]
-  (let [before (or (store/state s k) d/empty-state)
-        [state events refused] (d/step before (assoc (as-sent before command) :now (+ 1000 n) :stream k))]
+  [s n [k _ :as command]]
+  (let [[state events refused] (decided (store/state s k) n command)]
     (when-not refused
       (store/commit! s [{:key (str "k" n) :ws k :events (vec events) :state state :outcome {:events (vec events)}}]))
     (not refused)))

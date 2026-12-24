@@ -150,29 +150,47 @@
 
 ;; ── generated histories ──────────────────────────────────────────────────────
 
+(defn- steps
+  "Every step the generator may take on workstream `k` in state `st` as its `i`th, each a run of
+   commands, one that is to come up more often there more than once: what its state is open to, so a
+   turn asks only while it runs, an ask is answered while it is open and a closed workstream reopens.
+   A turn still running on a closed workstream mostly asks next, the one way to a question between
+   phases, since a close withdraws every ask already open. `pick` draws the outcome a close names."
+  [pick i k st]
+  (let [turn (some #(when (and (nil? (:unit %)) (= :running (:status %))) (:id %)) (vals (:jobs st)))
+        ask (:id (first (d/awaiting-person st)))
+        outcome #(pick [:done :dropped :dismissed :between-phases :between-phases :between-phases])
+        dismissed [(core-dismiss k) (ledger-close k :dismissed)]]
+    (concat
+     [[(chat k (str "m" i))]
+      [(ledger-close k (outcome))]
+      [(pick [(phase-gate k) (ledger-reopen k)])]]
+     (when turn (repeat (if (:closed? st) 4 2) (asks k turn (str "q" i))))
+     (when ask [[(answers k ask)]])
+     (if (:closed? st)
+       (cond-> [[(core-reopen k)] [(core-reopen k) (ledger-reopen k)]]
+         (or turn ask) (conj dismissed))
+       (concat [[(notice k (str "n" i))] dismissed]
+               (repeatedly 2 #(let [o (outcome)] [(pick [(core-close k) (core-close k o)]) (ledger-close k o)]))
+               (when-not turn (repeat 4 (starts k (str "k" i)))))))))
+
 (defn- a-history
-  "A history of about `n` commands over two workstreams, some refused where they fall."
+  "A history of `n` steps over two workstreams, each drawn from what the ones before it left the
+   workstream open to (`steps`)."
   [^java.util.Random rng n]
   (let [pick (fn [xs] (nth xs (.nextInt rng (count xs))))
-        outcomes [:done :dropped :dismissed :between-phases :between-phases]]
-    (into (vec (mapcat born [a b]))
-          (mapcat (fn [i]
-                    (let [k (pick [a a b])
-                          job (str "k" (inc (.nextInt rng 4)))
-                          ask (str "q " job)]
-                      (case (int (.nextInt rng 13))
-                        (0 1)   (starts k job)
-                        (2 3)   (asks k job ask)
-                        4       [(answers k ask)]
-                        5       [(notice k (str "n" i))]
-                        6       [(chat k (str "m" i))]
-                        (7 8)   (let [o (pick outcomes)]
-                                  [(pick [(core-close k) (core-close k o)]) (ledger-close k o)])
-                        9       [(core-dismiss k) (ledger-close k :dismissed)]
-                        10      [(ledger-close k (pick outcomes))]
-                        11      (pick [[(core-reopen k)] [(core-reopen k) (ledger-reopen k)]])
-                        12      [(pick [(phase-gate k) (ledger-reopen k)])]))))
-          (range n))))
+        then (fn [out commands]
+               (reduce (fn [{:keys [states history] :as out} [k _ :as command]]
+                         (let [m (inc (count history))
+                               [state _ refused] (histories/decided (get states k) m command)]
+                           (cond-> (assoc out :history (conj history command))
+                             (not refused) (assoc-in [:states k] state))))
+                       out commands))]
+    (:history (reduce (fn [out i]
+                        (let [k (pick [a a b])]
+                          (then out (pick (vec (steps pick i k (get-in out [:states k])))))))
+                      (then {:states {} :history []} (mapcat born [a b]))
+                      (range n)))))
 
 (defn run
   "Every case, then seeds 1..`seeds` of `n` generated steps. :ok when each case ends as it owes and

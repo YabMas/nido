@@ -28,7 +28,7 @@
       holds against control's leases, by workstream and loop (`lease-at-head`; control's until is
       posted as a renewal, so the due-at itself is not checked). Every input a group function read
       that its declaration does not name is listed (:engine-undeclared) and fails the run, but for
-      the one known exception (`group/known-exception`, named in the row); so is every cross-stream
+      a known exception (`group/known-exception`, named in the row); so is every cross-stream
       read the oracle's functions made, with the relation that declares it, listed.
    Writes every number and every disagreement as EDN to :out (default <copy>/../<name>-r3.edn),
    readable by its owner alone, with what `failures` counts under :failures; a run with any exits 1.
@@ -429,7 +429,7 @@
                             :landed (when (get landed k) true)
                             :claim-progress (get-in progress [k :progress])
                             :rebases-owed (->> (get rebases k) (sort-by :unit)
-                                               (mapv #(select-keys % [:unit :project :onto])) not-empty)
+                                               (mapv #(select-keys % [:unit :project :onto :by])) not-empty)
                             :claim-held (some-> (get held k) (select-keys [:loop]))
                             :gate (get-in gate [k :gate])
                             :gate-ops (get-in gate-ops [k :gate])))])))))
@@ -464,7 +464,7 @@
                     (cond
                       (and (:closed? ctx) (nil? a) (some? b)) {:class :cold-closed}
                       (and (some #(not= (get-in ctx [:mains % :commit]) (get-in ectx [:mains % :commit])) projects)
-                           (= a (->> (d/rebases-owed {:units (:units ctx)
+                           (= a (->> (d/rebases-owed {:units (:units ctx) :queued-landing (:queued-landing ctx)
                                                       :mains (update-vals (:mains ectx) #(select-keys % [:commit]))})
                                      (sort-by :unit) vec not-empty)))
                       {:class :main-not-noted-here}))
@@ -607,7 +607,7 @@
    that never agreed on a value that is not nil (`exercised`'s :never-agreed) — a reading neither
    side derived anything for at any position the run looked at is reported as :not-exercised, never
    failed; every reading today's functions threw on at any position the oracle read
-   (:oracle-threw); every read an engine group made that no relation declares, but the known
+   (:oracle-threw); every read an engine group made that no relation declares, but a known
    exception (:undeclared); every disagreement at any
    position read that no class explains (:unexplained); every reading the engine derives, through
    the discard rule, for a workstream today's functions read as none (:derived-for-gone); every
@@ -619,7 +619,7 @@
   [{:keys [step-1 step-2]}]
   (let [all-oracles (concat (:oracle step-2) (:extra step-2))]
     (-> (if (and step-1 (empty? (:agreement step-1))) [{:step 1 :compared-nothing true}] [])
-        ;; a read the engine's groups made that no relation declares, but the known exception
+        ;; a read the engine's groups made that no relation declares, but a known exception
         (into (for [{:keys [rel read count]} (:engine-undeclared step-2) :when (not (:exception read))]
                 {:undeclared read :rel rel :count count}))
         ;; a stream's state the engine folds otherwise than the store, beyond resolving paths
