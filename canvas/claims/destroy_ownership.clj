@@ -53,7 +53,7 @@
   {:evidence "test" :owner sessions-owed :reads [sessions-owed] :kind "guarantee" :source "judged"})
 
 (Claim refused-is-terminal-refused-destroy-attempted-once
-  "Since sessions-owed never offers a want for a unit whose session is :refused, a refused destroy is attempted once and never again by the core."
+  "Since sessions-owed never offers a want for a unit whose session is :refused, a destroy whose refusal is committed is never attempted again by the core. A refusal that is not committed — the core stopped, or its writer gave no answer, between the verb's refusal and its commit — leaves the destroy owed, so it is attempted again, and the verb decides that attempt anew on the working copy as it then stands."
   {:evidence "test" :owner core-domain :reads [sessions-owed core-domain] :kind "guarantee" :source "judged"})
 
 (Claim refused-is-shown
