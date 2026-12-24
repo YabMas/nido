@@ -1096,6 +1096,7 @@
    relative to this host, the tab titles and the cd hand-off. Credentials leave the home separately
    (`export`'s secrets/), for the target's own backend."
   ["sessions" "core/releases" "core/current" "core/previous" "core/core.sock" "core/read.sock" "core/release.edn"
+   "core/readings" "core/derivation.edn"
    "core/host-boot.edn" "casualties" "locks" "desk" "secrets" "tab-titles.tsv" ".last-cd"])
 
 (defn- export-exclusions

@@ -74,6 +74,11 @@
     "Each launchd service's resident memory and CPU percent from a captured ps output, under its
      label — its own process, never its tree, so every point is partial."
     {:signature [:=> [:catn [:services [:map-of :string :int]] [:ps-out :string] [:t :int]] [:vector Point]]})
+  (Operation readings-points
+    "The points of the readings' engine inside the core, under the core's service, from the text of
+     the file the core says in what that engine is doing; none once that was written more than a
+     minute before."
+    {:signature [:=> [:catn [:unit :string] [:text [:maybe :string]] [:t :int]] [:vector Point]]})
   (Operation jvm-points
     "Every JVM's points from its jstat output, under the unit its pid's cgroup names and labelled
      with its pid — never summed over a unit's JVMs — and the live-JVM count: the processes under a
@@ -150,4 +155,4 @@
                    [:points [:vector Point]]]
                   [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]
      :delegates [host-points darwin-host-points launchd-services service-points unit-census unit-points
-                 enclosure-points jvm-points pg-points dir-points agent-points]}))
+                 enclosure-points readings-points jvm-points pg-points dir-points agent-points]}))

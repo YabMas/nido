@@ -22,8 +22,10 @@
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
@@ -71,6 +73,16 @@
    :unit/psi-io-full-us        {:layer :unit :kind :counter :uom "µs" :source "the unit's io.pressure `full` total="}
    :unit/io-read-bytes         {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat rbytes= summed over devices; without io.stat, /proc/<pid>/io read_bytes summed over its live members (:partial)"}
    :unit/io-write-bytes        {:layer :unit :kind :counter :uom "bytes" :source "the unit's io.stat wbytes= summed over devices; without io.stat, /proc/<pid>/io write_bytes summed over its live members (:partial)"}
+   :readings/lag               {:layer :unit :kind :gauge :uom "log positions" :source "core/derivation.edn :lag, under the core's service: how far its readings' engine is behind the log's end"}
+   :readings/step-p99-ms       {:layer :unit :kind :gauge :uom "ms" :source "core/derivation.edn :step-ms :p99-ms, of the last 10 to 20 minutes"}
+   :readings/commit-p50-ms     {:layer :unit :kind :gauge :uom "ms" :source "core/derivation.edn :commit-ms :p50-ms, of the last 10 to 20 minutes"}
+   :readings/commit-p99-ms     {:layer :unit :kind :gauge :uom "ms" :source "core/derivation.edn :commit-ms :p99-ms, of the last 10 to 20 minutes"}
+   :readings/heap-after-collection-bytes {:layer :unit :kind :gauge :uom "bytes" :source "core/derivation.edn :heap-after-collection-mb × 1048576: the core's old generation after its last collection"}
+   :readings/resident-streams  {:layer :unit :kind :gauge :uom "streams" :source "core/derivation.edn :resident"}
+   :readings/store-bytes       {:layer :unit :kind :gauge :uom "bytes" :source "core/derivation.edn :store-bytes"}
+   :readings/halts             {:layer :unit :kind :counter :uom "halts" :source "core/derivation.edn :halts: times memory over its hard budget stopped the engine since the core started"}
+   :readings/cpu-ms            {:layer :unit :kind :counter :uom "ms" :source "core/derivation.edn :cpu-ms: the engine's thread"}
+   :readings/allocated-bytes   {:layer :unit :kind :counter :uom "bytes" :source "core/derivation.edn :allocated-bytes: the engine's thread"}
    :jvm/heap-used-bytes        {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc columns S0U + S1U + EU + OU (KiB) × 1024, of one JVM"}
    :jvm/heap-capacity-bytes    {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc columns S0C + S1C + EC + OC (KiB) × 1024, of one JVM"}
    :jvm/metaspace-used-bytes   {:layer :jvm :kind :gauge :uom "bytes" :label "the JVM's pid" :source "jstat -gc column MU (KiB) × 1024, of one JVM"}
@@ -361,6 +373,43 @@
                p [(point label :unit/mem-bytes t (* 1024 (parse-long rss)))
                   (point label :unit/cpu-pct t (parse-double cpu))]]
            (assoc p :partial true)))))
+
+;; ── the core's readings ──────────────────────────────────────────────────────
+
+(def ^:private readings-fresh-ms
+  "What the core last said of its readings is a sample of now for this long; an idle core says
+   nothing further, and yields no point."
+  60000)
+
+(defn ^{:malli/schema [:=> [:cat :string [:maybe :string] :int] [:vector :Point]]}
+  readings-points
+  "The points of the readings' engine inside the core at `t`, under the core's service `unit`, from
+   the text of the file it says what it is doing in (core/derivation.edn): none where there is no
+   file, it does not read, or it was written more than a minute before."
+  [unit text t]
+  (let [s (try (edn/read-string (str text)) (catch Exception _ nil))
+        at (when (map? s) (:at s))]
+    (if-not (and (int? at) (<= (- t at) readings-fresh-ms))
+      []
+      (vec (for [[m v] [[:readings/lag (:lag s)]
+                        [:readings/step-p99-ms (get-in s [:step-ms :p99-ms])]
+                        [:readings/commit-p50-ms (get-in s [:commit-ms :p50-ms])]
+                        [:readings/commit-p99-ms (get-in s [:commit-ms :p99-ms])]
+                        [:readings/heap-after-collection-bytes (some-> (:heap-after-collection-mb s) (* 1048576))]
+                        [:readings/resident-streams (:resident s)]
+                        [:readings/store-bytes (:store-bytes s)]
+                        [:readings/halts (:halts s)]
+                        [:readings/cpu-ms (:cpu-ms s)]
+                        [:readings/allocated-bytes (:allocated-bytes s)]]
+                 :when (number? v)]
+             (point unit m t v))))))
+
+(defn- core-readings
+  "The readings' points of the core under nido home `home`, where the pass covers its service."
+  [home covered t]
+  (when-let [text (read-text (str home "/core/derivation.edn"))]
+    (let [{:keys [unit label]} (clutch/service-name :core)]
+      (when-let [u (some covered [(str unit ".service") label])] (readings-points u text t)))))
 
 ;; ── JVMs ─────────────────────────────────────────────────────────────────────
 
@@ -1375,13 +1424,15 @@
                                        ;; CPU-runnable work
                                        (admission/measured-cpu-busy (.availableProcessors (Runtime/getRuntime))))
                    svcs
-                   (service-points svcs (str ps) t)]))]
-          {:kind :fast :at t :covered (-> (set (keys units)) (into (keys encs)) (into (keys svcs)))
+                   (service-points svcs (str ps) t)]))
+              covered (-> (set (keys units)) (into (keys encs)) (into (keys svcs)))]
+          {:kind :fast :at t :covered covered
            :points (-> (host-points proc-root cgroup-root df t)
                        (into darwin-host)
                        (into (unit-points units proc-root t))
                        (into (enclosure-points encs t))
-                       (into svc-points))})
+                       (into svc-points)
+                       (into (core-readings home covered t)))})
 
         :jvm
         (let [jstat (tool "jstat")

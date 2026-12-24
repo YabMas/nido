@@ -42,6 +42,12 @@
                                                {:unit "u2" :pid 21 :jstat-out (recorded "jstat-gc-snap.txt")}
                                                {:unit "u3" :pid 31 :jstat-out (recorded "jstat-no-hsperfdata.txt")}]
                                     7))
+(def ^:private said
+  "What a core says of its readings (`nido.core.derivation`)."
+  {:at 5 :pid 1 :state :running :position 90 :lag 10 :step-ms {:n 4 :p50-ms 1.5 :p99-ms 15.0 :max-ms 20.0}
+   :commit-ms {:n 9 :p50-ms 3.0 :p99-ms 16.0 :max-ms 40.0} :heap-after-collection-mb 2 :resident 12 :evicted 900
+   :store-bytes 4096 :halts 1 :cpu-ms 700 :allocated-bytes 8000})
+(def ^:private readings (sut/readings-points "nido-core.service" (pr-str said) 7))
 (def ^:private pg (sut/pg-points "nido-pg-x.scope" (recorded "psql-test-pg.txt") 7))
 (def ^:private dirs
   ;; du.txt records one `du -sk` answer per line, each for the path it names.
@@ -181,9 +187,22 @@
     (is (empty? (df (str header "my fs 100 40 60 40% /m\n")))
         "a device name with a space is not read as its first word")))
 
+(deftest the-core-s-readings-from-what-it-says-of-them
+  (is (= {:readings/lag 10 :readings/step-p99-ms 15.0 :readings/commit-p50-ms 3.0 :readings/commit-p99-ms 16.0
+          :readings/heap-after-collection-bytes 2097152 :readings/resident-streams 12 :readings/store-bytes 4096
+          :readings/halts 1 :readings/cpu-ms 700 :readings/allocated-bytes 8000}
+         (into {} (map (juxt :metric :v)) readings)))
+  (is (= #{["nido-core.service" 7]} (set (map (juxt :unit :t) readings))))
+  (testing "an old word, half a file or none is no sample"
+    (is (= [] (sut/readings-points "u" (pr-str said) 60006)))
+    (is (= [] (sut/readings-points "u" "{:at 5 :lag" 7)))
+    (is (= [] (sut/readings-points "u" nil 7))))
+  (testing "a figure it has not got yet is no point"
+    (is (= #{:readings/lag} (set (map :metric (sut/readings-points "u" "{:at 5 :lag 0 :commit-ms nil}" 7)))))))
+
 (deftest every-catalogued-metric-states-its-source-and-is-read-here
   (let [cat (sut/metric-catalog)
-        read (set (map :metric (concat host units enclosures jvms pg dirs agents
+        read (set (map :metric (concat host units enclosures readings jvms pg dirs agents
                                        ;; macOS's own host figures, which /proc has no file for
                                        (sut/darwin-host-points "" "" "" "" 7 4.5))))
         labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs agents)))]

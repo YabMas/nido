@@ -8,7 +8,7 @@
 ;; passes today, each joining as L3 rewrites it (person's decision, 2026-12-19).
 {:io {:prefixes ["nido.platform."]
       :namespaces [nido.core.client nido.core.api nido.core.local nido.core.release nido.core.replica
-                   nido.core.feed nido.core.read nido.core.store nido.core.writer]}
+                   nido.core.feed nido.core.read nido.core.store nido.core.writer nido.core.derivation]}
 
  ;; Each exemption names the function whose resolve it allows, and why that resolve is sound.
  :resolve-exempt

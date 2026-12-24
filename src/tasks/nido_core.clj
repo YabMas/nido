@@ -932,11 +932,34 @@
              " (the one-time drop-ins in CLAUDE.md, \"The core's memory floor\")"))
       "effective (MemoryLow=8G)")))
 
+(defn- readings-line
+  "What the readings' engine last said of itself (`<home>/core/derivation.edn`, written by
+   `nido.core.derivation`), for the core running as `pid`."
+  [home pid]
+  (let [f (fs/path home "core" "derivation.edn")
+        {:keys [at state position lag caught-up-s step-ms commit-ms heap-after-collection-mb resident evicted
+                store-bytes halts failure] :as s}
+        (try (when (fs/exists? f) (edn/read-string (slurp (str f)))) (catch Exception _ nil))
+        times (fn [{:keys [p50-ms p99-ms]}] (if p99-ms (str p50-ms "/" p99-ms " ms") "none"))]
+    (cond
+      (nil? s)                      "never started here"
+      (and pid (not= pid (:pid s))) "not started since the core did"
+      :else
+      (str (name state) " at " (or position 0) ", " lag " behind"
+           (when caught-up-s (str " · caught up in " caught-up-s " s"))
+           " · step " (times step-ms) " · commit " (times commit-ms) " (p50/p99)"
+           " · heap " (or heap-after-collection-mb "?") " MB · " (or resident 0) " streams in memory, "
+           (or evicted 0) " away · store " (gib (or store-bytes 0))
+           (when halts (str " · halted " halts "x for memory"))
+           (when failure (str " · last failure " (:in-a-row failure) " in a row: " (:why failure)))
+           " · said " (quot (- (System/currentTimeMillis) at) 1000) " s ago"))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status
   "Which release the core runs — and the release tag it records, or that it records none — and
    whether it answers on its socket; and the release each of the three services runs: the core's
    and the intake host's, `current`, and the dashboard's, its own link `dashboard` — saying so
-   plainly when the dashboard runs another release than the core."
+   plainly when the dashboard runs another release than the core. Then what the readings' engine
+   inside the core last said of itself."
   [& _]
   (let [ps (release/paths)
         rel (try (edn/read-string (slurp (:release-file ps))) (catch Exception _ nil))]
@@ -960,6 +983,7 @@
                              :else (or (release/release-tag dir) "none — the release records no release tag"))))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "reads:   " (if (read-model-answers?) "yes" "NO"))
+    (println "readings:" (readings-line (:home ps) (:pid rel)))
     (println "service: " (pr-str (service! supervisor/status)))
     (when-let [line (memory-floor-line (proc/unit-cgroup (str (:unit (clutch/service-name :core)) ".service")))]
       (println "floor:   " line))))

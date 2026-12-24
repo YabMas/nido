@@ -954,6 +954,31 @@
         (is (= (:current ps) (:nido-dir (nido-core/bb-service-spec :intake)))))
       (finally (babashka.fs/delete-tree root)))))
 
+(deftest status-says-what-the-readings-engine-last-said
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "status"}))
+        ps   (release/paths root)
+        line #(with-redefs [release/paths (constantly ps)
+                            release/serving? (constantly true)
+                            nido-core/read-model-answers? (constantly true)
+                            supervisor/with-service (fn [& _] :ok)
+                            nido.platform.process/unit-cgroup (constantly nil)]
+                (re-find #"(?m)^readings:.*$" (with-out-str (nido-core/status))))
+        say! #(spit (str root "/core/derivation.edn") (pr-str (merge {:at (System/currentTimeMillis) :pid 7 :lag 0} %)))]
+    (try
+      (babashka.fs/create-dirs (:core ps))
+      (spit (:release-file ps) (pr-str {:rev "r" :pid 7}))
+      (is (re-find #"never started here" (line)))
+      (say! {:state :starting})
+      (is (re-find #"starting at 0, 0 behind" (line)) "before it stepped or counted anything")
+      (say! {:state :running :position 42 :lag 3 :caught-up-s 1.3 :step-ms {:p50-ms 1.0 :p99-ms 15.0}
+             :commit-ms {:p50-ms 3.0 :p99-ms 16.0} :resident 12 :evicted 900 :store-bytes 0 :halts 2
+             :failure {:why "a step failed" :in-a-row 4}})
+      (is (re-find #"running at 42, 3 behind · caught up in 1.3 s · step 1.0/15.0 ms · commit 3.0/16.0 ms" (line)))
+      (is (re-find #"halted 2x for memory · last failure 4 in a row: a step failed" (line)))
+      (say! {:state :running :pid 6})
+      (is (re-find #"not started since the core did" (line)) "another core's word is not this one's")
+      (finally (babashka.fs/delete-tree root)))))
+
 (deftest status-names-the-release-each-service-runs
   (let [root (str (babashka.fs/create-temp-dir {:prefix "status"}))
         ps   (release/paths root)

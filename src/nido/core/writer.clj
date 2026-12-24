@@ -35,6 +35,7 @@
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
             [nido.core.job :as job]
+            [nido.core.latency :as latency]
             [nido.core.policy :as policy]
             [nido.core.store :as store])
   (:import [java.util.concurrent PriorityBlockingQueue]
@@ -124,7 +125,7 @@
    the position its commit was given — or, when a command with its key was committed before, in
    this batch or ever, what the store holds under it, so a repeat is answered the same whenever it
    comes. Answers the change to publish, or nil."
-  [{:keys [store decide clock]} {:keys [envelope answer]}]
+  [{:keys [store decide clock commit-times]} {:keys [envelope answer]}]
   (let [{:keys [key ws command]} envelope]
     ;; A key committed before is answered as it was, where its events landed too.
     (if-let [o (when-let [o (store/command-outcome store key)]
@@ -138,7 +139,9 @@
             [st' evs refused] (decide st (stamped command (clock (d/session-command? st command)) srcs lease ws recorded?
                                                   (inc (store/position store))))
             o (if refused {:refused refused} {:events (vec evs)})
+            t (System/nanoTime)
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
+            _ (latency/add! commit-times (- (System/nanoTime) t))
             o (cond-> o pos (assoc :position pos))]
         (deliver answer o)
         (when pos {:ws ws :pos pos :state (store/state store ws)})))))
@@ -208,7 +211,10 @@
                  followed marked :superseded? too; it must not block (default no-op)
      :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)
      :clock      (fn []) -> epoch ms, stamped as :now on each command as it is decided
-                 (default the system's time, as `ticking` gives it)"
+                 (default the system's time, as `ticking` gives it)
+
+   Answers a map; how long each commit took is counted in its :commit-times
+   (`nido.core.latency`)."
   [store {:keys [max-batch publish committed decide clock]
           :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) committed (fn [_]) decide d/step}}]
   (let [clock (if clock (fn [_] (clock)) (ticking (latest-session-time store)))
@@ -220,6 +226,7 @@
            :max-batch (max 1 max-batch)
            :queue     (PriorityBlockingQueue. 64 queue-order)
            :seq       (AtomicLong.)
+           :commit-times (latency/window)
            :stopped   (atom false)}
         t (doto (Thread. ^Runnable #(run-loop w) "nido-core-writer") (.setDaemon true) (.start))]
     (assoc w :thread t)))

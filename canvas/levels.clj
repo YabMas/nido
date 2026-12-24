@@ -94,6 +94,7 @@
             [canvas.core.ask-tool :as core-ask-tool]
             [canvas.core.buffer :as core-buffer]
             [canvas.core.client :as core-client]
+            [canvas.core.derivation :as core-derivation]
             [canvas.core.domain :as core-domain]
             [canvas.core.executor-claude :as core-executor-claude]
             [canvas.core.executor-codex :as core-executor-codex]
@@ -104,6 +105,7 @@
             [canvas.core.facts :as core-facts]
             [canvas.core.fold :as core-fold]
             [canvas.core.landing :as core-landing]
+            [canvas.core.latency :as core-latency]
             [canvas.core.path :as core-path]
             [canvas.core.vocab :as core-vocab]
             [canvas.domain.model :as domain-model]
@@ -294,6 +296,7 @@
             core-client/core-client
             core-code-key/core-code-key
             core-readings/core-readings
+            core-derivation/core-derivation
             core-domain/core-domain
             core-executor-claude/executor-claude
             core-executor-codex/executor-codex
@@ -304,6 +307,7 @@
             core-facts/core-facts
             core-fold/core-fold
             core-landing/core-landing
+            core-latency/core-latency
             core-path/core-path
             core-vocab/core-vocab
             domain-model/domain-model

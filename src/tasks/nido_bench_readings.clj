@@ -289,6 +289,7 @@
     "serving" (run-bench! "serving" (rest args))
     "guard" (run-guard! "nido.proto.readings.guard" (rest args))
     "guard-lib" (run-guard! "nido.proto.readings.l2b-guard" (rest args))
+    "core-host" (run-guard! "nido.proto.readings.core-host" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
         (println "       bb nido:bench:readings copy :clutch <name> :host <ssh host> [:home <its home there>]")
         (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:variant jobs-split] [:renewals simulated]")

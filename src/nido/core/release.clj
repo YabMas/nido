@@ -14,6 +14,8 @@
      dashboard,            links to the release the dashboard runs and the one before it: the
      dashboard-previous    same as current, but after a Surface-only landing (`move-dashboard!`)
      release.edn           {:rev :pid :started-at}, written once the socket is bound
+     readings/             what the readings' engine keeps of its state, made again from the log
+     derivation.edn        what that engine is doing (`nido.core.derivation`)
      stopped.edn           {:at epoch-ms}, written as a daemon that served stops; read and removed
                            by the next start
 
@@ -794,13 +796,31 @@
 
             :else p)))))))
 
+(defn- release-root
+  "The directory of the release this process runs: the one its source root is in."
+  ^java.io.File []
+  (some-> (io/resource "nido/core/release.clj") io/file
+          .getParentFile .getParentFile .getParentFile .getParentFile))
+
 (defn- release-bb-edn
   "The bb.edn of the release this process runs — beside the source root it was loaded from — whose
    verbs the core's landing Jobs, the owed upgrade and the core's rebase Jobs run
    [rebase-step-runs-the-cores-release]."
   []
-  (some-> (io/resource "nido/core/release.clj") io/file
-          .getParentFile .getParentFile .getParentFile .getParentFile (io/file "bb.edn") str))
+  (some-> (release-root) (io/file "bb.edn") str))
+
+(declare release-code-keys)
+
+(defn- start-derivation!
+  "Start the readings' engine over the log under `home`, or say why it did not and answer nil: a core
+   that serves goes on serving without it. The code keys are the ones the release recorded at
+   install; run from a checkout, which records none, they are computed from its source."
+  [home writer]
+  (try
+    ((requiring-resolve 'nido.core.derivation/start)
+     {:home home :commits (:commit-times writer)
+      :code #(let [root (str (release-root))] (or (release-code-keys root) (code-key/of-tree root)))})
+    (catch Throwable t (log "the readings' engine did not start:" (or (ex-message t) (str (class t)))) nil)))
 
 (defn- upgrade-port
   "How the core starts the upgrade its landings owe, kept past itself: {:running? :start!} for
@@ -895,7 +915,8 @@
                     (swap! reaped into (map (juxt :ws :state)) cs)
                     ((:publish rd) cs)
                     ((req 'nido.core.turn/changed!) (:runner @parts) cs)
-                    ((req 'nido.core.provision/changed!) (:provision @parts) cs))
+                    ((req 'nido.core.provision/changed!) (:provision @parts) cs)
+                    (when-let [d (:derivation @parts)] ((req 'nido.core.derivation/changed!) d cs)))
           ;; the rules hear every commit, a batch's in one message: a landing step one commit owes
           ;; is opened though the next no longer owes it, and a watch is read at the batch's end
           committed (fn [cs] ((req 'nido.core.buffer/changed!) (:buffer @parts) cs))
@@ -1050,6 +1071,8 @@
                           (Thread. ^Runnable #(spit (:stopped-file ps)
                                                     (pr-str {:at (System/currentTimeMillis)}))))
         (log "serving" (:socket ps) "release" rev "with" (count open-wss) "open workstreams")
+        ;; Last, and on a thread of its own: the core serves already, and nothing waits for it.
+        (when-let [d (start-derivation! (:home ps) w)] (swap! parts assoc :derivation d))
         @(promise)))))
 
 ;; ── releases and the upgrade ─────────────────────────────────────────────────

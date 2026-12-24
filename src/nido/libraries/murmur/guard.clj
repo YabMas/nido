@@ -34,6 +34,11 @@
   []
   (some-> (.getCollectionUsage (old-pool)) .getUsed (quot 1048576)))
 
+(def ^:private kept "How many of its newest events a guard's :log keeps." 100)
+
+(defn- note! [g event]
+  (swap! (:log g) (fn [log] (vec (take-last kept (conj log event))))))
+
 (defonce ^:private ^{:doc "The hard budget in bytes of every guard armed in this process, by its listener."}
   armed (atom {}))
 
@@ -50,8 +55,10 @@
   guard
   "A guard over `(:engine opts)` with a hard threshold of `(:hard-mb opts)` and a soft budget of
    `(:soft-mb opts)`, the first backoff `(:backoff-ms opts)` (5 s by default). `(:on-halt opts)`:
-   functions called with no argument when derivation halts. Armed: the listener is registered."
-  [{:keys [engine hard-mb soft-mb backoff-ms on-halt]}]
+   functions called with no argument when derivation halts. `(:on-trip opts)`: called with none, on
+   the JVM's notifying thread, when the hard threshold trips, for a host that blocks while there is
+   nothing to step and has to be woken to `tick!`. Armed: the listener is registered."
+  [{:keys [engine hard-mb soft-mb backoff-ms on-halt on-trip]}]
   (let [g {:engine engine :hard-mb hard-mb :soft-mb soft-mb :on-halt (vec on-halt)
            :tripped (atom false) :halted-at (atom nil) :backoff (atom (or backoff-ms 5000))
            :log (atom [])}
@@ -66,8 +73,9 @@
                       used (.getUsed (.getUsage info))]
                   ;; the pool's threshold may be another guard's, lower than this one's
                   (when (and (= (.getName pool) (.getPoolName info)) (<= hard used))
-                    (swap! (:log g) conj {:at (System/currentTimeMillis) :event :threshold :mb (quot used 1048576)})
-                    (reset! (:tripped g) true))))))]
+                    (note! g {:at (System/currentTimeMillis) :event :threshold :mb (quot used 1048576)})
+                    (reset! (:tripped g) true)
+                    (when on-trip (on-trip)))))))]
     (.addNotificationListener ^NotificationEmitter (ManagementFactory/getMemoryMXBean) l nil nil)
     (watch! assoc l hard)
     (assoc g :listener l)))
@@ -86,17 +94,17 @@
    generation after a collection is below the soft budget and the backoff has passed (the backoff
    then doubles). A trip during the restart halts the next tick. A halt hook that throws is noted in
    the guard's log, and the hooks after it still run. Answers :running, :halted or :restarted."
-  [{:keys [engine soft-mb tripped halted-at backoff on-halt log]}]
+  [{:keys [engine soft-mb tripped halted-at backoff on-halt] :as g}]
   (cond
     (and @tripped (not (engine/halted? engine)))
     (do (engine/halt! engine)
         ;; before the hooks: whatever they do, the backoff has a time to run from
         (reset! halted-at (System/currentTimeMillis))
-        (swap! log conj {:at @halted-at :event :halted})
+        (note! g {:at @halted-at :event :halted})
         (doseq [f on-halt]
           (try (f)
                (catch Throwable t
-                 (swap! log conj {:at (System/currentTimeMillis) :event :hook-failed :failed (str t)}))))
+                 (note! g {:at (System/currentTimeMillis) :event :hook-failed :failed (str t)}))))
         :halted)
 
     (engine/halted? engine)
@@ -109,11 +117,11 @@
           (swap! backoff * 2)
           (if-let [f (:failed r)]
             ;; a restart that fails leaves derivation halted, the next attempt a (doubled) backoff on
-            (do (swap! log conj {:at now :event :restart-failed :after-collection-mb after :failed f})
+            (do (note! g {:at now :event :restart-failed :after-collection-mb after :failed f})
                 (reset! halted-at now)
                 :halted)
-            (do (swap! log conj {:at now :event :restarted :after-collection-mb after
-                                 :backoff-ms (quot @backoff 2) :pos (:ok r)})
+            (do (note! g {:at now :event :restarted :after-collection-mb after
+                          :backoff-ms (quot @backoff 2) :pos (:ok r)})
                 :restarted)))
         :halted))
 
@@ -123,7 +131,7 @@
   soften!
   "While the old generation after a collection is above the soft budget, evict the coldest resident
    keys until their charge covers the excess. Answers {:evicted n :excess-mb m} (0 when under)."
-  [{:keys [engine soft-mb log]}]
+  [{:keys [engine soft-mb] :as g}]
   (let [after (or (after-collection-mb) 0)
         excess (* (- after soft-mb) 1048576)]
     (if (or (<= excess 0) (engine/halted? engine))
@@ -132,6 +140,6 @@
             victims (loop [[[k {:keys [bytes]}] & more :as cs] cs acc [] freed 0]
                       (if (or (empty? cs) (>= freed excess)) acc (recur more (conj acc k) (+ freed bytes))))]
         (engine/evict! engine victims)
-        (swap! log conj {:at (System/currentTimeMillis) :event :softened :evicted (count victims)
-                         :excess-mb (quot excess 1048576)})
+        (note! g {:at (System/currentTimeMillis) :event :softened :evicted (count victims)
+                  :excess-mb (quot excess 1048576)})
         {:evicted (count victims) :excess-mb (quot excess 1048576)}))))

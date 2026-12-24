@@ -1117,6 +1117,8 @@
         (put-file! h "core" "images" "ab" (str "binary " src-dir))
         (put-file! h "sessions" "nido" "s1" "CLAUDE.md" "pinned to the source")
         (put-file! h "core" "releases" "r" "x" "a release")
+        (put-file! h "core" "readings" "groups-1.db" "derived")
+        (put-file! h "core" "derivation.edn" "{:state :running}")
         ;; A turn's pid record whose process has ended: a fixed pid such as 123 is whatever the host
         ;; runs under it, and export rightly refuses a home a live process runs out of.
         (put-file! h "core" "turns" "t" "pid" (str (ended-pid)))
@@ -1142,7 +1144,7 @@
         (is (fs/exists? (fs/path out "manifest.edn")))
         (testing "export leaves the machine-local behind and the home as it was"
           (is (fs/exists? (fs/path out "home" "runs" "r1" "report.json")))
-          (doseq [gone [["sessions"] ["core" "releases"] ["core" "turns" "t" "pid"] ["desk"] ["secrets"] ["run-checkouts" "w"]]]
+          (doseq [gone [["sessions"] ["core" "releases"] ["core" "readings"] ["core" "derivation.edn"] ["core" "turns" "t" "pid"] ["desk"] ["secrets"] ["run-checkouts" "w"]]]
             (is (not (fs/exists? (apply fs/path out "home" gone))) (str gone)))
           (is (= "tok" (slurp (str (fs/path out "secrets" "nido-notion")))))
           (is (fs/exists? (fs/path h "sessions" "nido" "s1" "CLAUDE.md")) "the source home is untouched")

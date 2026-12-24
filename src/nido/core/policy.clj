@@ -69,6 +69,20 @@
                  :budget-ms         (* 90 minute-ms) ; one landing's time in the lane
                  :prepare-budget-ms (* 4 hour-ms) ; one preparation, its review and its judges included
                  :upgrade-budget-ms hour-ms}
+   ;; The readings' engine (`nido.core.derivation`).
+   :derivation  {:batch     500                    ; positions stepped between two looks at the heap
+                 ;; what was stepped is in the store after this many positions of a long fold, or
+                 ;; this long: most of a fold's time is its flushes
+                 :flush-positions 5000
+                 :flush-ms  minute-ms
+                 :guard-ms  (* 5 second-ms)        ; halted for memory, the heap is looked at this often
+                 :status-ms (* 15 second-ms)       ; its status is written at most this often
+                 :times-ms  (* 10 minute-ms)       ; the times it tells are of the last one or two of these
+                 :retry     {:base-ms (* 30 second-ms) :max-ms (* 30 minute-ms) :max-doublings 10}
+                 ;; of the core's 4 GB: over soft, the coldest streams leave memory; over hard,
+                 ;; everything derived does, until a collection leaves less than soft
+                 :soft-mb   1480
+                 :hard-mb   2870}
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

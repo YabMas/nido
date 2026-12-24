@@ -25,7 +25,7 @@
   {:evidence "round" :owner core-writer :reads [core-writer canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
 
 (Claim commit-is-the-fold
-  "core-store commits each command's events as one transaction of the log, and the state it serves is core-domain's fold of that log: opening the store replays the log and folds every stream from it, each commit folds its own transaction into the state held in memory only once the log holds it, and no state rows are stored beside the log — but for what control keeps of the streams the log holds nothing of (the running sources), restored from control when the store opens — so stored state cannot differ from the fold and a release that changes the fold needs no migration of state."
+  "core-store commits each command's events as one transaction of the log, and the state it serves is core-domain's fold of that log: opening the store replays the log and folds every stream from it, each commit folds its own transaction into the state held in memory only once the log holds it, and no state rows are stored beside the log — but for what control keeps of the streams the log holds nothing of (the running sources), restored from control when the store opens — and but for what core-derivation keeps, derived from the log, decided on by nothing and deleted without loss — so stored state cannot differ from the fold and a release that changes the fold needs no migration of state."
   {:evidence "round" :owner core-store :reads [core-store canvas.core.store/commit! canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim output-gate
@@ -66,7 +66,7 @@
   {:evidence "round" :owner core-reconcile :reads [core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim idle-does-nothing
-  "With no command, event or due timer, the daemon executes nothing — its threads block. Beyond an ordinary start's check of a sample of at most fifty workstreams against their history, only explicitly requested work reads all of history: a verification of stored state, or the upgrade verb's rebuild, which runs whenever the new release's core-domain source differs from the old one's."
+  "With no command, event or due timer, the daemon executes nothing — its threads block. Beyond the store's own open, which replays the log, an ordinary start's check of a sample of at most fifty workstreams against their history, and core-derivation's fold where its store holds no usable cut, only explicitly requested work reads all of history: a verification of stored state, or the upgrade verb's rebuild, which runs whenever the new release's core-domain source differs from the old one's."
   {:evidence "round" :reads [core-writer core-reconcile] :kind "guarantee" :source "judged"})
 
 (Claim external-calls-are-bounded
