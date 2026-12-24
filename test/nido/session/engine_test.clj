@@ -344,6 +344,15 @@
             (is (= :down-not-committed (:reason thrown)))
             (is (not-any? #{:stopped} events))))
         (finally (fs/delete-if-exists pf)))))
+  (testing "nor one whose on-demand start left only its front's pid file"
+    (let [pf (str (fs/create-temp-file))]
+      (try
+        (with-redefs [state/pid-file (fn [_ n] (if (= "repl-front" (name n)) pf (str pf "-none")))]
+          (let [{:keys [events thrown]} (stop-with-down {:pid 999999}
+                                                        {:answer :unreachable :cause "the core did not answer"})]
+            (is (= :down-not-committed (:reason thrown)))
+            (is (not-any? #{:stopped} events))))
+        (finally (fs/delete-if-exists pf)))))
   (testing "a runtime running no service Job stops whatever the core answers"
     (let [{:keys [thrown]} (stop-with-down {:pid 999999} {:answer :core-refused :reason :not-a-session})]
       (is (nil? thrown)))))

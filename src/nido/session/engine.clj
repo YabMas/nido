@@ -544,11 +544,13 @@
 (defn- runs-service-job?
   "Whether runtime `session` (instance `instance-id`) may run a service Job of its Session: a saved
    service state names one, or a service of `defs` left the pid file its start writes before any
-   state is saved — the durable record of a start that may have opened its Job and been killed
-   before saving it [service-jobs]."
+   state is saved — its own, or its on-demand front's — the durable record of a start that may have
+   opened its Job and been killed before saving it [service-jobs]."
   [session instance-id defs]
   (or (boolean (some :job (vals (:service-states session))))
-      (boolean (some #(fs/exists? (state/pid-file instance-id (:name %))) defs))))
+      (boolean (some #(or (fs/exists? (state/pid-file instance-id (:name %)))
+                          (fs/exists? (state/pid-file instance-id (str (name (:name %)) "-front"))))
+                     defs))))
 
 (defn- naming-its-pid-file
   "`saved-state` of service `svc-def`, naming the pid file its instance keeps for it where it was
