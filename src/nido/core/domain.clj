@@ -2771,10 +2771,13 @@
                       ;; carried on the event, so a ledger recorded before the rule folds as it did.
                       ;; Once: while the conductor has yet to hear one, the same outcome again is
                       ;; nothing more to hear, and the log writes no such outcome (`nido.core.facts`).
+                      ;; Nor where a watch waits for this session to be ready: it fires on this
+                      ;; commit, and one coming up wakes the conductor once [retry-sets-watch].
                       (and (= :done outcome) (= :up (:want a))
                            (not (get-in state [:units unit :first-job]))
                            (not-any? #(and (= unit (:unit %)) (not (core-rebase? %))) (vals (:jobs state)))
-                           (not-any? #(= {:kind :unit-ready :unit unit} (dissoc % :id)) (vals (:inbox state))))
+                           (not-any? #(= {:kind :unit-ready :unit unit} (dissoc % :id)) (vals (:inbox state)))
+                           (nil? (open-readiness state unit)))
                       (assoc :unit-ready? true))
                     (when gave-up? {:event :provision-gave-up :unit unit})))))
 

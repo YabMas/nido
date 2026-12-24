@@ -125,10 +125,11 @@
 
     :lexicon/consequences
     [{:name :session/unit-ready-is-heard
-      :doc "The conductor hears that a unit's session came up when nothing of the unit has run yet: nothing else would start it. Once while it waits unheard."
+      :doc "The conductor hears that a unit's session came up when nothing of the unit has run yet: nothing else would start it. Once while it waits unheard, and not where a watch waits for the session to be ready: the watch, fired, is what it hears."
       :when [:completed :session/came-up {:s ?s}]
       :where [[?s :session/unit-of-work ?u] (not [?j :job/unit-of-work ?u])
-              (not [?i :inbox-item/kind :unit-ready] [?i :inbox-item/unit ?u] [?i :inbox-item/status :unheard])]
+              (not [?i :inbox-item/kind :unit-ready] [?i :inbox-item/unit ?u] [?i :inbox-item/status :unheard])
+              (not (watch/readiness-on ?u))]
       :then [[:create _ :inbox-item {:inbox-item/kind :unit-ready :inbox-item/unit ?u :inbox-item/status :unheard}]]}
 
      {:name :session/failure-is-heard-once

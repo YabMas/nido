@@ -60,7 +60,7 @@
   {:evidence "round" :owner nido-workstream :reads [watch* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim retry-sets-watch
-  "A :retry-provision of a session its unit wants up yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A retry of a failed stop or destroy brings nothing up, so it sets no watch. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
+  "A :retry-provision of a session its unit wants up yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up: while a readiness watch on that session is open, its firing is what the conductor hears of it, and the coming up puts no :unit-ready item of its own in the inbox; a session's failure is already heard as :session-failed. A retry of a failed stop or destroy brings nothing up, so it sets no watch. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
   {:evidence "round" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim watched-is-not-stalled

@@ -183,6 +183,21 @@
       (let [fired (step! up {:command :fire-watch :watch (:id w) :how :fired :now (+ t0 1)})]
         (is (some #(and (= :watch-fired (:kind %)) (= (:why w) (:why %))) (vals (:inbox fired))))))))
 
+(deftest a-retried-session-coming-up-is-heard-once
+  ;; [retry-sets-watch] nothing of the unit has run, so its coming up would be heard by itself too;
+  ;; a turn started on that item before the watch fired would leave the firing to wake a second
+  (let [up      {:command :record-provision-outcome :unit "u" :attempt "p2" :want :up :outcome :done :cwd "/w"}
+        news    (fn [s] (remove #{:session-failed} (map :kind (vals (:inbox s)))))
+        retried (step! failed {:command :retry-provision :unit "u" :now t0})
+        s       (step! retried up)
+        [w]     (readiness s)]
+    (is (empty? (news s)) "nothing to hear until the watch fires")
+    (is (= [:watch-fired] (news (step! s {:command :fire-watch :watch (:id w) :how :fired :now (+ t0 1)}))))
+    (testing "with no watch waiting for it, its coming up is heard by itself"
+      (is (= [:unit-ready] (news (-> retried
+                                     (step! {:command :withdraw-watch :watch (:id w)})
+                                     (step! up))))))))
+
 (deftest one-readiness-watch-per-unit-session
   (testing "a retry beside an open readiness watch sets none, whoever set it"
     (let [s  (watch failed {:kind :session :unit "u" :status :ready} :why "mine" :by :conductor)
