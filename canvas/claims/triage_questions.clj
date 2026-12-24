@@ -31,7 +31,7 @@
   {:evidence "test" :owner report-ask :reads [Ask ask] :kind "guarantee" :source "judged"})
 
 (Claim answer-is-its-button
-  "On a card that is not pending, each Ask option carrying an :action is the one button that gives it, labelled as the option, beside its summary and consequence; when the Ask has no :submit the recommended option is the primary button; every other action the gate offers is a row of its control beside the Ask's :does for it, so the reply says whom it reaches and the evidence what it opens; no option action is rendered as a button anywhere else; and a pending card renders no control for any action, showing its options without buttons and the working message in place of every other row."
+  "On an Ask's card (nido.ui.components.ask/card) that is not pending, each Ask option carrying an :action is the one button that gives it, labelled as the option, beside its summary and consequence; when the Ask has no :submit the recommended option is the primary button; every other action the gate offers is a row of its control beside the Ask's :does for it, so the reply says whom it reaches and the evidence what it opens; no option action is rendered as a button anywhere else; and a pending card renders no control for any action, showing its options without buttons and the working message in place of every other row."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim option-does-said-once
@@ -39,7 +39,7 @@
   {:evidence "test" :owner report-ask :reads [ask Ask] :kind "guarantee" :source "judged"})
 
 (Claim option-does-said-once-on-the-card
-  "The card states the options' shared :does once, under the options, and never once per option."
+  "An Ask's card (nido.ui.components.ask/card) states the options' shared :does once, under the options, and never once per option."
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim card-leads-with-the-question

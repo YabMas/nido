@@ -7,15 +7,20 @@
             [canvas.coordinator.report :as report]
             [canvas.coordinator.source.slack-events :as events]
             [canvas.coordinator.work :as work]
-            [canvas.integration.slack :as slack]))
+            [canvas.integration.slack :as slack]
+            [canvas.tasks.nido-coordinator :as tasks-nido-coordinator]))
 
 (Claim owl-anywhere-the-bot-is
   "The :slack-events source's config names no channel: it emits for a reaction of its :emoji on any message — top-level or reply — in any conversation whose events reach the bot, and it never joins a conversation or invites itself."
   {:evidence "round" :owner events/source-slack-events :reads [events/on-reaction! events/subscribe!] :kind "guarantee" :source "judged"})
 
 (Claim offline-gap-is-visible
-  "While the source holds no connection its state says so with the time it was last connected, and the coordinator's source health shows it; reactions made while disconnected are not recovered."
+  "While the source holds no connection its state says so with the time it was last connected; reactions made while disconnected are not recovered."
   {:evidence "round" :owner events/source-slack-events :reads [events/source-slack-events] :kind "guarantee" :source "judged"})
+
+(Claim offline-gap-is-visible-in-status
+  "bb nido:coordinator:status says of a :slack-events source whose connection is not open that it is not connected, since when, and when it was last connected; an open breaker is said beside it, never in its place."
+  {:evidence "test" :owner tasks-nido-coordinator/status :reads [tasks-nido-coordinator/status] :kind "guarantee" :source "judged"})
 
 (Claim slack-id-names-the-message
   "A Slack workstream's :slack-message external ref is either a thread id, slack-<channel>-<root ts>, or a ticket id scoping a thread id by a ticket key, both carrying the slack- prefix; message-id and ticket-id make them and parse-id parses them, answering nil for anything that is not exactly one of the two forms."
