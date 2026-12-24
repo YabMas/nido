@@ -150,6 +150,17 @@
     (is (= {:job "r2" :why :later-round :tokens {[:input "m"] 2} :running-ms 30}
            (some #(when (= "r2" (:job %)) %) ws)))))
 
+(deftest an-unattributed-row-s-tokens-are-in-no-workstream-s-waste
+  (let [m (spend/model (input :rows [(job-fact "nido/ws-1" "c" :agent-call :outcome :failed :running-ms 40 :conversations (conv "x" 9))
+                                     (job-fact "nido/ws-1" "f" :agent :outcome :failed :conversations (conv "y" 2))]
+                              :compare {:workstreams ["ws-1" "ws-2"]}))
+        by (into {} (map (juxt :job identity)) (:waste (first (:workstreams m))))]
+    (is (= 9 (in (get-in m [:unattributed :tokens]))))
+    (is (= {:job "c" :why :failed-job :tokens {} :running-ms 40} (by "c")) "its Job and time are still named")
+    (is (= 2 (in (:tokens (by "f")))))
+    (is (= 2 (in (get-in m [:compare :sides 0 :waste-tokens])) (in (get-in m [:compare :sides 0 :tokens])))
+        "wasted tokens are among the workstream's own")))
+
 ;; ── unreadable rows ──────────────────────────────────────────────────────────
 
 (deftest unreadable-rows-make-every-figure-unavailable-never-zero
@@ -160,6 +171,7 @@
     (is (every? :unavailable (vals (get-in m [:unattributed :tokens]))))
     (is (re-find #"down" (:unavailable (get-in m [:operator :tokens [:input "*"]]))))
     (is (every? :unavailable (vals (get-in m [:compare :sides 0 :wall-clock]))))
+    (is (= [] (:workstreams m)) "no workstream is listed as having spent nothing")
     (is (not (contains? m :jobs)) "no rows read, no sums claimed")
     (is (= [{:source "accounting" :why why}] (:unreadable m)))))
 

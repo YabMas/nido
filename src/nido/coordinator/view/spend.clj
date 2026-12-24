@@ -171,9 +171,11 @@
    broken down by stage, role, Job and conversation; a trigger run's in a row of its own under its
    project; the operator's in the clutch-wide total; an unattributed row's in the unattributed
    total alone. A workstream's wall clock and waste are read from every row of it, an unattributed
-   one's among them, since a test suite's running time is its workstream's whoever ran it. A
-   project's day holds its workstreams' and its runs' rows that ended that day (UTC). When the rows
-   could not be read every figure is unavailable, saying why, and :jobs is absent. Reads no source."
+   one's among them, since a test suite's running time is its workstream's whoever ran it; its
+   waste names an unattributed row's Job and time with no tokens, which the unattributed total
+   holds. A project's day holds its workstreams' and its runs' rows that ended that day (UTC). When
+   the rows could not be read no workstream is listed, every figure is unavailable, saying why, and
+   :jobs is absent. Reads no source."
   [{:keys [window rows compare unreadable]}]
   (let [{:keys [from to]} window
         blocked (when (seq unreadable)
@@ -185,7 +187,7 @@
         toks    (fn [fs] (sum-tokens blocked fs))
         tok-by  (fn [f fs] (into {} (map (fn [[k xs]] [k (toks xs)])) (dissoc (group-by f fs) nil)))
         waste   (fn [fs] (vec (for [f fs :let [why (waste-why f)] :when why]
-                                {:why why :job (str (row-id (:row f))) :tokens (toks [f])
+                                {:why why :job (str (row-id (:row f))) :tokens (toks (filter attributed? [f]))
                                  :running-ms (ms blocked [f] :running-ms)})))
         by-ws   (group-by ::ws (filter ::ws owned))
         ws-rows (vec (for [[k fs] (sort-by key by-ws)
@@ -218,7 +220,7 @@
                         :running-ms (ms blocked fs :running-ms)}))
         side    (fn [subject fs mine]
                   {:subject subject :tokens (toks mine) :wall-clock (wall-clock blocked fs)
-                   :waste-tokens (toks (filter waste-why fs))})
+                   :waste-tokens (toks (filter waste-why mine))})
         ws-side (fn [id]
                   (let [k? #(if (str/includes? id "/") (= id %) (= id (second (str/split % #"/" 2))))
                         k  (some #(when (k? %) %) (sort (keys by-ws)))
