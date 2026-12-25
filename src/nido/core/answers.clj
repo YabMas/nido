@@ -1,8 +1,10 @@
 (ns nido.core.answers
   "What the core says of one workstream, as a board row is handed it: what it is doing, what failed that
-   only a person clears, where the workstream stands by its coordination alone, and what it asks. Pure
-   over the workstream's committed state, so every answer about it is of one moment."
-  (:require [nido.core.domain :as d]
+   only a person clears, where the workstream stands by its coordination alone, and what it asks; and
+   its units and their sessions, as a reading is handed them. Pure over the workstream's committed
+   state, so every answer about it is of one moment."
+  (:require [clojure.string :as str]
+            [nido.core.domain :as d]
             [nido.core.landing :as landing]))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]} held-units?
@@ -71,3 +73,65 @@
           (assoc :closed? true :conductor-stopped? false :operator-asks {})
           (update :units update-vals
                   #(cond-> % (= :failed (get-in % [:session :status])) (dissoc :session))))))
+
+;; ── its units, and their sessions ────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]} session-name
+  "The session attempt `a` ({:unit :cwd}) works on: its unit's id, when it has no working directory
+   yet or the one it has ends in that id; else that directory's last segment."
+  [{:keys [unit cwd]}]
+  (if (or (nil? cwd) (= cwd unit) (str/ends-with? cwd (str "/" unit)))
+    unit
+    (or (not-empty (last (str/split cwd #"/"))) unit)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]} unit-session-name
+  "The session unit `u` (a unit of the core's state) works on: the name the provisioner ran its
+   newest :up under, as the core recorded it, or `session-name` of its unit and cwd."
+  [u]
+  (or (get-in u [:session :name])
+      (session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]} unit-sessions
+  "The sessions of the units of `state`, one per unit, in unit order, whatever became of the unit."
+  [state]
+  (->> (vals (:units state))
+       (sort-by :id)
+       (mapv (fn [{:keys [id status session]}]
+               {:name   (session-name {:unit id :cwd (:cwd session)})
+                :unit   id
+                :open?  (= :open status)
+                :status (:status session :none)
+                :cwd    (:cwd session)}))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]} units
+  "The units of `state`, in unit order, whatever became of each, as what is granted on them and what
+   became of it: :landing? the landing begun; :granted? the workstream's :merge grant held while the
+   unit is unmerged, with :grant-by and :grant-occurrence; :landing-failed? whether that landing
+   failed under the grant held now; :turn-running? whether a turn of the unit is active."
+  [state]
+  (let [held  (get-in state [:grants :merge])
+        n     (:occurrence held)
+        ;; nido is landing it from its queue: an attempt that was refused is worked and queued
+        ;; again, so it has failed only once the person is asked about it
+        step  (get-in state [:queued-landing :step])
+        turns (vals (:jobs state))]
+    (->> (vals (:units state))
+         (sort-by :id)
+         (mapv (fn [{:keys [id trigger status landing? landing-refused-under landing-asked-under]}]
+                 (let [mine     (filter #(and (= id (:unit %)) (not (d/core-rebase? %))) turns)
+                       granted? (boolean (and held (not= :merged status)))]
+                   (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)
+                            :merged? (= :merged status)
+                            :granted? granted?
+                            :landing-failed? (boolean
+                                              (and granted? n
+                                                   (case step
+                                                     :asks-person (= n landing-asked-under)
+                                                     nil (or (= n landing-refused-under)
+                                                             (some #(and (:ended-under-merge? %)
+                                                                         (= n (:merge-occurrence %)))
+                                                                   mine))
+                                                     false)))
+                            :turn-running? (boolean (some #(contains? #{:running :asked :resolved} (:status %)) mine))}
+                     granted? (assoc :grant-by (:by held) :grant-occurrence n)
+                     trigger (assoc :trigger trigger))))))))

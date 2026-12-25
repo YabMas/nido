@@ -7,6 +7,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.standing :as standing]
+   [nido.core.answers :as answers]
    [nido.core.client :as core-client]
    [nido.core.domain :as d]
    [nido.core.replica :as replica]
@@ -347,7 +348,7 @@
                                    ;; the units the activation opened, which the fake core holds
                                    workstream/units    (fn [_ i] (mapv (fn [u] {:id (:id u) :open? true})
                                                                        (vals (:units (core-state c i)))))
-                                   workstream/sessions (fn [_ i] (#'workstream/unit-sessions (core-state c i)))
+                                   workstream/sessions (fn [_ i] (answers/unit-sessions (core-state c i)))
                                    nido.session.lifecycle/session-coords (fn [n _] {:wt-path (str "/wt/" n)})]
                        (mapv (juxt :session :worktree) (:casualties (work/owed-revivals)))))]
         (open! goal "another")

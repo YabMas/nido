@@ -43,6 +43,7 @@
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.record.drain :as dr]
+            [nido.core.answers :as answers]
             [nido.coordinator.report.model :as model]
             [nido.coordinator.view.activity :as act]
             [nido.coordinator.work :as work]
@@ -210,7 +211,7 @@
                                {:binding         (binding-of binding)
                                 :standings       (into {} (map (juxt :design-seq :standing)) (vals standing))
                                 :recipe-position (first (concat (vals drain-pos) (vals slice-pos)))
-                                :sessions        (mapv :name (#'ws/unit-sessions (:state g)))})}]))
+                                :sessions        (mapv :name (answers/unit-sessions (:state g)))})}]))
 
 ;; ── the board row ────────────────────────────────────────────────────────────
 

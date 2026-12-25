@@ -23,8 +23,8 @@
    Asleep, nothing here runs: it acts only on the commits it is handed, one attempt at a time per
    unit, on a virtual thread each."
   (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
             [clojure.string :as str]
+            [nido.core.answers :as answers]
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
             [nido.platform.clutch :as clutch]
@@ -37,18 +37,15 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]} session-name
   "The session attempt `a` ({:unit :cwd}) works on."
-  [{:keys [unit cwd]}]
-  (if (or (nil? cwd) (= cwd unit) (str/ends-with? cwd (str "/" unit)))
-    unit
-    (or (some-> cwd io/file .getName not-empty) unit)))
+  [a]
+  (answers/session-name a))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]} unit-session-name
   "The session unit `u` (a unit of the core's state) works on: the name the provisioner ran its
    newest :up under, as the core recorded it — what a start that failed is kept under — or, for a
    unit no :up named one for, the name `session-name` gives its unit and cwd."
   [u]
-  (or (get-in u [:session :name])
-      (session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})))
+  (answers/unit-session-name u))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :string]]} verb-argv
   "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A

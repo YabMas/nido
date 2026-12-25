@@ -3,6 +3,7 @@
    gets in nobody's way, and comes back from whatever ends it."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
+            [nido.core.answers :as answers]
             [nido.core.code-key :as code-key]
             [nido.core.derivation :as derivation]
             [nido.core.fold :as fold]
@@ -87,9 +88,9 @@
   [s x]
   (binding [fold/*fetch* (fn [dig] (throw (ex-info "nothing is fetched by a read" {:digest dig})))]
     (let [e (:engine @(:life x))
-          heads (:ok (derivation/read-rel x :ws-state {}))]
+          heads (:ok (derivation/read-rel x :ws-state {:part :head}))]
       (vec (for [ws (store/workstreams s)
-                 :let [held (contains? heads [ws])]
+                 :let [held (contains? heads [ws :head])]
                  :when (if (streams/read? ws)
                          (not (and held (= (store/state s ws)
                                            (fold/state (engine/fold-accumulator (engine/value e) :ws-state [ws])))))
@@ -409,6 +410,37 @@
       (is (= {["nido/ws-a" 1] says} @(future (says-of @derivation))))
       (is (seq @computed-on))
       (is (not (contains? @computed-on "nido-core-derivation")) "the reader's own thread computed it"))))
+
+;; ── what the readings read of a state ────────────────────────────────────────
+
+(deftest what-is-read-of-a-state-is-what-the-core-answers-of-the-one-the-store-serves
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [cwd  (str home "/wt/u")
+            rows (fn [rel] (vals (:ok (derivation/read-rel @derivation rel {:ws "nido/ws-a"}))))
+            same (fn []
+                   (let [st (store/state store "nido/ws-a")]
+                     (is (= [(answers/units st)] (map :units (rows :ws-units))))
+                     (is (= [(answers/unit-sessions st)] (map :sessions (rows :ws-sessions))))
+                     (is (= [(dissoc (answers/of st) :state)] (map #(dissoc (:core %) :state) (rows :ws-core))))
+                     (is (= [(get-in st [:units "u" :session])]
+                            (map #(get-in % [:core :state :units "u" :session]) (rows :ws-core))))
+                     (is (= [(:identity st)] (map :identity (rows :ws-record))))))]
+        (doseq [command [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-01T00:00:00Z"}}
+                         {:command :open-unit :unit "u" :project "nido" :goal "g"}
+                         {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done
+                          :cwd cwd :writable [cwd home "/elsewhere"]}]
+                :let [o (submit! "nido/ws-a" command)]]
+          (when-not (:events o) (throw (ex-info (str "a command was not admitted: " o) {:command command}))))
+        (start!)
+        (is (eventually #(all-kept? c)))
+        (same)
+        (is (= [{:name "u" :cwd cwd}] (map #(select-keys % [:name :cwd]) (:sessions (first (rows :ws-sessions)))))
+            "a session's directory is the one under this home")
+        (stop!)
+        (start!)
+        (is (eventually #(all-kept? c)))
+        (same)))))
 
 (deftest only-a-store-made-under-the-same-homes-is-gone-on-from
   (with-core {:flush-ms 50}

@@ -121,7 +121,7 @@
           (f step! e w)))
       (finally (groups/close-store! g) (log/close! lg) (log/close! all)))))
 
-(defn- heads [e] (:ok (engine/read-rel e :ws-state {})))
+(defn- heads [e] (:ok (engine/read-rel e :ws-state {:part :head})))
 (defn- state-of [e k] (fold/state (engine/fold-accumulator (engine/value e) :ws-state [k])))
 (defn- evicted [e] (or (:evicted (:state (engine/value e))) #{}))
 
@@ -142,7 +142,7 @@
             1 (let [ks (vec (sort (remove (evicted e) (keys (:dir (:state (engine/value e)))))))]
                 (when (seq ks) (engine/evict! e [(nth ks (.nextInt r (count ks)))])))
             nil)
-          (when-not (= (heads e) (into {} (filter (fn [[[k] _]] (streams/read? k))) (heads w)))
+          (when-not (= (heads e) (into {} (filter (fn [[[k _] _]] (streams/read? k))) (heads w)))
             (swap! bad conj {:at n :heads (heads e)})))
         (doseq [k (keys scripts) :when (streams/read? k)]
           (let [held (state-of w k)]

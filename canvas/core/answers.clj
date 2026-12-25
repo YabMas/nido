@@ -8,7 +8,8 @@
 
 (Module core-answers
   "What the core says of one workstream, over its committed state alone: what it is doing, the failure
-   only a person clears, where it stands by its coordination, and what it asks. It fetches nothing, so a
+   only a person clears, where it stands by its coordination, and what it asks; and its units and their
+   sessions. It fetches nothing, so a
    reading above can be handed the same answers whoever derives them, all of one moment."
   (Operation held-units?
     "Whether a person holds every open unit of the workstream, and it has one."
@@ -32,4 +33,19 @@
   (Operation settled
     "The same once the workstream's close has reached the core: nothing asked, and no failed start."
     {:signature [:=> [:catn [:state :map]] :map]
-     :delegates [of]}))
+     :delegates [of]})
+  (Operation session-name
+    "The session an attempt works on: its unit's id, or its adopted working directory's last segment."
+    {:signature [:=> [:catn [:attempt :map]] :string]})
+  (Operation unit-session-name
+    "The session a unit works on: the one its newest :up was recorded under, else what session-name says."
+    {:signature [:=> [:catn [:unit :map]] :string]
+     :delegates [session-name]})
+  (Operation unit-sessions
+    "The sessions of its units, one per unit, whatever became of the unit."
+    {:signature [:=> [:catn [:state [:maybe :map]]] [:vector :map]]
+     :delegates [session-name]})
+  (Operation units
+    "Its units, as what is granted on each and whether its landing failed under the grant held now."
+    {:signature [:=> [:catn [:state [:maybe :map]]] [:vector :map]]
+     :delegates [domain/core-rebase?]}))

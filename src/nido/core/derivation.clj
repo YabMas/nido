@@ -27,6 +27,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [nido.core.aspects :as aspects]
             [nido.core.fold :as fold]
             [nido.core.latency :as latency]
             [nido.core.policy :as policy]
@@ -201,14 +202,16 @@
      vocab/entry-readers)))
 
 (defn- given
-  "The bindings a relation is computed under: `fetch`, how the fold reads a blob, and how a reading
-   reads an entry, out of the parse service `svc`, its content's paths resolved under the home. A
-   content that is not held throws out of the parse, so nothing is kept for it."
-  [{:keys [home parses-broken] :as d} fetch rehome svc]
+  "The bindings a relation is computed under: `fetch`, how the fold reads a blob; how what a reading is
+   handed of a state has its paths resolved under the home; and how a reading reads an entry, out of
+   the parse service `svc`, its content's paths resolved the same way. A content that is not held throws
+   out of the parse, so nothing is kept for it."
+  [{:keys [parses-broken] :as d} fetch resolve-paths svc]
   {#'fold/*fetch* fetch
+   #'aspects/*resolve* resolve-paths
    (requiring-resolve vocab/entry-reader)
    (fn [kind digest read-as]
-     (try (parse/parsed svc kind digest #(read-as (clutch/resolve-home-refs home (fetch digest) rehome)))
+     (try (parse/parsed svc kind digest #(read-as (resolve-paths (fetch digest))))
           (catch SQLException e
             (if (unreadable? e false)
               ;; it is the parses that broke: this life ends by it, whichever thread found it, and
@@ -361,7 +364,7 @@
       (raise! d (or ((get-in lg [:storage :last])) 0))
       (let [svc (parse-service! d (file :parses))]
         (try
-          (let [given (given d fetch rehome svc)]
+          (let [given (given d fetch #(clutch/resolve-home-refs home % rehome) svc)]
             (with-bindings given
               (let [{e :engine st :store from :from}
                     (try (restored (file :groups) lg vocab)

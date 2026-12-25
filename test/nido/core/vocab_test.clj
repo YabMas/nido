@@ -35,7 +35,7 @@
     (testing "an edit of any namespace the vocabulary reaches, but how a path is read, leaves every base relation"
       (doseq [n (sort (keys (dissoc sources 'nido.core.path)))]
         (is (= #{} (:base (edited n))) n)))
-    (testing "an edit of the domain rebuilds the stream states alone"
-      (is (= #{:ws-state} (:derived (edited 'nido.core.domain)))))
+    (testing "an edit of the domain rebuilds the stream states and what is read of them"
+      (is (= #{:ws-state :ws-view :ws-aspect :ws-live :ws-record :ws-sessions :ws-units :ws-core} (:derived (edited 'nido.core.domain)))))
     (testing "an edit of how a path is read moves the relations holding one"
       (is (contains? (:base (edited 'nido.core.path)) :job)))))

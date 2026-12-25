@@ -95,6 +95,7 @@
             [canvas.coordinator.view.workstreams :as coordinator-view-workstreams]
             [canvas.coordinator.work :as coordinator-work]
             [canvas.core.answers :as core-answers]
+            [canvas.core.aspects :as core-aspects]
             [canvas.core.api :as core-api]
             [canvas.core.ask-tool :as core-ask-tool]
             [canvas.core.buffer :as core-buffer]
@@ -300,6 +301,7 @@
             coordinator-view-workstreams/view-workstreams
             coordinator-work/coordinator-work
             core-answers/core-answers
+            core-aspects/core-aspects
             core-api/core-api
             core-ask-tool/core-ask-tool
             core-buffer/core-buffer

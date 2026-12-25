@@ -31,7 +31,7 @@
    [nido.coordinator.report.model :as report-model]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.state :as cstate]
-   [nido.core.provision :as provision]
+   [nido.core.answers :as answers]
    [nido.core.client :as client]
    [nido.core.replica :as replica]
    [nido.core.images :as images]
@@ -172,18 +172,6 @@
 
 (declare read-project closure ledger-of)
 
-(defn- unit-sessions
-  "The sessions of committed core `state`'s units, as `sessions` answers them."
-  [state]
-  (->> (vals (:units state))
-       (sort-by :id)
-       (mapv (fn [{:keys [id status session]}]
-               {:name   (provision/session-name {:unit id :cwd (:cwd session)})
-                :unit   id
-                :open?  (= :open status)
-                :status (:status session :none)
-                :cwd    (:cwd session)}))))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :UnitSession]]}
   sessions
   "The sessions of workstream `ws-id`: one per unit the core holds for it, in unit order, whatever
@@ -192,13 +180,8 @@
    no unit has, a person's own, is no workstream's."
   [project ws-id]
   (if-let [st (core-state project ws-id)]
-    (if (:discarded? st) [] (unit-sessions st))
+    (if (:discarded? st) [] (answers/unit-sessions st))
     []))
-
-(defn- core-rebase?
-  "Whether Job `t` is the core's own rebase of a unit, which its JobType says, and no turn."
-  [t]
-  (= :core-rebase (get-in t [:spec :job-type])))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :WorkstreamUnit]]}
   units
@@ -215,34 +198,7 @@
    only while the person is asked whether to try it again. Empty for a workstream the core holds none of."
   [project ws-id]
   (let [st (core-state project ws-id)]
-    (if (or (nil? st) (:discarded? st))
-      []
-      (let [held  (get-in st [:grants :merge])
-            n     (:occurrence held)
-            ;; nido is landing it from its queue: an attempt that was refused is worked and queued
-            ;; again, so it has failed only once the person is asked about it
-            step  (get-in st [:queued-landing :step])
-            turns (vals (:jobs st))]
-        (->> (vals (:units st))
-             (sort-by :id)
-             (mapv (fn [{:keys [id trigger status landing? landing-refused-under landing-asked-under]}]
-                     (let [mine     (filter #(and (= id (:unit %)) (not (core-rebase? %))) turns)
-                           granted? (boolean (and held (not= :merged status)))]
-                       (cond-> {:id id :open? (= :open status) :landing? (boolean landing?)
-                                :merged? (= :merged status)
-                                :granted? granted?
-                                :landing-failed? (boolean
-                                                  (and granted? n
-                                                       (case step
-                                                         :asks-person (= n landing-asked-under)
-                                                         nil (or (= n landing-refused-under)
-                                                                 (some #(and (:ended-under-merge? %)
-                                                                             (= n (:merge-occurrence %)))
-                                                                       mine))
-                                                         false)))
-                                :turn-running? (boolean (some #(contains? #{:running :asked :resolved} (:status %)) mine))}
-                         granted? (assoc :grant-by (:by held) :grant-occurrence n)
-                         trigger (assoc :trigger trigger))))))))))
+    (if (or (nil? st) (:discarded? st)) [] (answers/units st))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   session-places
@@ -253,7 +209,7 @@
   [project]
   (let [homes (str (fs/path (core/nido-home) "sessions" (name project)))]
     (vec (for [[id st] (read-project project {})
-               {:keys [name cwd]} (unit-sessions st)
+               {:keys [name cwd]} (answers/unit-sessions st)
                :when name]
            {:ws id :session name :cwd cwd :home (str (fs/path homes name))}))))
 
@@ -265,7 +221,7 @@
    no verb works on one through them."
   [project session-name]
   (->> (read-project project {:open? true})
-       (some (fn [[id st]] (when (and (some #(= session-name (:name %)) (unit-sessions st))
+       (some (fn [[id st]] (when (and (some #(= session-name (:name %)) (answers/unit-sessions st))
                                       (not (closure (record-of id st))))
                              id)))))
 
@@ -2504,6 +2460,11 @@
   ([project opts]
    (mapv (fn [[id st]] (record-of id st (:discarded? opts))) (read-project project opts))))
 
+(defn- core-rebase?
+  "Whether Job `t` is the core's own rebase of a unit, which its JobType says, and no turn."
+  [t]
+  (= :core-rebase (get-in t [:spec :job-type])))
+
 (defn- turns-of
   "The turns committed core `state` holds — the core's own rebases are none — in id order: each its id, its unit (nil for the
    conductor's) and its status — :running, :asked, or the outcome it ended with."
@@ -2522,7 +2483,7 @@
   [project]
   (into [] (keep (fn [[id st]]
                    (when-let [r (record-of id st)]
-                     {:record r :sessions (unit-sessions st) :turns (turns-of st)})))
+                     {:record r :sessions (answers/unit-sessions st) :turns (turns-of st)})))
         (read-project project {})))
 
 (defn ^{:malli/schema [:=> [:cat :project/id fn?] :any]}

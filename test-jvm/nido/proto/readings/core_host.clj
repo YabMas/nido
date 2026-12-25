@@ -100,7 +100,7 @@
     (try
       ;; a state an edit left to be computed is computed here, on the reading thread
       (binding [fold/*fetch* #(vocab/blob-value (blob/fetch blobs %))]
-        (let [heads (:ok (derivation/read-rel x :ws-state {}))
+        (let [heads (:ok (derivation/read-rel x :ws-state {:part :head}))
               wss (filter streams/read? (store/workstreams s))
               held (fn [ws] (fold/state (engine/fold-accumulator (engine/value e) :ws-state [ws])))
               bad (for [ws wss
@@ -109,7 +109,7 @@
                         :when (seq ds)]
                     [ws (mapv first (take 3 ds))])]
           {:streams (count wss) :held (count heads) :disagree (count bad) :first (vec (take 5 bad))
-           :not-admitted-held (count (remove (fn [[k]] (streams/read? k)) (keys heads)))}))
+           :not-admitted-held (count (remove (fn [[k _]] (streams/read? k)) (keys heads)))}))
       (finally (store/close s)))))
 
 (defn- timed!

@@ -18,7 +18,8 @@
 
    An engine over the log derives the streams the readings read and lets one leave memory once it
    ended or was idle for a week (`nido.core.streams`), so a whole read of `:ws-state` answers those
-   streams only.
+   streams only. Every relation made from it, or from an entry or a record, holds each path as it is
+   under the clutch's home: it is resolved where the row is made, by what the engine's host binds.
 
    A value too large to hold in a row — an entry's content, a record's body, a job's spec — is a
    :blob, kept as the EDN its value prints as (`blob-bytes`). A path the core reads is a :path,
@@ -26,6 +27,7 @@
    `nido.core.path/path-under` resolves one for a reader. A path inside a map or a blob keeps the
    {:home-relative …} form the old store wrote (`nido.platform.clutch/home-refs`)."
   (:require [clojure.edn :as edn]
+            [nido.core.aspects :as aspects]
             [nido.core.fold :as fold]
             [nido.core.path :as path]
             [nido.core.streams :as streams]))
@@ -120,9 +122,21 @@
    {;; every fact of every stream, as one relation keyed as each family is
     :fact     {:union (vec (sort (keys families))) :key [:ws :tx :i]}
     ;; a stream's state: its facts folded in order (`nido.core.fold`); decide reads the
-    ;; accumulator, a subscriber the head
-    :ws-state {:group [:ws] :key [:ws] :reads {:facts {:rel :fact}}
-               :fold {:init nil :add `fold/add :extract `fold/head :order `fold/order}}}
+    ;; accumulator, a subscriber the head, and the readings the view (`nido.core.aspects`), whose
+    ;; paths, as everywhere in it, are as the log keeps them
+    :ws-state {:group [:ws] :key [:ws :part] :reads {:facts {:rel :fact}}
+               :fold {:init nil :add `fold/add :extract `aspects/extract :order `fold/order
+                      :touches `aspects/touches}}
+
+    ;; what the readings read of a workstream's state, each part a relation: from here on, every
+    ;; path in a row is as it is under this home
+    :ws-view     {:select {:from :ws-state :where `aspects/view?}}
+    :ws-aspect   {:group [:ws] :key [:ws :aspect] :fn `aspects/aspects :reads {:view {:rel :ws-view :bounded 1}}}
+    :ws-live     {:select {:from :ws-aspect :where `aspects/live-aspect?}}
+    :ws-record   {:select {:from :ws-aspect :where `aspects/record-aspect?}}
+    :ws-sessions {:select {:from :ws-aspect :where `aspects/sessions-aspect?}}
+    :ws-units    {:select {:from :ws-aspect :where `aspects/units-aspect?}}
+    :ws-core     {:select {:from :ws-aspect :where `aspects/core-aspect?}}}
    ;; which streams an engine over the log derives, and when one leaves its memory; the log itself
    ;; holds every stream whatever they say
    :admission {:attr :ws :admits `streams/read?}
