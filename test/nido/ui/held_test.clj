@@ -47,7 +47,8 @@
     (fixture/aged! :k 1500)
     (let [at (:at (second (held/newest :k fails)))]
       (fixture/settled! :k)
-      (is (= [:kept {:at at :old? false :failed "no disk"}] (held/newest :k fails))
+      (is (= [:kept {:at at :old? false :failed "no disk"}]
+             (update (held/newest :k fails) 1 dissoc :began))
           "the failure is told though the value is not old")
       (is (= 1 @calls) "a failure is not tried again inside the interval")
       (fixture/aged! :k 1500)

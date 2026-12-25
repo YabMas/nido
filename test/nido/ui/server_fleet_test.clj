@@ -62,3 +62,75 @@
           (is (str/includes? body "pg_ctl refused"))
           (is (str/includes? body "/ops/fleet/brian/idle/down")
               "the action stays retryable"))))))
+
+(def ^:private idle-row
+  {:instance-id "brian--idle" :project "brian" :session "idle"
+   :bytes 1000 :candidate? true :signals-ok? true :idle-ms (* 50 3600000)})
+
+(defn- ops [] (:body (server/handle-request {:request-method :get :uri "/_fragment/ops"})))
+
+(defn- eventually [pred]
+  (loop [n 400] (cond (pred) true (zero? n) false :else (do (Thread/sleep 5) (recur (dec n))))))
+
+(def ^:private down-button "/ops/fleet/brian/idle/down")
+
+(deftest a-stopped-session-is-not-offered-again-from-a-reading-begun-before-the-stop-ended
+  (let [up       (atom [idle-row])
+        begun    (promise)
+        answer   (promise)
+        reads    (atom 0)
+        ended    (promise)]
+    (with-redefs [fleet/snapshot   (fn [] (let [rows @up]
+                                            ;; the second reading sees the session up, and answers late
+                                            (when (= 2 (swap! reads inc))
+                                              (deliver begun true)
+                                              (deref answer 20000 nil))
+                                            rows))
+                  fleet/candidates (fn [rows] rows)
+                  nido.session.lifecycle/session-coords
+                  (fn [s _] {:wt-path (str "/wt/" s) :instance-id (str "brian--" s)})
+                  nido.session.engine/read-profile-for-session (constantly nil)
+                  nido.session.lifecycle/down! (fn [_ _] (deref ended 20000 nil) (reset! up []))]
+      (is (str/includes? (panel) down-button) "idle, it is offered")
+      (fixture/aged! :fleet 5000)
+      (ops)
+      (is (deref begun 20000 false) "a reading has begun with the session up")
+      (post down-button)
+      (is (not (str/includes? (ops) down-button)) "not while it is being stopped")
+      (deliver ended true)
+      (is (eventually #(nil? (dev/current-app-state "brian--idle"))) "the stop has ended")
+      (testing "from the reading held when it ended"
+        (let [body (ops)]
+          (is (str/includes? body "stopping"))
+          (is (not (str/includes? body down-button)))))
+      (testing "from the reading begun before it ended and answered after"
+        (deliver answer true)
+        (fixture/settled! :fleet)
+        (let [body (ops)]
+          (is (str/includes? body "stopping"))
+          (is (not (str/includes? body down-button)))))
+      (testing "a reading begun after it ended is shown as it is"
+        (fixture/aged! :fleet 5000)
+        (ops)
+        (fixture/settled! :fleet)
+        (is (= 3 @reads))
+        (is (not (str/includes? (ops) "brian/idle")))
+        ;; started again, and idle once more
+        (reset! up [idle-row])
+        (fixture/aged! :fleet 5000)
+        (ops)
+        (fixture/settled! :fleet)
+        (is (str/includes? (ops) down-button) "a session up again is offered again")))))
+
+(deftest a-wound-down-workstreams-session-is-not-offered-from-an-older-reading
+  (with-redefs [fleet/snapshot   (fn [] [(assoc idle-row :instance-id "brian--wound" :session "wound")])
+                fleet/candidates (fn [rows] rows)
+                nido.coordinator.work/bring-down! (fn [_ _] {:downed ["wound"]})
+                nido.coordinator.work/refresh-selected! (fn [_ _] nil)
+                nido.coordinator.work/all-grouped (fn [] [])
+                nido.coordinator.work/read-gates (fn [] {:gates [] :unavailable {}})
+                server/read-rail-daemon (fn [] {:state :up})]
+    (is (str/includes? (panel) "/ops/fleet/brian/wound/down"))
+    (post "/workstreams/brian/ws-1/winddown")
+    (is (eventually #(empty? (dev/pending-winddown-keys))))
+    (is (not (str/includes? (ops) "/ops/fleet/brian/wound/down")))))

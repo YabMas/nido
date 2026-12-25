@@ -41,6 +41,10 @@
   "No request for an Operations page, its fragment or the ops panel measures the host, the memory gate, the sessions' processes or the release's standing itself: each is shown from the reading held, however old, and a renewal reads the gate through its shared status, so no reading a page shows measures the CPU. The Update action's own check of the release is not a page's request: it is made when a person presses it."
   {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
+(Claim a-stopped-session-is-not-offered-again
+  "A stop of a session made from the dashboard is never followed by the fleet card offering that session again from a reading of the fleet begun before the stop ended. While the stop runs, and after it succeeded until a reading begun later is in, the session's row says it is stopping and carries no button; a workstream's wind-down marks its sessions so once all of it has succeeded. No request waits for the later reading, and until it is in the card's figures are the held reading's, the stopped session's memory among them. A stop that failed leaves the button and says why."
+  {:evidence "test" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+
 (Claim host-card-opens-its-page
   "The Host card shows load (1- and 15-minute) against cores; memory used and available, and swap used when any is; the used and total of the volume ~/.nido lives on; the coordinator's CPU share; and per kind the process count and resident memory. It links to /operations/machine, the Machine page."
   {:evidence "round" :owner ui-views :reads [operations-home-cards machine-page] :kind "guarantee" :source "judged"})

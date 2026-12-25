@@ -336,14 +336,20 @@
   (let [[facts taken] (held/newest :fleet {:every-ms 4000 :bound-ms live-bound-ms :read read-fleet})]
     ;; Each candidate carries whatever its own stop is doing. Resolved at
     ;; RENDER rather than on click: a row that cannot be acted on has to
-    ;; say so before it is pressed, not after.
+    ;; say so before it is pressed, not after. A stop that ended after this
+    ;; reading began still shows as under way: the reading may hold the session
+    ;; up, and only one begun later can say it is gone. Its state is read before
+    ;; its end is asked for, as the stop notes its end before it clears its state.
     [(some-> facts
              (update :candidates
-                     (partial mapv (fn [c]
+                     (partial mapv (fn [{:keys [project session] :as c}]
                                      (let [{:keys [state error-msg]}
                                            (dev/current-app-state (:instance-id c))]
                                        (cond-> c
-                                         (= :stopping state) (assoc :pending? true)
+                                         (or (= :stopping state)
+                                             (and (nil? state)
+                                                  (dev/stopped-since? project session (:began taken))))
+                                         (assoc :pending? true)
                                          (= :failed state)   (assoc :error-msg error-msg)))))))
      taken]))
 
@@ -941,7 +947,8 @@
       (let [project (nth segs 1) ws-id (nth segs 2) k (str project "/" ws-id)]
         (dev/set-app-state! k :stopping)
         (future
-          (let [err (try (work/bring-down! project ws-id) nil
+          (let [err (try (doseq [session (:downed (work/bring-down! project ws-id))]
+                           (dev/note-stopped! project session))
                          (catch Exception e (ex-message e)))]
             (refresh-acted! project ws-id)
             (if err

@@ -41,6 +41,27 @@
   current-app-state [instance-id]
   (get @app-states instance-id))
 
+(defonce ^:private stops
+  ;; {[project session] ns} — when this process last saw a stop of the session through, on its
+  ;; monotonic clock.
+  (atom {}))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
+  note-stopped!
+  "Note that a stop of `session` has just ended, the session down. Made before the stop's pending
+   mark clears, so whoever finds the mark gone finds this."
+  [project session]
+  (swap! stops assoc [(name project) (str session)] (System/nanoTime)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :any :int] :boolean]}
+  stopped-since?
+  "Whether a stop of `session` ended after `began`, a time on this process's monotonic clock — so a
+   reading begun then may still show the session up."
+  [project session began]
+  (let [ended (get @stops [(name project) (str session)])]
+    ;; Subtracted, not compared: nanoTime may wrap.
+    (boolean (and ended (<= (- began ended) 0)))))
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   pending-resolve-keys
   "The set of gate-resolve keys currently mid-flight — keys shaped
@@ -152,10 +173,11 @@
           (get-in [:service-states :app :app-port])))
 
 (defn- stop-session-blocking!
-  "Down one session and clear its optimistic state. Blocking — callers own the
+  "Down one session, note its end and clear its optimistic state. Blocking — callers own the
    thread."
-  [session opts instance-id]
+  [project session opts instance-id]
   (lifecycle/down! session opts)
+  (note-stopped! project session)
   (clear-app-state! instance-id))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
@@ -174,7 +196,7 @@
         opts    (cond-> {:project project} profile (assoc :profile profile))]
     (set-app-state! instance-id :stopping)
     (future
-      (try (stop-session-blocking! session opts instance-id)
+      (try (stop-session-blocking! project session opts instance-id)
            (catch Exception e
              (set-app-state! instance-id :failed
                              (or (:error-msg (ex-data e)) (ex-message e))))))
@@ -205,7 +227,7 @@
                              (when-not (and (pos-int? port) (proc/tcp-open? port))
                                [on "App did not open its port within the timeout — see eval log"])))
                        "stop"
-                       (do (lifecycle/down! session opts) nil)
+                       (do (lifecycle/down! session opts) (note-stopped! project session) nil)
                        "restart"
                        (do (lifecycle/restart! session opts) nil)
                        (do (println "[nido ui] unknown dev action:" action) nil))

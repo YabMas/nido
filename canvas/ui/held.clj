@@ -9,12 +9,13 @@
 
 (Kind Taken
   "When a held value was taken, and how its renewal stands: :at the epoch ms its reading began, nil
-   before the first; :old? once that is long past the reading's interval; :failed, why the newest
-   attempt to renew it failed, absent once one succeeds. With neither a time nor a failure the first
-   reading is still under way.
+   before the first; :began the same moment on the process's monotonic clock, which orders it
+   against an act of the process; :old? once that is long past the reading's interval; :failed,
+   why the newest attempt to renew it failed, absent once one succeeds. With neither a time nor a
+   failure the first reading is still under way.
 
    HIDES nothing — a value."
-  [:map [:at [:maybe :int]] [:old? {:optional true} :boolean] [:failed {:optional true} :string]])
+  [:map [:at [:maybe :int]] [:began {:optional true} :int] [:old? {:optional true} :boolean] [:failed {:optional true} :string]])
 
 (Module ui-held
   "The newest value of each reading a page shows, held between requests and renewed beside them.

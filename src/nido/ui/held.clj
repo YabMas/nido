@@ -59,7 +59,9 @@
   "The value held of reading `k` and when it was taken, as [value Taken] — nil before its first —
    started renewing in the background when its newest renewal began `:every-ms` ago or longer and
    none runs. `:read`, handed the value held, answers the new one or throws; it has `:bound-ms`.
-   The value is `:old?` once it was taken more than twice `:every-ms` ago."
+   The value is `:old?` once it was taken more than twice `:every-ms` ago. `:began` is when its
+   renewal began on this process's monotonic clock (`System/nanoTime`), which orders it against an
+   act of this process whatever the wall clock was set to meanwhile."
   [k {:keys [every-ms] :as reading}]
   (let [now   (stamp)
         token (Object.)
@@ -70,5 +72,5 @@
     (when (identical? token renewing)
       (renew! k token now value reading))
     [value (cond-> {:at (:ms at)}
-             at     (assoc :old? (> (age-ms at now) (* 2 every-ms)))
+             at     (assoc :began (:ns at) :old? (> (age-ms at now) (* 2 every-ms)))
              failed (assoc :failed failed))]))

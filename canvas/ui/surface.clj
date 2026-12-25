@@ -747,6 +747,10 @@
     {:signature [:=> [:catn [:instance-id :any]] :any]})
   (Operation current-app-state "What a session's app was last reported doing."
     {:signature [:=> [:catn [:instance-id :any]] :any]})
+  (Operation note-stopped! "Note that a stop of a session has just ended."
+    {:signature [:=> [:catn [:project :project/id] [:session :any]] :any]})
+  (Operation stopped-since? "Whether a stop of a session ended after a given moment."
+    {:signature [:=> [:catn [:project :project/id] [:session :any] [:began :int]] :boolean]})
   (Operation pending-resolve-keys "The gate resolutions currently in flight."
     {:signature [:=> [:catn] :any]})
   (Operation pending-winddown-keys "The wind-downs currently in flight."
