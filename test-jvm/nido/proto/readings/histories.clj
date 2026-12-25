@@ -9,7 +9,6 @@
             [nido.libraries.murmur.engine :as engine]
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.vocab :as rv])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -60,16 +59,16 @@
   (in-home
    (fn [s home]
      (reset! rv/parse-cache {})
+     (reset! rv/undeclared {})
      (let [vocab (@#'bench/checked across/declaration)
            cap (atom 0) last-tx (atom [])
            {:keys [log blobs]} (bench/open-log home vocab cap (atom nil) (atom {}) (atom nil) last-tx)
            fetch (@#'bench/home-fetch home blobs)
-           e (engine/engine {:log log :vocab vocab :policies {}})
-           undeclared (atom {})]
-       (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* undeclared]
+           e (engine/engine {:log log :vocab vocab :policies {}})]
+       (binding [fold/*fetch* fetch rv/*fetch* fetch]
          (loop [[c & more] history n 1 commits 0 refused 0 out out]
            (cond
-             (nil? c) (assoc out :commits commits :refused refused :undeclared (vec (keys @undeclared)))
+             (nil? c) (assoc out :commits commits :refused refused :undeclared (vec (keys @rv/undeclared)))
              (not (commit! s n c)) (recur more (inc n) commits (inc refused) out)
              :else
              (let [head (@#'bench/last-pos home)]

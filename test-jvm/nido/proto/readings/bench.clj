@@ -1,35 +1,26 @@
 (ns nido.proto.readings.bench
-  "The readings bench (R1–R4): Murmur stepped over a read-only copy of a clutch's log, its
-   derived readings compared with today's functions over the same copy.
+  "The readings bench: Murmur stepped over a read-only copy of a clutch's log, its derived readings
+   compared with today's functions over the same copy.
 
-   R4 adds, to `run`: step cost and allocation by tenth of history, the replay of one workstream
-   and its loops (`replay-cost`), standing's span-wide repairs (`standing-span-wide`), `:variant
-   jobs-split` (Jobs as rows of their own, `rv/jobs-split`, checked by the exhaustive touches check
-   over every Job) and `:renewals simulated` (`simulated-renewals`). `measure` runs the engine alone
-   (`nido.proto.readings.measure`) and `holds` the start-failure holds (`nido.proto.readings.holds`).
-
-   `run :home <copy> [:at <pos> …] [:out <file>]`
+   `run :home <copy> [:at <pos> …] [:out <file>] [:renewals simulated]`
    1. Step 1 — the engine over nido's vocabulary with every stream derived (`rv/every-stream`), to
       the head: wall time, per-position cost, heap after GC, whether its snapshot is representable, and
       its :ws-state accumulator against `nido.core.store/state` for every stream.
-   2. Step 2 — the R1 slice (`nido.proto.readings.vocab`) read through the discard rule, the R2
-      readings (`nido.proto.readings.deep`: standing per design, `pipeline/of` and `status`, the
-      board row) and the R3 readings across groups (`nido.proto.readings.across`: the recipe
-      binding, drain ↔ slice, loop progress, main → open units, the review lease, project gates),
+   2. Step 2 — the same vocabulary with the bench's own relations beside it (`across/declaration`),
       with the facts the log does not hold posted into it — control's renewals at the head
-      (`renewal-posts`) — and the bench standing in for control:
-      once the log's clock passes a held claim's due-at, it posts the lapse. Stepped one position
-      at a time with the cost of each relation's repairs; compared at each sampled position, at the
-      head, and wherever a reading the samples never saw derive anything first derived a value
-      (`exercised`), with today's readings over the whole store (`nido.proto.readings.oracle`), every
-      disagreement classified (`classify`). At each sampled position every aspect of every stream's
-      state is extracted again and compared with what the engine holds (`touches-sound`) — and after
-      every step each aspect the step's facts did not name — and at the head the claims the engine
-      holds against control's leases, by workstream and loop (`lease-at-head`; control's until is
-      posted as a renewal, so the due-at itself is not checked). Every input a group function read
-      that its declaration does not name is listed (:engine-undeclared) and fails the run, but for
-      a known exception (`group/known-exception`, named in the row); so is every cross-stream
-      read the oracle's functions made, with the relation that declares it, listed.
+      (`renewal-posts`), or simulated ones (`simulated-renewals`) — and the bench standing in for
+      control: once the log's clock passes a held claim's due-at, it posts the lapse. Stepped one
+      position at a time with the cost of each relation's repairs, and allocation; compared at each
+      sampled position, at the head, and wherever a reading the samples never saw derive anything
+      first derived a value (`exercised`), with today's readings over the whole store
+      (`nido.proto.readings.oracle`), every disagreement classified (`classify`). At each sampled
+      position every part of every stream's state is extracted again and compared with what the engine
+      holds (`touches-sound`) — and after every step each part the step's facts did not name
+      (`mistouched`) — and at the head the claims the engine holds against control's leases, by
+      workstream and loop (`lease-at-head`; control's until is posted as a renewal, so the due-at
+      itself is not checked). A relation that read an entry and is not declared to is listed
+      (:engine-undeclared) and fails the run; every cross-stream read the oracle's functions made is
+      listed with the relation that declares it.
    Writes every number and every disagreement as EDN to :out (default <copy>/../<name>-r3.edn),
    readable by its owner alone, with what `failures` counts under :failures; a run with any exits 1.
    A reading neither side ever derives a value for is reported as :not-exercised, not failed. The
@@ -50,6 +41,7 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [nido.coordinator.record.entry]
+            [nido.core.aspects :as aspects]
             [nido.core.client :as client]
             [nido.core.domain :as d]
             [nido.core.fold :as fold]
@@ -113,12 +105,10 @@
    the newest transaction read kept in `last-ws`. `posts` (an atom of position → changes) holds
    changes to base relations the bench declares and the log does not hold — the recipe bindings,
    control's renewals, the stand-in's lapses — each read as part of the transaction at its
-   position. `stamp` (an atom of a function of a transaction's changes, or nil) rewrites each
-   transaction's changes as it is read: R4's jobs split stamps the facts that move Jobs unnamed. `clock` keeps the newest commit time a transaction read names (its :tx-meta's :at),
+   position. `clock` keeps the newest commit time a transaction read names (its :tx-meta's :at),
    and `last-tx` the changes of the newest one read."
   ([home vocab cap last-ws] (open-log home vocab cap last-ws (atom {}) (atom nil) (atom [])))
-  ([home vocab cap last-ws posts clock last-tx] (open-log home vocab cap last-ws posts clock last-tx (atom nil)))
-  ([home vocab cap last-ws posts clock last-tx stamp]
+  ([home vocab cap last-ws posts clock last-tx]
   (let [blobs (blob/directory (str home "/core/blobs") {:root home})
         lg (mlog/open (str home "/core/murmur.db") vocab {:read-only true :blobs blobs})
         read (get-in lg [:storage :read])
@@ -127,9 +117,7 @@
                        n (- c from)]
                    (if (pos? n)
                      (let [ps @posts
-                           st @stamp
-                           txs (mapv #(cond-> (if-let [extra (get ps (:pos %))] (update % :changes into extra) %)
-                                        st (update :changes st))
+                           txs (mapv #(if-let [extra (get ps (:pos %))] (update % :changes into extra) %)
                                      (read from (if limit (min limit n) n)))]
                        (when-let [tx (peek txs)]
                          (reset! last-ws (some #(get-in % [:row :ws]) (:changes tx)))
@@ -181,7 +169,8 @@
    its home (metadata :home), which the parse caches key by (`rv/parsed`). Taken after `use-home!`,
    which sets the copy's rehomer."
   [home blobs]
-  (with-meta (@#'store/fetcher {:blobs blobs :home home :rehome (clutch/rehomer)}) {:home home}))
+  (with-meta (@#'store/fetcher {:blobs blobs :home home :rehome (clutch/rehomer)})
+    {:home home :rehome (clutch/rehomer)}))
 
 (defn- last-pos
   "The position of the copy's newest transaction. Refuses a copy whose log holds none: there is
@@ -303,7 +292,8 @@
         _ (println "step 1: heap before" (heap-mb) "MB")
         e (engine/engine {:log log :vocab vocab :policies {}})
         t0 (System/nanoTime)
-        acc (binding [fold/*fetch* (home-fetch home blobs)] (step-to! e cap last-ws head empty-acc))
+        fetch (home-fetch home blobs)
+        acc (binding [fold/*fetch* fetch rv/*fetch* fetch] (step-to! e cap last-ws head empty-acc))
         wall (/ (- (System/nanoTime) t0) 1e6)
         heap (heap-mb)
         _ (println "step 1: stepped" (count (:step-ns acc)) "positions in" (Math/round wall) "ms; heap" heap "MB")
@@ -359,7 +349,7 @@
    rebases its units owe, the review claim it holds, and its Needs you card (as its board row holds
    it, and as the keyed union of the ask's card and its needs' card)."
   [:binding :slice-of :slice-position :drain-position :drain-mode :open-slice :landed :claim-progress
-   :rebases-owed :claim-held :gate :gate-ops])
+   :rebases-owed :claim-held :gate])
 
 (def ^:private consumer-readings
   "The readings a consumer receives as they are: a path difference in one is what it would read."
@@ -367,8 +357,7 @@
 
 (defn engine-readings
   "Every workstream's readings as the engine derives them at its position, by key: the R1 readings
-   through the discard rule (`rv/discard-rels`), the R2 readings (`deep/relations`) and the R3 ones
-   (`across`), which read it themselves or through a join with `:ws-live`. With `raw? true`, the R1
+   through the discard rule (`rv/discard-rels`), the core's own, which read it themselves or through a join with `:ws-live`. With `raw? true`, the R1
    readings as their own relations derive them, before the discard rule.
    A workstream bound to nothing reads nil, as `ws/recipe-binding` does."
   ([e] (engine-readings e false))
@@ -395,8 +384,7 @@
                 :progress (by-ws (rd :claim-progress))
                 :rebases (group-by :ws (vals (rd :rebases-owed)))
                 :held (by-ws (rd :claim-held-live))
-                :gate (by-ws (rd :gate))
-                :gate-ops (by-ws (rd :gate-ops))})
+                :gate (by-ws (rd :gate))})
          ;; every stream any relation read holds a row for, so a dead stream holding only an ask,
          ;; a standing or a board row is counted too
          wss (into (sorted-set) (concat (keys status) (keys asks) (keys owed) (keys owed-ops)
@@ -406,7 +394,7 @@
      (into {} (for [k wss
                     :let [s (get status k)
                           {:keys [standing pipeline board live binding slice-of slice-pos drain-pos
-                                  drain-mode open-slice landed progress rebases held gate gate-ops]} r23]]
+                                  drain-mode open-slice landed progress rebases held gate]} r23]]
                 [k (cond-> {:activation (:activation s)
                             :pause-seq (:pause-seq s)
                             :closure (:closure s)
@@ -414,7 +402,7 @@
                             :owed-blocker (:seq (get owed k))
                             :owed-blocker-ops (:seq (get owed-ops k))
                             :unspent-grants (:grants (get grants k))
-                            :ledger (->> (get index k) (sort-by :seq) (mapv #(dissoc % :ws)) not-empty)}
+                            :ledger (->> (get index k) (sort-by :seq) (mapv #(dissoc % :ws :aspect)) not-empty)}
                      (not raw?)
                      (assoc :standing (->> (get standing k) (sort-by :design-seq) (mapv #(select-keys % [:design-seq :standing])) not-empty)
                             :pipeline-of (get-in pipeline [k :status :position])
@@ -432,8 +420,7 @@
                             :rebases-owed (->> (get rebases k) (sort-by :unit)
                                                (mapv #(select-keys % [:unit :project :onto :by])) not-empty)
                             :claim-held (some-> (get held k) (select-keys [:loop]))
-                            :gate (get-in gate [k :gate])
-                            :gate-ops (get-in gate-ops [k :gate])))])))))
+                            :gate (get-in gate [k :gate])))])))))
 
 (def ^:private compared
   "Each engine reading and the oracle reading it is compared with."
@@ -441,14 +428,15 @@
           :owed-blocker :owed-blocker :owed-blocker-ops :owed-blocker :unspent-grants :unspent-grants
           :ledger :ledger
           :standing :standing :pipeline-of :pipeline-of :pipeline-status :pipeline-status :board-row :board-row}
-         (zipmap r3-readings r3-readings)
-         ;; both card relations against today's one card
-         {:gate-ops :gate}))
+         (zipmap r3-readings r3-readings)))
 
 (defn- shape-class
   "Why a disagreement of `reading` on workstream `k` follows from the shape R3 models in place of
    today's, or nil: `ctx` what the oracle read of the store beside the readings, `ectx` what the
    engine holds beside them (the stand-in's lapses, each project's main).
+   - :board-row, :gate, :known-exception — today's row told a queued change's place in the queue, or a
+     held failed start, which no relation holds yet: only when today's row with those two left out is
+     exactly the engine's (`deep/entry-without-exceptions`);
    - :rebases-owed, :cold-closed — a closed workstream's units are cold, today's reading reads them;
    - :rebases-owed, :main-not-noted-here — the broadcast reads the project's newest main, today's the
      one noted on this workstream (intake notes a main only on workstreams with an open unit, so one
@@ -461,6 +449,8 @@
      log both lapse the same lease [ws loop until], at different positions."
   [reading k a b ctx ectx]
   (case reading
+    (:board-row :gate) (when-let [row (:row-without-exceptions ctx)]
+                         (when (= a (cond-> row (= :gate reading) :gate)) {:class :known-exception}))
     :rebases-owed (let [projects (distinct (map :project (concat a b)))]
                     (cond
                       (and (:closed? ctx) (nil? a) (some? b)) {:class :cold-closed}
@@ -621,7 +611,7 @@
   (let [all-oracles (concat (:oracle step-2) (:extra step-2))]
     (-> (if (and step-1 (empty? (:agreement step-1))) [{:step 1 :compared-nothing true}] [])
         ;; a read the engine's groups made that no relation declares, but a known exception
-        (into (for [{:keys [rel read count]} (:engine-undeclared step-2) :when (not (:exception read))]
+        (into (for [{:keys [rel read count]} (:engine-undeclared step-2)]
                 {:undeclared read :rel rel :count count}))
         ;; a stream's state the engine folds otherwise than the store, beyond resolving paths
         (into (for [{:keys [ws class]} (:non-path step-1) :when (not= :control-only class)]
@@ -686,19 +676,6 @@
     {:ws top :steps n
      :by-tenth (vec (for [[i part] (map-indexed vector (partition-all tenth mine))]
                       (assoc (dist part) :tenth i)))})))
-
-(def ^:private discard-rels
-  "The discard rule's relations — `:ws-live`, its tier `:ws-gone`, each R1 reading through it —
-   and the three aspect selects the R2 readings read (`:ws-record`, `:ws-core`, `:ws-sessions`)."
-  (into [:ws-record :ws-core :ws-sessions :ws-live :ws-gone] (vals rv/discard-rels)))
-
-(def ^:private slice-rels
-  "The R1 slice's own relations, as R1 measured them."
-  (vec (remove (into #{:open-asks} discard-rels) rv/relations)))
-
-(def ^:private r2-rels deep/relations)
-
-(def ^:private r3-rels across/relations)
 
 (defn- step-cost
   "The summed repair cost of `rels` on each position that repaired any of them."
@@ -792,46 +769,46 @@
                   (let [rel (declared-as reading what)]
                     (cond-> {:reading reading :read what :workstreams n} rel (assoc :declared-as rel)))))))
 
-(def ^:private r3-shape
-  "How `:ws-state` is cut into aspects in R3's shape: what a fact touches, how an aspect is
-   extracted, and every aspect of a stream (held aspects included)."
-  {:touches rv/ws-touches :extract rv/ws-extract :aspects-of (fn [_ _] rv/aspects)})
-
-(def ^:private jobs-split-shape
-  "R4 item 10c: the Jobs split out of `:core`, each its own aspect [:job id] — every Job the
-   stream's state holds, and every one the engine holds a row for."
-  {:touches rv/ws-touches-split :extract rv/ws-extract-split
-   :aspects-of (fn [acc held-aspects]
-                 (distinct (concat rv/aspects
-                                   (map (fn [id] [:job id]) (keys (:jobs (when acc (@#'rv/completed acc)))))
-                                   (filter vector? held-aspects))))})
+(defn- parts-of
+  "What `:ws-state` holds of stream `ws` by part, extracted from its accumulator again."
+  [e ws]
+  (let [acc (engine/fold-accumulator (engine/value e) :ws-state [ws])]
+    (into {} (for [part [:head :view]] [part (some-> (aspects/extract acc [ws part]) mlog/admitted)]))))
 
 (defn touches-sound
-  "Whether the engine's held `:ws-state` rows are what extracting every aspect of every stream
-   again gives: R3 narrowed the aspects a fact touches by its family (`rv/ws-touches`), and a fact
-   that moved an aspect it does not name would leave that aspect stale. Answers {:streams n :rows n
-   :mismatched {aspect n} :examples […]}; a Job's aspect is counted under :job."
-  ([e] (touches-sound e r3-shape))
-  ([e {:keys [extract aspects-of]}]
-  (let [v (engine/value e)
-        held (into {} (map (fn [r] [[(:ws r) (:aspect r)] r])) (vals (read-ok e :ws-state)))
-        held-by-ws (group-by first (keys held))
-        streams (map first (keys (get-in v [:state :rels :ws-state])))
-        _ (reset! @#'rv/completed-cache [nil nil])
-        out (reduce (fn [out ws]
-                      (let [acc (engine/fold-accumulator v :ws-state [ws])]
-                        (reduce (fn [out a]
-                                  (let [fresh (extract acc [ws a])
-                                        h (get held [ws a])]
-                                    (if (= (some-> fresh mlog/admitted) h)
-                                      (update out :rows inc)
-                                      (-> out (update-in [:mismatched (if (vector? a) :job a)] (fnil inc 0))
-                                          (update :examples #(cond-> % (< (count %) 5) (conj [ws a])))))))
-                                out (aspects-of acc (map second (get held-by-ws ws))))))
-                    {:streams 0 :rows 0 :mismatched {} :examples []}
-                    streams)]
-    (reset! @#'rv/completed-cache [nil nil])
-    (assoc out :streams (count streams)))))
+  "Whether the engine's held `:ws-state` rows are what extracting every part of every stream again
+   gives: a fact touches the parts its family names (`aspects/touches`), and one that moved a part it
+   does not name would leave that part stale. Answers {:streams n :rows n :mismatched {part n}
+   :examples […]}."
+  [e]
+  (let [held (into {} (map (fn [r] [[(:ws r) (:part r)] r])) (vals (read-ok e :ws-state)))
+        streams (map first (keys (get-in (engine/value e) [:state :rels :ws-state])))]
+    (reduce (fn [out ws]
+              (reduce (fn [out [part fresh]]
+                        (if (= fresh (get held [ws part]))
+                          (update out :rows inc)
+                          (-> out (update-in [:mismatched part] (fnil inc 0))
+                              (update :examples #(cond-> % (< (count %) 5) (conj [ws part]))))))
+                      out (parts-of e ws)))
+            {:streams (count streams) :rows 0 :mismatched {} :examples []}
+            streams)))
+
+(defn mistouched
+  "Of each stream the transaction `changes` wrote to, every part none of its facts named
+   (`aspects/touches`) that the engine holds otherwise than extracting it again gives, as {:ws :part
+   :facts}, and how many were looked at: which, untouched, hold the row from before the transaction, so
+   a fact that moved a part it does not name is caught where it is folded."
+  [e changes]
+  (reduce (fn [out [ws cs]]
+            (let [named (into #{} (comp (mapcat #(aspects/touches (assoc (:row %) :f (:rel %)))) (map second)) cs)
+                  held  (into {} (map (fn [r] [(:part r) r])) (vals (read-ok-where e :ws-state {:ws ws})))]
+              (reduce (fn [out [part fresh]]
+                        (cond-> (update out :checked inc)
+                          (not= fresh (get held part))
+                          (update :mistouched conj {:ws ws :part part :facts (mapv (juxt :rel (comp :kind :row)) cs)})))
+                      out (when-not (every? named [:head :view]) (remove (comp named key) (parts-of e ws))))))
+          {:checked 0 :mistouched []}
+          (group-by #(get-in % [:row :ws]) (filter #(contains? cv/families (:rel %)) changes))))
 
 (defn- lease-at-head
   "Each review claim held at the copy's head, as the engine holds it (`:claim-due`) against control's
@@ -1081,12 +1058,10 @@
    position of `at`, at the head, and at a checkpoint where a reading the samples never saw derive
    anything first derived a value."
   ([home head at] (step-2 home head at {}))
-  ([home head at {:keys [variant renewals]}]
-  (let [split? (= "jobs-split" variant)
-        simulated? (= "simulated" renewals)
-        shape (if split? jobs-split-shape r3-shape)
-        vocab (checked (cond-> across/declaration split? rv/jobs-split))
-        cap (atom 0) last-ws (atom nil) clock (atom nil) last-tx (atom []) stamp (atom nil) eref (atom nil)
+  ([home head at {:keys [renewals]}]
+  (let [simulated? (= "simulated" renewals)
+        vocab (checked across/declaration)
+        cap (atom 0) last-ws (atom nil) clock (atom nil) last-tx (atom [])
         bound (bindings-in-log home head)
         leases (let [s (oracle/open-at (str home "/core/core.db") nil)]
                  (try (store/leases s) (finally (store/close s))))
@@ -1095,24 +1070,14 @@
         posts (atom (merge-with into (renewal-posts leases head) (:posts sim)))
         logged-lapses (log-lapses home head)
         log-lapsed (when simulated? (set (keys logged-lapses)))
-        _ (reset! rv/stamped {})
-        _ (when split?
-            (reset! stamp (fn [changes]
-                            ;; the bench's own work, read inside the engine's step: timed apart, so
-                            ;; it can be taken off the step's cost
-                            (let [t (System/nanoTime)
-                                  r (rv/stamp-moved-jobs #(engine/fold-accumulator (engine/value @eref) :ws-state [%]) changes)]
-                              (swap! rv/stamped update ::stamp-ns (fnil + 0) (- (System/nanoTime) t))
-                              r))))
-        {:keys [log blobs]} (open-log home vocab cap last-ws posts clock last-tx stamp)
+        {:keys [log blobs]} (open-log home vocab cap last-ws posts clock last-tx)
         fetch (home-fetch home blobs)
-        undeclared (atom {})
+        _ (reset! rv/undeclared {})
         _ (reset! rv/parse-cache {}) _ (reset! rv/stats {:hits 0 :misses 0})
         _ (empty-entry-caches!)
         _ (println "step 2: heap before" (heap-mb) "MB; bindings in the log" (pr-str bound)
                    "; control leases" (count leases))
         e (engine/engine {:log log :vocab vocab :policies {}})
-        _ (reset! eref e)
         targets (vec (distinct (concat (sort at) [head])))
         checkpoints (let [n 24] (vec (distinct (filter pos? (for [i (range 1 n)] (* i (quot head n)))))))
         ;; the control stand-in: once the log's clock passes a held claim's due-at, a lapse of that
@@ -1133,48 +1098,21 @@
                                     {:op :assert :rel :lapse-posted :key [ws loop until]
                                      :row {:ws ws :loop loop :until until :at now}}))
                            (reset! next-due (some->> rows (remove #(< (:due-at %) now)) (map :due-at) seq (apply min))))))))
-        ;; THE EXHAUSTIVE TOUCHES CHECK: after every step, each aspect of each stream the transaction
-        ;; changed that none of its facts named (`rv/ws-touches`) is extracted again from the stream's
-        ;; accumulator and compared with the row the engine holds — which, untouched, is the row from
-        ;; before the transaction: a fact that moved an aspect it does not name is caught where it is
-        ;; folded, before a later fact refreshes the row.
+        ;; THE EXHAUSTIVE TOUCHES CHECK, after every step (`mistouched`)
         untouched (atom {:checked 0 :mismatched {} :examples []})
-        verified-jobs (atom {})
         check-untouched (fn [pos]
-                          (let [by-ws (group-by #(get-in % [:row :ws])
-                                                (filter #(contains? cv/families (:rel %)) @last-tx))]
-                            (doseq [[ws cs] by-ws
-                                    :let [named (into #{} (comp (mapcat #((:touches shape) (assoc (:row %) :f (:rel %))))
-                                                                (map second))
-                                                      cs)
-                                          acc (engine/fold-accumulator (engine/value e) :ws-state [ws])
-                                          held (into {} (map (fn [r] [(:aspect r) r])) (vals (read-ok-where e :ws-state {:ws ws})))
-                                          skipped (remove named ((:aspects-of shape) acc (keys held)))]
-                                    :when (seq skipped)]
-                              (do
-                                (doseq [a skipped
-                                        :let [;; a Job's row is a function of the Job's value alone: one whose
-                                              ;; value and held row are the very ones a check found equal before
-                                              ;; is equal still, and is not extracted again (`verified-jobs`)
-                                              job (when (vector? a) (get-in (@#'rv/completed acc) [:jobs (second a)]))
-                                              h (get held a)
-                                              [vj vh] (when (vector? a) (get @verified-jobs [ws a]))
-                                              same? (and job (identical? job vj) (identical? h vh))
-                                              fresh (when-not same? (some-> ((:extract shape) acc [ws a]) mlog/admitted))]]
-                                  (if (or same? (= fresh h))
-                                    (do (swap! untouched update (if same? :unchanged-jobs :checked) (fnil inc 0))
-                                        (when (and job (not same?)) (swap! verified-jobs assoc [ws a] [job h])))
-                                    (swap! untouched #(-> %
-                                                          (update-in [:mismatched [(if (vector? a) :job a) (vec (sort (distinct (map :rel cs))))]] (fnil inc 0))
-                                                          (update :examples (fn [x] (cond-> x (< (count x) 10)
-                                                                                         (conj {:pos pos :ws ws :aspect a
-                                                                                                :facts (mapv (juxt :rel (comp :kind :row)) cs)}))))))))))))
+                          (let [{:keys [checked mistouched]} (mistouched e @last-tx)]
+                            (swap! untouched update :checked + checked)
+                            (doseq [m mistouched]
+                              (swap! untouched #(-> %
+                                                    (update-in [:mismatched [(:part m) (vec (sort (distinct (map first (:facts m)))))]] (fnil inc 0))
+                                                    (update :examples (fn [x] (cond-> x (< (count x) 10) (conj (assoc m :pos pos))))))))))
         after (fn [pos] (stand-in pos) (check-untouched pos))
         t0 (System/nanoTime)
         seen (atom {})
         stops (vec (sort (distinct (concat targets checkpoints))))
         [acc samples]
-        (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* undeclared group/*at* #(deref cap)]
+        (binding [fold/*fetch* fetch rv/*fetch* fetch]
           (reduce (fn [[acc samples] p]
                     (let [acc (step-to! e cap last-ws p acc after)
                           sample? (some #{p} targets)
@@ -1193,13 +1131,11 @@
                       (println "step 2: at" p (str "(" (Math/round (/ (- (System/nanoTime) t0) 1e6)) " ms)") (if sample? "sample" "checkpoint"))
                       [acc (cond-> samples
                              sample? (assoc p {:er er :raw (engine-readings e true)
-                                               :touches (touches-sound e shape)
+                                               :touches (touches-sound e)
                                                :ectx (engine-context e @lapses log-lapsed)}))]))
                   [empty-acc {}] stops))
         wall (/ (- (System/nanoTime) t0) 1e6)
         lease-head (binding [fold/*fetch* fetch rv/*fetch* fetch] (lease-at-head e (into {} (map (fn [[k l]] [k l])) leases)))
-        ;; the stream fold's one-entry cache of a completed state holds the last accumulator
-        _ (reset! @#'rv/completed-cache [nil nil])
         heap (heap-mb)
         cache-stats (cache-stats)
         entry-cached (entry-cache-counts)
@@ -1209,8 +1145,8 @@
         v (engine/value e)
         sizes (frequencies (map :ws (vals (get-in v [:state :base :ledger-entry]))))
         standing-sizes (frequencies (map :ws (vals (read-ok e :standing))))
-        printed (into {} (for [r (concat r2-rels [:binding :slice-position :drain-position :claim-progress
-                                                   :rebases-owed :claim-held :gate :gate-ops])]
+        printed (into {} (for [r [:standing :pipeline :board-row :binding :slice-position :drain-position
+                                            :claim-progress :rebases-owed :claim-held :gate]]
                            [r (printed-chars e r)]))
         _ (println "step 2: stepped in" (Math/round wall) "ms; heap" heap "MB, without the parse cache" heap-no-cache
                    "MB, without today's entry caches too" heap-no-entry-caches "MB")
@@ -1254,7 +1190,7 @@
         unbound (let [b (set (map :ws (vals (read-ok e :binding-live))))]
                   (count (remove b (map :ws (vals (read-ok e :ws-live))))))
         ;; last: it spends the engine
-        held (heap-held-by! e [[:r3 r3-rels] [:r2 r2-rels] [:discard-rule discard-rels] [:r1 slice-rels]])
+        held (heap-held-by! e (reverse across/families))
         _ (println "step 2: heap held by" held)
         result {:wall-ms wall
                 :positions (count (:step-ns acc))
@@ -1266,8 +1202,6 @@
                 :parse-cache cache-stats
                 :bindings (assoc bound :unbound-live-at-head unbound)
                 :control-leases (count leases)
-                :variant (or variant "r3")
-                :jobs-stamped-unnamed (when split? @rv/stamped)
                 :renewals (if sim (assoc (dissoc sim :posts) :simulated true) {:simulated false})
                 :stand-in (let [mine (into {} (map (fn [l] [[(:ws l) (:loop l) (:until l)] l])) @lapses)
                                 matched (filter #(contains? logged-lapses %) (keys mine))
@@ -1300,21 +1234,14 @@
                 :touches-every-position @untouched
                 :step (dist (:step-ns acc))
                 :alloc-per-step {:p50 (pct (:alloc acc) 0.5) :p99 (pct (:alloc acc) 0.99)}
-                :rels (rel-dists acc (concat [:fact :ws-state :ws-jobs :ws-core-part] slice-rels discard-rels r2-rels r3-rels))
-                :slice-step (step-cost acc slice-rels)
-                :discard-step (step-cost acc discard-rels)
-                :r2-step (into {:all (step-cost acc r2-rels)} (for [r r2-rels] [r (step-cost acc [r])]))
-                :r3-step (into {:all (step-cost acc r3-rels)}
-                               (for [[fam rs] across/families] [fam (step-cost acc rs)]))
-                :flat-with-history (flat-with-history acc slice-rels)
-                :r2-flat-with-history (into {:all (flat-with-history acc r2-rels)}
-                                            (for [r r2-rels] [r (flat-with-history acc [r])]))
+                :rels (rel-dists acc (into [:fact] across/relations))
+                :family-step (into (array-map) (for [[fam rs] across/families] [fam (step-cost acc rs)]))
+                :flat-with-history (into (array-map) (for [[fam rs] across/families] [fam (flat-with-history acc rs)]))
                 ;; the same, on the workstream whose ledger grew over the most steps: does a reading
                 ;; over a whole ledger cost more as that ledger grows?
-                :r2-flat-on-growing-ledger (let [w (:ws (flat-with-history acc [:ledger-index]))]
-                                             (into {} (for [r (into r2-rels [:slice-position :drain-position])]
-                                                        [r (flat-with-history acc [r] w)])))
-                :r3-flat-with-history (into {} (for [[fam rs] across/families] [fam (flat-with-history acc rs)]))
+                :flat-on-growing-ledger (let [w (:ws (flat-with-history acc [:ledger-index]))]
+                                          (into {} (for [r [:standing :pipeline :board-row :slice-position :drain-position]]
+                                                     [r (flat-with-history acc [r] w)])))
                 :standing-entries-rows standing-entries-rows
                 :r4 r4
                 :groups groups
@@ -1324,8 +1251,7 @@
                                   :ws (key (apply max-key val sizes))})
                 :standing-per-ws (when (seq standing-sizes)
                                    {:max (apply max (vals standing-sizes)) :ws (key (apply max-key val standing-sizes))})
-                :engine-undeclared (vec (sort-by pr-str (for [[[rel what] {:keys [ws] :as e}] @undeclared]
-                                                           (-> e (dissoc :ws) (assoc :rel rel :read what :workstreams (count ws))))))
+                :engine-undeclared (vec (for [[rel n] (sort @rv/undeclared)] {:rel rel :read :an-entry :count n}))
                 :representable rep
                 :oracle oracles
                 :extra extra
@@ -1429,9 +1355,9 @@
         head (last-pos home)
         at (if (seq at) (vec (distinct (map #(min % head) at))) (vec (distinct (map #(* % (quot head 6)) (range 1 6)))))
         out (or out (str home "-r4.edn"))
-        _ (println "bench over" home "head" head "sampled at" at "variant" (:variant opts "r3") "renewals" (:renewals opts "none"))
+        _ (println "bench over" home "head" head "sampled at" at "renewals" (:renewals opts "none"))
         r1 (step-1 home head)
-        r2 (step-2 home head at (select-keys opts [:variant :renewals]))
+        r2 (step-2 home head at (select-keys opts [:renewals]))
         results {:home home :head head :at at :step-1 r1 :step-2 r2
                  :heap-delta-mb (- (:heap-mb r2) (:heap-mb r1))}
         results (assoc results :failures (failures results))]
@@ -1519,7 +1445,7 @@
                                      :accept 'clojure.core.server/repl})
                (println "repl up") (flush)
                @(promise))
-      (do (println "usage: run :home <copy> [:at <pos> …] [:out <file>] [:variant jobs-split] [:renewals simulated]")
+      (do (println "usage: run :home <copy> [:at <pos> …] [:out <file>] [:renewals simulated]")
           (println "       measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
           (println "       l2a :home <copy> [:mode memory|check] [:idle-days 7] [:sweep 1000] [:budget-mb 64] [:out <file>]")
           (println "       props [:seeds 20] [:n 400] [:out <file>]")

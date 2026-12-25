@@ -3,13 +3,17 @@
    production flags, over a copy of a clutch's home it may write to.
 
    `fold :home <copy>`    deletes what the copy keeps of its readings, starts the derivation and
-                          times it from start to caught up — the whole log folded, `:ws-state` alone,
-                          under nido's vocabulary — then starts it again over what it kept, and once
+                          times it from start to caught up — the whole log folded under
+                          nido's vocabulary — then starts it again over what it kept, and once
                           more after a stop part of the way through a whole fold. With `:compare true`
                           every admitted stream's state is compared with the store's, resolved as the
                           store reads it (the store's states and the engine then share the heap, so
                           its figures are not the fold's); `:whole-only true` stops after the first;
-                          `:flush` folds with another :flush-positions than the policy's.
+                          `:flush` folds with another :flush-positions than the policy's, and `:batch`
+                          with another :batch: `:batch 1` steps one transaction at a time, as the core
+                          does when each commit is an update of its own, and says how long the updates of
+                          each tenth of the history took. The restart is timed with the parses it kept,
+                          and once more without them.
    `commits :home <copy>` commits the copy's last `:window` transactions again (3000), through the
                           core's writer and store, each `:speed` times faster than recorded (30) and
                           no wait longer than `:max-gap` ms (500). `:arm` is `without`, no derivation;
@@ -49,6 +53,7 @@
             [nido.libraries.murmur.blob :as blob]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.guard :as guard]
+            [nido.libraries.murmur.parse :as parse]
             [nido.libraries.murmur.vocab :as mvocab]
             [nido.platform.clutch :as clutch]
             [nido.proto.readings.bench :as bench])
@@ -70,8 +75,13 @@
   (derivation/start {:home home :commits commits
                      :code (let [root (System/getProperty "user.dir")] #(code-key/of-tree root))}))
 
-(defn- drop-readings! [home]
-  (doseq [f (.listFiles (io/file home "core" "readings"))] (io/delete-file f))
+(defn- drop-readings!
+  "Delete what the copy at `home` keeps of its readings, or of them the files whose name starts with
+   `only`."
+  [home & [only]]
+  (doseq [^java.io.File f (.listFiles (io/file home "core" "readings"))
+          :when (str/starts-with? (.getName f) (or only ""))]
+    (io/delete-file f))
   (io/delete-file (io/file home "core" "derivation.edn") true))
 
 (defn- await-until [f]
@@ -84,9 +94,25 @@
                   (when (= :failed (:state s)) (throw (ex-info "the derivation failed" s)))
                   (:caught-up-s s))))
 
+(defn- undeclared
+  "The reads of an entry the derivation `x` made in a relation not declared to read one, by relation."
+  [x]
+  (some-> @(:life x) :parses parse/metrics :undeclared))
+
 (defn- figures [x]
   (merge (select-keys @(:status x) [:from :position :caught-up-s :resident :evicted :halts])
-         {:heap-after-collection-mb (do (System/gc) (guard/after-collection-mb))}))
+         {:undeclared (undeclared x)
+          :heap-after-collection-mb (do (System/gc) (guard/after-collection-mb))}))
+
+(defn- by-tenth
+  "The updates `steps`, each [position ns], by the tenth of the history to `head` they fall in: how many,
+   how many of them took over 100 ms, and how long they took."
+  [steps head]
+  (vec (for [[t xs] (sort-by key (group-by (fn [[pos _]] (min 9 (quot (* 10 (dec pos)) head))) steps))
+             :let [ns (sort (map second xs)) n (count ns)
+                   ms #(/ (Math/round (/ (double %) 1e5)) 10.0)
+                   at #(ms (nth ns (min (dec n) (long (* % n)))))]]
+         {:tenth (inc t) :n n :over-100-ms (count (filter #(< 100e6 %) ns)) :p50 (at 0.5) :p99 (at 0.99) :max (ms (last ns))})))
 
 (defn- compared
   "Every admitted stream the derivation `x` does not hold as the store under `home` serves it."
@@ -123,31 +149,71 @@
                                              (finally (swap! spent update (:name (meta v)) (fnil + 0.0) (/ (- (System/nanoTime) t) 1e9)))))))))
     spent))
 
-(defn fold-run [{:keys [home compare flush whole-only]}]
+(defn- sizes
+  "What the copy at `home` keeps of its readings on disk, in MB, by file."
+  [home]
+  (into (sorted-map) (map (fn [^java.io.File f] [(.getName f) (quot (.length f) 1048576)])) (.listFiles (io/file home "core" "readings"))))
+
+(defn- highest
+  "Call `f`; answers {:value :s :gc-ms :used-mb :after-collection-mb}, the heap at its highest while it
+   ran: all of it in use, read every few ms, and what the collections in between left."
+  [f]
+  (let [rt (Runtime/getRuntime) used (atom 0) after (atom 0) done (atom false)
+        beans (ManagementFactory/getGarbageCollectorMXBeans)
+        look! (fn []
+                (swap! used max (- (.totalMemory rt) (.freeMemory rt)))
+                (doseq [^com.sun.management.GarbageCollectorMXBean b beans :let [i (.getLastGcInfo b)]
+                        :when (and i (pos? (.getId i)))]
+                  (swap! after max (reduce + (map #(.getUsed ^java.lang.management.MemoryUsage (val %))
+                                                  (filter #(str/starts-with? (key %) "G1") (.getMemoryUsageAfterGc i)))))))
+        _ (dotimes [_ 2] (System/gc))
+        t (doto (Thread. ^Runnable #(while (not @done) (look!) (Thread/sleep 3))) (.setDaemon true) (.start))
+        gc0 (gc-ms) t0 (System/nanoTime)
+        v (try (f) (finally (reset! done true) (.join t)))
+        s (/ (- (System/nanoTime) t0) 1e9)]
+    {:value v :s s :gc-ms (- (gc-ms) gc0) :used-mb (quot @used 1048576) :after-collection-mb (quot @after 1048576)}))
+
+(defn fold-run [{:keys [home compare flush batch whole-only]}]
   (when flush (alter-var-root #'policy/table assoc-in [:derivation :flush-positions] (parse-long flush)))
+  (when batch (alter-var-root #'policy/table assoc-in [:derivation :batch] (parse-long batch)))
   (let [begun (load-now)
         spent (timed! [#'engine/step! #'engine/flush! #'engine/sweep! #'guard/soften!])
+        steps (atom [])
+        ;; each update: the position it reached, and how long it took
+        _ (when (= "1" batch)
+            (let [step! engine/step!]
+              (alter-var-root #'engine/step!
+                              (constantly (fn [e & more]
+                                            (let [t (System/nanoTime) r (apply step! e more) ns (- (System/nanoTime) t)]
+                                              (when (pos? (count (:ok r)))
+                                                (swap! steps conj [(get-in (engine/value e) [:state :pos]) ns]))
+                                              r))))))
+        go! (fn []
+              (let [gc0 (gc-ms)
+                    {x :value :as h} (highest #(let [x (start! home nil)] (caught-up x) x))]
+                [x (assoc (figures x) :gc-ms (- (gc-ms) gc0) :highest (select-keys h [:used-mb :after-collection-mb]))]))
         _ (drop-readings! home)
-        gc0 (gc-ms)
-        x (start! home nil)
-        _ (caught-up x)
-        whole (assoc (figures x) :spent-s @spent :gc-ms (- (gc-ms) gc0) :step (:step-ms (do (Thread/sleep 100) (derivation/status home)))
-                     :store-mb (quot (reduce + (map #(.length ^java.io.File %) (.listFiles (io/file home "core" "readings")))) 1048576))
+        [x whole] (go!)
+        whole (assoc whole :spent-s @spent :store-mb (sizes home))
+        whole (cond-> whole (seq @steps) (assoc :by-tenth (by-tenth @steps (:position whole))))
         same (when compare (compared home x))]
     (derivation/stop! x)
     (if whole-only
-    {:load [begun (load-now)] :whole whole :compared same}
-    (let [x (start! home nil) _ (caught-up x) again (figures x)]
-      (derivation/stop! x)
-      (drop-readings! home)
-      (let [x (start! home nil)
+      {:load [begun (load-now)] :whole whole :compared same}
+      (let [again! (fn [] (let [[x f] (go!)] (derivation/stop! x) f))
+            kept (again!)
+            _ (drop-readings! home "parses")
+            cold (again!)
+            ;; the log folded again over the parses a start kept, as after a landing that moves relations
+            _ (drop-readings! home "groups")
+            refolded (again!)
+            _ (drop-readings! home)
+            x (start! home nil)
             part (await-until #(let [p (:flushed @(:status x) 0)] (when (< (quot (:position whole) 2) p) p)))
             _ (derivation/stop! x)
-            x (start! home nil)
-            _ (caught-up x)
-            resumed (assoc (figures x) :killed-after part)]
-        (derivation/stop! x)
-        {:load [begun (load-now)] :whole whole :restart again :killed-and-resumed resumed :compared same})))))
+            resumed (assoc (again!) :killed-after part)]
+        {:load [begun (load-now)] :whole whole :restart kept :restart-without-parses cold
+         :folded-again-over-its-parses refolded :killed-and-resumed resumed :compared same}))))
 
 (defn- cut!
   "Drop every transaction of the log under `home` after `pos`."
@@ -339,25 +405,6 @@
        :commit (update-vals (group-by first @commits) #(lat-summary (mapv second %)))})))
 
 ;; ── a start after an edit ────────────────────────────────────────────────────
-
-(defn- highest
-  "Call `f`; answers {:value :s :gc-ms :used-mb :after-collection-mb}, the heap at its highest while it
-   ran: all of it in use, read every few ms, and what the collections in between left."
-  [f]
-  (let [rt (Runtime/getRuntime) used (atom 0) after (atom 0) done (atom false)
-        beans (ManagementFactory/getGarbageCollectorMXBeans)
-        look! (fn []
-                (swap! used max (- (.totalMemory rt) (.freeMemory rt)))
-                (doseq [^com.sun.management.GarbageCollectorMXBean b beans :let [i (.getLastGcInfo b)]
-                        :when (and i (pos? (.getId i)))]
-                  (swap! after max (reduce + (map #(.getUsed ^java.lang.management.MemoryUsage (val %))
-                                                  (filter #(str/starts-with? (key %) "G1") (.getMemoryUsageAfterGc i)))))))
-        _ (dotimes [_ 2] (System/gc))
-        t (doto (Thread. ^Runnable #(while (not @done) (look!) (Thread/sleep 3))) (.setDaemon true) (.start))
-        gc0 (gc-ms) t0 (System/nanoTime)
-        v (try (f) (finally (reset! done true) (.join t)))
-        s (/ (- (System/nanoTime) t0) 1e9)]
-    {:value v :s s :gc-ms (- (gc-ms) gc0) :used-mb (quot @used 1048576) :after-collection-mb (quot @after 1048576)}))
 
 (defn- live-mb [] (dotimes [_ 3] (System/gc)) (let [rt (Runtime/getRuntime)] (quot (- (.totalMemory rt) (.freeMemory rt)) 1048576)))
 

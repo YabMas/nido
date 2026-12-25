@@ -21,7 +21,6 @@
             [nido.libraries.murmur.vocab :as mv]
             [nido.proto.readings.bench :as bench]
             [nido.libraries.murmur.parse :as blobcache]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.guard :as g]
             [nido.proto.readings.l2a :as l2a]
             [nido.proto.readings.l2b :as l2b]
@@ -57,7 +56,7 @@
           gd (atom nil) crossed (atom nil) inflating (atom false) inflated (atom 0) evicting (atom true)
           step-ms (atom [])
           step-to! (fn [target]
-                     (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* nil]
+                     (binding [fold/*fetch* fetch rv/*fetch* fetch]
                        (loop []
                          (when @gd (mguard/tick! @gd))
                          (let [pos (get-in (engine/value e) [:state :pos])]
@@ -92,7 +91,7 @@
               halted-since (atom nil)]
           ;; a restart folds the log's tail, whose derivations read blobs: the fetch is bound
           ;; around every tick, as around every step
-          (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* nil]
+          (binding [fold/*fetch* fetch rv/*fetch* fetch]
           (loop []
             (let [c @committed
                   halted (engine/halted? e)]

@@ -1,5 +1,5 @@
 (ns nido.proto.readings.standing-props
-  "Standing's relations (`nido.proto.readings.deep`) stepped through the engine over generated
+  "Standing's relations (`nido.core.derived/standing`) stepped through the engine over generated
    ledgers, against `of-design` over each whole ledger: after every transaction every standing row
    is the full recompute's, for every workstream, and the entries that bear on one design repaired
    no other's. A relation keyed without something `of-design` reads leaves a stale row here.
@@ -8,30 +8,28 @@
    every citation it follows, and on some seeds citations of a later entry, of the entry itself, of
    another kind or of nothing, and entries that do not read."
   (:require [nido.coordinator.reading.footing-test :as generated]
+            [nido.coordinator.reading.entry :as entry]
             [nido.coordinator.reading.ledger :as ledger]
+            [nido.coordinator.reading.relation.standing :as relation]
             [nido.coordinator.reading.standing :as reading]
+            [nido.core.derived :as derived]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.log :as mlog]
             [nido.libraries.murmur.vocab :as mv]
-            [nido.proto.readings.deep :as deep]
-            [nido.proto.readings.vocab :as rv]))
+            [nido.proto.readings.deep :as deep]))
 
 (def ^:private repaired "The groups of `:standing` derived since it was last emptied." (atom []))
 
 (defn counted-standing-row [gk reads]
   (swap! repaired conj (:design-seq gk))
-  (deep/standing-row gk reads))
-
-(def ^:private relations
-  [:standing-entries :standing-marks :footing-marks :baseline-marks :intent-marks :baseline-chains
-   :goal-chains :design-footing :premised-designs :premises-cold :design-premises :standing-cold :standing])
+  (relation/standing gk reads))
 
 (def declaration
   {:base {:ledger-index {:key [:ws :seq]
                          :attrs {:ws :string :seq :int :kind :keyword :at :string
                                  :retracts [:maybe :int] :content-digest :string}}
           :ws-live {:key [:ws] :attrs {:ws :string}}}
-   :derived (assoc-in (select-keys deep/slice relations) [:standing :fn] `counted-standing-row)})
+   :derived (assoc-in derived/standing [:standing :fn] `counted-standing-row)})
 
 (def ^:private wss ["p/ws-1" "p/ws-2" "q/ws-1"])
 
@@ -91,11 +89,11 @@
                 (let [r (engine/step! e)] (when (:failed r) (throw (ex-info "the step failed" {:failed (:failed r)}))))
                 @repaired)
         live-row (fn [op ws] (cond-> {:op op :rel :ws-live :key [ws]} (= :assert op) (assoc :row {:ws ws})))]
-    (with-redefs [rv/parsed (fn [kind digest]
-                              ;; an entry whose record is empty still reads
-                              (let [[ws n] (.split ^String digest "#")
-                                    {:keys [entry]} (nth (all ws) (dec (parse-long n)))]
-                                (when entry (or (content [kind digest]) {}))))]
+    (binding [entry/*read* (fn [kind digest _]
+                             ;; an entry whose record is empty still reads
+                             (let [[ws n] (.split ^String digest "#")
+                                   {:keys [entry]} (nth (all ws) (dec (parse-long n)))]
+                               (when entry (or (content [kind digest]) {}))))]
       (step! (map #(live-row :assert %) wss))
       (loop [taken (zipmap wss (repeat [])) off #{} steps 0 repairs 0 failed []]
         (let [open (filter #(< (count (taken %)) n) wss)]

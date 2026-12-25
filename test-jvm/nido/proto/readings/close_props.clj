@@ -1,21 +1,17 @@
 (ns nido.proto.readings.close-props
-  "What a workstream was closed for, held in the engine's :core aspect, against the core's own state:
+  "What a workstream was closed for, held in the engine's `:ws-core`, against the core's own state:
    histories of closes, dismissals, restores and questions are walked one commit at a time
-   (`histories/walk`), and after each every aspect the commit's facts did not name
-   (`rv/ws-touches`) is extracted again, and the board row and the open asks are compared with
+   (`histories/walk`), and after each every part of a state the commit's facts did not name
+   is extracted again (`bench/mistouched`), and the board row and the open asks are compared with
    today's.
 
    `cases` state what the workstream's state owes at the end — what it was closed for, what the core
    is doing on it, and whether what its conductor has not heard is quiet — so a rule both sides got
    wrong is caught too; `run` adds generated histories."
   (:require [nido.core.domain :as d]
-            [nido.core.vocab :as cv]
-            [nido.libraries.murmur.engine :as engine]
-            [nido.libraries.murmur.log :as mlog]
             [nido.proto.readings.bench :as bench]
             [nido.proto.readings.histories :as histories]
-            [nido.proto.readings.oracle :as oracle]
-            [nido.proto.readings.vocab :as rv]))
+            [nido.proto.readings.oracle :as oracle]))
 
 (def ^:private a "p/ws-20260101-a00001")
 (def ^:private b "p/ws-20260101-b00001")
@@ -101,29 +97,15 @@
 
 ;; ── a history, compared ──────────────────────────────────────────────────────
 
-(defn- stale-aspects
-  "Every aspect of a stream transaction `changes` moved that none of its facts named, and that
-   extracting again from the stream's accumulator gives otherwise than engine `e` holds."
-  [e changes]
-  (reset! @#'rv/completed-cache [nil nil])
-  (vec (for [[ws cs] (group-by #(get-in % [:row :ws]) (filter #(contains? cv/families (:rel %)) changes))
-             :let [named (into #{} (comp (mapcat #(rv/ws-touches (assoc (:row %) :f (:rel %)))) (map second)) cs)
-                   acc (engine/fold-accumulator (engine/value e) :ws-state [ws])
-                   held (into {} (map (juxt :aspect identity))
-                              (vals (@#'bench/read-ok-where e :ws-state {:ws ws})))]
-             aspect (remove named rv/aspects)
-             :when (not= (get held aspect) (some-> (rv/ws-extract acc [ws aspect]) mlog/admitted))]
-         {:stale aspect :ws ws :facts (mapv (juxt :rel (comp :kind :row)) cs)})))
-
 (defn- answered
   "What engine `e` holds of workstream `k`, as `cases` states it: [closed-as activity quiet]."
   [e k]
-  (let [st (:state (first (vals (@#'bench/read-ok-where e :ws-core {:ws k}))))]
+  (let [st (get-in (first (vals (@#'bench/read-ok-where e :ws-core {:ws k}))) [:core :state])]
     [(:closed-as st) (:kind (d/activity st))
      (mapv (comp boolean :quiet?) (sort-by (comp #(if (= :chat (:kind %)) 1 0)) (vals (:inbox st))))]))
 
 (defn step-history
-  "`history` walked, :failed naming each aspect left stale and each board row or open ask the engine
+  "`history` walked, :failed naming each part left stale and each board row or open ask the engine
    and today's functions answer otherwise, :met what it passed through and :answered what the engine
    holds of `a` (`answered`) at the end."
   [history]
@@ -144,7 +126,7 @@
                                (and (= :dismissed closed-as) (some true? quiet)) (update :met conj :dismissed-unheard)
                                (and (= :deciding activity) (some true? quiet))   (update :met conj :restored))))
                          (update (assoc out :answered (answered engine a))
-                                 :failed into (map #(assoc % :after n :command command)) (stale-aspects engine changes))
+                                 :failed into (map #(assoc % :after n :command command)) (:mistouched (bench/mistouched engine changes)))
                          (oracle/workstream-keys store)))))]
     (cond-> out (seq (:undeclared out)) (update :failed conj {:undeclared (:undeclared out)}))))
 

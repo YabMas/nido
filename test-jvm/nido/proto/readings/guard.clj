@@ -34,7 +34,6 @@
             [nido.proto.readings.bench :as bench]
             [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.bounded :as b]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.groupstore :as gs]
             [nido.proto.readings.l2a :as l2a]
             [nido.proto.readings.vocab :as rv])
@@ -204,7 +203,7 @@
                      (reset! charge (charges h @charge dirty-streams))
                      (when @evicting (soft-evict! h @charge (* soft-mb 1048576)))))
           step-to! (fn [target]
-                     (binding [fold/*fetch* fetch rv/*fetch* fetch group/*undeclared* nil]
+                     (binding [fold/*fetch* fetch rv/*fetch* fetch]
                        (loop []
                          (let [pos (get-in @(:db (:engine h)) [:state :pos])]
                            (when (and (< pos target) (not @halted))

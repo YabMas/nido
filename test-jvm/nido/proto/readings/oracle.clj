@@ -182,8 +182,12 @@
           :claim-held (try* :claim-held #(some-> (:review-claim st) (select-keys [:loop])))}
          :context {:mains (:mains st) :units (:units st) :queued-landing (:queued-landing st)
                    :closed? (boolean (:closed? st))
-                   :review-claim (:review-claim st)}
-         :undeclared (vec (distinct @reads))
+                   :review-claim (:review-claim st)
+                   ;; the board row as the engine can say it, where today's read what no relation holds
+                   :row-without-exceptions (when (some :exception @reads)
+                                             (try* :row-without-exceptions
+                                                   #(deep/entry-without-exceptions project ws-id)))}
+         :undeclared (vec (distinct (remove #(= :row-without-exceptions (:reading %)) @reads)))
          :threw @threw})))))
 
 (defn project-gates

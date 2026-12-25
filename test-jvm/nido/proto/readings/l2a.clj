@@ -31,7 +31,6 @@
             [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.bounded :as b]
             [nido.proto.readings.fact-select :as fact-select]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.groupstore :as gs]
             [nido.proto.readings.measure]
             [nido.proto.readings.vocab :as rv])
@@ -43,7 +42,7 @@
   (let [r (mv/vocabulary decl)] (or (:ok r) (throw (ex-info (str "refused: " (pr-str r)) r)))))
 
 (defmacro ^:private with-fetch [fetch & body]
-  `(binding [fold/*fetch* ~fetch rv/*fetch* ~fetch group/*undeclared* nil]
+  `(binding [fold/*fetch* ~fetch rv/*fetch* ~fetch]
      ~@body))
 
 (defn- ms [ns] (/ (Math/round (/ ns 1e4)) 100.0))

@@ -272,7 +272,7 @@
                 root))
 
 (defn readings
-  "`copy :clutch <name> [:host <ssh host> [:home <its home there>]]` | `run :home <copy> [:at <pos> …] [:out <file>] [:variant jobs-split] [:renewals simulated]` | `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]`."
+  "`copy :clutch <name> [:host <ssh host> [:home <its home there>]]` | `run :home <copy> [:at <pos> …] [:out <file>] [:renewals simulated]` | `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]`."
   [& args]
   (case (first args)
     "copy" (copy! (opts-of (rest args)))
@@ -292,6 +292,6 @@
     "core-host" (run-guard! "nido.proto.readings.core-host" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
         (println "       bb nido:bench:readings copy :clutch <name> :host <ssh host> [:home <its home there>]")
-        (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:variant jobs-split] [:renewals simulated]")
+        (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:renewals simulated]")
         (println "       bb nido:bench:readings measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
         (System/exit 2))))

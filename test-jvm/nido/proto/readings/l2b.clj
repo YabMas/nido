@@ -25,7 +25,6 @@
             [nido.proto.readings.bench :as bench]
             [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.fact-select :as fact-select]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.l2a :as l2a]
             [nido.proto.readings.oracle :as oracle]
             [nido.core.store :as cstore]
@@ -125,7 +124,7 @@
         res (atom {:home home :head head :mode mode :load-start (load-avg)})
         t0 (System/nanoTime)]
     (println "l2b" mode "over" home "head" head "load" (load-avg))
-    (binding [fold/*fetch* (:fetch lib) rv/*fetch* (:fetch lib) group/*undeclared* nil]
+    (binding [fold/*fetch* (:fetch lib) rv/*fetch* (:fetch lib)]
       (loop [p 1]
         (when (<= p head)
           (reset! (:cap lib) p)
@@ -148,7 +147,7 @@
     (when check?
       ;; keyed reads of 50 evicted workstreams' board rows: each a fault-in on read
       (let [ev (->> (:evicted (:state (engine/value (:e lib)))) (filter #(= :workstream (streams/kind %))) sort (take 50))
-            diffs (binding [fold/*fetch* (:fetch lib) rv/*fetch* (:fetch lib) group/*undeclared* nil]
+            diffs (binding [fold/*fetch* (:fetch lib) rv/*fetch* (:fetch lib)]
                     (vec (for [ws ev :when (not= (engine/read-rel (:e lib) :board-row {:ws ws}) (engine/read-rel (:e plain) :board-row {:ws ws}))] ws)))]
         (swap! res assoc :keyed-reads {:read (count ev) :differ diffs})
         (engine/sweep! (:e lib))))

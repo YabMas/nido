@@ -4,7 +4,7 @@
    bench's posts (each workstream's recipe binding, control's leases at the head), but no oracle,
    no touches check, no stand-in and no per-reading bookkeeping held while the heap is read.
 
-   `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers|jobs-split] [:only items] [:out f]`
+   `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out f]`
    1. Steps the engine to head − tail·5, writes a snapshot (A); to head − tail, writes another (B),
       with each step's cost and allocation by tenth of history, the steps that repaired standing
       apart, and the repair cost of the relations the jobs split moves — the parsed blobs read
@@ -32,8 +32,7 @@
       under the latter the first read of a cold workstream whose stored groups are under the old key.
    7. On the engine the full rebuild made, the heap each part holds, dropped in turn (`parts`).
    The snapshots are removed at the end, whatever happened. Anything `failures` counts exits 1.
-   `:variant no-tiers` points every tier at one that holds no row; `:variant jobs-split` steps R4's
-   Jobs split (`rv/jobs-split`), its stamping timed apart. `:only` names the items to run besides
+   `:variant no-tiers` points every tier at one that holds no row; `:only` names the items to run besides
    stepping (stampede, explain, memory, rebuild, cold, parts; `steps` for none).
 
    Never against a live home: as the bench (`nido.proto.readings.bench/use-home!`)."
@@ -53,7 +52,6 @@
             [nido.proto.readings.bench :as bench]
             [nido.libraries.murmur.parse :as blobcache]
             [nido.proto.readings.fact-select :as fact-select]
-            [nido.proto.readings.group :as group]
             [nido.proto.readings.oracle :as oracle]
             [nido.proto.readings.vocab :as rv])
   (:import (java.lang.management ManagementFactory)
@@ -87,23 +85,14 @@
 (defn- without-tiers
   "`decl` with every tier reading nothing as cold, so every group of a tiered relation stays hot.
    The engine refuses a :broadcast read with no :tier (:broadcast-needs-tier), so a tier is not
-   dropped but pointed at one that holds no row: `:standing`'s is one already (`deep/never-cold`);
+   dropped but pointed at one that holds no row: `:standing`'s is one already (`relation.standing/never`);
    `:rebases-owed`'s closed-workstream tier is replaced by `:units-never-cold`."
   [decl]
   (-> decl
       (assoc-in [:derived :units-never-cold]
-                {:group [:ws :project] :key [:ws :project] :fn 'nido.proto.readings.deep/never-cold
+                {:group [:ws :project] :key [:ws :project] :fn 'nido.coordinator.reading.relation.standing/never
                  :reads {:units {:rel :open-unit :by [:ws :project] :bounded 256}}})
       (assoc-in [:derived :rebases-owed :tier] :units-never-cold)))
-
-(def blob-readers
-  "The relations whose derivations read parsed blobs, as the engine would be told (r3 item 7):
-   every R1 fold that parses an entry, the standing and placement group functions, the board row,
-   the drain and slice relations, and the selects whose predicate parses an entry. The parse
-   service counts any read by a relation not listed as :undeclared."
-  #{:ws-status :owed-blocker :blocker-answers :unspent-grants
-    :standing-marks :design-premises :standing :pipeline :board-row
-    :slice-of :cleared :landing-request :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position})
 
 (defn- posts-for
   "Every change the bench posts into the copy's log (control's leases at the head), position →
@@ -114,12 +103,10 @@
     (bench/renewal-posts leases head)))
 
 (defn- open-capped
-  "The copy's log under `vocab`, capped at the position the atom `cap` holds, with `posts`, and its
-   transactions rewritten by the function the atom `stamp` holds (the jobs split's stamping)."
-  ([home vocab posts] (open-capped home vocab posts (atom nil)))
-  ([home vocab posts stamp]
+  "The copy's log under `vocab`, capped at the position the atom `cap` holds, with `posts`."
+  ([home vocab posts]
    (let [cap (atom 0) last-ws (atom nil)
-         {:keys [log blobs]} (bench/open-log home vocab cap last-ws (atom posts) (atom nil) (atom []) stamp)]
+         {:keys [log blobs]} (bench/open-log home vocab cap last-ws (atom posts) (atom nil) (atom []))]
      {:log log :cap cap :last-ws last-ws :fetch (@#'bench/home-fetch home blobs)})))
 
 (defn- spit-private!
@@ -130,7 +117,7 @@
   (with-open [w (io/writer out)] (write w)))
 
 (defmacro ^:private with-fetch [fetch & body]
-  `(binding [fold/*fetch* ~fetch rv/*fetch* ~fetch group/*undeclared* nil]
+  `(binding [fold/*fetch* ~fetch rv/*fetch* ~fetch]
      ~@body))
 
 (defn- digest-of [e rel] (client/digest (read-ok e rel)))
@@ -448,11 +435,9 @@
    resident, making the engine and the batch over the tail. Checked against the stepped engine's
    board-row and standing digests — and every other relation `digests` names. Answers
    [result engine fetch], the fetch the engine's log reads blobs through."
-  [home vocab posts head dir digests svc split? & [settle?]]
+  [home vocab posts head dir digests svc & [settle?]]
   (blobcache/empty! svc)
-  (reset! @#'rv/completed-cache [nil nil])
-  (let [stamp (atom nil)
-        {:keys [log cap fetch]} (open-capped home vocab posts stamp)
+  (let [{:keys [log cap fetch]} (open-capped home vocab posts)
         _ (reset! cap head)
         h0 (bench/heap-mb)
         before (blobcache/counts svc)
@@ -497,14 +482,14 @@
    answered (:settled-ms) and how long a read of one waited (:read-wait-ms), and the first read of a
    workstream away whose stored groups are under the old key, recomputed as it faults in
    (`cold-start`)."
-  [home decl posts head dir digests svc split?]
+  [home decl posts head dir digests svc]
   (vec
    (for [rel [:pipeline :ws-state]]
      (let [d (str dir "-" (name rel))
            _ (private-dirs! (.getParent (io/file d)) d)
            _ (io/copy (io/file dir "store.db") (io/file d "store.db"))
            vocab (fact-select/checked (bump decl rel 9))
-           [r ce] (cold-start home vocab posts head d digests svc split? true)]
+           [r ce] (cold-start home vocab posts head d digests svc true)]
        (when ce (reset! (:db ce) nil))
        (doseq [f (reverse (file-seq (io/file d)))] (.delete ^java.io.File f))
        (assoc r :redefined rel :load (load-avg))))))
@@ -514,7 +499,7 @@
 (defn- stream-class
   "What the stream a group belongs to is, for `parts`: a live workstream, a workstream that does
    not read as live (closed or discarded), a loop (whose progress a live workstream's claim may
-   read, `across/claim-progress`), another stream (a journal, a unit of work, a session), or no
+   read, `:claim-progress`), another stream (a journal, a unit of work, a session), or no
    stream (a group keyed otherwise — a project's)."
   [live gk]
   (let [s (first gk)]
@@ -577,7 +562,7 @@
                           {:tenth i :all (dist (map first part)) :standing-touching (dist st)}))
                       (partition-all t (map vector (:step-ns acc) (:rel-n acc)))))))
 
-(def ^:private split-rels [:ws-state :ws-core :ws-core-part :ws-jobs :board-row :pipeline :standing])
+(def ^:private told-rels [:ws-state :ws-core :board-row :pipeline :standing])
 
 (defn failures
   "What the measurement counts as failed: a snapshot that did not read back, a cold start or a
@@ -623,10 +608,8 @@
         tail (count-arg :tail tail 1000 0)
         budget (* 1048576 (count-arg :budget-mb budget-mb 1024 1))
         only (if only (disj (set (map keyword (str/split only #","))) :steps) #{:stampede :explain :memory :rebuild :cold :parts})
-        split? (= "jobs-split" variant)
         decl (cond-> across/declaration
                (= "no-tiers" variant) without-tiers
-               split? rv/jobs-split
                (= "fact-select" variant) fact-select/fact-select
                (= "l2b" variant) ((constantly @(requiring-resolve 'nido.proto.readings.l2b/declaration))))
         vocab (fact-select/checked decl)
@@ -635,12 +618,10 @@
         ;; memory, or emptied by a restart, is read back rather than parsed again
         svc (blobcache/declare-readers! (blobcache/service budget (when (= "l2b" variant)
                                                                      {:disk (str home "-r4-parse-" (System/currentTimeMillis) ".db")}))
-                                        blob-readers)
+                                        rv/entry-readers)
         _ (reset! rv/parse-service svc)
         _ (bench/empty-entry-caches!)
-        _ (reset! rv/stamped {})
-        stamp (atom nil) eref (atom nil)
-        {:keys [log cap last-ws fetch] :as lg} (open-capped home vocab posts stamp)
+        {:keys [log cap last-ws fetch] :as lg} (open-capped home vocab posts)
         dir (str home "-r4-snapshots-" (System/currentTimeMillis))
         out (or out (str home "-r4-measure.edn"))
         msgs-out (str (str/replace out #"\.edn$" "") "-messages.edn")
@@ -649,13 +630,6 @@
         _ (private-dirs! (.getParent (io/file dir)) dir)
         live (groups/open-store (str dir "/live.db"))
         e (engine/engine {:log log :vocab vocab :policies {} :store live})
-        _ (reset! eref e)
-        _ (when split?
-            (reset! stamp (fn [changes]
-                            (let [t (System/nanoTime)
-                                  r (rv/stamp-moved-jobs #(engine/fold-accumulator (engine/value @eref) :ws-state [%]) changes)]
-                              (swap! rv/stamped update :stamp-ns (fnil + 0) (- (System/nanoTime) t))
-                              r))))
         stop-a (max 1 (- head (* 5 tail))) stop-b (max 1 (- head tail))
         acc (atom @#'bench/empty-acc)
         t0 (System/nanoTime)
@@ -684,12 +658,7 @@
                                     :by-tenth (by-tenth a)
                                     :standing-touching-by-tenth (standing-touching-by-tenth a)
                                     :standing-span-wide-replay (bench/standing-span-wide a bench/replay-workstream)
-                                    :rels (@#'bench/rel-dists a split-rels)
-                                    :jobs-stamped-unnamed (when split? (update @rv/stamped :stamp-ns #(some-> % (/ 1e6) Math/round)))
-                                    ;; under the jobs split the bench's stamping (`stamp-moved-jobs`,
-                                    ;; standing in for the writer) runs inside each timed step: :step,
-                                    ;; :alloc-mb and :by-tenth then include it, and are not the engine's alone
-                                    :step-includes-bench-stamping (boolean split?)
+                                    :rels (@#'bench/rel-dists a told-rels)
                                     :load (load-avg)}))
       (reset! acc nil)
       (println "stepped" (dissoc (:stepping @res) :by-tenth :standing-touching-by-tenth :standing-span-wide-replay))
@@ -697,9 +666,8 @@
         (swap! res assoc :stampede (assoc (with-fetch fetch (stampede e lg head msgs-out)) :load (load-avg)))
         (println "stampede" (:stampede @res)))
       (swap! res assoc :snapshot-c (when (:cold only) (snapshot-to! e (str dir "/c"))))
-      (let [digests (cond-> {:board-row (digest-of e :board-row) :standing (digest-of e :standing)
-                             :ws-state (digest-of e :ws-state) :ws-core (digest-of e :ws-core)}
-                      split? (assoc :ws-jobs (digest-of e :ws-jobs)))]
+      (let [digests {:board-row (digest-of e :board-row) :standing (digest-of e :standing)
+                     :ws-state (digest-of e :ws-state) :ws-core (digest-of e :ws-core)}]
         (when (:explain only)
           (swap! res assoc :explain (with-fetch fetch (explain-largest e)))
           (println "explain" (:explain @res)))
@@ -713,16 +681,16 @@
         (reset! (:db e) nil)
         (let [cold (when (:cold only)
                      (vec (for [[label d] [[:snapshot-c (str dir "/c")] [:snapshot-b (str dir "/b")] [:snapshot-a (str dir "/a")]]]
-                            (let [[r ce] (cold-start home vocab posts head d digests svc split?)]
+                            (let [[r ce] (cold-start home vocab posts head d digests svc)]
                               (when ce (reset! (:db ce) nil))
                               (println "cold start" label r)
                               (assoc r :from-snapshot label :load (load-avg))))))
               redefined (when (:cold only)
-                          (let [rs (restarts-redefined home decl posts head (str dir "/c") digests svc split?)]
+                          (let [rs (restarts-redefined home decl posts head (str dir "/c") digests svc)]
                             (println "restarts redefined" rs)
                             rs))
               [full fe] (when (or (:cold only) (:parts only))
-                          (cold-start home vocab posts head nil digests svc split?))]
+                          (cold-start home vocab posts head nil digests svc))]
           (swap! res assoc :cold-start (cond-> {:from-snapshots cold :redefined redefined}
                                           full (assoc :full-rebuild (assoc full :from-snapshot :none :load (load-avg)))))
           (println "full rebuild" full)
