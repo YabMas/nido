@@ -1052,6 +1052,10 @@
                      @sent)]
         (is (= [true] (input? #(ws/append-entry! :brian id {:kind :activated} (pr-str {:format :activated :by :person})))))
         (is (= [true] (input? #(ws/append-entry! :brian id {:kind :landing} (pr-str {:format :landing :step :renewed})))))
+        (is (= [true] (input? #(ws/append-entry! :brian id {:kind :triage-accepted} (pr-str {:format :triage-accepted})))))
+        (is (= [true] (input? #(ws/append-entry! :brian id {:kind :findings}
+                                                 (pr-str {:format :findings :round 1
+                                                          :items [{:id "f1" :severity :tweak :summary "The date wraps"}]})))))
         (is (= [false] (input? #(ws/append-entry! :brian id {:kind :note} "read the code")))
             "what an agent writes waits its turn")
         (testing "a finding's resolution is theirs when its writer says so, which its row leaves out"
@@ -1062,6 +1066,17 @@
             (is (= [true] (input? #(ws/append-entry-at! :brian id (ws/latest-seq :brian id)
                                                         {:kind :findings-resolved :person? true} done))))
             (is (not (contains? (peek (vec (:entries (ws/read-ws :brian id)))) :person?)))))
+        (testing "what they decide on a drain or an Establish workstream is theirs; its coordinator's is not"
+          (let [drain!     (fn [e] #(ws/appending-drain! :brian id (fn [{:keys [append!]}] (append! e))))
+                establish! (fn [e] #(ws/appending-establish! :brian id (fn [{:keys [append!]}] (append! e))))]
+            (is (= [true] (input? (drain! {:format :recipe-rejected :proposal 1 :reason "Too broad" :by :person}))))
+            (is (= [true] (input? (drain! {:format :autonomy-revoked :by :person}))))
+            (is (= [false] (input? (drain! {:format :slice-withdrawn :plan 1 :why "Superseded" :by :coordinator}))))
+            (is (= [true] (input? (establish! {:format :establish-rejected :proposal 1 :reason "Not it" :by :person}))))))
+        (testing "a re-cut is theirs when stamped as written by them"
+          (let [recut! (fn [by] #(ws/append-stamped! :brian id {:format :recut :by by :ids ["agg"] :why "split it"}))]
+            (is (= [false] (input? (recut! {:as :session :session "s"}))))
+            (is (= [true] (input? (recut! {:as :person}))))))
         (testing "a stage choice, a close or a reopen is theirs when it says so"
           (is (= [true] (input? #(ws/close! :brian id :done nil :person))))
           (is (= [true] (input? #(ws/reopen! :brian id :triaging :person))))

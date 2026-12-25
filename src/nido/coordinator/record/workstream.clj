@@ -1962,16 +1962,22 @@
     nil))
 
 (defn- person-entry?
-  "Whether an entry of `kind` holding `payload` is one a person's act on coordination leaves: their
-   activation, deactivation or pause, their answer to a blocker, the :landing :renewed of their
-   Land at a refused landing, or a close, a reopen or a stage choice that says it is theirs. A kind
-   an agent appends too, whose payload does not say who did, is theirs when its writer says so
-   (`append-entry!`'s :person?). Its append is sent as their input, ahead of the background's."
+  "Whether an entry of `kind` holding `payload` is one a person's act on coordination leaves: one
+   whose payload says it is by the person, whatever its kind — a close, a reopen, a drain's recipe
+   or claim they approve, an Establish outcome they conclude, a :recut stamped as written by them
+   (`report/Writer`) — or one of the kinds only their act
+   leaves though its payload need not say so: their activation, deactivation or pause, their answer
+   to a blocker, the findings round they file, the phase's gate they assert, the triage they accept,
+   and the :landing :renewed of their Land at a refused landing. A kind an agent appends too, whose
+   payload does not say who did, is theirs when its writer says so (`append-entry!`'s :person?).
+   Its append is sent as their input, ahead of the background's."
   [kind payload]
   (let [says (fn [k v] (= v (k (try (edn/read-string payload) (catch Exception _ nil)))))]
-    (or (contains? #{:activated :deactivated :paused :resumed :blocker-answered} kind)
+    (or (contains? #{:activated :deactivated :paused :resumed :blocker-answered
+                      :findings :phase-gate :triage-accepted} kind)
         (and (= :landing kind) (says :step :renewed))
-        (and (contains? #{:closed :reopened :stage-set} kind) (says :by :person)))))
+        (says :by :person)
+        (says :by {:as :person}))))
 
 (defn- commit-entry!
   "Commit the entry `row` with `payload` to workstream `ws-id`, appended after the ledger `w` was
