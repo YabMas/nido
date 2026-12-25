@@ -338,19 +338,20 @@
     ;; RENDER rather than on click: a row that cannot be acted on has to
     ;; say so before it is pressed, not after. A stop that ended after this
     ;; reading began still shows as under way: the reading may hold the session
-    ;; up, and only one begun later can say it is gone. Its state is read before
-    ;; its end is asked for, as the stop notes its end before it clears its state.
+    ;; up, and only one begun later can say it is gone. That holds whatever state
+    ;; the session is in since — started again, or a failure marked before or after
+    ;; the stop. Its state is read before its end is asked for, as the stop notes
+    ;; its end before it clears its state.
     [(some-> facts
              (update :candidates
                      (partial mapv (fn [{:keys [project session] :as c}]
                                      (let [{:keys [state error-msg]}
                                            (dev/current-app-state (:instance-id c))]
                                        (cond-> c
+                                         (= :failed state) (assoc :error-msg error-msg)
                                          (or (= :stopping state)
-                                             (and (nil? state)
-                                                  (dev/stopped-since? project session (:began taken))))
-                                         (assoc :pending? true)
-                                         (= :failed state)   (assoc :error-msg error-msg)))))))
+                                             (dev/stopped-since? project session (:began taken)))
+                                         (-> (assoc :pending? true) (dissoc :error-msg))))))))
      taken]))
 
 (defn- ops-context

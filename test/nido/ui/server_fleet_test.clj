@@ -134,3 +134,46 @@
     (post "/workstreams/brian/ws-1/winddown")
     (is (eventually #(empty? (dev/pending-winddown-keys))))
     (is (not (str/includes? (ops) "/ops/fleet/brian/wound/down")))))
+
+(deftest a-stopped-session-is-not-offered-from-an-older-reading-whatever-its-state-since
+  (let [row (assoc idle-row :instance-id "brian--marked" :session "marked")
+        button "/ops/fleet/brian/marked/down"]
+    (with-redefs [fleet/snapshot   (fn [] [row])
+                  fleet/candidates (fn [rows] rows)]
+      (try
+        (is (str/includes? (panel) button))
+        (dev/note-stopped! "brian" "marked")
+        (doseq [state [:starting :restarting :failed]]
+          (testing state
+            (dev/set-app-state! "brian--marked" state "did not open its port")
+            (let [body (ops)]
+              (is (str/includes? body "stopping…"))
+              (is (not (str/includes? body button)))
+              (is (not (str/includes? body "did not open its port"))))))
+        (testing "a reading begun after the stop offers it, with the failure it still carries"
+          (fixture/aged! :fleet 5000)
+          (ops)
+          (fixture/settled! :fleet)
+          (let [body (ops)]
+            (is (str/includes? body button))
+            (is (str/includes? body "did not open its port"))))
+        (finally (dev/clear-app-state! "brian--marked"))))))
+
+(deftest a-wind-down-marks-a-session-an-earlier-stop-had-failed-on
+  (with-redefs [fleet/snapshot   (fn [] [(assoc idle-row :instance-id "brian--retried" :session "retried")])
+                fleet/candidates (fn [rows] rows)
+                nido.coordinator.work/bring-down! (fn [_ _] {:downed ["retried"]})
+                nido.coordinator.work/refresh-selected! (fn [_ _] nil)
+                nido.coordinator.work/all-grouped (fn [] [])
+                nido.coordinator.work/read-gates (fn [] {:gates [] :unavailable {}})
+                server/read-rail-daemon (fn [] {:state :up})]
+    (try
+      (dev/set-app-state! "brian--retried" :failed "pg_ctl refused")
+      (is (str/includes? (panel) "/ops/fleet/brian/retried/down") "a failed stop stays retryable")
+      (post "/workstreams/brian/ws-2/winddown")
+      (is (eventually #(empty? (dev/pending-winddown-keys))))
+      (let [body (ops)]
+        (is (str/includes? body "stopping…"))
+        (is (not (str/includes? body "/ops/fleet/brian/retried/down")))
+        (is (not (str/includes? body "pg_ctl refused"))))
+      (finally (dev/clear-app-state! "brian--retried")))))
