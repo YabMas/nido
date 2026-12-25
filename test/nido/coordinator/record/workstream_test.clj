@@ -346,10 +346,10 @@
         (is (= :slack-message (:adapter (first (:external-refs w))))
             "slack- prefixed id infers a :slack-message adapter")))))
 
-;; ── A design's baseline ref has to resolve ─────────────────────────────────
+;; ── A design's intent ref has to resolve ───────────────────────────────────
 ;; The schema sees one record and cannot join it to the ledger, so this is the
 ;; one place the citation can be checked. A dangling :seq reads downstream
-;; exactly like a real one — the design would look judged when it was not.
+;; exactly like a real one — the design would look aimed at a goal nobody stated.
 
 (def ^:private a-baseline
   {:format       :baseline :strata []
@@ -433,7 +433,7 @@
         (seed-baseline! w)
         (is (thrown-with-msg? Exception #"99"
                               (ws/check-entry :brian (:id w) {:kind :design}
-                                              (pr-str (design-citing 99))))
+                                              (pr-str (design-citing 2 99))))
             "a citation of an entry that does not exist is refused exactly as the append refuses it")
         (is (nil? (ws/check-entry :brian (:id w) {:kind :design} (pr-str (design-citing 2))))
             "a record the append would take checks clean")
@@ -448,48 +448,6 @@
         (ws/append-entry! :brian (:id w) {:kind :design} (pr-str (design-citing 2)))
         (is (= 2 (get-in (ws/latest-entry :brian (:id w) :design) [:baseline :seq])))
         (is (= 1 (get-in (ws/latest-entry :brian (:id w) :design) [:intent :seq])))))))
-
-(deftest a-design-describes-a-module-it-adds-to-its-baseline
-  ;; A module its baseline describes, a design names by id alone. One it adds has no description to
-  ;; keep, and a child forked from the design would take a module that hides nothing into its baseline.
-  (with-tmp
-    (fn [_]
-      (let [w      (ws/create! :brian {:external-refs []})
-            _      (seed-baseline! w)
-            naming (fn [element]
-                     (pr-str (assoc (design-citing 2) :model
-                                    {:elements [element]
-                                     :claims   [{:id "rounded-once" :about [(:id element)]
-                                                 :statement "a total is rounded exactly once"
-                                                 :falsified-by "a total rounded twice on one path"
-                                                 :evidence {:by :round}}]})))]
-        (is (thrown-with-msg?
-             clojure.lang.ExceptionInfo
-             #"Design adds order-aggregate to baseline entry 2 without saying what each hides"
-             (ws/append-entry! :brian (:id w) {:kind :design} (naming {:id "order-aggregate" :sort :module}))))
-        (is (some? (ws/append-entry! :brian (:id w) {:kind :design}
-                                     (naming {:id "mod-the-order-aggregate" :sort :module})))
-            "a module the baseline describes is named by id alone")))))
-
-(deftest a-design-names-a-replacement-claim-apart-from-the-property-it-breaks
-  ;; Under a broken id the ledger holds the baseline's property, so a round reading the design
-  ;; would confirm what the change makes false on purpose.
-  (with-tmp
-    (fn [_]
-      (let [w        (ws/create! :brian {:external-refs []})
-            _        (seed-baseline! w)
-            breaking (fn [claim-id]
-                       (pr-str (-> (design-citing 2)
-                                   (assoc-in [:model :claims 0 :id] claim-id)
-                                   (assoc :baseline {:seq 2 :relation :revisit
-                                                     :breaks ["composition — lines leave the aggregate"]
-                                                     :note "the store reads lines"}))))]
-        (is (thrown-with-msg?
-             clojure.lang.ExceptionInfo
-             #"Design states composition as a claim and lists each under :baseline :breaks"
-             (ws/append-entry! :brian (:id w) {:kind :design} (breaking "composition"))))
-        (is (some? (ws/append-entry! :brian (:id w) {:kind :design} (breaking "store-sums-lines")))
-            "a replacement under its own name is taken")))))
 
 (deftest a-baseline-cites-the-intent-it-was-scoped-for
   (with-tmp
@@ -758,128 +716,8 @@
                           (pr-str (assoc an-intent :supersedes {:seq 1 :why "sharper"})))
         (is (nil? (ws/goal-amendment (ws/read-ws :brian id) 2)))))))
 
-(deftest design-citing-a-baseline-that-does-not-exist-is-refused
-  (with-tmp
-    (fn [_]
-      (let [w (ws/create! :brian {:external-refs []})]
-        (is (thrown? clojure.lang.ExceptionInfo
-                     (ws/append-entry! :brian (:id w) {:kind :design}
-                                       (pr-str (design-citing 4)))))
-        (is (empty? (:entries (ws/read-ws :brian (:id w))))
-            "refused before anything is written — no orphan entry file")))))
-
-;; ── Routing the cited baseline's health is total ───────────────────────────
-;; The baseline observes and cannot route; the design routes and cannot observe.
-;; Here is the only place both are in hand, so it is the only place "nothing is
-;; lost and nothing is smuggled" can be made true rather than intended.
-
-(def ^:private a-baseline-with-health
-  (assoc a-baseline
-         :health [{:id "invoice-resums" :axis :design
-                   :observation "two summing paths where the design claims one"
-                   :evidence ["src/order/invoice.clj:88"]}
-                  {:id "half-migrated" :axis :implementation
-                   :observation "two call sites migrated, eight not"
-                   :evidence ["src/order/calc.clj:5"]
-                   :invisibly-incomplete? true}]))
-
-(defn- design-routing [n routes]
-  (assoc (design-citing n) :routes routes))
-
-(defn- with-health-baseline
-  "Mint a workstream carrying the intent at seq 1 and the health baseline at
-   seq 2, then run `f` on it."
-  [f]
-  (with-tmp
-    (fn [_]
-      (let [w (ws/create! :brian {:external-refs []})]
-        (seed-baseline! w a-baseline-with-health)
-        (f w)))))
-
-(deftest design-routing-every-health-observation-is-accepted
-  (with-health-baseline
-    (fn [w]
-      (ws/append-entry!
-       :brian (:id w) {:kind :design}
-       (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :spin-out
-                                   :why "revealed, not created" :ref "FU-88"}
-                                  {:health-id "half-migrated" :to :fix-here}])))
-      (is (= 2 (count (:routes (ws/latest-entry :brian (:id w) :design))))))))
-
-(deftest design-leaving-a-health-observation-unrouted-is-refused
-  (with-health-baseline
-    (fn [w]
-      (is (thrown-with-msg?
-           clojure.lang.ExceptionInfo #"unrouted|half-migrated"
-           (ws/append-entry!
-            :brian (:id w) {:kind :design}
-            (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :fix-here}])))))
-      (is (= 2 (count (:entries (ws/read-ws :brian (:id w)))))
-          "refused before anything is written — only the baseline and the intent
-           it was seeded with are there"))))
-
-(deftest design-routing-an-observation-the-baseline-never-made-is-refused
-  (with-health-baseline
-    (fn [w]
-      (is (thrown-with-msg?
-           clojure.lang.ExceptionInfo #"does not record"
-           (ws/append-entry!
-            :brian (:id w) {:kind :design}
-            (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :fix-here}
-                                       {:health-id "half-migrated" :to :fix-here}
-                                       {:health-id "invented" :to :declined
-                                        :why "nobody observed this"}]))))))))
-
-(deftest design-routing-one-observation-twice-is-refused
-  (with-health-baseline
-    (fn [w]
-      (is (thrown-with-msg?
-           clojure.lang.ExceptionInfo #"more than once"
-           (ws/append-entry!
-            :brian (:id w) {:kind :design}
-            (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :fix-here}
-                                       {:health-id "invoice-resums" :to :declined
-                                        :why "changed my mind halfway down"}
-                                       {:health-id "half-migrated" :to :fix-here}]))))
-          "exactly once — two destinations for one observation is not a routing"))))
-
-(deftest spinning-out-invisible-incompleteness-is-vetoed
-  (with-health-baseline
-    (fn [w]
-      (is (thrown-with-msg?
-           clojure.lang.ExceptionInfo #"invisibly incomplete"
-           (ws/append-entry!
-            :brian (:id w) {:kind :design}
-            (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :fix-here}
-                                       {:health-id "half-migrated" :to :spin-out
-                                        :why "feels separate" :ref "FU-99"}]))))
-          "the one rule in /spin-out that is not a judgment call, enforced where
-           it cannot depend on remembering to be principled"))))
-
-(deftest invisible-incompleteness-may-still-constrain-or-be-fixed
-  (with-health-baseline
-    (fn [w]
-      (ws/append-entry!
-       :brian (:id w) {:kind :design}
-       (pr-str (design-routing 2 [{:health-id "invoice-resums" :to :declined
-                                   :why "cold corner"}
-                                  {:health-id "half-migrated" :to :constrains
-                                   :why "this change may not add a ninth unmigrated site"}])))
-      (is (ws/latest-entry :brian (:id w) :design)
-          "the veto is on deferring it, not on the observation existing"))))
-
-(deftest a-baseline-with-no-health-routes-vacuously
-  (with-tmp
-    (fn [_]
-      (let [w (ws/create! :brian {:external-refs []})]
-        (seed-baseline! w)
-        (ws/append-entry! :brian (:id w) {:kind :design} (pr-str (design-citing 2)))
-        (is (ws/latest-entry :brian (:id w) :design)
-            "every design record written before health existed still appends")))))
-
 (deftest a-design-may-not-cite-a-triage-entry-as-its-intent
-  ;; The same rule the baseline is held to, and for the same reason: a goal is
-  ;; one kind on every edge — citation, rooting and amendment — so a goal that
+  ;; A goal is one kind on every edge — citation, rooting and amendment — so a goal that
   ;; can be stated can always be amended rather than only abandoned.
   (with-tmp
     (fn [_]
@@ -914,19 +752,6 @@
              clojure.lang.ExceptionInfo #"not an :intent entry"
              (ws/append-entry! :brian (:id w) {:kind :design}
                                (pr-str (design-citing 2 9)))))))))
-
-(deftest design-citing-an-entry-that-is-not-a-baseline-is-refused
-  (with-tmp
-    (fn [_]
-      (let [w (ws/create! :brian {:external-refs []})]
-        (ws/append-entry! :brian (:id w) {:kind :intent} (pr-str an-intent))
-        (ws/append-entry! :brian (:id w) {:kind :note} "just a note")
-        (is (thrown? clojure.lang.ExceptionInfo
-                     (ws/append-entry! :brian (:id w) {:kind :design}
-                                       (pr-str (design-citing 2))))
-            "seq 2 exists, but it is a note — the ref must name a baseline.
-             The intent at seq 1 resolves, so the refusal can only be the
-             baseline's")))))
 
 (defn- phased-design-citing
   "A two-phase design on baseline `n`, with a seam that `phase` closes. Same

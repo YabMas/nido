@@ -1409,9 +1409,8 @@
           (is (nil? (:report d)) "and no report until the reader opens one"))))))
 
 (defn- design-ledger!
-  "Seed a workstream whose ledger a :design record may legally join: an :intent
-   at seq 1 and a :baseline at seq 2, the two entries check-baseline-citation!
-   makes every design cite. Returns the ws-id.
+  "Seed a workstream whose ledger a :design record of the older shape may legally join: an
+   :intent at seq 1 and a :baseline at seq 2, the two entries it cites. Returns the ws-id.
 
    The goal is appended FIRST because the survey now cites it, and a citation
    can only name an entry already on the ledger. That order is the record model

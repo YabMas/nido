@@ -81,14 +81,6 @@
     "What a record was written before, of the two things laying one model over another needs: the
      shared model, or a role naming its players. nil for a record written after both."
     {:signature [:=> [:catn [:record [:maybe :map]]] [:maybe [:enum :shared-model :role-players]]]})
-  (Operation undescribed-modules
-    "The modules a design adds to its baseline without saying what they hide and what the rest may
-     assume of them. A baseline derived from the two would list a module that hides nothing."
-    {:signature [:=> [:catn [:baseline Model] [:design Model]] [:vector :string]]})
-  (Operation undescribed-strata
-    "The strata a design adds to its baseline without saying what they provide or reading their
-     level. A baseline derived from the two would list a stratum it could not survey."
-    {:signature [:=> [:catn [:baseline Model] [:design Model]] [:vector :string]]})
   (Operation strata-of
     "The ids of the stratum elements a model lists, in its order: the :strata a record carrying
      that model states, for a record whose model is derived rather than authored."

@@ -73,8 +73,7 @@
 
 (Stratum ledger
   "A workstream's identity and entries, appended only when the cross-record checks hold — the
-   baseline a design cites, every health observation routed, a seam's phase planned — each append
-   committed as a core command after the ledger it was checked against, and read back by kind."
+   intent a design cites, a seam's phase planned — each append committed as a core command after the ledger it was checked against, and read back by kind."
   {:provided-by [record-workstream record-generation]
    :rests-on    [record-readings record-model record-vocabulary core-commit]})
 

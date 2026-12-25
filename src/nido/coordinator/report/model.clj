@@ -151,40 +151,6 @@
     (some #(and (= :role (:sort %)) (empty? (:plays %))) (get-in record [:model :elements]))
     :role-players))
 
-(defn ^{:malli/schema [:=> [:cat :Model :Model] [:vector :string]]}
-  undescribed-modules
-  "The ids of the modules `design` adds to `baseline` — a module the baseline does not hold as a
-   module — that do not say both what they hide and what the rest may assume of them, in the
-   design's order.
-
-   A design names a module its baseline already describes by id alone, and laid over the baseline
-   it keeps that description. A module it adds has none to keep, so a baseline derived from the two
-   would list a module that hides nothing, which no baseline may."
-  [baseline design]
-  (let [modules (into #{} (keep #(when (= :module (:sort %)) (:id %))) (:elements baseline))]
-    (into []
-          (comp (filter #(= :module (:sort %)))
-                (remove #(contains? modules (:id %)))
-                (remove #(and (:hides %) (:interface %)))
-                (map :id))
-          (:elements design))))
-
-(defn ^{:malli/schema [:=> [:cat :Model :Model] [:vector :string]]}
-  undescribed-strata
-  "The ids of the strata `design` adds to `baseline` that do not say what they provide or carry a
-   reading of their level, in the design's order.
-
-   The same obligation `undescribed-modules` holds a module to, for the same reason: a baseline
-   derived from the two would list a stratum that says nothing about itself, which no baseline may."
-  [baseline design]
-  (let [strata (into #{} (keep #(when (= :stratum (:sort %)) (:id %))) (:elements baseline))]
-    (into []
-          (comp (filter #(= :stratum (:sort %)))
-                (remove #(contains? strata (:id %)))
-                (remove #(and (:interface %) (some (fn [r] (= :stratified/level (:lens r))) (:readings %))))
-                (map :id))
-          (:elements design))))
-
 (defn ^{:malli/schema [:=> [:cat [:maybe :Model]] [:vector :string]]}
   strata-of
   "The ids of the stratum elements `model` lists, in its order — the :strata a record carrying this

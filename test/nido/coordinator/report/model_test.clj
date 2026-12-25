@@ -78,37 +78,6 @@
     (is (= :role-players (model/predates (with-role {}))) "a role naming no players was written before they were")
     (is (nil? (model/predates (with-role {:plays ["canvas.order/total"]}))))))
 
-(deftest a-design-describes-the-modules-it-adds
-  (let [baseline {:elements [{:id "agg" :sort :module :hides "summing order" :interface "a total"}
-                             {:id "total" :sort :operation}]
-                  :claims   []}]
-    (is (= [] (model/undescribed-modules
-               baseline {:elements [{:id "agg" :sort :module}
-                                    {:id "writer" :sort :module :hides "storage" :interface "store a total"}]
-                         :claims   []}))
-        "a module the baseline describes is named by id alone, and an added one that says both passes")
-    (is (= ["writer" "total"]
-           (model/undescribed-modules
-            baseline {:elements [{:id "writer" :sort :module :hides "storage"} {:id "total" :sort :module}]
-                      :claims   []}))
-        "an added module, and an operation restated as one, say what they hide and what they expose")))
-
-(deftest a-design-describes-the-strata-it-adds
-  (let [level    [{:lens :stratified/level :verdict :sound :because "one vocabulary"}]
-        baseline {:elements [{:id "records" :sort :stratum :interface "typed records" :readings level}]
-                  :claims   []}]
-    (is (= [] (model/undescribed-strata
-               baseline {:elements [{:id "records" :sort :stratum}
-                                    {:id "ledger" :sort :stratum :interface "entries" :readings level}]
-                         :claims   []}))
-        "a stratum the baseline describes is named by id alone, and an added one that says both passes")
-    (is (= ["ledger" "views"]
-           (model/undescribed-strata
-            baseline {:elements [{:id "ledger" :sort :stratum :interface "entries"}
-                                 {:id "views" :sort :stratum :readings level}]
-                      :claims   []}))
-        "an added stratum says what it provides and reads its level")))
-
 (deftest the-strata-of-a-model-are-its-stratum-elements-in-order
   (is (= ["records" "ledger"]
          (model/strata-of {:elements [{:id "records" :sort :stratum} {:id "agg" :sort :module}

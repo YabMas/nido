@@ -744,136 +744,38 @@
                   (into {} (map (juxt identity #(entry/parsed-of w %)))
                         (standing-reading/weighs :newest-choice)))))
 
-(defn- check-routes-total!
-  "Every health observation on the cited `baseline` is routed exactly once by
-   `record`, none is invented, and none the baseline marked invisibly incomplete is
-   spun out.
+(defn- check-design-intent!
+  "A :design record's :intent names what the task is for. The schema sees one record and
+   cannot resolve it, so the check belongs here — the one place that holds both the record
+   and the ledger it is joining.
 
-   This is what makes 'nothing is lost and nothing is smuggled' a property rather
-   than an intention. The baseline observes and does not route; the design routes
-   and cannot observe; so the only place the two can be reconciled is where both
-   are in hand, which is here.
-
-   The spin-out veto is the sharp one. Invisible incompleteness — a half-applied
-   invariant, a rule with silent exceptions — is exactly what must not be
-   deferred, and a veto that depends on remembering to be principled fires when
-   you are fresh and not when you are tired. The baseline flags it as an is-claim
-   about the code; the ledger refuses the deferral.
-
-   An unparseable baseline yields no observations and so checks vacuously — the
-   same degrade direction read-entry-at takes, and the right one: a record that
-   can no longer be read must not block the workstream from moving."
-  [baseline record]
-  (let [observed (into #{} (map :id) (:health baseline))
-        routed   (mapv :health-id (:routes record))
-        vetoed   (into #{} (comp (filter :invisibly-incomplete?) (map :id))
-                       (:health baseline))]
-    (when-let [unknown (seq (remove observed routed))]
-      (throw (ex-info (str "Design routes health observation(s) the cited baseline "
-                           "does not record: " (str/join ", " (sort unknown)))
-                      {:unknown (vec (sort unknown)) :observed (vec (sort observed))})))
-    (when-let [dupes (seq (for [[id n] (frequencies routed) :when (> n 1)] id))]
-      (throw (ex-info (str "Design routes health observation(s) more than once: "
-                           (str/join ", " (sort dupes)))
-                      {:duplicated (vec (sort dupes))})))
-    (when-let [missing (seq (remove (set routed) observed))]
-      (throw (ex-info (str "Design leaves health observation(s) unrouted: "
-                           (str/join ", " (sort missing))
-                           " — route each to :fix-here, :spin-out, :declined or "
-                           ":constrains")
-                      {:unrouted (vec (sort missing))})))
-    (when-let [spun (seq (for [r (:routes record)
-                               :when (and (= :spin-out (:to r))
-                                          (vetoed (:health-id r)))]
-                           (:health-id r)))]
-      (throw (ex-info (str "Design spins out health observation(s) the baseline "
-                           "marked invisibly incomplete: " (str/join ", " (sort spun))
-                           " — deferring these leaves the branch untrue")
-                      {:vetoed (vec (sort spun))})))))
-
-(defn- check-modules-described!
-  "A design adding a module to the baseline it cites says what that module hides and what the rest
-   may assume of it, and one adding a stratum says what it provides and reads its level. A module the baseline describes the design names by id alone, and keeps that
-   description; one it adds has none to keep, and a child forked from the design would take it
-   into a baseline that lists a module hiding nothing. Records from before the shared model are
-   left to the readers that refuse them."
-  [baseline record]
-  (when (and (contains? baseline :model) (contains? record :model))
-    (when-let [bare (seq (report-model/undescribed-modules (:model baseline) (:model record)))]
-      (throw (ex-info (str "Design adds " (str/join ", " bare) " to baseline entry " (:seq baseline)
-                           " without saying what each hides and what the rest may assume of it")
-                      {:seq (:seq baseline) :modules (vec bare)})))
-    (when-let [bare (seq (report-model/undescribed-strata (:model baseline) (:model record)))]
-      (throw (ex-info (str "Design adds " (str/join ", " bare) " to baseline entry " (:seq baseline)
-                           " without saying what each provides and reading its level")
-                      {:seq (:seq baseline) :strata (vec bare)})))))
-
-(defn- check-broken-ids-unclaimed!
-  "A design states no claim under an id it lists under :baseline :breaks. Under that id the
-   ledger holds the baseline's property, and the round reading the design then confirms the
-   property the change makes false on purpose; a replacement gets a name of its own. Records from
-   before the shared model carry no claim ids."
-  [record]
-  (when (contains? record :model)
-    (let [broken (set (report/broken-ids record))]
-      (when-let [reused (seq (distinct (filter broken (map :id (get-in record [:model :claims])))))]
-        (throw (ex-info (str "Design states " (str/join ", " reused) " as a claim and lists each under"
-                             " :baseline :breaks — name the claim that replaces a broken property"
-                             " apart from it")
-                        {:reused (vec reused)}))))))
-
-(defn- check-baseline-citation!
-  "A :design record's :baseline names the entry it was judged against, its
-   :routes answer that entry's health observations, and its :intent names what
-   the task is for. The schema sees one record and can resolve none of them, so
-   the check belongs here — the one place that holds both the record and the
-   ledger it is joining.
-
-   The intent citation accepts ONE kind. A triage report is not a goal: it
+   The citation accepts ONE kind. A triage report is not a goal: it
    proposes candidate directions — `report/Direction` calls each one a branch a
    human picks BETWEEN — so one report stands for several possible units, and
    reading it as one unit's goal collapses a fan-out into a scalar. It belongs to
    the workstream, which is what holds the units a triage gives rise to.
 
    Anything else is refused too, so a design can never cite a review, a blocker or
-   a baseline as the thing it is for.
-
-   Rejecting a dangling ref matters more than it looks: the baseline is the whole
-   yardstick, and a :seq pointing at nothing reads downstream exactly like one
-   pointing at a real record, so the design would appear to have been judged
-   against something when it had not been."
+   a baseline as the thing it is for."
   [w kind payload]
   (when (= :design kind)
-    (let [record (edn/read-string payload)]
-      (when-let [n (get-in record [:baseline :seq])]
-        (when-not (some #(and (= n (:seq %)) (= :baseline (:kind %))) (:entries w))
-          (throw (ex-info (str "Design cites baseline entry " n
-                               ", which is not a :baseline on this workstream")
+    (when-let [n (get-in (edn/read-string payload) [:intent :seq])]
+      (let [e (->> (:entries w) (filter #(= n (:seq %))) first)]
+        (when-not (= :intent (:kind e))
+          (throw (ex-info (str "Design cites intent entry " n
+                               ", which is not an :intent entry on this "
+                               "workstream")
                           {:seq n
-                           :baselines (->> (:entries w)
-                                           (filter #(= :baseline (:kind %)))
-                                           (mapv :seq))})))
-        (let [baseline (read-entry-at w n)]
-          (check-routes-total! baseline record)
-          (check-modules-described! baseline record)
-          (check-broken-ids-unclaimed! record)))
-      (when-let [n (get-in record [:intent :seq])]
-        (let [e (->> (:entries w) (filter #(= n (:seq %))) first)]
-          (when-not (= :intent (:kind e))
-            (throw (ex-info (str "Design cites intent entry " n
-                                 ", which is not an :intent entry on this "
-                                 "workstream")
-                            {:seq n
-                             :kind (:kind e)
-                             :citable (->> (:entries w)
-                                           (filter #(= :intent (:kind %)))
-                                           (mapv (juxt :seq :kind)))}))))))))
+                           :kind (:kind e)
+                           :citable (->> (:entries w)
+                                         (filter #(= :intent (:kind %)))
+                                         (mapv (juxt :seq :kind)))})))))))
 
 (defn- cites!
   "`record`'s citation at `path` names an entry of one of `kinds`, or nothing.
 
-   The rule `check-baseline-citation!` already applies to a design's :baseline
-   and :intent, factored out because `standing` walks four more edges and each
+   The rule `check-design-intent!` already applies to a design's :intent,
+   factored out because `standing` walks four more edges and each
    one has to be resolvable for the same reason: a :seq pointing at nothing
    reads downstream exactly like one pointing at a real record, so a retracted
    premise reached through a dangling edge would answer `no retraction found`
@@ -2000,7 +1902,7 @@
   [project w kind payload]
   (refuse-unguarded-clearance! kind)
   (refuse-design-between-phases! w kind)
-  (check-baseline-citation! w kind payload)
+  (check-design-intent! w kind payload)
   (check-standing-citations! w kind payload)
   (check-qa-citations! project w kind payload)
   (check-fork-citation! project w kind payload)
@@ -2192,7 +2094,7 @@
           ;; the checks are made inline before the same commit.
           (let [[ext payload] (report/entry-payload (:kind entry) content)
                 _     (refuse-design-between-phases! w (:kind entry))
-                _     (check-baseline-citation! w (:kind entry) payload)
+                _     (check-design-intent! w (:kind entry) payload)
                 _     (check-standing-citations! w (:kind entry) payload)
                 _     (check-qa-citations! project w (:kind entry) payload)
                 _     (check-fork-citation! project w (:kind entry) payload)
