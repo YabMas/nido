@@ -19,8 +19,8 @@
   "Everything `of` reads.
 
    Record facts — what the work records say, from `pipeline/status` and the ledger's closure:
-     :closed?    the workstream is settled: closed (not between phases), its band :done, or the
-                 core closed it.
+     :closed?    the workstream is settled: closed (not between phases), or, while the core asks
+                 the person nothing, its band :done or the core closed it.
      :band       the board band it sits in; :shipping is the merge lane's.
      :owed-by    who the position owes the next move to — :person :agent :machine :nobody.
      :activated? its position owes moves: nido's recipe runs on it (a person activated it), or it

@@ -1367,9 +1367,9 @@
    ({:state :awaiting}): its gate, built from no row but what the record and its sessions say of
    it — label, tag, links and origin as the board names them, :awaiting-gate as its stage — and
    its activity as its board row reads it (`with-status`). nil for one whose activity does not
-   need the person, whatever the core still holds open: a settled workstream asks nothing and has
-   nothing to wake, a ticket settled in Notion with no close on its ledger included. Of one its
-   ledger closed with any outcome but :between-phases nothing is read past the close that says so.
+   need the person. What the core still asks is asked whatever status its ticket was given, until
+   the workstream's own ledger closes it: of one closed with any outcome but :between-phases
+   nothing is read past the close that says so.
    One whose ledger holds an entry its status needs and cannot read is read off the core alone:
    what the core still asks is asked, and no other ask of its project loses its card to it."
   [project ws-id held]

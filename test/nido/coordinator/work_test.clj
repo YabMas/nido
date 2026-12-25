@@ -981,7 +981,7 @@
                   (is (= cards (count (#'work/asking-gates :brian))))
                   (is (= (pos? cards) (pos? @reads)) "a settled one's sessions are not read"))))))))))
 
-(deftest an-ask-left-open-on-a-ticket-settled-in-notion-makes-no-card
+(deftest an-ask-left-open-on-a-ticket-settled-in-notion-is-still-asked
   (with-tmp
     (fn [_]
       (with-redefs [nido.platform.project/list-projects
@@ -994,12 +994,14 @@
           (workstream/append-entry! :brian id {:kind :notion-status}
                                     (pr-str {:format :notion-status :page-id "p" :status "Done" :by :poller}))
           (is (contains? (nido.coordinator.work.core/asking :brian) id) "the core still holds the ask")
-          (is (= [:done :settled false] ((juxt :stage :engagement :needs-you) (row))))
-          (is (= [] (cards)) "a row that needs nobody makes no card")
-          (is (nil? (work/gate :brian id)) "nor does its pane")
-          (workstream/advance-stage! :brian id :in-progress :person)
-          (is (= [true [[id :ask]]] [(:needs-you (row)) (cards)])
-              "chosen back onto a stage, its ask is the person's again"))))))
+          (is (= [:done :parked-at-gate true] ((juxt :stage :engagement :needs-you) (row)))
+              "an agent waits for the answer, so its row still needs the person")
+          (is (= [[id :ask]] (cards)) "and is carded")
+          (is (= [id] (map :ws-id (work/gates :brian))) "in its project's own list too")
+          (is (= :ask (:needs (work/gate :brian id)) (:needs (:gate (work/workstream :brian id)))) "as its pane asks it")
+          (workstream/append-entry! :brian id {:kind :closed} (pr-str {:format :closed :outcome :done}))
+          (is (= [:settled false []] [(:engagement (row)) (:needs-you (row)) (cards)])
+              "until its own ledger closes it"))))))
 
 (deftest an-ask-on-a-ledger-that-cannot-be-read-is-still-shown
   (with-tmp

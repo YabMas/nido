@@ -368,6 +368,9 @@
    :establish-proposed) is :in-progress and the person's move whatever closed it — its own landing
    closes it before the person decides.
 
+   A row the core still asks the person about is not settled by its band: at :done by its ticket's
+   status or a stage choice, it needs them until they answer or its ledger closes it.
+
    A row whose change is in the landing queue carries it (:queued), settled or not: a work record may
    be closed by hand while its change is still queued.
 
@@ -401,6 +404,10 @@
             pos      (:position st)
             core-at  (when (= :intake (:at pos)) (:position core))
             core-closed? (get-in core [:state :closed?])
+            ;; An agent waits for the answer to what the core still asks, so only the ledger's own
+            ;; close settles the row over it: never a :done band alone, which a ticket's status in
+            ;; Notion or a stage choice gives.
+            asking?  (= :asking (:kind (:activity core)))
             ;; The person's Land is a grant the core holds until a merge spends it, never a
             ;; ledger record: until then the candidate is landing, the seat's move on nido's
             ;; instruction. Never a slice's: record-drain's `slice-position` places a slice
@@ -436,7 +443,8 @@
                               :stage      band
                               :dismissed? false
                               :position   placed)
-                       (coordination (obs (or (= :done band) (row-settled? ledger closed core-closed?))
+                       (coordination (obs (row-settled? ledger closed
+                                                        (and (or (= :done band) core-closed?) (not asking?)))
                                           band facts)))
           (not (contains? unrendered-bands band))
           (assoc :phase (phase-progress ledger standing-of))
