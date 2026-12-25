@@ -609,7 +609,8 @@
          told (some #(when (= since (:seq %)) %) cs)]
      (filterv (complement (set (:unbound told))) (:unbound (last cs))))))
 
-(defn- stated-generics
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe [:sequential :any]]]}
+  stated-generics
   "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
    canvas — nil, its generics being canvas edits the approval cites by commit."
   [d]
@@ -624,14 +625,19 @@
    Pattern stays wanted after the drain exits (D9) — and refuses an entry whose delta states no
    generic. `{:design n :commit sha}` — a canvas project — records the canvas-only commit that
    landed the claim, which the lane has checked; it stands nothing, the claim on main's canvas
-   keeping it wanted by itself. Refuses a closed drain, a seq that is no :design entry of it, and an approval with
-   neither or both of `:held` and `:commit`. Answers the :claim-approved seq."
+   keeping it wanted by itself. Refuses a closed drain, a seq that is no :design entry of it or not
+   the claim that waits on the person (`pending-claim`), and an approval with neither or both of
+   `:held` and `:commit`. Answers the :claim-approved seq."
   [project ws-id {:keys [design held commit]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when (ws/closure w) (refuse! (str ws-id " is closed") {:ws-id ws-id}))
                (when-not (= :design (entry-kind-at w design))
                  (refuse! (str "Entry " design " is not a :design on " ws-id) {:ws-id ws-id :design design}))
+               (when-not (= design (:seq (pending-claim w)))
+                 (refuse! (str "Design " design " is not the claim that waits on the person on " ws-id
+                               (if-let [p (pending-claim w)] (str ": that is design " (:seq p)) ", where none waits"))
+                          {:ws-id ws-id :design design}))
                (when (= (boolean held) (boolean commit))
                  (refuse! "A claim is approved as folded into a held design or as a landed canvas commit, one of them"
                           {:ws-id ws-id}))

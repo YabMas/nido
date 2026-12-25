@@ -28,11 +28,14 @@
     "The person's approval of a pending proposal: a :recipe carrying its recipe, whose seq is the new version. Refuses a proposal already approved or older than the current recipe. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq :any]] :any]})
   (Operation approve-claim!
-    "The person's approval of the drain's claim — the :design entry at seq `:design` — as design: a held claim's delta folded into the project's held design now and each holder its generics name stood in the project's standing design, in the same act, or the canvas commit that landed it cited. Refuses a seq that is no :design of the drain, a held claim stating no generic, neither or both forms, and a closed drain. Answers the :claim-approved seq."
+    "The person's approval of the drain's claim — the :design entry at seq `:design` — as design: a held claim's delta folded into the project's held design now and each holder its generics name stood in the project's standing design, in the same act, or the canvas commit that landed it cited. Refuses a seq that is not the claim pending on the drain, a held claim stating no generic, neither or both forms, and a closed drain. Answers the :claim-approved seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:approval :any]] :any]})
   (Operation pending-claim
     "The drain's claim waiting on the person: its newest :design entry stating :establishes written after its newest claim approval (or with none), stamped with :seq, or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation stated-generics
+    "The generics a :design entry's own delta states, or nil when it states none: what approving a claim a held design takes needs."
+    {:signature [:=> [:catn [:d [:maybe :map]]] [:maybe [:sequential :any]]]})
   (Operation claim-design
     "The :design entry the drain's newest claim approval cites — what the drain establishes — or nil while no claim is approved."
     {:signature [:=> [:catn [:w :any]] :any]})

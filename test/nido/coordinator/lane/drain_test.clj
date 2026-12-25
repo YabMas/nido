@@ -1483,7 +1483,15 @@
                   dsn (held-claim! d)]
               (testing "no canvas: a commit is refused, and the claim is folded into the held design"
                 (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no canvas" (lane/approve-claim! p d {:design dsn :commit "abcdef12"})))
-                (lane/approve-claim! p d {:design dsn})
+                (is (= {:standing :held :generics [{:says "Pure." :held-by "rule"}]} (lane/claim-landing p d dsn)))
+                (testing "a design that states no generic is not approvable, and is not said to be"
+                  (ws/append-entry! p d {:kind :design}
+                                    (pr-str (dissoc (ws/entry-at-seq p d dsn) :seq :at :design)))
+                  (let [bare (count (:entries (ws/read-ws p d)))]
+                    (is (= {:standing :missing} (lane/claim-landing p d bare)))
+                    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"states no generic" (lane/approve-claim! p d {:design bare}))))
+                  (ws/append-entry! p d {:kind :design} (pr-str (dissoc (ws/entry-at-seq p d dsn) :seq :at))))
+                (lane/approve-claim! p d {:design (count (:entries (ws/read-ws p d)))})
                 (is (contains? (:generics (rf/read-design p)) "pure")))
               (testing "with a canvas: the approval names the commit that landed it"
                 (fs/create-dirs (fs/path checkout "canvas"))
@@ -1697,8 +1705,22 @@
                   (land)
                   (let [c (commit "canvas/a.clj" (pure "A rule is pure.") (str "State the claim\n\nDrain: " d))]
                     (is (re-find #"main holds none" (str (:because (press d n)))) "one not on main yet landed nothing")
+                    ;; [claim-landing-is-what-approving-would-take]
+                    (is (= {:standing :missing} (lane/claim-landing p d n)))
                     (is (nil? (at)))
                     (land)
+                    (testing "a reading that failed is not a claim that is missing, and is not kept"
+                      (doseq [[v fail] {#'lane/materialize-canvas! (fn [& _] (throw (ex-info "jj timed out" {})))
+                                        #'lane/commit-facts        (fn [& _] (throw (ex-info "could not be read" {})))}]
+                        (with-redefs-fn {v fail}
+                          #(do (is (= {:standing :unread} (lane/claim-landing p d n)))
+                               (is (re-find #"main could not be read" (str (:because (press d n)))))))))
+                    (is (= {:standing :landed :commits [c] :generics [{:says "A rule is pure." :held-by "rule"}]}
+                           (lane/claim-landing p d n))
+                        "found once main moved, in the words the commit states")
+                    (is (= :landed (get-in (work/drain p d) [:claim :standing])) "as the drain's page reads it")
+                    (with-redefs [lane/claim-landings (fn [& _] (throw (ex-info "looked again" {})))]
+                      (is (= [c] (:commits (lane/claim-landing p d n))) "and not looked for again while main stands"))
                     (is (= {:decision :done} (press d n)))
                     (is (= [n c] ((juxt :design :commit) (at))))
                     (testing "a restated claim waits for a landing of its own"
@@ -1734,7 +1756,14 @@
                         (commit "canvas/e.clj" "(ns canvas.strata)\n(Pattern rule \"The rule.\" (Generic tight \"Tight.\" {}))\n" (str "And more for " d))
                         (land)
                         (is (re-find #"main holds several" (str (:because (press d m)))) "and two are the person's to tell apart")
-                        (is (= n (:design (at)))))))))
+                        (is (= [:several 2 nil] ((juxt :standing (comp count :commits) :generics) (lane/claim-landing p d m))))
+                        (is (= n (:design (at))))
+                        (let [one (first (:commits (lane/claim-landing p d m)))]
+                          (is (:ok (work/drain-act! p d :approve-claim (str m "@" one))) "the page's Approve names the commit it showed")
+                          (is (= [m one] ((juxt :design :commit) (at)))))
+                        (git "update-ref" "-d" "refs/remotes/origin/main")
+                        (when jj? (run "jj" "git" "import"))
+                        (is (= {:standing :unread} (lane/claim-landing p d m)) "a main that cannot be read is not one without it"))))))
               (finally (fs/delete-tree dir)))))))))
 
 (deftest a-drain-owing-none-is-given-no-graduation

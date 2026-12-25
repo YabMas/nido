@@ -554,6 +554,18 @@
                {:seq 2 :at "2026-12-04T09:20:00Z" :kind :recipe-proposed :by :coordinator
                 :summary "Recipe proposed: first cut"}]}))
 
+(defn- claiming-drain
+  "A drain whose first claim waits on the person, standing as `landing` says for approving."
+  [landing]
+  (let [claim (merge {:kind :claim :seq 3 :at "2026-12-04T09:20:00Z" :generics [] :commits []
+                      :summary "Handlers open connections in eleven places today, and three never close them. This makes the pool the only way to get one."}
+                     landing)]
+    (-> chartered-drain
+        (merge {:position :claim-proposed :steps {:current :claim} :proposals [] :claim claim
+                :needs (if (= :missing (:standing claim)) [] [claim])
+                :entries [{:seq 3 :at "2026-12-04T09:20:00Z" :kind :design :by :coordinator
+                           :summary "Handlers take a connection from the pool"}]}))))
+
 (def ^:private draining-drain
   (let [passed  {:status :converged :findings-remaining 0 :remaining-parked 0 :passed? true}
         gates   (:ready-gates drain-recipe)
@@ -682,6 +694,21 @@
                                proposal and a cleared slice. Land is primary only on the cleared
                                slice; the building one says why it cannot land."
                               draining-drain :overview)
+             (drain-tab-scene "overview, a claim to approve"
+                              "The claim in its own words, who holds it, and why: Approve takes exactly these."
+                              (claiming-drain {:standing :landed :commits ["3fa81c07d2e5b90c4417aa6e3fa81c07d2e5b90c"]
+                                               :generics [{:says "A handler that needs a connection takes it from the pool."
+                                                           :held-by "handler"}]})
+                              :overview)
+             (drain-tab-scene "overview, a claim that is not on main yet"
+                              "Shown, but owed by nobody here: no Approve, and the index does not count it."
+                              (claiming-drain {:standing :missing}) :overview)
+             (drain-tab-scene "overview, a claim several commits could be"
+                              "The person names one on the command line; the page never asks for a commit."
+                              (claiming-drain {:standing :several
+                                               :commits ["3fa81c07d2e5b90c4417aa6e3fa81c07d2e5b90c"
+                                                         "b90c4417aa6e3fa81c07d2e5b90c4417aa6e3fa8"]})
+                              :overview)
              (drain-tab-scene "overview, chartered and awaiting its first recipe"
                               "No census yet, so no progress; the proposal is the one move."
                               chartered-drain :overview)

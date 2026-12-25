@@ -1,9 +1,20 @@
 (ns canvas.coordinator.lane.drain
   "Self-spec: `nido.coordinator.lane.drain` — running a drain."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
+
+(Kind ClaimLanding
+  "Where a drain's waiting claim stands for approving: `:held`, stated in the design nido holds;
+   `:landed`, by the one commit on main that can have landed it; `:several`, more than one can;
+   `:missing`, none can; `:unread`, main could not be read. :generics are the claim in its own words,
+   known only of a claim held or landed; :commits what main holds of it."
+  [:map
+   [:standing [:enum :held :landed :several :missing :unread]]
+   [:commits {:optional true} [:vector :string]]
+   [:generics {:optional true} [:vector [:map [:says :string] [:held-by :string]]]]])
 
 (Module lane-drain
   "A drain's life: how a drain is started, how the coordinator's slice plan is recorded and when a
@@ -36,6 +47,7 @@
    a canvas-only commit on main naming the drain that replaces the generic with a law, planned by
    the coordinator as the drain's last slice; no close is taken until it is given or recorded. A
    design nido holds carries no rules, so its drains owe none."
+  {:child [ClaimLanding]}
   (Operation answer-misfit!
     "The coordinator answering an open misfit."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:misfit-seq :any] [:answer :any]] :any]})
@@ -45,6 +57,9 @@
   (Operation approve-claim!
     "The person approving the drain's claim as design, by where the project declares its design: folded into the held design where it has no canvas; in a canvas project, the canvas-only commit on main naming the drain that landed it, checked first — found on main when the approval names none, and refused unless exactly one can be it."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:approval :map]] :any]})
+  (Operation claim-landing
+    "Whether the drain's claim waiting on the person at a :design seq can be approved as things stand, and in what words it is stated: what a surface shows beside Approve. In a canvas project it is looked for on main once per main."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:design :int]] ClaimLanding]})
   (Operation canvas-landing-problem
     "Why a commit is not the canvas-only landing of a drain's claim — it changes nothing, changes beyond the spec dirs, or its message does not name the drain — or nil when it is."
     {:signature [:=> [:catn [:paths [:sequential :string]] [:spec-dirs [:sequential :string]] [:message :string] [:drain-id :string]] [:maybe :string]]})

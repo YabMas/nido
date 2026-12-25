@@ -244,3 +244,42 @@
                       :coverage nil))]
         (is (str/includes? (detail :unbatched) "moved out of every batch — still due"))
         (is (str/includes? (detail :live) "<p>moved out of every batch</p>"))))))
+
+(deftest a-waiting-claims-card-offers-approve-only-for-the-words-it-shows
+  ;; [waiting-claim-shown-in-its-own-words]
+  (with-tmp
+    (fn []
+      (let [d     (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "every rule pure"})
+            _     (ws/append-entry! p d {:kind :intent}
+                                    (pr-str {:format :intent :goal "Rules are pure." :done-when ["Every rule is pure."]}))
+            _     (ws/append-entry! p d {:kind :design}
+                                    (pr-str {:format :design :envisioned true :intent {:seq 2} :summary "Three rules read a clock."
+                                             :scope ["app"] :serves {} :argue [] :establishes {"rule" [1]}
+                                             :design {:elements {"rule" {:doc "The rule."}}}}))
+            n     (count (:entries (ws/read-ws p d)))
+            sha   (apply str (repeat 10 "3fa8"))
+            other (apply str (repeat 10 "b90c"))
+            words [{:says "A rule is pure." :held-by "rule"}]
+            show  (fn [landing] (let [v (view/drain p d {} {d landing})]
+                                  [(views/drain-fragment v :overview nil) (views/drains-fragment [v])]))]
+        (doseq [[landing arg] [[{:standing :held :generics words} (str n)]
+                               [{:standing :landed :commits [sha] :generics words} (str n "@" sha)]]
+                :let [[page index] (show landing)]]
+          (testing (:standing landing)
+            (is (str/includes? page (str "/approve-claim/" arg "?")) "approves what it shows")
+            (is (str/includes? page "<strong>A rule is pure.</strong>"))
+            (is (str/includes? page "held by rule"))
+            (is (str/includes? page "Three rules read a clock."))
+            (is (not (str/includes? page "not the claim&apos;s own words")))
+            (is (str/includes? index "</span> 1</td>") "the index counts it")))
+        (doseq [[landing why counted?] [[{:standing :missing} "the claim is not on main" false]
+                                        [{:standing :several :commits [sha other]} "nido drain:claim and :commit" true]
+                                        [{:standing :unread} "could not read main" false]]
+                :let [[page index] (show landing)]]
+          (testing (:standing landing)
+            (is (str/includes? page (str "Claim to approve #" n)) "shown all the same")
+            (is (str/includes? page why))
+            (is (str/includes? page "not the claim&apos;s own words"))
+            (is (not (str/includes? page "/approve-claim/")) "no button that would be refused")
+            (is (not (re-find #"<input" page)) "and no field for a commit")
+            (is (= counted? (str/includes? index "</span> 1</td>")))))))))

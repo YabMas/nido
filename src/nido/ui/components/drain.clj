@@ -314,13 +314,53 @@
               "Run autonomously")
     (c/button {"data-on:click" (drain-act d tab "mode" "supervised")} "Stay supervised")]])
 
+(defn- claim-card
+  "The drain's waiting claim: its own words and the reason for it, with Approve while the design nido
+   holds or one commit on main states it — approving that commit, whose words these are. Otherwise why it
+   cannot be approved here, over the change's summary, labelled as such."
+  [d tab {n :seq :keys [at summary standing generics commits]}]
+  (let [approvable? (contains? #{:held :landed} standing)]
+    [:div.drain-need
+     [:h3.drain-section-h (str "Claim to approve #" n)]
+     (if (seq generics)
+       (list (for [{:keys [says held-by]} generics]
+               (list [:p [:strong says]] [:p.meta (str "held by " held-by)]))
+             [:p summary])
+       (list [:p.meta "Summary of the change, not the claim's own words:"] [:p summary]))
+     [:p.meta (str "proposed " (ago at))]
+     [:p (case standing
+           (:held :landed)
+           (str "Approving makes it part of the project's design. The coordinator then proposes a recipe, "
+                "which comes to you as well; no code changes before you approve that.")
+           :several
+           (str "You cannot approve this here: main holds " (count commits) " commits that could be this claim, "
+                (str/join " and " (map #(subs % 0 12) commits)) ", and nido cannot tell which one is meant. "
+                "Name the right one on the command line, with nido drain:claim and :commit.")
+           :missing
+           (str "You cannot approve this yet: the claim is not on main. It lands there as a commit of its own "
+                "(in a project without a canvas, its design has to state it instead), "
+                "and then its words and the Approve button appear here.")
+           "You cannot approve this yet: nido could not read main, where the claim lands.")]
+     [:div.drain-acts
+      (when approvable?
+        (list (c/button {:emphasis :primary
+                         "data-on:click" (drain-act d tab "approve-claim"
+                                                    (str n (when (= :landed standing) (str "@" (first commits)))))}
+                        "Approve claim")
+              " "))
+      (c/link-button {:href (ws-href d (:ws-id d))} "Ask for changes")]]))
+
 (defn- drain-needs-section [d tab]
-  (let [needs (:needs d)]
+  ;; a claim main does not hold yet is owed by nobody here, and shown all the same
+  (let [claim (:claim d)
+        needs (cond->> (:needs d)
+                (and claim (not-any? #(= :claim (:kind %)) (:needs d))) (cons claim))]
     (if (seq needs)
       [:section.drain-section
        [:h2 "Needs you"]
        (for [n needs]
          (case (:kind n)
+           :claim      (claim-card d tab n)
            :escalation (escalation-card d n)
            :proposal   (drain-proposal-card d tab n)
            :land       (land-card d tab n)

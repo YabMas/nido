@@ -572,19 +572,21 @@
       (not (str/includes? message drain-id)) (str "its message does not name the drain " drain-id))))
 
 (defn- commit-facts
-  "`{:on-main? :paths :message}` of commit `id` in the project's repository."
+  "`{:on-main? :paths :message}` of commit `id` in the project's repository. Refused (:unread) when
+   its paths or its message could not be read, which is not a commit that changes or says nothing."
   [project id]
-  (let [dir (project-dir project)
-        jj? (jj-repo? dir)
-        run #(let [r (sh dir %)] (when (zero? (:exit r)) (:out r)))]
+  (let [dir  (project-dir project)
+        jj?  (jj-repo? dir)
+        run  #(let [r (sh dir %)] (when (zero? (:exit r)) (:out r)))
+        read #(or (run %) (refuse! (str "Commit " id " could not be read") :unread {:commit id}))]
     (if jj?
       {:on-main? (not (str/blank? (run ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
                                         (str id " & ::main@origin") "-T" "commit_id"])))
-       :paths    (vec (remove str/blank? (str/split-lines (str (run ["jj" "--ignore-working-copy" "diff" "-r" (str id) "--name-only"])))))
-       :message  (str (run ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str id) "-T" "description"]))}
+       :paths    (vec (remove str/blank? (str/split-lines (read ["jj" "--ignore-working-copy" "diff" "-r" (str id) "--name-only"]))))
+       :message  (read ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str id) "-T" "description"])}
       {:on-main? (some? (run ["git" "merge-base" "--is-ancestor" (str id) "origin/main"]))
-       :paths    (vec (remove str/blank? (str/split-lines (str (run ["git" "diff-tree" "--no-commit-id" "--name-only" "-r" (str id)])))))
-       :message  (str (run ["git" "log" "-1" "--format=%B" (str id)]))})))
+       :paths    (vec (remove str/blank? (str/split-lines (read ["git" "diff-tree" "--no-commit-id" "--name-only" "-r" (str id)]))))
+       :message  (read ["git" "log" "-1" "--format=%B" (str id)])})))
 
 (defn- canvas-landing!
   "Refuse `commit` unless it is a canvas-only landing of drain `drain-id` on main, the way the
@@ -648,33 +650,52 @@
     (into {} (within tops nil))))
 
 (defn- canvas-generics
-  "The Generics the project's whole canvas writes at `rev` (`generics-in`), or nil when the revision or
-   a file of it does not read, which says nothing of what it writes."
+  "The Generics the project's whole canvas writes at `rev` (`generics-in`), or nil when a file of it
+   holds text that is no Clojure, as it will at every reading. Throws when the revision or a file of
+   it could not be fetched, which says nothing of what it writes."
   [project rev]
-  (try
-    (when-let [{:keys [dir done!]} (materialize-canvas! project rev)]
-      (try (into {} (for [spec (spec-dirs project), path (sort (fs/glob (fs/path dir spec) "**.clj"))
-                          generic (generics-in (slurp (str path)))]
-                      generic))
-           (finally (done!))))
-    (catch Exception _ nil)))
+  (let [{:keys [dir done!]} (or (materialize-canvas! project rev)
+                                (refuse! (str "The canvas at " rev " could not be read") :unread {:commit rev}))]
+    (try
+      (let [texts (vec (for [spec (spec-dirs project), path (sort (fs/glob (fs/path dir spec) "**.clj"))]
+                         (slurp (str path))))]
+        (try (into {} (map generics-in) texts)
+             (catch Exception _ nil)))
+      (finally (done!)))))
 
-(defn- states-claim?
-  "Whether commit `id` writes or changes a Generic held by one of the elements `holders` names by id:
-   one its canvas holds, whole, and its parent's does not, or states otherwise. That is the change
-   that lands a drain's claim, as against any other canvas change naming the drain — another
-   element's Generic, or one that is only moved. A canvas that does not read, before or after,
-   states nothing."
+(def ClaimLanding
+  "Where a drain's waiting claim stands for approving: `:held`, stated in the design nido holds;
+   `:landed`, by the one commit on main that can have landed it; `:several`, more than one can;
+   `:missing`, none can, or the design nido holds is given no generic by it; `:unread`, main could
+   not be read. :generics are the claim in its own words, known only of a claim held or landed;
+   :commits what main holds of it."
+  [:map
+   [:standing [:enum :held :landed :several :missing :unread]]
+   [:commits {:optional true} [:vector :string]]
+   [:generics {:optional true} [:vector [:map [:says :string] [:held-by :string]]]]])
+
+(defn- generics-stated
+  "The Generics held by one of the elements `holders` names by id that commit `id` writes or changes,
+   each `{:says :held-by}`, its statement and its holder's own name: one its canvas holds, whole, and
+   its parent's does not, or states otherwise. Stating one is what lands a drain's claim, as against
+   any other canvas change naming the drain — another element's Generic, or one that is only moved.
+   Empty when it states none; a canvas that is no Clojure, before or after, states nothing. Throws
+   when either could not be fetched."
   [project id holders]
   (let [held   (fn [rev] (some->> (canvas-generics project rev) (filter (fn [[[owner]]] (holders owner))) (into {})))
         after  (held id)
         before (when (seq after) (held (if (jj-repo? (project-dir project)) (str "latest(" id "-)") (str id "^"))))]
-    (boolean (when before (some (fn [[k statement]] (not= statement (get before k))) after)))))
+    (vec (when before
+           (for [[[owner _ :as k] statement] (sort-by key after)
+                 :when (not= statement (get before k))]
+             {:says    (str (first (filter string? statement)))
+              :held-by (last (str/split owner #"/"))})))))
 
 (defn- claim-landings
   "The commits on main that can have landed the claim drain `drain-id` holds at :design seq `design`,
-   newest first: canvas-only, naming the drain (`canvas-landing-problem`), writing or changing a
-   generic held by an element that :design establishes (`states-claim?`), committed no earlier than
+   newest first, each `{:commit :generics}` with the generics it states — or nil when main, or any
+   commit on it that may be one, could not be read: canvas-only, naming the drain
+   (`canvas-landing-problem`), writing or changing a generic held by an element that :design establishes (`generics-stated`), committed no earlier than
    it was written, and cited by no approval or graduation of the drain already."
   [project drain-id design]
   (let [dir   (project-dir project)
@@ -682,22 +703,73 @@
         d     (ws/entry-at-seq project drain-id design)
         holds (into #{} (map str) (keys (:establishes d)))
         since (some-> (:at d) str java.time.Instant/parse .getEpochSecond)
-        cited (keep :commit (mapcat #(ws/entries-of project drain-id %) [:claim-approved :graduated]))
-        r     (when since
+        cited (keep :commit (mapcat #(ws/entries-of project drain-id %) [:claim-approved :graduated]))]
+    (try
+      (let [r (when since
                 (sh dir (if (jj-repo? dir)
                           ["jj" "--ignore-working-copy" "log" "--no-graph"
                            "-r" (str "::main@origin & description(substring:" (pr-str (:id w)) ")")
                            "-T" "commit_id ++ \" \" ++ committer.timestamp().format(\"%s\") ++ \"\\n\""]
                           ["git" "log" "--fixed-strings" (str "--grep=" (:id w)) "--format=%H %ct" "origin/main"])))]
-    (vec (when (and r (zero? (:exit r)))
-           (for [l     (str/split-lines (:out r))
-                 :let  [[id at] (str/split (str/trim l) #" ")
-                        at      (some-> at parse-long)]
-                 :when (and at (<= since at) (not-any? #(str/starts-with? id (str %)) cited)
-                            (let [{:keys [paths message]} (commit-facts project id)]
-                              (and (nil? (canvas-landing-problem paths (spec-dirs project) message drain-id))
-                                   (states-claim? project id holds))))]
-             id)))))
+        (when (and r (zero? (:exit r)))
+          (vec (for [l     (str/split-lines (:out r))
+                     :let  [[id at] (str/split (str/trim l) #" ")
+                            at      (some-> at parse-long)]
+                     :when (and at (<= since at) (not-any? #(str/starts-with? id (str %)) cited))
+                     :let  [{:keys [paths message]} (commit-facts project id)
+                            stated (when (nil? (canvas-landing-problem paths (spec-dirs project) message drain-id))
+                                     (generics-stated project id holds))]
+                     :when (seq stated)]
+                 {:commit id :generics stated}))))
+      (catch Exception _ nil))))
+
+(defn- main-commit
+  "The commit the project's main sits on at origin, as its checkout knows it, or nil unread."
+  [project]
+  (let [dir (project-dir project)
+        r   (sh dir (if (jj-repo? dir)
+                      ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"]
+                      ["git" "rev-parse" "--verify" "--quiet" "origin/main"]))]
+    (when (zero? (:exit r)) (not-empty (str/trim (:out r))))))
+
+(defn- find-landing
+  "Where the claim drain `drain-id` holds at :design seq `design` stands now (`ClaimLanding`): the one
+   reading a surface shows Approve by (`claim-landing`) and `approve-claim!` takes it by."
+  [project drain-id design]
+  (if (canvas-project? project)
+    (let [found (claim-landings project drain-id design)]
+      (cond (nil? found)   {:standing :unread}
+            (empty? found) {:standing :missing}
+            (next found)   {:standing :several :commits (mapv :commit found)}
+            :else          {:standing :landed :commits [(:commit (first found))] :generics (:generics (first found))}))
+    (let [stated (drain/stated-generics (ws/entry-at-seq project drain-id design))]
+      (if (seq stated)
+        {:standing :held :generics (vec (for [[_ g] stated] {:says (str (:doc g)) :held-by (str (:owner g))}))}
+        {:standing :missing}))))
+
+(defonce ^:private !landings
+  ;; [project drain design-seq spec-dirs] → {:main commit :landing find-landing's answer}: what main
+  ;; held of a waiting claim at the newest main it was looked for on. Main's history and a :design
+  ;; entry never change, so the answer stands until main moves; one that could not be read is not kept.
+  (atom {}))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] :ClaimLanding]}
+  claim-landing
+  "Whether the claim drain `drain-id` holds at :design seq `design`, waiting on the person, can be
+   approved as things stand, and in what words it is stated (`find-landing`): approvable, naming no
+   commit, exactly while it stands :held or :landed. A canvas project's is looked for once per main."
+  [project drain-id design]
+  (if-not (canvas-project? project)
+    (find-landing project drain-id design)
+    (let [k    [(name project) drain-id design (vec (spec-dirs project))]
+          main (main-commit project)
+          kept (get @!landings k)]
+      (cond
+        (nil? main)            {:standing :unread}
+        (= main (:main kept)) (:landing kept)
+        :else (let [l (find-landing project drain-id design)]
+                (when-not (= :unread (:standing l)) (swap! !landings assoc k {:main main :landing l}))
+                l)))))
 
 ;; ── the graduation's commit ─────────────────────────────────────────────────
 
@@ -777,28 +849,39 @@
    as design, before any recipe (D6, D8). A project whose design nido holds folds the entry's delta
    into the held design now. A canvas project's claim has landed on main as its own canvas-only
    commit naming the drain, given as `:commit`, which is checked: on main, changing only the spec
-   dirs, its message naming the drain. With none given, as the dashboard's button gives none, it is
-   the one commit on main that can have landed it (`claim-landings`), and refused when there is none
-   or more than one. Answers the :claim-approved seq."
+   dirs, its message naming the drain. With none given, as the dashboard's button gives none, the
+   claim is taken exactly where `find-landing` finds it stated once — in the held design, or by one
+   commit on main — and refused, saying why, wherever it does not. Answers the :claim-approved seq."
   [project drain-id {:keys [design commit]}]
-  (if (canvas-project? project)
-    (let [found  (when-not commit (claim-landings project drain-id design))
-          commit (or commit (when (= 1 (count found)) (first found)))]
-      (when-not commit
-        (refuse! (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
-                      drain-id ", which the approval names as :commit — "
-                      (if (seq found)
-                        (str "and main holds several since the claim was written: " (str/join ", " (map #(subs % 0 12) found)))
-                        (str "and main holds none since the claim was written that writes or changes "
-                             "the claim itself, the Generic its holder owns")))
-                 :no-commit {:ws-id drain-id}))
-      (canvas-landing! project drain-id commit "the drain's claim landing" :not-a-claim-landing)
-      (drain/approve-claim! project drain-id {:design design :commit (str commit)}))
-    (do
-      (when commit
-        (refuse! (str (name project) " has no canvas: its claim is folded into the design nido holds, with no commit")
-                 :commit-without-canvas {:ws-id drain-id}))
-      (drain/approve-claim! project drain-id {:design design :held true}))))
+  (let [canvas? (canvas-project? project)
+        {:keys [standing commits]} (when-not commit (find-landing project drain-id design))
+        commit  (or commit (when (= :landed standing) (first commits)))
+        by-hand (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
+                     drain-id ", which the approval names as :commit — ")]
+    (cond
+      (and commit (not canvas?))
+      (refuse! (str (name project) " has no canvas: its claim is folded into the design nido holds, with no commit")
+               :commit-without-canvas {:ws-id drain-id})
+
+      commit
+      (do (canvas-landing! project drain-id commit "the drain's claim landing" :not-a-claim-landing)
+          (drain/approve-claim! project drain-id {:design design :commit (str commit)}))
+
+      (= :held standing)
+      (drain/approve-claim! project drain-id {:design design :held true})
+
+      (not canvas?)
+      (refuse! (str "Design " design " states no generic: there is no claim to establish") :no-generic {:ws-id drain-id :design design})
+
+      :else
+      (refuse! (str by-hand
+                    (case standing
+                      :unread  "and main could not be read to find it: try again"
+                      :several (str "and main holds several since the claim was written: "
+                                    (str/join ", " (map #(subs % 0 12) commits)))
+                      (str "and main holds none since the claim was written that writes or changes "
+                           "the claim itself, the Generic its holder owns")))
+               :no-commit {:ws-id drain-id}))))
 
 (declare close-as!)
 

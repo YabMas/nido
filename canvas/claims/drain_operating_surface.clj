@@ -7,7 +7,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drain :refer [land! lane-drain reject!]]
+            [canvas.coordinator.lane.drain :refer [claim-landing land! lane-drain reject!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
             [canvas.coordinator.record.drain :refer [drain-position drain-standing misfits proposals recipes record-census! reject-proposal! slice-position]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable]]
@@ -36,7 +36,7 @@
   {:evidence "round" :owner coordinator-work :reads [drain coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value
-  "Each drain value carries one next move — an owner, and words saying why — derived from the value alone, so that whoever it names can act now. A decision the drain owes the person comes before everything. Then whatever must move before any slice's own progress does: the coordinator's work under way, a claim or recipe still to be written or approved, an open misfit, an unbound instance, a slice waiting to be cleared, a census that could not be read, or the drain's close or a cleared slice's landing that nido has yet to start itself. Then the slices in flight, named with what each is doing — a landing under way is its slice's own. With none in flight it is nido's while a first census under the recipe is due or a plan would start, and otherwise the coordinator's. A closed or landed slice is never the reason."
+  "Each drain value carries one next move — an owner, and words saying why — derived from the value alone, so that whoever it names can act now. A decision the drain owes the person comes before everything. Then whatever must move before any slice's own progress does: the coordinator's work under way, a claim still to be written or to reach main, a recipe still to be written, an open misfit, an unbound instance, a slice waiting to be cleared, a census that could not be read, or the drain's close or a cleared slice's landing that nido has yet to start itself. Then the slices in flight, named with what each is doing — a landing under way is its slice's own. With none in flight it is nido's while a first census under the recipe is due or a plan would start, and otherwise the coordinator's. A closed or landed slice is never the reason."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value-poll-read-from-source-drain
@@ -48,12 +48,20 @@
   {:evidence "round" :owner ui-views :reads [drain-page ui-views] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-carries-each-decision
-  "A drain value's :needs is exactly its open escalations (the drain's and those of its slices not closed), its pending proposals, each cleared slice record-workstream's slice-unlandable admits that [positions-owed-by-mode] places as the person's move, and its close while that claim places its exhausted position as the person's; and, on a drain whose autonomy lapsed, the offer to run autonomously under the current version. Each is a Need tagged by its :kind."
+  "A drain value carries the claim waiting on the person as :claim, whether or not it can be approved yet. Its :needs is exactly its waiting claim while the person can decide it — stated in the design nido holds, or on main, by one commit or by several they tell apart — its open escalations (the drain's and those of its slices not closed), its pending proposals, each cleared slice record-workstream's slice-unlandable admits that the pipeline places as the person's move, and its close while the pipeline places its exhausted position as the person's; and, on a drain whose autonomy lapsed, the offer to run autonomously under the current version. Each is a Need tagged by its :kind."
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain canvas.coordinator.view.drains/Need] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-carries-each-decision-cards
-  "The Overview shows a Needs you section only while :needs holds an item, one card per item with what deciding it needs beside its buttons: an escalation's question and options, answered on the workstream that raised it; a proposal's reason, a count of lines added and removed per recipe field, its full diff behind a control, Approve and Reject with a reason; a slice's checks, its batch, the PR its ledger records or the words \"no PR recorded\" when it records none, and the instances moved off its batch, with Land; the census at zero, with Close; the lapsed and current claims, with Run autonomously and Stay supervised."
+  "The Overview shows a Needs you section only while :needs holds an item or a claim waits, one card per item with what deciding it needs beside its buttons: a waiting claim, in its own words, the one card :needs may not hold; an escalation's question and options, answered on the workstream that raised it; a proposal's reason, a count of lines added and removed per recipe field, its full diff behind a control, Approve and Reject with a reason; a slice's checks, its batch, the PR its ledger records or the words \"no PR recorded\" when it records none, and the instances moved off its batch, with Land; the census at zero, with Close; the lapsed and current claims, with Run autonomously and Stay supervised."
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
+
+(Claim waiting-claim-shown-in-its-own-words
+  "A drain's waiting claim is a card on its Overview whether or not it can be approved yet. While the design nido holds states it, or exactly one commit on main can have landed it, the card gives the claim's own words, who holds it and its design's reason, and offers Approve, which approves those words: that design, or that commit. Otherwise it offers no Approve and says why — the claim is not on main yet, several commits could be it and the person names one on the command line, or main could not be read — over its design's summary, labelled as not the claim's words. It never asks for a commit."
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
+
+(Claim claim-landing-is-what-approving-would-take
+  "claim-landing answers a drain's waiting claim :held or :landed exactly when approve-claim!, naming no commit, would take it on the same main and registry, with the words it would approve: the held design's, or those the one commit it would cite states."
+  {:evidence "round" :owner lane-drain :reads [claim-landing canvas.coordinator.lane.drain/approve-claim!] :kind "guarantee" :source "judged"})
 
 (Claim land-shown-beside-its-checks
   "Wherever the page offers Land on a slice it shows beside it the three checks lane-drain's land! makes — every rested-on plan landed, the slice's newest review of its batch passed (with its status and the findings remaining and parked), and the coordinator's clearance — and the recipe's ready gates as one list under that review's one overall verdict, with no pass or fail shown per gate. Land is offered only on a slice that is not closed, and only while record-workstream's slice-unlandable answers nil; it is the primary button only on a cleared slice. An uncleared slice slice-unlandable admits gets Land only as an override inside a menu, behind a confirm naming the coordinator's clearance as the check not passed. A slice slice-unlandable refuses shows its reason and no Land."

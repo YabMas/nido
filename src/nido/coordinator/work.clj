@@ -4611,15 +4611,29 @@
   (let [w (cws/read-ws project ws-id)]
     (cons ws-id (when (and w (rdrain/drain? w)) (map :ws-id (rdrain/slices w))))))
 
+(defn- claim-landings
+  "Where the waiting claim of each drain of `ws-ids` that has one stands for approving, keyed by
+   ws-id (`lane-drain/claim-landing`). One whose reading throws is left out."
+  [project ws-ids]
+  (into {}
+        (for [id ws-ids
+              :let [l (try (some->> (cws/read-ws project id) rdrain/pending-claim :seq
+                                    (drain-lane/claim-landing project id))
+                           (catch Exception _ nil))]
+              :when l]
+          [id l])))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   drain
   "One drain as its page shows it: view-drains' value with what runs on the drain and on each of
-   its slices, composed from view-activity's reading of each row as the board composes it — and
+   its slices, composed from view-activity's reading of each row as the board composes it, and
+   where its waiting claim stands for approving (`lane-drain/claim-landing`) — and
    :take, the person's newest take of its census in this process ({:running? :started-at :outcome
    :at}, `drain-census!`), when there is one; nil when it is no drain."
   [project ws-id]
   (let [project (keyword (name project))]
-    (some-> (drains-view/drain project ws-id (drain-observed project (drain-ids project ws-id)))
+    (some-> (drains-view/drain project ws-id (drain-observed project (drain-ids project ws-id))
+                               (claim-landings project [ws-id]))
             (cond-> (get @!censuses [(name project) ws-id])
               (assoc :take (get @!censuses [(name project) ws-id]))))))
 
@@ -4627,15 +4641,17 @@
   drains
   "Every open drain, as the drains index shows it (`view.drains`), across every project — or the
    one `scope` names, when it names one other than \"all\" — with what runs on each and its
-   slices. A project whose drains cannot be read is listed with why, as {:project p :unreadable
+   slices, and where its waiting claim stands. A project whose drains cannot be read is listed with why, as {:project p :unreadable
    message}, never as having none."
   [scope]
   (vec (mapcat (fn [[pname _]]
                  (when (or (nil? scope) (= "all" scope) (= scope pname))
                    (let [project (keyword pname)]
                      (try
-                       (let [ids (mapcat #(drain-ids project %) (source-drain/open-drains project))]
-                         (drains-view/drains project (drain-observed project ids)))
+                       (let [open (source-drain/open-drains project)]
+                         (drains-view/drains project
+                                             (drain-observed project (mapcat #(drain-ids project %) open))
+                                             (claim-landings project open)))
                        (catch Throwable t
                          [{:project pname :unreadable (or (ex-message t) (str (class t)))}])))))
                (project/list-projects))))
@@ -4765,8 +4781,8 @@
    drain marked done: :approve the recipe proposal whose seq is `arg`, :reject the proposal `arg`
    names as `<seq> <reason>` — its seq, then the person's reason — :land the slice `arg`, :mode
    set the drain's mode to `arg`, autonomous or supervised (`lane-drain/set-mode!`),
-   :approve-claim the drain's claim — `arg` the :design seq, then, in a canvas project, the
-   canvas-only commit that landed it (`lane-drain/approve-claim!`) — or
+   :approve-claim the drain's claim — `arg` the :design seq, then, after a space or an @, the
+   canvas-only commit that landed it where the person was shown or names one (`lane-drain/approve-claim!`) — or
    :close the drain, which closes it in the core too (`lane-drain/close!`, handed the drain-core
    map; every close of a drain comes through here) — `arg`, when given, the commit that graduated
    its computed generics to laws (D9). Answers {:ok result} or {:refused message}: a
@@ -4777,7 +4793,7 @@
       {:ok (case act
              :approve (drain-lane/approve! project ws-id (parse-long (str arg)))
              :approve-claim
-             (let [[_ n commit] (re-matches #"\s*(\d+)\s*(\S*)\s*" (str arg))]
+             (let [[_ n commit] (re-matches #"\s*(\d+)(?:[\s@]+(\S*))?\s*" (str arg))]
                (when-not n
                  (throw (ex-info "Name the claim to approve: its :design seq, then the commit that landed it where the project has a canvas" {})))
                (drain-lane/approve-claim! project ws-id (cond-> {:design (parse-long n)}

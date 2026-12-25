@@ -22,6 +22,7 @@
    and :why where its status is :exempt), :tally (instances per status, and :total), :misfits
    (every one, open or answered), :residue (the due instances no started batch holds, each with
    where it was moved), :moved-out (those moved out of every batch and still due), :escalations,
+   :claim (the claim waiting on the person, a claim Need, whether or not it can be approved yet),
    :needs (the decisions owed the person, each a Need), :next (:owner :why :slices), :entries
    (the drain's ledger, oldest first), :mode (record-drain's `autonomy`)."
   (:require
@@ -37,14 +38,23 @@
    given. A workstream absent from it has nothing running."
   [:map-of :string [:map [:engagement :keyword]]])
 
+(def Landings
+  "Where each drain's waiting claim stands for approving, keyed by ws-id: what lane-drain's
+   claim-landing answered in the work plane, trusted as given. A drain absent from it reads as one
+   whose claim could not be looked for."
+  [:map-of :string [:map [:standing :keyword]]])
+
 (def Need
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
-   needs: an escalation its workstream and every question it asks, each with its context,
+   needs: a claim its :design seq, the reason its :design gives, where it stands for approving, its
+   own words where they are known, and the commits on main that can have landed it; an escalation its workstream and every question it asks, each with its context,
    recommendation and full options; a proposal its seq, reason, lines
    added and removed per recipe field, and its diff; a landing its slice, checks, batch, PR (nil
    where the slice's ledger records none) and the instances moved off its batch; a close the
    census at zero; a lapsed autonomy the claim it lapsed from and the current one."
   [:multi {:dispatch :kind}
+   [:claim      [:map [:kind [:= :claim]] [:seq :int] [:at :any] [:summary :any] [:standing :keyword]
+                 [:generics [:vector :map]] [:commits [:vector :string]]]]
    [:escalation [:map [:kind [:= :escalation]] [:ws-id :string] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
    [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:instances :any]
@@ -305,8 +315,29 @@
   [project w v]
   (when v (vec (get-in (ws/entry-at-seq project (:id w) v) [:recipe :ready-gates]))))
 
+(defn- waiting-claim
+  "The claim of drain `w` waiting on the person (record-drain's `pending-claim`) as a claim Need,
+   standing as `landing` says — :unread where nothing was handed in — or nil: none waits, or the
+   drain is closed."
+  [w landing]
+  (when-let [d (when-not (ws/closure w) (drain/pending-claim w))]
+    {:kind     :claim
+     :seq      (:seq d)
+     :at       (:at d)
+     :summary  (:summary d)
+     :standing (:standing landing :unread)
+     :generics (vec (:generics landing))
+     :commits  (vec (:commits landing))}))
+
+(defn- claim-owed?
+  "Whether the waiting `claim` is the person's to decide now: stated in the held design, or on main
+   — by several commits too, which they tell apart. One main does not hold yet is not."
+  [claim]
+  (contains? #{:held :landed :several} (:standing claim)))
+
 (defn- needs
-  "The decisions drain `w` owes the person: its open escalations, its pending proposals, each
+  "The decisions drain `w` owes the person: its waiting `claim` while it is theirs to decide
+   (`claim-owed?`), its open escalations, its pending proposals, each
    cleared slice slice-unlandable admits that record-drain places as the person's move
    (:slice-cleared — never one whose landing is under way, nor one nido lands on an autonomous
    drain), its close while its position is :drain-exhausted — never while a proposal is pending,
@@ -314,10 +345,11 @@
    closes at :drain-closing — and, on a
    drain whose autonomy lapsed with a newer recipe, the offer to run autonomously under the
    current version. None once the drain is closed: a closed drain owes no decision."
-  [project w escs pending slices]
+  [project w claim escs pending slices]
   (if (ws/closure w)
    []
    (vec (concat
+        (when (claim-owed? claim) [claim])
         (for [e escs] (merge {:kind :escalation} e))
         (for [p pending]
           {:kind :proposal :seq (:seq p) :reason (:reason p) :at (:at p)
@@ -334,12 +366,12 @@
   "Who owes the drain's next move, read from the value alone: the owner of the first row that
    holds — (1) the person while :needs holds an item; (2) what stands before any slice's own
    progress: the coordinator while its conductor works, it owes a claim or a recipe, a misfit is
-   open, the newest reading holds an unbound instance, a slice is ready to clear or the last poll
-   of its census failed, the person while its claim awaits approval, and nido while it closes the
-   drain or lands a slice in flight; (3) the slices in flight; (4) nido awaiting the first census
+   open, the newest reading holds an unbound instance, a slice is ready to clear, its waiting claim
+   is not on main or the last poll of its census failed, and nido while main could not be read for
+   that claim, while it closes the drain or lands a slice in flight; (3) the slices in flight; (4) nido awaiting the first census
    under the recipe; (5) nido awaiting the start of the plan the source would start; (6) else the
    coordinator, naming the instances moved out of every batch and still due when there are any."
-  [{:keys [ws-id needs position slices misfits poll next-start readings version observed moved-out census]}]
+  [{:keys [ws-id needs claim position slices misfits poll next-start readings version observed moved-out census]}]
   (let [conductor (get observed ws-id)
         flying    (filter in-flight? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)
@@ -353,7 +385,9 @@
       (= :claim-owed position)
       {:owner :coordinator :why "the coordinator envisions the drain's claim"}
       (= :claim-proposed position)
-      {:owner :person :why "the drain's claim awaits your approval as design"}
+      (if (= :unread (:standing claim))
+        {:owner :nido :why "nido could not read main, where the drain's claim lands"}
+        {:owner :coordinator :why "the drain's claim is not on main yet"})
       (= :drain-chartered position)
       {:owner :coordinator :why "the coordinator proposes a recipe"}
       (seq (remove :answer misfits))
@@ -433,7 +467,7 @@
           rs))))
 
 (defn- drain*
-  [project drain-id observed]
+  [project drain-id observed landing]
   (let [w (ws/read-ws project drain-id)]
     (when (and w (drain/drain? w))
       (let [version   (drain/version w)
@@ -453,6 +487,7 @@
                               (cond-> (select-keys p [:seq :reason :at :recipe :standing :rejection])
                                 (= :pending (:standing p)) (assoc :diff (recipe-diff recipe (:recipe p)))))
                             (drain/proposals w))
+            claim     (waiting-claim w landing)
             escs      (escalations project w slices)
             inst-list (instances census plans planned slices moved)
             value     {:project     (name project)
@@ -492,23 +527,30 @@
                                           (drain/unbatched project w))
                        :moved-out   (drain/moved-out-due w)
                        :escalations escs
-                       :needs       (needs project w escs (filter #(= :pending (:standing %)) proposals)
+                       :claim       claim
+                       :needs       (needs project w claim escs (filter #(= :pending (:standing %)) proposals)
                                            slices)
                        :observed    observed
                        :entries     (entries project w)}]
         (assoc value :next (next-move value))))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :project/id :workstream/id] :any]
-                       [:=> [:cat :project/id :workstream/id :Observed] :any]]}
+                       [:=> [:cat :project/id :workstream/id :Observed] :any]
+                       [:=> [:cat :project/id :workstream/id :Observed :Landings] :any]]}
   drain
   "Drain `drain-id` of `project` as its page shows it, with `observed` — what runs on the drain
-   and on each of its slices, keyed by ws-id — as the work plane read it; nil when it is no drain."
+   and on each of its slices, keyed by ws-id — and `landings` — where its waiting claim stands — as
+   the work plane read them; nil when it is no drain."
   ([project drain-id] (drain project drain-id {}))
-  ([project drain-id observed] (drain* project drain-id (or observed {}))))
+  ([project drain-id observed] (drain project drain-id observed {}))
+  ([project drain-id observed landings]
+   (drain* project drain-id (or observed {}) (get landings drain-id))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :project/id] :any] [:=> [:cat :project/id :Observed] :any]]}
+(defn ^{:malli/schema [:function [:=> [:cat :project/id] :any] [:=> [:cat :project/id :Observed] :any]
+                       [:=> [:cat :project/id :Observed :Landings] :any]]}
   drains
-  "Every open drain of `project`, as `drain` reads it, with `observed`."
+  "Every open drain of `project`, as `drain` reads it, with `observed` and `landings`."
   ([project] (drains project {}))
-  ([project observed]
-   (into [] (keep #(drain project % observed)) (source-drain/open-drains project))))
+  ([project observed] (drains project observed {}))
+  ([project observed landings]
+   (into [] (keep #(drain project % observed landings)) (source-drain/open-drains project))))

@@ -675,6 +675,17 @@
             (is (= n (:seq (drain/claim-approval (ws/read-ws p d)))))
             (is (empty? (:elements (rf/read-design p))))))))))
 
+(deftest only-the-claim-that-waits-is-approved
+  (with-tmp
+    (fn [_]
+      (let [d     (unclaimed)
+            older (claim-design! d nil)
+            dsn   (claim-design! d nil)]
+        (is (refused? #(drain/approve-claim! p d {:design older :commit "abcdef1234"})) "a claim a later one replaced")
+        (drain/approve-claim! p d {:design dsn :commit "abcdef1234"})
+        (is (refused? #(drain/approve-claim! p d {:design dsn :commit "abcdef1234"})) "one approved already")
+        (is (= dsn (:design (drain/claim-approval (ws/read-ws p d)))))))))
+
 (deftest a-claim-waiting-on-the-person-places-the-drain
   (with-tmp
     (fn [_]

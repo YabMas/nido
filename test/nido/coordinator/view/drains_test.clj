@@ -360,3 +360,41 @@
         "a landing under way is the slice's own")
     (is (= :coordinator (owner :closed)))
     (is (= :coordinator (owner :landed)))))
+
+(defn- claim-waits!
+  "A drain whose claim, stating `rule`, waits on the person; answers [drain :design-seq]."
+  []
+  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "every rule pure"})
+        n #(count (:entries (ws/read-ws p d)))]
+    (ws/append-entry! p d {:kind :intent}
+                      (pr-str {:format :intent :goal "Rules are pure." :done-when ["Every rule is pure."]}))
+    (ws/append-entry! p d {:kind :design}
+                      (pr-str {:format :design :envisioned true :intent {:seq (n)} :summary "Three rules read a clock."
+                               :scope ["app"] :serves {} :argue [] :establishes {"rule" [1]}
+                               :design {:elements {"rule" {:doc "The rule."}}}}))
+    [d (n)]))
+
+(deftest a-waiting-claim-is-shown-always-and-owed-only-once-the-person-can-decide-it
+  ;; [needs-you-carries-each-decision] [waiting-claim-shown-in-its-own-words]
+  (with-tmp
+    (fn []
+      (let [[d n] (claim-waits!)
+            read  (fn [landing] (view/drain p d {} (when landing {d landing})))]
+        (doseq [landing [{:standing :held :generics [{:says "A rule is pure." :held-by "rule"}]}
+                         {:standing :landed :commits ["3fa8"] :generics [{:says "A rule is pure." :held-by "rule"}]}
+                         {:standing :several :commits ["3fa8" "b90c"]}]
+                :let [v (read landing)]]
+          (testing (:standing landing)
+            (is (= [(:claim v)] (:needs v)))
+            (is (= [:claim n (:standing landing) "Three rules read a clock."]
+                   ((juxt :kind :seq :standing :summary) (:claim v))))
+            (is (= :person (get-in v [:next :owner])))))
+        (doseq [[landing owner] [[{:standing :missing} :coordinator] [{:standing :unread} :nido] [nil :nido]]
+                :let [v (read landing)]]
+          (testing (pr-str landing)
+            (is (= n (:seq (:claim v))) "shown")
+            (is (= [] (:needs v)) "and not counted")
+            (is (= owner (get-in v [:next :owner])))))
+        (testing "a closed drain owes and shows none"
+          (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "dropped"}))
+          (is (= [nil []] ((juxt :claim :needs) (read {:standing :held})))))))))
