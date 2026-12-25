@@ -220,6 +220,17 @@
   (doseq [[field] (m/children report/TriageQuestion)]
     (is (str/includes? (ask/guidance :accept-triage) (str "`" field "`")))))
 
+(deftest a-headline-is-one-line
+  (let [a (ask/ask :generic {:report {:summary "First line\n  Second line\r\nThird"} :actions []})]
+    (is (= "First line Second line Third" (:question a)))
+    (is (= "First line\n  Second line\r\nThird" (:question (q1 a))) "the question itself is as written"))
+  (is (= "Accept the triage of “Two lines”?"
+         (:question (ask/ask :accept-triage {:report nil
+                                             :entries [{:seq 1 :format :triage-report :title "Two\nlines"
+                                                        :summary "s" :questions []}]
+                                             :actions accept-actions}))))
+  (is (not (m/validate ask/Ask (assoc (ask/ask :generic {:report {} :actions []}) :question "One\ntwo")))))
+
 (deftest no-kind-says-what-waits-on-its-answer
   (doseq [[kind record] {:answer-blocker blocker
                          :assert-gate {:criterion "p95 under 200ms for a week"}

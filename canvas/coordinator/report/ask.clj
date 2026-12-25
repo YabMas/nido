@@ -17,7 +17,7 @@
    actions does, and the goal the question is judged against. Derived from records, never stored,
    and constructed only by `ask`."
   [:map [:kind :keyword]
-        [:question [:re "\\S"]]
+        [:question [:re "\\A[^\\r\\n]*\\S[^\\r\\n]*\\z"]]
         [:questions [:vector {:min 1}
                      [:map [:question [:re "\\S"]]
                            [:context [:vector :string]]

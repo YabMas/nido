@@ -48,6 +48,15 @@
    [:after          {:optional true} non-blank-string]
    [:options        [:vector AskOption]]])
 
+(def ^:private one-line
+  [:and non-blank-string
+   [:fn {:error/message "one line"} #(not (re-find #"\R" %))]])
+
+(defn- on-one-line
+  "`s` with every run of whitespace a line break is in made one space."
+  [s]
+  (str/replace s #"\s*\R\s*" " "))
+
 (def AnswerDoes
   "What giving one of the gate's actions does: what it records, and whom it resumes."
   [:map {:closed true}
@@ -64,7 +73,7 @@
    intent's order; `:note` is a conductor's escalation riding on the owed move."
   [:map {:closed true}
    [:kind        :keyword]
-   [:question    non-blank-string]
+   [:question    one-line]
    [:questions   [:vector {:min 1} AskQuestion]]
    [:submit      {:optional true} :keyword]
    [:answer-does [:vector AnswerDoes]]
@@ -336,7 +345,7 @@
                       :options  (if-let [f (:options entry)] (f record actions) [])}])
         submit    (when-let [f (:submit entry)] (f record actions))
         out       (cond-> {:kind        k
-                           :question    q
+                           :question    (on-one-line q)
                            :questions   (vec questions)
                            :answer-does (answer-does actions)}
                     submit                        (assoc :submit submit)
