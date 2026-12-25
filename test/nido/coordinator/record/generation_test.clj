@@ -211,6 +211,45 @@
                               (check :findings {:format :findings :round 1 :between-phases d1 :items []}))
             "the design a findings round names under :between-phases is a citation")))))
 
+(deftest a-citation-under-any-key-is-held-to-the-generation
+  (with-tmp
+    (fn []
+      (let [[id add stamped w] (ledger)
+            b1     (add :blocker {:format :blocker :needs "which one?"
+                                  :summary "s" :recommendation "r" :after "a"})
+            r      (recut! stamped ["agg"])
+            _      (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
+                                                  :ids ["agg"] :base-rev "r"})
+            b2     (add :blocker {:format :blocker :needs "and now?"
+                                  :summary "s" :recommendation "r" :after "a"})
+            hold   (fn [n] {:format :conduct-decision :hand-back "h" :position :blocked :by :conductor
+                            :decision [:hold {:blocker n}]})
+            check  #(#'ws/check-generation-citations! (w) %1 (pr-str %2))
+            crosses #"cites entry .*, of generation 1"]
+        (testing "a hold's blocker, through the append itself"
+          (is (thrown-with-msg? Exception crosses (stamped (hold b1))))
+          (is (pos? (stamped (hold b2)))))
+        (testing "the answers a design run's questions are settled or ordered by"
+          (doseq [[kind record] [[:blocker {:design-ask {:ordered-questions [{:id "q1" :answer b1}]}}]
+                                 [:design-decision {:settled-questions [{:id "q1" :settled-by b1}]}]
+                                 [:design-decision {:settled-questions [{:id "q1" :settled-by b2 :applied-in b1}]}]
+                                 [:design {:held-changes [{:as :applies-answer :answer b1}]}]]]
+            (is (thrown-with-msg? Exception crosses (check kind record)) (pr-str record))))
+        (testing "a drain's records name its own entries"
+          (doseq [[kind record] [[:slice-planned {:rests-on [b2 b1] :census b2}]
+                                 [:slice-planned {:rests-on [] :census b1}]
+                                 [:slice-started {:plan b1 :ws-id "another-ws"}]
+                                 [:moved {:from b2 :to {:plan b1}}]
+                                 [:misfit-answered {:misfit b2 :answer {:as :moved :move b1}}]
+                                 [:recipe {:proposal b1}]]]
+            (is (thrown-with-msg? Exception crosses (check kind record)) (pr-str record))))
+        (testing "and a number that names another ledger's entry, or none, is no citation of this one"
+          (doseq [[kind record] [[:slice {:drain "another-ws" :recipe b1 :plan b1}]
+                                 [:slice-rebased {:recipe b1}]
+                                 [:qa-plan {:batch {:plan b1}}]
+                                 [:tension {:to b1}]]]
+            (is (nil? (check kind record)) (pr-str record))))))))
+
 (deftest a-retired-generations-decisions-do-not-hold-up-a-clearance
   (with-tmp
     (fn []

@@ -1608,24 +1608,55 @@
 
 ;; ── Generations ──────────────────────────────────────────────────────────────
 
+(def ^:private citing-keys
+  "The keys under which a record of any kind names an entry of a ledger by its bare number, beside
+   every key ending in `-seq`."
+  #{:seq :reasks :carried-from :between-phases :blocker :answer :settled-by :applied-in})
+
+(def ^:private kind-citing-keys
+  "The further keys under which a record of one kind names entries of its own ledger by bare
+   number — one, or a vector of them. Kept by kind because the same words elsewhere name something
+   else: a slice's :recipe and :plan, and a QA plan's or a review's :batch :plan, are entries of the
+   drain's ledger, and an improvement's :claim is a place in its plan."
+  {:recipe-proposed     #{:claim}
+   :recipe-rejected     #{:proposal}
+   :recipe              #{:proposal}
+   :census              #{:recipe}
+   :slice-planned       #{:rests-on :census :replaces}
+   :slice-withdrawn     #{:plan}
+   :slice-started       #{:plan}
+   :start-refused       #{:plan}
+   :misfit-answered     #{:misfit :design :move :proposal}
+   :moved               #{:from :plan}
+   :residue             #{:from}
+   :residue-disposed    #{:residue :plan}
+   :exit-observed       #{:census}
+   :claim-approved      #{:design}
+   :autonomy-granted    #{:claim :recipe}
+   :establish-rejected  #{:proposal}
+   :establish-concluded #{:proposal}})
+
 (defn- cited-seqs
-  "Every entry of the ledger of workstream `ws-id` its `record` cites: each `{:seq n}`, and each
-   `…-seq`, `:reasks`, `:carried-from` or `:between-phases` number. A citation naming another
-   ledger — one carrying another workstream's `:ws-id`, a fork's `:parent`, a merge's `:merges` —
-   is not one of this ledger's and is left out; one carrying this workstream's own is."
-  [ws-id record]
-  (letfn [(walk [x]
-            (cond
-              (map? x)  (when (= ws-id (:ws-id x ws-id))
-                          (mapcat (fn [[k v]]
-                                    (cond (#{:parent :merges} k) nil
-                                          (and (int? v) (or (#{:seq :reasks :carried-from :between-phases} k)
-                                                            (str/ends-with? (name k) "-seq")))
-                                          [v]
-                                          :else (walk v)))
-                                  x))
-              (coll? x) (mapcat walk x)))]
-    (distinct (walk record))))
+  "Every entry of the ledger of workstream `ws-id` its `record` of `kind` cites: each number under
+   one of `citing-keys`, a key ending in `-seq`, or one of the kind's own `kind-citing-keys`. A
+   citation naming another ledger — one carrying another workstream's `:ws-id`, a fork's `:parent`,
+   a merge's `:merges` — is not one of this ledger's and is left out; one carrying this
+   workstream's own is. The `:ws-id` of a :slice-started names the slice that started, not the
+   ledger its plan is on."
+  [ws-id kind record]
+  (let [own    (get kind-citing-keys kind #{})
+        cites? (fn [k] (or (citing-keys k) (own k) (str/ends-with? (name k) "-seq")))]
+    (letfn [(walk [x]
+              (cond
+                (map? x)  (when (= ws-id (:ws-id x ws-id))
+                            (mapcat (fn [[k v]]
+                                      (cond (#{:parent :merges} k)          nil
+                                            (and (int? v) (cites? k))       [v]
+                                            (and (sequential? v) (own k))   (filter int? v)
+                                            :else                           (walk v)))
+                                    x))
+                (coll? x) (mapcat walk x)))]
+      (distinct (walk (cond-> record (= :slice-started kind) (dissoc :ws-id)))))))
 
 (defn- check-generation-citations!
   "A record cites, beyond what belongs to no generation, only entries of its own generation — but
@@ -1645,7 +1676,7 @@
           allowed (cond-> #{}
                     (and (= :design kind) first?)
                     (into (keep identity [(generation/closed-design w (:seq opened))])))]
-      (doseq [n (cited-seqs (:id w) record)
+      (doseq [n (cited-seqs (:id w) kind record)
               :let [g (generation/generation-of entries n)]
               :when (and g (not= g cur) (not (allowed n)))]
         (throw (ex-info (str "A " (name kind) " of generation " cur " cites entry " n
