@@ -1858,13 +1858,21 @@
 
 (defn- several? [content] (boolean (seq (:questions content))))
 
+(defn- open-question?
+  "Whether ask `content` puts one question that offers no options, so the person's words are its
+   whole answer."
+  [content]
+  (let [qs (core-questions content)]
+    (and (= 1 (count qs)) (empty? (:options (first qs))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   core-ask-card
   "The question card for operator ask `a`, in the Ask shape every card renders. Whatever its
    number of questions, the person chooses within each and sends them together by
    :answer-questions — each question its choice, a comment of their own on it, both, or left
    open — beside a free answer and a withdrawal. No option answers by itself, so a comment
-   written after choosing is never lost to a click that already sent."
+   written after choosing is never lost to a click that already sent. One question offering no
+   options has no free answer beside it: its own field is where the person's words go."
   [{:keys [content]}]
   (let [qs     (core-questions content)
         after  (some-> (:after content) str str/trim not-empty)
@@ -1885,10 +1893,13 @@
      :question    head
      :questions   (vec (map-indexed card-q qs))
      :submit      :answer-questions
-     :answer-does [{:action :answer-questions :label "Send answers"
-                    :does "Sends what you chose and wrote for each question — a choice, a comment, both, or left open; the conductor hears them."}
-                   {:action :reply :label "Answer" :does "Sends your words as the answer; the conductor hears them."}
-                   {:action :withdraw :label "Withdraw" :does "Takes the question back unanswered; the conductor hears that."}]}))
+     :answer-does (conj (if (open-question? content)
+                          [{:action :answer-questions :label "Send answer"
+                            :does "Sends your words as the answer; the conductor hears them."}]
+                          [{:action :answer-questions :label "Send answers"
+                            :does "Sends what you chose and wrote for each question — a choice, a comment, both, or left open; the conductor hears them."}
+                           {:action :reply :label "Answer" :does "Sends your words as the answer; the conductor hears them."}])
+                        {:action :withdraw :label "Withdraw" :does "Takes the question back unanswered; the conductor hears that."})}))
 
 (defn- next-ask
   "The ask a card offers, and its answer answers, of the open asks `asks`: a stopped conductor's
@@ -1905,9 +1916,13 @@
   (when-let [a (next-ask awaiting)]
     ;; :notes? — the resolver records a comment per question, so the card offers every question
     ;; a note field beside its options.
-    (let [actions [{:id :answer-questions :label "Send answers" :kind :mutation :style :primary :notes? true}
-                   {:id :reply :label "Answer" :kind :resume :style :default}
-                   {:id :withdraw :label "Withdraw" :kind :mutation :style :danger}]
+    (let [open?   (open-question? (:content a))
+          actions (cond-> [{:id :answer-questions :label (if open? "Send answer" "Send answers") :kind :mutation
+                            :style :primary :notes? true}]
+                    ;; one open question's own field is its free answer; a second box would be the
+                    ;; same answer asked for twice
+                    (not open?) (conj {:id :reply :label "Answer" :kind :resume :style :default})
+                    true        (conj {:id :withdraw :label "Withdraw" :kind :mutation :style :danger}))
           ;; Every action names the ask it answers, so its click acts on that ask alone.
           actions (mapv #(assoc % :ask-id (:id a)) actions)]
       {:ws-id        (:ws-id row)
@@ -1944,7 +1959,8 @@
    option's label alone, as its option action answered; for content with :questions, one line per
    question, its choice or left open. Once any question carries a note, every question is a line —
    its option, that none was chosen, or left open — and a noted question's comment follows its own
-   line, marked as the person's comment on that question."
+   line, marked as the person's comment on that question. One question offering no options is
+   answered by the person's words alone, as a free answer is."
   [content picks]
   (let [qs    (core-questions content)
         picks (vec picks)
@@ -1962,6 +1978,8 @@
 
       (and (not noted?) (not (several? content)))
       (str (:option (:opt (first rows))))
+
+      (open-question? content) (:note (first rows))
 
       :else
       (str/join "\n"

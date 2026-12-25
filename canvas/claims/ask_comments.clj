@@ -31,11 +31,11 @@
   {:evidence "test" :owner ui-server :reads [ui-server] :kind "guarantee" :source "judged"})
 
 (Claim answer-text-ties-note-to-question
-  "core-resolve! answers Send answers with one string. A question with a note shows, under that question, the chosen option or an explicit statement that no option was chosen, then the note, marked as the person's comment on that question. A question with a note and no option counts as answered. The submit is refused only when no question has an option or a note. An answer whose questions carry no note reads exactly as before: for content without :questions, the chosen option's label alone, as its option action answered; for content with :questions, one or several, the per-question lines Send answers renders today."
+  "core-resolve! answers Send answers with one string. For content putting one question that offers no options, that is the person's words alone, as a free answer gives them. In any other, a question with a note shows, under that question, the chosen option or an explicit statement that no option was chosen, then the note, marked as the person's comment on that question. A question with a note and no option counts as answered. The submit is refused only when no question has an option or a note. An answer whose questions carry no note reads exactly as before: for content without :questions, the chosen option's label alone, as its option action answered; for content with :questions, one or several, the per-question lines Send answers renders today."
   {:evidence "test" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim words-paths-unchanged
-  "The ask-wide Answer box (:reply), tell and blocker:answer answer an ask with the same text the same words gave before this change, tied to no question."
+  "The ask-wide Answer box (:reply), which a card offers wherever the ask is more than one question without options, tell and blocker:answer answer an ask with the same text the same words gave before this change, tied to no question."
   {:evidence "test" :owner coordinator-work :reads [core-resolve! person-says!] :kind "guarantee" :source "judged"})
 
 (Claim every-core-ask-chooses-then-sends

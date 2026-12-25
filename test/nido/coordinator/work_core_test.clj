@@ -159,6 +159,19 @@
   (testing "nothing chosen and nothing said is refused"
     (is (= :core-refused (:decision (answered-with fake-core/asking [{}]))))))
 
+(deftest one-question-without-options-is-answered-in-its-own-field
+  (let [open (conj (pop fake-core/asking)
+                   {:command :raise-operator-ask :ask "a1" :binds #{"c1"} :content {:question "What should the page say?"}})]
+    (with-ws
+      (fn [c ws-id]
+        (fake-core/seed! c :brian ws-id open)
+        (let [[g] (work/gates :brian)]
+          (is (= [:answer-questions :withdraw] (map :id (:actions g))) "no second box asks for the same answer")
+          (is (= ["Send answer" "Withdraw"] (map :label (:actions g)))))))
+    (is (= "Closed today.\nBack on Monday." (answered-with open [{:note " Closed today.\nBack on Monday. "}]))
+        "the person's words are the answer, with nothing added")
+    (is (= :core-refused (:decision (answered-with open [{:note " "}]))))))
+
 (deftest a-single-decision-recommends-only-what-its-writer-marked
   (with-ws
     (fn [c ws-id]

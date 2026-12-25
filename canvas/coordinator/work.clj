@@ -393,7 +393,7 @@
   (Operation core-ask-card
     "The question card for an operator ask, in the Ask shape every card renders: its options
      lettered and chosen, then sent with a comment per question by Send answers, beside a free
-     answer and a withdrawal."
+     answer and a withdrawal. One question without options is answered in its own field alone."
     {:signature [:=> [:catn [:ask :map]] :map]})
   (Operation core-resolve!
     "Do what a gate action asks of the core, as the person's keyed command; nil when the action is
