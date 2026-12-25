@@ -879,8 +879,8 @@
          :winding-down (held-winding-down p)))
 
 (defn- held-winding-down
-  "The winding-down band from `p`'s held rows: each finished workstream one of the registry's
-   live sessions belongs to, found by that session's name, so no other finished row is visited."
+  "The winding-down band from `p`'s held rows: each finished workstream one of the held
+   live sessions (`live-session-names`) belongs to, found by that session's name, so no other finished row is visited."
   [p]
   (let [live (:live p)
         ids  (distinct (keep #(get (:finished-by-session p) %) live))]
@@ -2491,8 +2491,8 @@
                      ;; ledgers open). Decides nothing else; the gate above reads `settled?`.
                      :at-rest?  (or settled? done?)
                      :gate      (when gate? (row-gate project row))
-                     ;; The winding-down band's row, less its live sessions, which are the
-                     ;; registry's and change without this row being recomputed.
+                     ;; The winding-down band's row, less its live sessions, which are
+                     ;; `live-session-names`'s and change without this row being recomputed.
                      :wind      (when done?
                                   {:ws-id   ws-id
                                    :project (name project)
