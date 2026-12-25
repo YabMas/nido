@@ -1480,7 +1480,7 @@
           (is (= :implemented (:at (p/of :brian id))))
           (let [r (stamp {:format :recut :by {:as :person} :ids ["agg"] :why "two secrets"})]
             (is (= :implemented (:at (p/of :brian id))) "a proposed re-cut moves nothing")
-            (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+            (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                             :ids ["agg"] :base-rev "abc"}))
           (let [r (p/of :brian id)]
             (is (= :baselined (:at r)))

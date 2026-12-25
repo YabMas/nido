@@ -55,7 +55,7 @@
             (add! :blocker {:format :blocker :summary "which way" :needs "a decision?" :after "The work resumes once you answer."})
             (is (= :blocked (:at (p/of :brian id))))
             (ws/append-stamped! :brian id {:format :recut :by {:as :person} :ids ["agg"] :why "two secrets"})
-            (ws/open-generation! :brian id {:format :generation :recut {:seq (count (:entries (ws/read-ws :brian id)))}
+            (old-records/open-generation! :brian id {:format :generation :recut {:seq (count (:entries (ws/read-ws :brian id)))}
                                             :words "split it" :ids ["agg"] :base-rev "abc"})
             (let [r (p/of :brian id)]
               (is (= :baselined (:at r)))
@@ -77,7 +77,7 @@
           (let [d1 (add! :design a-design)]
             (decide-and-clear! id add! d1)
             (ws/append-stamped! :brian id {:format :recut :by {:as :person} :ids ["agg"] :why "two secrets"})
-            (ws/open-generation! :brian id {:format :generation :recut {:seq (count (:entries (ws/read-ws :brian id)))}
+            (old-records/open-generation! :brian id {:format :generation :recut {:seq (count (:entries (ws/read-ws :brian id)))}
                                             :words "split it" :ids ["agg"] :base-rev "abc"})
             (add! :intent {:format :intent :goal "g2" :done-when ["d"] :supersedes {:seq 1 :why "moved"}})
             (let [owed (p/amendment-owed :brian id 1)]

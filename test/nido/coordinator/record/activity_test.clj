@@ -54,8 +54,7 @@
       :grace 0})))
 
 (deftest absent-when-nothing-holds-it
-  (is (nil? (activity/read-live :nido "ws-1")))
-  (is (false? (activity/held? :nido "ws-1"))))
+  (is (nil? (activity/read-live :nido "ws-1"))))
 
 (deftest the-holder-reads-its-own-claim
   (activity/with-claim
@@ -63,8 +62,7 @@
     (fn []
       (let [live (activity/read-live :nido "ws-1")]
         (is (= :diff-review (:kind live)))
-        (is (= "review-abc" (:run-id live)))
-        (is (true? (activity/held? :nido "ws-1")))))))
+        (is (= "review-abc" (:run-id live)))))))
 
 (deftest released-on-every-exit-path
   (testing "a normal return releases"
@@ -74,8 +72,7 @@
     (is (thrown? Exception
                  (activity/with-claim :nido "ws-1" base
                    (fn [] (throw (ex-info "boom" {}))))))
-    (is (nil? (activity/read-live :nido "ws-1")))
-    (is (false? (activity/held? :nido "ws-1")))))
+    (is (nil? (activity/read-live :nido "ws-1")))))
 
 (deftest a-second-taker-is-refused-and-told-who-holds-it
   (held-elsewhere! "ws-2" "held-elsewhere")
@@ -85,8 +82,7 @@
     (is (false? @ran) "the loser's body must not run")
     (is (= "held-elsewhere" (:run-id their)) "the loser is told who holds it")
     (is (= :diff-review (:kind their))))
-  (is (= "held-elsewhere" (:run-id (activity/read-live :nido "ws-2"))))
-  (is (true? (activity/held? :nido "ws-2"))))
+  (is (= "held-elsewhere" (:run-id (activity/read-live :nido "ws-2")))))
 
 (deftest a-refusal-is-told-apart-from-a-body-that-returned-nothing
   (testing "a refusal is asked of `refused?`, never inferred from a body's result"
@@ -118,7 +114,7 @@
            (dissoc seen :lease-until)))
     (is (> (:lease-until seen) (System/currentTimeMillis)))
     (is (nil? (core-claim-of "ws-7")) "released once the work returns")
-    (is (not (activity/held? :nido "ws-7")))))
+    (is (nil? (activity/read-live :nido "ws-7")))))
 
 (deftest a-second-taker-of-the-same-work-is-told-so-and-any-other-refused
   (let [mine (assoc base :target {:base "main"})

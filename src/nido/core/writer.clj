@@ -20,7 +20,7 @@
 
    Time. Every command is decided with :now set to the writer's own clock at the moment it is
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
-   renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
+   renewal) is judged at the time it is decided, not the time it was sent,
    so one that waited in the queue past a lease's end cannot revive it. A command on a
    Session's stream is given a time later than that of every earlier one on any Session's stream,
    across a restart too (`latest-session-time`), so times committed on different Sessions' streams

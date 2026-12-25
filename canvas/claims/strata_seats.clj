@@ -15,8 +15,7 @@
             [canvas.session.briefing :as briefing]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.provisioning :as provisioning]
-            [canvas.session.test-pg :as test-pg]
-            [canvas.tasks.nido-workstream :as nido-workstream]))
+            [canvas.session.test-pg :as test-pg]))
 
 (Claim generation-partitions-ledger
   "Every ledger entry other than an intent, a baseline, a baseline's review or a retraction of one of those belongs to exactly one generation, the one opened by the newest :generation entry at or before it — so a :generation entry belongs to the generation it opens — and a ledger with no :generation entry is wholly its first generation. Intents, baselines, their reviews and their retractions belong to none and are read in every generation: a re-cut changes the design, not the status quo it was surveyed against, so a new generation starts from the workstream's intent and baseline, and a baseline retracted in any generation is retracted in all. reading-ledger is the one place a ledger is cut."
@@ -26,25 +25,13 @@
   "record-generation is the one partition provider over a workstream record, and answers from reading-ledger's cut: a reader of the work plane that reads by generation takes an entry's generation, the current span or the entry that opened it from there, and none cuts a generation itself."
   {:evidence "round" :owner generation/record-generation :reads [generation/record-generation] :kind "guarantee" :source "judged"})
 
-(Claim generation-opened-by-person
-  "open-generation! is the one writer of a :generation entry: it refuses one while the workstream is closed between phases or unless it cites a :recut of the generation it closes, and while a review run of the workstream is live, asked of activity (held?) under its append lock — the one execution state it observes — and the generic appends refuse the kind, as they refuse a phase gate."
-  {:evidence "round" :owner workstream/record-workstream :reads [workstream/open-generation! workstream/append-entry!] :kind "guarantee" :source "judged"})
-
-(Claim generation-opened-by-person-verb
-  "generation-open* opens a generation carrying the person's words and the generation-defining element ids they approve, and it refuses while a review run of the workstream is live, naming the run — a refusal open-generation! makes under the workstream's append lock, so generation-open* hands it nothing but the person's payload."
-  {:evidence "round" :owner nido-workstream/generation-open* :reads [nido-workstream/generation-open*] :kind "guarantee" :source "judged"})
-
-(Claim generation-opened-by-person-verb-the-one-verb
-  "generation-open* is the one verb a person runs to open a generation."
-  {:evidence "round" :owner nido-workstream/nido-workstream :reads [nido-workstream/generation-open* nido-workstream/nido-workstream] :kind "guarantee" :source "judged"})
+(Claim generation-opened-by-nothing
+  "Nothing opens a generation: the write contract of a :generation entry admits none, so every path a record joins a ledger by refuses the kind, and a :generation a ledger already holds reads as it was written."
+  {:evidence "round" :owner report/coordinator-report :reads [report/validate-event report/parse-event] :kind "guarantee" :source "judged"})
 
 (Claim citations-within-generation
-  "A record may cite an intent, a baseline, a baseline's review or a retraction of one of those whatever the generation, and otherwise only entries of its own generation, with three crossings allowed: a :generation entry cites the :recut of the generation it closes, a record cites the :generation entry that opened its own generation, and the first design of a generation supersedes the design that governed the generation before it, which the append check takes from record-generation. The append refuses any other citation that crosses a generation boundary."
+  "A record may cite an intent, a baseline, a baseline's review or a retraction of one of those whatever the generation, and otherwise only entries of its own generation, with two crossings allowed: a record cites the :generation entry that opened its own generation, and the first design of a generation supersedes the design that governed the generation before it, which the append check takes from record-generation. The append refuses any other citation that crosses a generation boundary."
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/record-workstream] :kind "guarantee" :source "judged"})
-
-(Claim inherited-record-names-crossing
-  "What a new generation inherits is carried two ways. Its :generation entry carries by value the claims the previous generation saw falsified with what falsified them, the tensions its :recut names as cause and the base revision the conductor chose, and cites only that :recut. Its first design supersedes, and so cites, the design that governed the previous generation, without a new intent or baseline. A new occupant's brief and the readings it is built from carry nothing an earlier occupant wrote or concluded except as a record the :generation entry carries, or as an intent, a baseline, a baseline's review or a retraction of one of those, which belong to no generation and are read in every one [generation-partitions-ledger]; the conductor, which continues across the opening, is not bound by this in what it says in free messages."
-  {:evidence "round" :owner report/coordinator-report :reads [report/coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim strata-fixed-within-generation
   "Within a generation its generation-defining elements hold: its ids are fixed by one event — in a re-cut generation the :generation entry that opens it carries them; in a first generation the first design marking any element to be cleared or approved fixes them, and until then the generation has none — and record-generation reads a design's mark and nothing about how an element is carried."
@@ -72,7 +59,7 @@
   {:evidence "round" :owner coordinator-record-seats/record-seats :reads [coordinator-record-seats/tensions coordinator-record-seats/SeatId] :kind "guarantee" :source "judged"})
 
 (Claim recut-proposed-by-anyone
-  "A :recut may be proposed by any seat occupant, the conductor, any other session or a person; it is appended only as a stamped kind — through append-stamped!, or appending!'s append! under the append lock, which appends a stamped kind as append-stamped! does — its writer stamped by its caller with who proposed it, and names the generation-defining ids it proposes, and it changes nothing on its own — the generation's ids, its seats and their occupants stand until a person opens a generation from it."
+  "A :recut may be proposed by any seat occupant, the conductor, any other session or a person; it is appended only as a stamped kind — through append-stamped!, or appending!'s append! under the append lock, which appends a stamped kind as append-stamped! does — its writer stamped by its caller with who proposed it, and names the generation-defining ids it proposes, and it changes nothing on its own — the generation's ids, its seats and their occupants stand, and nothing opens a generation from it [generation-opened-by-nothing]."
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/append-stamped! workstream/appending! workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim merge-within-generation

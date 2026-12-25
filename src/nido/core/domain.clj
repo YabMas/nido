@@ -60,8 +60,7 @@
    loop that holds the workstream's review, with the lease it was taken with. It holds until it is
    released or lapses: its lease — renewed by its holder — is control's, which ends a dead loop's
    claim with `:lapse-review-claim` once the lease has passed, stamped by the writer with the lease
-   control holds then. Opening a generation of the design is decided against the same state, and
-   refused while a claim holds.
+   control holds then.
 
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
   (:require [clojure.edn :as edn]
@@ -4464,19 +4463,9 @@
 
 (defmethod decide :append-entry [state {:keys [row] :as command}]
   (cond
-    (= :generation (:kind row)) (refuse :a-generation-opens-by-its-own-command)
     ;; the log keeps a rebase as its entry, so one appended without its command would move the
     ;; unit's base with none of that command's checks [rebase-entry-only-by-its-command]
     (#{:rebased :rebase-failed} (:kind row)) (refuse :a-rebase-is-recorded-by-its-own-command)
-    :else (decide-append state command)))
-
-;; A review reading a generation that closes under it judges the wrong record, so the generation
-;; is opened against the same state the claim is held in.
-(defmethod decide :open-generation [state {:keys [row now] :as command}]
-  (cond
-    (not= :generation (:kind row)) (refuse :open-generation-appends-a-generation)
-    (not (int? now))               (refuse :open-generation-needs-the-time)
-    (review-claim state)           (refuse :review-claim-held :holder (review-claim state))
     :else (decide-append state command)))
 
 (defn- moved-jobs

@@ -314,14 +314,6 @@
      :delegates [append-lock-path read-ws client/command! report/entry-payload
                  generation/opened-by generation/current generation/generation-of
                  generation/closed-design generation/fixed-ids generation/defining-ids]})
-  (Operation open-generation!
-    "Append a :generation a person gives, opening the next generation of the design — the kind's
-     one writer, under the workstream's lock. Refused while the workstream waits between phases,
-     while a review run of it is live — naming the run — or unless it cites a :recut of the
-     generation it closes. The tensions that re-cut names are
-     carried on it by value from the ledger."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:gen :map]] Workstream]
-     :delegates [append-lock-path read-ws generation/current generation/generation-of]})
   (Operation append-stamped!
     "Append a :tension, :accord, :withdrawal, :recut or :conduct-decision whose writer its caller stamped — with
      appending!, the one path these kinds join a ledger by, which the generic appends refuse. Every other check an
@@ -337,7 +329,7 @@
      throwing what appending an entry now would throw and writing nothing, and an append against the
      ledger as the last append left it — a stamped kind on append-stamped!'s terms — so a caller
      checks every entry before writing any, writes several, and acts on each once it is taken, as
-     one step no other append, generation's opening or design approval falls between."
+     one step no other append or design approval falls between."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation appending-drain!
@@ -369,8 +361,7 @@
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]
      :delegates [read-ws slice-review-passed?]})
   (Operation holding-ledger
-    "Answer a function of the workstream read under its append lock — the lock every append and a
-     generation's opening hold — so what it decides from that read stays true while it runs."
+    "Answer a function of the workstream read under its append lock — the lock every append holds — so what it decides from that read stays true while it runs."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat Workstream] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation append-sent-back!

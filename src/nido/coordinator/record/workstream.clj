@@ -21,7 +21,6 @@
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.pipeline :as pipeline-reading]
    [nido.coordinator.reading.standing :as standing-reading]
-   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.fabric :as rf]
@@ -1409,21 +1408,18 @@
   #{:tension :accord :withdrawal :recut :conduct-decision})
 
 (defn- refuse-unguarded-gate!
-  "A `:phase-gate` goes through `open-phase!`, a `:generation` through `open-generation!`, a
-   `:sent-back` through `append-sent-back!`, and a stamped kind through `append-stamped!` — none
-   through a generic append.
+  "A `:phase-gate` goes through `open-phase!`, a `:sent-back` through `append-sent-back!`, and a
+   stamped kind through `append-stamped!` — none through a generic append.
 
-   A gate opens the next phase and a generation the next cut of the design, and whether either
-   may is a question about the workstream that only the writer asking it under the lock can
-   answer. Admitted through a generic append it would move the plan with no one asking. A stamped
-   kind's writer is stamped by the verb that appends it; a generic append would take it on the
-   writer's word."
+   A gate opens the next phase, and whether it may is a question about the workstream that only
+   the writer asking it under the lock can answer. Admitted through a generic append it
+   would move the plan with no one asking. A stamped kind's writer is stamped by the verb that
+   appends it; a generic append would take it on the writer's word."
   [kind]
   (case kind
     :phase-gate (throw (ex-info "A :phase-gate is appended only through open-phase!" {:kind kind}))
     :sent-back (throw (ex-info "A :sent-back is appended only through append-sent-back!, which the send-back verb calls"
                                {:kind kind}))
-    :generation (throw (ex-info "A :generation is appended only through open-generation!" {:kind kind}))
     :agent-launch (throw (ex-info "An :agent-launch is a review loop's record, kept on its stream by nido.coordinator.agent/launch!"
                                   {:kind kind}))
     (cond
@@ -1633,9 +1629,9 @@
 
 (defn- check-generation-citations!
   "A record cites, beyond what belongs to no generation, only entries of its own generation — but
-   for three crossings: a `:generation` cites the `:recut` of the generation it closes; a record
-   cites the `:generation` that opened its own, which is of its own already; and the first design
-   of a generation supersedes the design that governed the one before it.
+   for two crossings: a record cites the `:generation` that opened its own, which is of its own
+   already; and the first design of a generation supersedes the design that governed the one before
+   it.
 
    Asked only of a ledger a generation has been opened on: on any other every entry is the first
    generation's, and the walk would find nothing to refuse."
@@ -1644,21 +1640,18 @@
     (let [entries (:entries w)
           record  (edn/read-string payload)
           cur     (generation/current entries)
-          own     (if (= :generation kind) (inc cur) cur)
           opened  (generation/opened-by entries)
           first?  (empty? (span-of w :design))
           allowed (cond-> #{}
-                    (= :generation kind)
-                    (into (map :seq) (span-of w :recut))
                     (and (= :design kind) first?)
                     (into (keep identity [(generation/closed-design w (:seq opened))])))]
       (doseq [n (cited-seqs (:id w) record)
               :let [g (generation/generation-of entries n)]
-              :when (and g (not= g own) (not (allowed n)))]
-        (throw (ex-info (str "A " (name kind) " of generation " own " cites entry " n
+              :when (and g (not= g cur) (not (allowed n)))]
+        (throw (ex-info (str "A " (name kind) " of generation " cur " cites entry " n
                              ", of generation " g " — a record cites only its own generation's"
                              " entries, besides what belongs to none")
-                        {:kind kind :seq n :generation g :own own}))))))
+                        {:kind kind :seq n :generation g :own cur}))))))
 
 (defn- check-generation-ids!
   "A design is held to the generation-defining ids its generation fixed: those the `:generation`
@@ -1672,7 +1665,7 @@
           (throw (ex-info (str "This generation fixed its generation-defining ids as "
                                (str/join ", " (sort fixed)) ", and the design marks "
                                (if (seq marked) (str/join ", " (sort marked)) "none")
-                               " — changing them is a re-cut, which a person opens as a generation")
+                               " — a generation keeps the ids it fixed")
                           {:fixed (vec (sort fixed)) :marked (vec (sort marked))})))))))
 
 (defn- check-first-design-supersedes!
@@ -1953,8 +1946,8 @@
    read as, and answer the seq the core committed it at. The core refuses it as stale when anything was appended since
    `w` was read — which the append lock should make impossible — and that refusal is thrown, so
    no entry is ever numbered from a ledger it was not checked against. `how` is merged into the
-   command: a generation is opened by :open-generation, which the core decides against the
-   workstream's review claim at the time it carries."
+   command: an append made under a review claim names its holder, which the core decides against
+   the claim it holds."
   [project ws-id w row payload how]
   (let [after (or (:seq (peek (vec (:entries w)))) 0)
         k     (client/ws-key project ws-id)
@@ -2258,98 +2251,6 @@
         (append-locked! project ws-id w {:kind :phase-gate} (pr-str gate))
         (read-ws project ws-id)))))
 
-(def ^:private falsifications
-  "Every kind of entry belonging to a generation that records a claim of its design falsified, and
-   how to read its falsifications as `{:claim <id> :by <what falsified it>}` — the one place a
-   generation's falsified claims are read from, so a kind recording them is added here or is not
-   inherited. A design decision's finding naming a claim (a question put to the person excepted);
-   a design verdict's broken invariant or load-bearing property. Not a verdict's unmet invariant:
-   the design holds it and the code falls short, so no claim of the design is falsified. Nor a
-   baseline review's refutation: a baseline belongs to no generation, and is read in every one."
-  {:design-decision (fn [r] (keep (fn [{:keys [claim-id claim for-person]}]
-                                    (when (and claim-id (not for-person))
-                                      {:claim claim-id :by claim}))
-                                  (:findings r)))
-   :design-verdict  (fn [r] (map (fn [{:keys [invariant finding]}] {:claim invariant :by finding})
-                                 (concat (:invariants-broken r) (:load-bearing-broken r))))})
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
-  open-generation!
-  "Append `gen` — a `:generation` payload a person gives — opening the next generation of the
-   workstream's design. The kind's one writer.
-
-   Under the append lock, and every precondition read there: the workstream is not waiting between
-   phases, no review run of it is live (`activity/held?`), and `gen` cites a `:recut` of the
-   generation it closes. The tensions that re-cut names as its cause, and the claims the closing
-   generation's records found falsified — read through `falsifications`, as each claim's id and
-   what falsified it — are carried by value from the ledger, replacing any `gen` holds, so the new
-   generation inherits what was raised rather than what its opener retold — and an entry those are
-   read from that cannot be read refuses the opening rather than carrying less. Throws naming the
-   precondition that failed and writes nothing then. Returns the record."
-  [project ws-id gen]
-  (locked project ws-id
-    (fn []
-      (let [w      (or (read-ws project ws-id)
-                       (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
-            n      (get-in gen [:recut :seq])
-            recut  (some #(when (= n (:seq %)) %) (:entries w))
-            cur    (generation/current (:entries w))
-            refuse (fn [why data]
-                     (throw (ex-info (str "Cannot open a generation on " ws-id ": " why)
-                                     (merge {:ws-id ws-id} data))))]
-        (cond
-          (= :between-phases (:outcome (closure w)))
-          (refuse "it is waiting between phases" {})
-
-          ;; A review run reads the ledger as it stood when it began; opening a generation under
-          ;; it would leave the run judging a generation that has closed. A claim is taken only
-          ;; under this append lock (`activity/with-claim`), so none starts before the append.
-          (activity/held? project ws-id)
-          (let [run (:run-id (activity/read-live project ws-id))]
-            (refuse (str "a review run of it is live" (when run (str " — " run))
-                         "; let it finish first")
-                    {:run run}))
-
-          (not= :recut (:kind recut))
-          (refuse (str "entry " n " is " (if recut (str "a " (:kind recut)) "not on it")
-                       " — a generation opens from a :recut")
-                  {:recut n})
-
-          (not= cur (generation/generation-of (:entries w) n))
-          (refuse (str "the re-cut at entry " n " is of generation "
-                       (generation/generation-of (:entries w) n) ", and the one open is " cur)
-                  {:recut n :current cur}))
-        (let [;; Every value the entry carries is read through this, and an entry it cannot
-              ;; read refuses the opening: what it carries is all the new generation inherits of
-              ;; the one it closes, so a source silently read as nothing is lost for good.
-              carried   (fn [m]
-                          (or (read-entry-at w m)
-                              (refuse (str "entry " m ", which what it carries is read from, cannot be read")
-                                      {:unreadable m})))
-              caused    (->> (:tensions (carried n))
-                             (map #(select-keys (carried (:seq %)) [:by :to :about :statement]))
-                             vec)
-              falsified (->> falsifications
-                             (mapcat (fn [[kind of]]
-                                       (mapcat #(of (carried (:seq %))) (span-of w kind))))
-                             distinct
-                             vec)]
-          ;; The core decides the opening against the claim at the time it carries, so a claim
-          ;; taken since the probe above refuses it there: the two are ordered by its one writer.
-          (try
-            (append-locked! project ws-id w {:kind :generation}
-                            (pr-str (cond-> (dissoc gen :tensions :falsified)
-                                      (seq caused)    (assoc :tensions caused)
-                                      (seq falsified) (assoc :falsified falsified)))
-                            {:command :open-generation :now (System/currentTimeMillis)})
-            (catch clojure.lang.ExceptionInfo e
-              (if-let [holder (when (= :review-claim-held (get-in (ex-data e) [:outcome :refused :reason]))
-                                (get-in (ex-data e) [:outcome :refused :holder]))]
-                (refuse (str "a review run of it is live — " (:loop holder) "; let it finish first")
-                        {:run (:loop holder)})
-                (throw e)))))
-        (read-ws project ws-id)))))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:or :map [:=> [:cat :Workstream] :map]]] :int]}
   append-stamped!
   "Append a `:tension`, `:accord`, `:withdrawal`, `:recut` or `:conduct-decision` whose `:by` the caller stamped from
@@ -2357,7 +2258,8 @@
    the generic appends refuse these kinds so nothing else takes a writer on its word — `appending!`
    alone takes them on the same terms. Every other check an append makes holds. `payload` is the entry, or a function of the workstream read under
    the append lock answering it — so a writer stamped from that read is stamped against the same
-   generation the entry joins, which no generation can open between. Returns the seq the core committed it at."
+   ledger the entry joins, which nothing can be appended between. Returns the seq the core
+   committed it at."
   [project ws-id payload]
   (locked project ws-id
     (fn []
@@ -2379,8 +2281,8 @@
    left it, as `append-entry!` does — or, for a stamped kind, as `append-stamped!` does, its writer
    stamped by the caller — answering the absolute path. So the caller checks every entry it means
    to write before it writes any, writes several, and acts on each once it is taken, as one step
-   that no other append, no generation's opening and no design approval falls between. Neither
-   takes the lock again: `f` must append through `append!` alone."
+   that no other append and no design approval falls between. Neither takes the lock
+   again: `f` must append through `append!` alone."
   [project ws-id f]
   (locked project ws-id
     (fn []
@@ -2448,9 +2350,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :Workstream] :any]] :any]}
   holding-ledger
-  "Answer `f` of the workstream read under its append lock — the lock every append, and a
-   generation's opening, holds — so what `f` decides from that read stays true until it returns.
-   `f` must not append: the lock is not reentrant."
+  "Answer `f` of the workstream read under its append lock — the lock every append holds —
+   so what `f` decides from that read stays true until it returns. `f` must not append:
+   the lock is not reentrant."
   [project ws-id f]
   (locked project ws-id
     (fn []

@@ -73,7 +73,7 @@
     :commands #{:admit-job :starve-job :unadmit-job :expire-job :record-attempt :record-stuck}}
    :ledger-and-identity
    {:why "append to or read the workstream's ledger of work records, whose entries this vocabulary does not declare"
-    :commands #{:append-entry :revise-identity :send-back :wake-conductor :open-generation}}
+    :commands #{:append-entry :revise-identity :send-back :wake-conductor}}
    :runtime
    {:why "name the runtime a session runs on, which is the fleet's, not the workstream's"
     :commands #{:record-session-runtime}}

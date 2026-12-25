@@ -713,7 +713,7 @@
             _  (ws/append-stamped! :brian id {:format :recut :by {:as :person} :ids ["agg"]
                                               :why "the summing order is two secrets"})
             r  (count (:entries (ws/read-ws :brian id)))]
-        (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+        (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                         :ids ["agg"] :base-rev "abc"})
         (is (nil? (standing/governing-design :brian id))
             "a span holding no design has none governing, however the last one stood")

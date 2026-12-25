@@ -232,8 +232,7 @@
         (let [a (open-one! "a")]
           (work/hold! {:sweep? false})
           (work/grouped :p)
-          (with-redefs [activity/held?    (fn [_ id] (= id a))
-                        activity/read-live (fn [_ id] (when (= id a) {:kind :diff-review}))]
+          (with-redefs [activity/read-live (fn [_ id] (when (= id a) {:kind :diff-review}))]
             (is (empty? (reads-of #(work/refresh-list! :p)))
                 "a claim is a lock a process holds, and the row reads it only while the core works")))))))
 

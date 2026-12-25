@@ -2420,8 +2420,7 @@
           (is (= quiet (:status (row))))
           (is (= :idle (:engagement (row)))))
         (testing "a claim and a session up are processes, not what runs"
-          (with-redefs [nido.coordinator.record.activity/held?     (constantly true)
-                        nido.coordinator.record.activity/read-live (constantly {:kind :diff-review})
+          (with-redefs [nido.coordinator.record.activity/read-live (constantly {:kind :diff-review})
                         work/live-session-names                    (constantly #{"human-1"})]
             (is (= quiet (:status (row))))
             (is (nil? (:doing (row))))))))))

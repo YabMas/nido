@@ -4888,7 +4888,7 @@
 (def Recut
   "A proposal that the current generation's generation-defining ids are wrong, naming the ids it
    proposes instead and why. Anyone may write one; it changes nothing on its own — the ids, the
-   seats and their occupants stand until a person opens a generation from it.
+   seats and their occupants stand. A person once opened a generation from one; no verb does now.
 
    :tensions cites the tensions it was raised from, when it was raised from any."
   [:map {:closed true}
@@ -5358,7 +5358,8 @@
     :claim-approved :moved :graduated})
 
 (def Generation
-  "A person opening a new generation of the workstream's design from a :recut.
+  "A person having opened a new generation of the workstream's design from a :recut: a record no
+   longer written, read on the ledgers that hold one.
 
    :recut cites the proposal of the generation this closes, and is the only entry of that
    generation it cites. :words are the person's, :ids the generation-defining ids they approve —
@@ -5366,9 +5367,7 @@
    it carries BY VALUE: the claims the closing generation saw falsified and what falsified each,
    the tensions the :recut names as its cause, and the base revision the conductor chose to build
    from. A new generation keeps the workstream's intent and baseline; its first design supersedes
-   the last design of the one it closes.
-
-   Written only by the verb a person runs, which the generic appends refuse to stand in for."
+   the last design of the one it closes."
   [:map {:closed true}
    [:format    [:= :generation]]
    [:recut     [:map {:closed true} [:seq int?]]]
@@ -5378,6 +5377,11 @@
    [:falsified {:optional true}
     [:vector {:min 1} [:map {:closed true} [:claim [:string {:min 1}]] [:by [:string {:min 1}]]]]]
    [:tensions  {:optional true} [:vector {:min 1} (into [:map {:closed true}] tension-fields)]]])
+
+(def ^:private GenerationRetired
+  "The write contract of a :generation: nothing is admitted."
+  [:fn {:error/message "a :generation is no longer written: a workstream's design is amended by a later design"}
+   (constantly false)])
 
 (def AgentLaunch
   "One agent launch a review loop made, kept on that loop's stream by
@@ -5459,7 +5463,7 @@
    :qa-plan                  QaPlan
    :qa-walk                  QaWalk
    :issue                    Issue
-   :generation               Generation
+   :generation               GenerationRetired
    :recut                    Recut
    :tension                  Tension
    :accord                   Accord
@@ -5546,6 +5550,8 @@
    ;; Nothing writes a grant any more; the ledgers written while a person granted designs still
    ;; hold them, and read under the shape they were written in.
    :design-approved DesignApproved
+   ;; Nothing opens a generation any more; a ledger one was opened on keeps its spans.
+   :generation Generation
    ;; A :product plan came to declare the :roles its steps are performed as, each step naming one.
    ;; Every plan recorded before that names none, and its QA reading must not change.
    :qa-plan QaPlanAny

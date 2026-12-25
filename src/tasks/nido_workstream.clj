@@ -841,31 +841,6 @@
                #(and (= (:seq design) (-> % :design :seq)) (= layer (:layer %))
                      (= (some-> seat str) (:seat %)))))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
-  generation-open*
-  "Open the next generation of the workstream's design from the re-cut at :recut, in the person's
-   :words, building from :base-rev. The generation-defining ids are :ids (comma-separated), else
-   the ones the re-cut proposes. The claims the closing generation saw falsified, and the tensions
-   the re-cut names, the ledger carries itself from the closing span — nobody supplies them. Every
-   Answers {:generation <entry>}."
-  [{:keys [recut words base-rev ids] :as opts}]
-  (let [[p id] (here opts)
-        n      (some-> recut str parse-long)
-        w      (ws/read-ws p id)
-        _      (when-not (some #(and (= n (:seq %)) (= :recut (:kind %))) (:entries w))
-                 (throw (ex-info "Pass :recut <seq> — the re-cut the generation opens from"
-                                 {:ws-id id :recut recut})))
-        ids    (if ids
-                 (mapv str/trim (str/split (str ids) #","))
-                 (:ids (ws/entry-at-seq p id n)))]
-    (when (str/blank? (str words))
-      (throw (ex-info "A generation is opened in the person's words — pass :words \"…\"" {:ws-id id})))
-    (when (str/blank? (str base-rev))
-      (throw (ex-info "Pass :base-rev — the revision the new generation builds from" {:ws-id id})))
-    (let [opened (ws/open-generation! p id {:format :generation :recut {:seq n} :words (str words)
-                                            :ids ids :base-rev (str base-rev)})]
-      {:generation opened})))
-
 (defn- unanswered-blockers
   "The seqs of this workstream's blockers no :blocker-answered names, oldest first — off the
    index, so a blocker whose payload no longer reads is still one to answer."
@@ -1210,8 +1185,6 @@
   layer-complete-cmd [& args] (run* layer-complete* args #{:bookmark :commit :seat :claims}))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   blocker-answer-cmd [& args] (run* blocker-answer* args #{:answer}))
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  generation-open-cmd [& args] (run* generation-open* args #{:words :base-rev :ids}))
 
 ;; ── the unit's rebase onto a moved main ──────────────────────────────────────
 

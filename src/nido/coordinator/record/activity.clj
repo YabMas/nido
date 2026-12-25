@@ -80,12 +80,6 @@
   [c]
   (when c (-> c (dissoc :loop) (assoc :run-id (:loop c)))))
 
-(defn- core-claim
-  "The review claim the core holds on this workstream now, or nil. Throws when the core cannot be
-   reached."
-  [project ws-id & [fresh?]]
-  (some-> (replica/state (client/ws-key project ws-id) {:fresh? (boolean fresh?)}) :review-claim as-run-claim))
-
 (defn ^{:malli/schema [:=> [:cat] [:set :string]]} live-run-ids
   "The run id of every review claim the core holds now, on any workstream of any project. Throws
    when the core cannot be reached."
@@ -108,14 +102,7 @@
    {:run-id :kind :target :lease-until} — or nil when none is. Throws when the core cannot be
    reached."
   [project ws-id]
-  (core-claim project ws-id))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
-  held?
-  "Whether an unexpired review claim holds this workstream in the core, asked of the core itself:
-   what a decision under the append lock reads, never this process's copy at the feed's lag."
-  [project ws-id]
-  (boolean (core-claim project ws-id true)))
+  (some-> (replica/state (client/ws-key project ws-id)) :review-claim as-run-claim))
 
 (def ^:dynamic ^:private *claim*
   "The claim this thread's work runs under: {:lapsed (atom bool) :on-lapse (atom {id fn})

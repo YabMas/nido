@@ -52,7 +52,7 @@
    write is a round's, never a person's act."
   #{"nido:workstream:blocker:answer" "nido:land:record"
     "nido:workstream:close" "nido:phase:advance" "nido:ticket:complete" "nido:ticket:apply"
-    "nido:workstream:generation:open" "nido:activate" "nido:deactivate"
+    "nido:activate" "nido:deactivate"
     "nido:workstream:stage:advance" "nido:ticket:dismiss" "nido:recovery:restore"
     "nido:findings:resolve" "nido:status:backfill" "nido:workstream:fork"
     "nido:drain:start" "nido:drain:approve" "nido:drain:reject" "nido:drain:land" "nido:drain:close"

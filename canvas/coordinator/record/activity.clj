@@ -38,9 +38,6 @@
     "The claim the core holds unexpired on this workstream right now — its holder's run-id, kind
      and target — or nothing."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
-  (Operation held?
-    "Whether an unexpired claim holds this workstream in the core."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation with-claim
     "Run a body holding the claim, or refuse and hand back the holder's. Refusing rather than
      waiting is the whole point; the claim is renewed while the body runs and released on every

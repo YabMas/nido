@@ -8,7 +8,6 @@
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.reading.ledger :as reading-ledger]
-   [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]))
@@ -123,32 +122,14 @@
           (clear! id d2)
           (is (= d1 (generation/fixing-design (w))) "an amendment is held to the design that fixed them"))
         (let [r (recut! stamped ["agg" "split"])]
-          (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+          (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                           :ids ["agg" "split"] :base-rev "abc"})
           (is (nil? (generation/fixing-design (w))) "no design of the closed generation fixes the open one"))))))
 
-(deftest an-opening-refuses-what-it-cannot-read-to-carry
-  ;; What a :generation entry carries is all the new generation inherits of the one it closes: a
-  ;; source entry that cannot be read refuses the opening rather than being carried as nothing.
-  (with-tmp
-    (fn []
-      (let [[id _ stamped w] (ledger)
-            r   (recut! stamped ["agg" "split"])
-            t   (:seq (first (filter #(= :tension (:kind %)) (:entries (w)))))
-            row (first (filter #(= t (:seq %)) (:entries (w))))]
-        (history/rewrite! :brian id t "{:not")
-        (is (thrown-with-msg? Exception #"cannot be read"
-                              (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
-                                                              :ids ["agg" "split"] :base-rev "abc"})))
-        (is (= 1 (generation/current (:entries (w)))) "and nothing is opened")))))
-
-(deftest the-generic-appends-refuse-a-generation-and-the-stamped-kinds
+(deftest the-generic-appends-refuse-the-stamped-kinds
   (with-tmp
     (fn []
       (let [[id add] (ledger)]
-        (is (thrown-with-msg? Exception #"open-generation!"
-                              (add :generation {:format :generation :recut {:seq 3} :words "w"
-                                                :ids ["agg"] :base-rev "r"})))
         (doseq [r [{:format :tension :by seat :to :conductor :about ["agg"] :statement "s"}
                    {:format :recut :by {:as :person} :ids ["agg"] :why "w"}]]
           (is (thrown-with-msg? Exception #"append-stamped!" (add (:format r) r))))
@@ -173,7 +154,7 @@
             d1 (add :design (a-design 2 ["agg"]))
             _  (clear! id d1)
             r  (recut! stamped ["agg" "split"])
-            _  (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+            _  (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                                :ids ["agg" "split"] :base-rev "abc"})
             g  (count (:entries (w)))
             entries (:entries (w))]
@@ -186,9 +167,6 @@
         (is (nil? (generation/current-design (w))) "no design governs a span that holds none")
         (is (= d1 (generation/closed-design (w) g)))
         (is (= #{"agg" "split"} (generation/fixed-ids (w))))
-        (testing "the tensions the re-cut names are carried by value"
-          (is (= [{:by seat :to :conductor :about ["agg"] :statement "two secrets"}]
-                 (:tensions (ws/entry-at-seq :brian id g)))))
         (testing "the first design supersedes the design that governed the generation before"
           (is (thrown-with-msg? Exception #"supersedes the design that governed"
                                 (add :design (a-design 2 ["agg" "split"]))))
@@ -203,79 +181,13 @@
                                                            :checks [{:check :relation-honest
                                                                      :status :held :note "n"}]}))))))))))
 
-(deftest a-generation-opens-only-from-a-recut-of-the-one-it-closes
-  (with-tmp
-    (fn []
-      (let [[id add stamped] (ledger)
-            d (add :design (a-design 2 []))
-            gen (fn [n] {:format :generation :recut {:seq n} :words "w" :ids ["agg"] :base-rev "r"})]
-        (is (thrown-with-msg? Exception #"opens from a :recut" (ws/open-generation! :brian id (gen d))))
-        (let [r (recut! stamped ["agg"])]
-          (ws/open-generation! :brian id (gen r))
-          (is (thrown-with-msg? Exception #"of generation 1, and the one open is 2"
-                                (ws/open-generation! :brian id (gen r)))))))))
-
-(deftest no-generation-opens-under-a-live-review-run
-  ;; A review run reads the ledger as it stood when it began, so the opening waits for it.
-  (with-tmp
-    (fn []
-      (let [[id add stamped w] (ledger)
-            _ (add :design (a-design 2 []))
-            r (recut! stamped ["agg"])
-            gen {:format :generation :recut {:seq r} :words "w" :ids ["agg"] :base-rev "r"}]
-        (activity/with-claim :brian id {:kind :diff-review :run-id "review-1"}
-          (fn []
-            (is (thrown-with-msg? Exception #"a review run of it is live — review-1"
-                                  (ws/open-generation! :brian id gen)))))
-        (is (= 1 (generation/current (:entries (w)))) "the refusal wrote nothing")
-        (ws/open-generation! :brian id gen)
-        (is (= 2 (generation/current (:entries (w)))) "once the run ends it opens")))))
-
-(deftest a-claim-taken-while-a-generation-opens-refuses-the-opening
-  ;; The core orders the claim and the opening: a review that claimed after the opening's probe
-  ;; found none is decided first, so the opening is refused there and the review reads the
-  ;; generation that stands — never one closed under it.
-  (with-tmp
-    (fn []
-      (let [[id add stamped w] (ledger)
-            _       (add :design (a-design 2 []))
-            r       (recut! stamped ["agg"])
-            gen     {:format :generation :recut {:seq r} :words "w" :ids ["agg"] :base-rev "r"}
-            probed  (promise)
-            go-on   (promise)
-            gen-of  generation/generation-of]
-        (with-redefs [generation/generation-of (fn [& args]
-                                                 (deliver probed true)
-                                                 @go-on
-                                                 (apply gen-of args))]
-          (let [opening (future (ws/open-generation! :brian id gen))
-                _       (deref probed 5000 nil)
-                claimed (promise)
-                done    (promise)
-                review  (future (activity/with-claim :brian id
-                                  {:kind :diff-review :run-id "review-1"}
-                                  (fn []
-                                    (deliver claimed true)
-                                    ;; Holds the claim until the opening has been decided.
-                                    (deref done 5000 nil)
-                                    (generation/current (:entries (w))))))]
-            (deref claimed 5000 nil)
-            (deliver go-on true)
-            (is (thrown-with-msg? Exception #"a review run of it is live — review-1"
-                                  (try @opening (catch java.util.concurrent.ExecutionException e
-                                                  (throw (.getCause e)))
-                                       (finally (deliver done true)))))
-            (is (= 1 (deref review 5000 :timed-out))
-                "the review reads the generation that stands")
-            (is (= 1 (generation/current (:entries (w)))) "the refused opening wrote nothing")))))))
-
 (deftest a-retracted-baseline-belongs-to-every-generation
   (with-tmp
     (fn []
       (let [[id add stamped w] (ledger)
             _ (add :design (a-design 2 []))
             r (recut! stamped ["agg"])
-            _ (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
+            _ (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
                                               :ids ["agg"] :base-rev "r"})
             x (add :retraction {:format :retraction :retracts {:seq 2} :because "wrong survey" :evidence ["src/a.clj:1"]})]
         (is (nil? (generation/generation-of (:entries (w)) x)))
@@ -287,7 +199,7 @@
       (let [[id add stamped w] (ledger)
             d1 (add :design (a-design 2 ["agg"]))
             r  (recut! stamped ["agg" "split"])
-            _  (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+            _  (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
                                                :ids ["agg" "split"] :base-rev "abc"})
             check #(#'ws/check-generation-citations! (w) %1 (pr-str %2))]
         (is (thrown-with-msg? Exception #"cites entry .*, of generation 1"
@@ -299,27 +211,6 @@
                               (check :findings {:format :findings :round 1 :between-phases d1 :items []}))
             "the design a findings round names under :between-phases is a citation")))))
 
-(deftest opening-a-generation-carries-what-its-decisions-falsified
-  (with-tmp
-    (fn []
-      (let [[id add stamped] (ledger)
-            d1 (add :design (a-design 2 ["agg"]))
-            _  (add :design-decision {:format :design-decision :recommend :recut :design-seq d1
-                                      :reason "r" :asks "worth it?"
-                                      :checks [{:check :relation-honest :status :held :note "n"}]
-                                      :findings [{:cites ["one-summing-path"] :claim-id "one-summing-path"
-                                                  :claim "a second path sums the lines"}
-                                                 {:cites ["one-summing-path"] :claim-id "one-summing-path"
-                                                  :claim "is a second path wanted?" :for-person true}
-                                                 {:cites ["agg"] :claim "names no claim"}]})
-            r  (recut! stamped ["agg"])
-            g  (:entries (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
-                                                         :ids ["agg"] :base-rev "r"
-                                                         :falsified [{:claim "retold" :by "the opener"}]}))]
-        (is (= [{:claim "one-summing-path" :by "a second path sums the lines"}]
-               (:falsified (ws/entry-at-seq :brian id (count g))))
-            "the claims the closing span's decisions found falsified, from the ledger, not the opener")))))
-
 (deftest a-retired-generations-decisions-do-not-hold-up-a-clearance
   (with-tmp
     (fn []
@@ -330,7 +221,7 @@
             d1 (add :design (a-design 2 ["agg"]))
             x1 (decide d1)
             r  (recut! stamped ["agg"])
-            _  (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
+            _  (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
                                               :ids ["agg"] :base-rev "r"})
             d2 (add :design (a-design 2 ["agg"] :supersedes {:seq d1 :why "re-cut"}))
             _  (decide d2)
@@ -339,25 +230,6 @@
         (is (nil? (#'ws/check-clearance-owed! (w) :design-cleared
                                               (pr-str {:format :design-cleared :design {:seq d2}})))
             "an unreadable decision of the generation before is not one this clearance rests on")))))
-
-(deftest opening-a-generation-carries-what-its-verdicts-found-broken
-  (with-tmp
-    (fn []
-      (let [[id add stamped] (ledger)
-            d1 (add :design (a-design 2 ["agg"]))
-            _  (add :design-verdict {:format :design-verdict :verdict :invalidated :round 1
-                                     :design-seq d1 :reason "a second path sums lines"
-                                     :invariants-broken [{:invariant "one-summing-path"
-                                                          :finding "the invoice renderer sums independently"}]
-                                     :invariants-unmet [{:invariant "agg"
-                                                         :finding "the code falls short of it"}]
-                                     :needs "redesign the totalling seam"})
-            r  (recut! stamped ["agg"])
-            g  (:entries (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "w"
-                                                         :ids ["agg"] :base-rev "r"}))]
-        (is (= [{:claim "one-summing-path" :by "the invoice renderer sums independently"}]
-               (:falsified (ws/entry-at-seq :brian id (count g))))
-            "a verdict's broken invariant crosses by value; an unmet one falsifies no claim")))))
 
 (defn- quadratic-span
   "The span read the plain way — each row's generation counted afresh — to hold the one-pass read

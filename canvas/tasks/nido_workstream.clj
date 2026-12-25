@@ -106,15 +106,6 @@
      core commands the conductor's watch tools send — so a unit's process or a person sets a watch
      as the conductor does."
     {:signature [:=> [:catn [:opts :map]] :string]})
-  (Operation generation-open*
-    "Open the next generation of the design from a re-cut, in a person's words, from a base
-     revision, retiring every seat occupant of the generation it closes — refused, as the ledger
-     refuses it, while a review run of the workstream is live."
-    {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/open-generation!]})
-  (Operation generation-open-cmd
-    "bb nido:workstream:generation:open — the entry point for `generation-open*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation layer-complete-cmd
     "bb nido:workstream:layer:complete — the entry point for `layer-complete*`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

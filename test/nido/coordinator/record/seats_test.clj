@@ -128,8 +128,10 @@
             r  (stamped {:format :recut :by {:as :person} :ids ["agg" "split"] :why "split it"
                          :tensions [{:seq t}]})]
         (is (nil? (seats/inherited :brian id)) "a first generation inherits nothing")
-        (ws/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
-                                        :ids ["agg" "split"] :base-rev "abc"})
+        (old-records/open-generation! :brian id {:format :generation :recut {:seq r} :words "split it"
+                                        :ids ["agg" "split"] :base-rev "abc"
+                                        :tensions [{:by (seat "agg") :to :conductor :about ["agg"]
+                                                    :statement "two secrets"}]})
         (is (= [{:id "agg" :interface nil :tensions []} {:id "split" :interface nil :tensions []}]
                (seats/seats :brian id))
             "the generation's ids are its seats before its design states them")

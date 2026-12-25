@@ -1659,23 +1659,10 @@
       (is (= {:reason :lease-not-passed :until 1100} (nth (d/step s (lapse :now 1099)) 2)))
       (is (nil? (refusal s (lapse :now 1100))) "a lease ends at its until"))))
 
-(deftest a-generation-opens-only-while-no-claim-holds
-  (let [gen-row {:kind :generation :at "a" :ext "edn"}
-        open    (fn [now] {:command :open-generation :after 0 :row gen-row :content "{}" :now now})
-        [s]     (d/step (claimable) {:command :take-review-claim :loop "r1" :kind :design-round
-                                     :target {:seq 2} :now 1000 :lease-ms 100})]
-    (is (= :review-claim-held (refusal s (open 1050))))
-    (is (= :review-claim-held (refusal s (open 5000))) "past its lease the claim still holds until it lapses")
-    (let [[lapsed] (d/step s {:command :lapse-review-claim :loop "r1" :until 1100 :lease {:loop "r1" :until 1100}
-                              :now 1200})
-          [s2 es] (d/step lapsed (open 1200))]
-      (is (= [:entry-appended] (map :event es)) "once it lapsed the generation opens, releasing nothing")
-      (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :loop "r1" :now 1210 :lease-ms 100}))
-          "and the holder of the lapsed claim is not granted it again over the generation"))
-    (is (= :a-generation-opens-by-its-own-command
-           (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
-    (is (= :open-generation-appends-a-generation
-           (refusal (claimable) (assoc (open 1) :row {:kind :note :at "a" :ext "md"}))))))
+(deftest a-generation-is-opened-by-no-command
+  (is (= :unknown-command
+         (refusal (claimable) {:command :open-generation :after 0 :row {:kind :generation :at "a" :ext "edn"}
+                               :content "{}" :now 1}))))
 
 (deftest an-append-under-a-claim-is-taken-only-from-its-holder
   ;; the fence and the write are one step: a review whose claim lapsed and was taken by another is

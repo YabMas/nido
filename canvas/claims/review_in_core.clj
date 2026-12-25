@@ -13,10 +13,6 @@
   "A workstream's review claim is a fact of its core state, decided by the core's one writer: at most one claim holds at a time; its holder taking it again is granted a renewal; any other taker is refused :claim-held, naming the holder and whether its kind and target equal the taker's (:same-work?), so a taker doing the same work can wait on the holder's run; and a claim holds until it is released or lapsed. Its lease is control's: control lapses a claim whose lease passed more than a grace ago by a :lapse-review-claim the writer decides against the lease control holds then, so a holder that renews before that lapse — even after its lease ran out — still holds it, and one that never renews loses it."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide canvas.core.domain/review-claim] :kind "guarantee" :source "judged"})
 
-(Claim generation-waits-for-no-review
-  "Opening a generation is decided against the same workstream state as the review claim, and is refused while a claim holds."
-  {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide canvas.core.domain/review-claim] :kind "guarantee" :source "judged"})
-
 (Claim loop-has-its-own-stream-admits
   "A loop stream admits nothing but its own commands."
   {:evidence "round" :owner core-domain :reads [core-domain canvas.core.domain/decide] :kind "guarantee" :source "judged"})

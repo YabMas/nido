@@ -1,5 +1,5 @@
 (ns nido.coordinator.report.generation-kinds-test
-  "The ledger kinds a generation is opened and argued with: each validates as written, titles and
+  "The ledger kinds a generation was opened, and is argued, with: each validates as written, titles and
    renders; the writer is stamped in one of the shapes the kind admits; and the mark on an element
    is the only thing the ledger is told about what makes a generation."
   (:require [clojure.test :refer [deftest is testing]]
@@ -32,7 +32,7 @@
 (deftest every-generation-kind-validates-titles-and-renders
   (doseq [[kind r] samples]
     (testing (name kind)
-      (is (= r (report/validate-event kind r)))
+      (is (= r ((if (= :generation kind) report/parse-event report/validate-event) kind r)))
       (is (not (str/blank? (report/report-title r))))
       (is (not (str/blank? (report/report->markdown r)))))))
 
@@ -56,9 +56,13 @@
 
 (deftest a-generation-carries-the-persons-words-ids-and-base
   (doseq [k [:words :ids :base-rev :recut]]
-    (is (thrown? Exception (report/validate-event :generation (dissoc (:generation samples) k)))
+    (is (thrown? Exception (report/parse-event :generation (dissoc (:generation samples) k)))
         (str "without " (name k))))
-  (is (thrown? Exception (report/validate-event :generation (assoc (:generation samples) :ids [])))))
+  (is (thrown? Exception (report/parse-event :generation (assoc (:generation samples) :ids []))))
+  (testing "and is read, never written"
+    (is (str/includes? (try (report/validate-event :generation (:generation samples)) "written"
+                            (catch clojure.lang.ExceptionInfo e (pr-str (:explain (ex-data e)))))
+                       "no longer written"))))
 
 (deftest a-recut-names-the-ids-it-proposes
   (is (thrown? Exception (report/validate-event :recut (assoc (:recut samples) :ids [])))))
