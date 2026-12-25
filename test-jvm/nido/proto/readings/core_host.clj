@@ -33,7 +33,7 @@
                           none, `:folds` times (2). Reported per arm: each kind of read, how long a
                           commit takes to reach a subscriber, and the commits.
    `rebuild :home <copy>` a start after an edit of the namespaces in `:edit` (nido.core.domain,
-                          comma-separated), over the store a whole fold left, the core's own store open
+                          comma-separated), the log folded again over the parses kept, the core's own store open
                           in the same process: how long, and the heap at its highest.
 
    Each says the load as it started and as it ended. `commits` and `reads` cut the copy's log at the

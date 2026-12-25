@@ -47,8 +47,8 @@
   (Claim derivation-follows-the-log
     "Once core-derivation has caught up with the log, its :ws-state holds of every stream nido's vocabulary admits the state core-store serves, each path in it as the log keeps it, and of no other stream; and it does after any restart."
     {:evidence "test" :kind "guarantee" :source "judged"})
-  (Claim derivation-store-is-of-one-home
-    "core-derivation goes on only from a store made under the home it runs for and under the same homes its clutch's records can have been carried from, since a row may hold a path as it is under them: a store of another home, or of other such homes, is deleted and the log folded again. Neither a new release nor the order the machine lists those homes in makes a store another one."
+  (Claim derivation-goes-on-only-from-its-own-store
+    "core-derivation goes on only from a store made under the definitions its vocabulary has now, under the home it runs for and under the same homes its clutch's records can have been carried from, since a row is what its relation's definition made of it and may hold a path as it is under them. Where any of them is another, it folds the whole log into a new store as at a first start, in bounded batches with the heap looked at around each, so no start computes a relation for every stream in one act; the old store it deletes only once it has a vocabulary and a log to make the new one from, and it deletes no file but a store's. Neither another directory of the same release nor the order the machine lists those homes in makes a store another one."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-keeps-its-parses
     "Every ledger entry core-derivation parses is kept parsed under the clutch's home, its paths resolved, so neither a restart nor a new release whose parser is the same parses it again; one parsed under another home or by another parser is never read, and parses that cannot be read are deleted and made again without the log being folded again."
@@ -65,6 +65,6 @@
   (Claim derivation-says-where-it-is
     "core-derivation tells, in a file under the clutch's home it writes only once something happened and at most at a bounded rate but for a failure, its state, its position and how far that is behind the log's end, why it last failed, and how long its steps and the writer's commits took, and which relations read an entry without being declared to; bb nido:core:status prints it."
     {:evidence "test" :kind "guarantee" :source "judged"})
-  (Claim domain-edits-keep-the-cut
-    "An edit of the core's domain, its fold or its policy moves the definition of no base relation of nido's vocabulary, so core-derivation rebuilds the streams' states over the cut it holds and does not fold the log again."
+  (Claim domain-edits-move-no-base-relation
+    "An edit of the core's domain, its fold or its policy moves the definition of no base relation of nido's vocabulary."
     {:evidence "test" :kind "guarantee" :source "judged"}))

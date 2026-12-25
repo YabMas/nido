@@ -16,5 +16,5 @@
     "A path in a row of a relation core-derived declares is the one it is under the core's home, never the form the log keeps: what holds one is made of a workstream's aspect or of an entry its reader handed over, both resolved, and no relation resolves one itself."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim the-core-requires-no-reading
-    "No namespace of the core requires one of the readings core-derived names: each is a symbol Murmur resolves, keyed by its own code, so an edit of one reading's functions rebuilds the relations made by them and those read from these, and no other."
+    "No namespace of the core requires one of the readings core-derived names: each is a symbol Murmur resolves, keyed by its own code, so an edit of one reading's functions moves the definitions of the relations made by them and of those read from these, and of no other."
     {:evidence "test" :kind "guarantee" :source "judged"}))

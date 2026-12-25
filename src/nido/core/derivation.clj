@@ -10,9 +10,11 @@
 
    Two files under `<home>/core/readings` hold what is derived: `groups-….db` the relations' groups
    and `parses-….db` the ledger entries they read, parsed. A row may hold a path as it is under this
-   home, so each file's name says what its content was made under (`file-names`), and a file of any
-   other name is deleted. Both are derived from the log alone: one that cannot be read is deleted and
-   made again.
+   home, so each file's name says what its content was made under (`file-names`), and one of another
+   name is deleted once the log it would be made again from is open. The groups' says under which
+   definitions, too: a relation that moved may have to be computed for every stream in one act, which
+   no guard on memory interrupts, so whatever moved, the log is folded again, in batches, over the
+   parses kept. Both are derived from the log alone: one that cannot be read is deleted and made again.
 
    A relation's function may read a blob, or an entry's parse. Whoever computes one is given both
    (`given`): the thread's steps, and every read, which goes through `read-rel`.
@@ -69,17 +71,21 @@
   (subs (format "%064x" (BigInteger. 1 (.digest (MessageDigest/getInstance "SHA-256") (.getBytes (pr-str v) "UTF-8")))) 0 16))
 
 (defn- file-names
-  "The names of the two stores: what they hold is of this home, of the homes its records can have been
-   carried from (`origins`, in one order whatever the machine's list says), and, for the parses, of
-   the parser whose code key is `parser`. A release's own directory is in neither."
-  [home origins parser]
-  {:groups (str "groups-" store-format "-" (short-hash [home origins]) ".db")
+  "The names of the two stores: what they hold is of this home and of the homes its records can have
+   been carried from (`origins`, in one order whatever the machine's list says); the groups, of the
+   definitions of `vocab` as well — its every relation, its admission and its residency — and the
+   parses of the parser whose code key is `parser`. A release's own directory is in neither."
+  [home origins vocab parser]
+  {:groups (str "groups-" store-format "-" (short-hash [home origins]) "-"
+                (short-hash [(into (sorted-map) (:hashes vocab)) (get-in vocab [:admission :declared]) (get-in vocab [:residency :declared])])
+                ".db")
    :parses (str "parses-" store-format "-" (short-hash [home origins parser]) ".db")})
 
 (defn- store-files
-  "The files of every store under `home`, whatever they were made under, each with SQLite's own beside it."
+  "The files of every store under `home`, whatever they were made under, each with SQLite's own beside
+   it: a format and what it was made under, as `file-names` names one or an earlier release did."
   [home]
-  (filter #(re-matches #"(groups|parses)-.*\.db(-wal|-shm|-journal)?" (.getName ^java.io.File %))
+  (filter #(re-matches #"(groups|parses)-\d+(-[0-9a-f]{16})*\.db(-wal|-shm|-journal)?" (.getName ^java.io.File %))
           (.listFiles (store-dir home))))
 
 (defn- drop-stores!
@@ -355,16 +361,18 @@
         vocab (checked-vocabulary code)
         {:keys [rehome origins]} (clutch/rehoming)
         parser (symbol (namespace vocab/entry-reader))
-        names (file-names home origins (or (get code parser)
-                                           (throw (ex-info "the entries' parser has no code key" {:ns parser}))))
+        names (file-names home origins vocab
+                          (or (get code parser)
+                              (throw (ex-info "the entries' parser has no code key" {:ns parser}))))
         file #(io/file (store-dir home) (names %))
-        _ (drop-stores! home (fn [n] (not-any? #(str/starts-with? n %) (vals names))))
         blobs (blob/directory (str dir "/blobs") {:root home})
         fetch (fn [dig] (vocab/blob-value (or (blob/fetch blobs dig)
                                               (throw (ex-info "a blob the log names is not held" {:digest dig})))))
         lg (mlog/open (str dir "/murmur.db") vocab {:blobs blobs :read-only true})]
     (try
       (raise! d (or ((get-in lg [:storage :last])) 0))
+      ;; not before there is a vocabulary and a log to make others from
+      (drop-stores! home (fn [n] (not-any? #(str/starts-with? n %) (vals names))))
       (let [svc (parse-service! d (file :parses))]
         (try
           (let [given (given d fetch #(clutch/resolve-home-refs home % rehome) svc)]
