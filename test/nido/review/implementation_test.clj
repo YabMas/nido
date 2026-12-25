@@ -424,12 +424,13 @@
           (finally (fs/delete-tree wt)))))))
 
 (deftest only-findings-hold-a-claim-back-when-its-own-judgement-stands
-  (let [objected (fn [id & why] (claim id :due :why (into [{:because :rebutted :by ["f1"]}] why)))
+  (let [objected (fn [id & why] (claim id :due :passed true :why (into [{:because :rebutted :by ["f1"]}] why)))
         held     (fn [agenda & rows] (let [r (apply reading {} rows)]
                                        (impl/held-by-findings r (impl/route r (merge {:claims (mapv :node rows)} agenda) {}))))]
     (is (= ["a" "b"] (held {} (objected "a") (objected "b") (claim "c" :live))))
     (is (empty? (held {} (claim "c" :live))) "nothing is held back")
-    (is (empty? (held {} (objected "a" {:because :no-valid-evidence}))) "nothing valid says it holds")
+    (is (empty? (held {} (dissoc (objected "a") :passed)))
+        "nothing valid says it holds: the fabric names the finding alone, whether or not it was ever judged")
     (is (empty? (held {} (objected "a" {:because :failed}))) "a judgement says it fails")
     (is (empty? (held {} (assoc (objected "a") :unruled true))) "it was judged without the judge's rule")
     (is (empty? (held {} (objected "a") (claim "d" :due))) "another claim is unjudged")
@@ -439,6 +440,39 @@
                                                :why [{:because :unaccepted} {:because :rebutted :by ["f2"]}])))
         "one a finding stands against does")
     (is (empty? (held {:unaccounted ["x/f"]} (objected "a"))) "something is owed to the design")))
+
+(deftest a-claim-never-judged-on-this-tree-is-not-held-back-by-its-finding-alone
+  ;; fukan reads a claim a finding stands against as due for the finding alone, and says nothing of
+  ;; its evidence: never judged, and judged on other code, read the same as passed.
+  (let [at      (fn [ms m] (assoc m :at (java.util.Date. (long ms))))
+        finding (at 200 {:id "f1" :aim "c" :against :truth :by "judge" :text "it does not"})
+        judged  (fn [ms id verdict digest]
+                  (at ms {:id id :subject "c" :aspect :truth :verdict verdict :by "judge"
+                          :trace [["c" "1"] ["a/f" digest]]}))
+        held    (fn [& records]
+                  (let [wt (str (fs/create-temp-dir {:prefix "nido-impl-passed"}))]
+                    (try
+                      (fs/create-dirs (fs/path wt "src" "a"))
+                      (spit (str (fs/path wt "src" "a" "b.clj")) "(ns a.b)\n")
+                      (with-redefs [impl/change (constantly {:base "base" :files ["src/a/b.clj"]})
+                                    nido.review.envision/home (constantly :canvas)
+                                    nido.review.envision/read-base! (fn [& _] (assoc (reading {"c" "0" "a/f" "x"} (claim "c" :due)) :status :read))
+                                    nido.design.check/reading-src (fn [_ _] ["src/a/b.clj"])
+                                    nido.coordinator.record.fabric/project-ledger-files (constantly ["/ledger/p.edn"])
+                                    nido.coordinator.record.fabric/read-project-records (constantly (vec records))
+                                    nido.coordinator.record.fabric/write-project-facts! (fn [& _] "/dev/null")
+                                    nido.design.check/liveness
+                                    (fn [& _] (reading {"c" "1" "a/f" "x" "f1" "9"}
+                                                       (claim "c" :due :why [{:because :rebutted :by ["f1"]}])))]
+                        (let [{:keys [tip agenda]} (impl/read-change! {:project "p" :worktree wt})]
+                          (is (= ["c"] (:judge (impl/route tip agenda {}))) "the judge's, however it reads")
+                          (impl/held-by-findings tip (impl/route tip agenda {}))))
+                      (finally (fs/delete-tree wt)))))]
+    (is (= ["c"] (held (judged 100 "ev-1" :holds "x") finding)) "it passed on this tree")
+    (is (= [] (held finding)) "never judged")
+    (is (= [] (held (judged 100 "ev-1" :holds "old") finding)) "judged on code that has moved since")
+    (is (= [] (held (judged 100 "ev-1" :holds "x") (judged 150 "ev-2" :fails "x") finding))
+        "the newest judgement of it here says it fails")))
 
 (deftest a-claim-asked-again-is-recorded-as-evidence-and-never-as-a-new-finding
   (let [written (atom [])

@@ -785,7 +785,7 @@
 ;; ── asked again: a claim that passed, held back by a finding alone ───────────
 
 (def ^:private passed-but-objected
-  {:node "c" :kind :claim :status :due :root-cause true :why [{:because :rebutted :by ["rb"]}]})
+  {:node "c" :kind :claim :status :due :root-cause true :passed true :why [{:because :rebutted :by ["rb"]}]})
 (def ^:private failed {:node "c" :kind :claim :status :due :root-cause true
                        :why [{:because :failed} {:because :rebutted :by ["rb"]}]})
 (def ^:private held-now {:node "c" :kind :claim :status :live})
@@ -878,7 +878,7 @@
   (doseq [[why m] {"a claim nothing answers for"  {:rows [passed-but-objected {:node "d" :kind :claim :status :due :root-cause true
                                                                               :why [{:because :no-valid-evidence}]}]
                                                    :agenda {:claims ["c" "d"] :unaccounted []}}
-                   "the claim's own evidence moved" {:rows [(update passed-but-objected :why conj {:because :no-valid-evidence})]}
+                   "the claim's own evidence moved" {:rows [(dissoc passed-but-objected :passed)]}
                    "a claim that fails"            {:rows [passed-but-objected (assoc failed :node "d")]
                                                    :agenda {:claims ["c" "d"] :unaccounted []}}
                    "a function unaccounted for"    {:rows [passed-but-objected] :agenda {:claims ["c"] :unaccounted ["a/stray"]}}

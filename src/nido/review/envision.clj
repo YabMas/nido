@@ -273,6 +273,17 @@
 
 (defn- at-ms [r] (let [t (:at r)] (if (inst? t) (inst-ms t) (long t))))
 
+(defn- judged-here
+  "A function from a node id to the judgements of its truth among `records` that are valid at what
+   `reading` reads now: each traced, and every trace current."
+  [reading records]
+  (let [current? (design/trace-current? reading)
+        valid?   #(and (seq (:trace %)) (every? current? (:trace %)))
+        on       (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %))) (valid? %)) records))]
+    #(get on %)))
+
+(defn- newest [rs] (last (sort-by (juxt at-ms (comp str :id)) rs)))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:map-of :string [:vector :string]]]}
   unruled
   "`{claim-id [finding-id …]}`: the claims of `reading` whose truth stands on a judgement given with
@@ -287,11 +298,8 @@
    telling; one given before judgements were (`records`) read the rule all the same, and nothing
    says under which words, so it does not stand: it is asked again, shown what it was shown."
   [reading records]
-  (let [current? (design/trace-current? reading)
-        valid?   #(and (seq (:trace %)) (every? current? (:trace %)))
-        raised   (group-by :aim (filter #(and (:aim %) (= :truth (keyword (:against %)))) records))
-        on       (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %))) (valid? %)) records))
-        newest   #(last (sort-by (juxt at-ms (comp str :id)) %))]
+  (let [raised (group-by :aim (filter #(and (:aim %) (= :truth (keyword (:against %)))) records))
+        on     (judged-here reading records)]
     (into (sorted-map)
           (for [r (:nodes reading)
                 :when (and (= :claim (:kind r)) (not (:computed r)) (not (:assumption r)))
@@ -310,14 +318,22 @@
   with-unruled
   "`reading` with what `unruled` finds in `records`: `:unruled` `{claim-id [finding-id …]}`, and
    each such claim's row marked `:unruled`, so whoever routes it asks the judge again
-   (`claim-actor`) and the judge is shown those findings again (`open-findings`). A reading that
-   was not read is returned as it is."
+   (`claim-actor`) and the judge is shown those findings again (`open-findings`). A due claim whose
+   newest judgement valid here holds has its row marked `:passed`: the fabric names a finding as the
+   one reason such a claim is due, and names it alone for one nothing valid ever judged too. A
+   reading that was not read is returned as it is."
   [reading records]
   (if (not= :read (:status reading))
     reading
-    (let [u (unruled reading records)]
-      (cond-> (assoc reading :unruled u)
-        (seq u) (update :nodes (fn [rows] (mapv #(cond-> % (contains? u (:node %)) (assoc :unruled true)) rows)))))))
+    (let [u       (unruled reading records)
+          on      (judged-here reading records)
+          passed? #(and (= :claim (:kind %)) (= :due (:status %))
+                        (= :holds (some-> (newest (on (:node %))) :verdict keyword)))]
+      (-> (assoc reading :unruled u)
+          (update :nodes (fn [rows] (mapv #(cond-> %
+                                             (contains? u (:node %)) (assoc :unruled true)
+                                             (passed? %)             (assoc :passed true))
+                                          rows)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   argument-open?

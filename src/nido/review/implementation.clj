@@ -925,14 +925,15 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   held-by-findings
   "The claims of `routed` (`route`'s answer at `reading`) that a finding alone holds back, when they
-   are all that keeps the change from being clear — else empty. Each passed: the newest judgement
-   valid at what it reads holds, so a finding standing against it is the one reason it is due.
+   are all that keeps the change from being clear — else empty. Each passed (`ev/with-unruled`'s
+   `:passed`): the newest judgement valid at what it reads holds, so a finding standing against it
+   is the one reason it is due. The reason alone does not say so: a claim never judged reads it too.
    An assumption the person has not accepted keeps nothing from clear, as in `route`; one a finding
    stands against does."
   [reading routed]
   (let [rows  (claims-by-node reading)
         why   (fn [id] (set (map :because (:why (rows id)))))
-        alone (fn [id] (and (not (:unruled (rows id))) (= #{:rebutted} (why id))))
+        alone (fn [id] (and (:passed (rows id)) (not (:unruled (rows id))) (= #{:rebutted} (why id))))
         ids   (vec (:judge routed))]
     (if (and (seq ids) (every? alone ids)
              (every? empty? (map routed [:judge-just :fixer :agent]))
