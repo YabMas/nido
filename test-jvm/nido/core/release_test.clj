@@ -10,9 +10,11 @@
             [nido.core.landing :as landing]
             [nido.core.policy :as policy]
             [nido.core.provision :as provision]
+            [nido.core.read :as read]
             [nido.core.release :as release]
             [nido.core.store :as store]
-            [nido.core.writer :as writer])
+            [nido.core.writer :as writer]
+            [nido.platform.launch :as launch])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -109,7 +111,7 @@
           w (writer/start s {:publish (fn [_]) :committed (fn [cs] (buffer/changed! @b cs))})
           submit #(writer/submit! w %)]
       (reset! b (buffer/start {:submit submit :spec-fn (fn [& _] {:executor :fake :instructions "c"})
-                               :read-ws #(#'release/committed s %)}))
+                               :read-ws #(#'release/held-in-store s %)}))
       (try
         (let [seed (#'release/rules-seed (comp not :closed? :state) (store/changed-since s 0))]
           (is (not-any? #{"p/over"} (map :ws seed)))
@@ -122,8 +124,32 @@
                                       (mapcat vals (cons (:inbox st) (map :hears (vals (:jobs st))))))))]
           (is (await-until heard 20000))
           (is (= [:fired "p/over"] ((juxt :how (comp :ws :observed)) (heard))) (pr-str (store/state s "p/waits"))))
-        (is (nil? (#'release/committed s "p/unknown")) "one no commit made is read as none")
+        (is (nil? (#'release/held-in-store s "p/unknown")) "one no commit made is read as none")
         (finally (buffer/stop! @b) (writer/stop! w) (store/close s))))))
+
+(deftest the-rules-a-core-starts-read-what-they-were-not-handed-from-its-store
+  ;; [every-watch-lapses] over `run!`'s own wiring: it runs up to where it starts the rules
+  (let [home     (tmp)
+        db       (:db (release/paths home))
+        wired    (atom nil)
+        recorder launch/*recorder*]
+    (io/make-parents db)
+    (let [s (store/open db) w (writer/start s {:publish (fn [_])})]
+      @(writer/submit! w {:key "k1" :ws "p/over" :command {:command :create-workstream
+                                                           :identity {:project :p :created-at "2026-12-26"}}})
+      @(writer/submit! w {:key "k2" :ws "p/over" :command {:command :close-workstream}})
+      (writer/stop! w) (store/close s))
+    (try
+      (with-redefs [read/serve!  (fn [_] {:publish (fn [_])})
+                    buffer/start (fn [options] (reset! wired options) (throw (ex-info "wired" {::wired true})))]
+        (is (= {::wired true}
+               (try (release/run! {:home home :rev "r" :probes {} :executors {}})
+                    (catch clojure.lang.ExceptionInfo e (ex-data e))))))
+      (let [read-ws (:read-ws @wired)]
+        (is (true? (get-in (read-ws "p/over") [:state :closed?])))
+        (is (int? (:pos (read-ws "p/over"))))
+        (is (nil? (read-ws "p/unknown"))))
+      (finally (alter-var-root #'launch/*recorder* (constantly recorder))))))
 
 (deftest a-start-holds-the-lane-for-an-upgrade-a-closed-workstream-s-landing-is-owed
   (let [now    (System/currentTimeMillis)

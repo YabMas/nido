@@ -994,6 +994,29 @@
       (is (= [:lapsed] (distinct (map #(get-in % [:command :how])
                                       (:fires (run {} [[{:ws "p/ws" :state watched :pos 4}]] seq)))))))))
 
+(deftest a-read-that-fails-holds-back-no-other-watch
+  (let [now   (System/currentTimeMillis)
+        lapsing (fn [on] (step unit-ws {:command :set-watch :on on :why "w" :by :conductor :now now :lapse-ms 1}))
+        sent  (atom []) reads (atom 0)
+        buf   (b/start (assoc opts :submit #(swap! sent conj %)
+                              :read-ws (fn [_] (swap! reads inc) (throw (ex-info "unreadable" {})))))
+        ended (fn [] (into {} (for [{:keys [ws command]} @sent :when (= :fire-watch (:command command))] [ws (:how command)])))
+        batch (fn [pos] [{:ws "p/names" :pos pos
+                          :state (lapsing {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/closed"})}
+                         {:ws "p/other" :pos pos :state (lapsing {:kind :entry :entry-kind :design-cleared :after 2})}])
+        until (fn [f] (let [end (+ (System/currentTimeMillis) 5000)]
+                        (while (and (not (f)) (< (System/currentTimeMillis) end)) (Thread/sleep 20))))]
+    (Thread/sleep 5)
+    (try
+      (b/changed! buf (batch 4))
+      (until #(= 2 (count (ended))))
+      (is (= {"p/names" :lapsed "p/other" :lapsed} (ended)) "neither outlives its lapse")
+      (let [n @reads]
+        (b/changed! buf (batch 5))
+        (until #(< n @reads))
+        (is (< n @reads) "a failed read is no answer kept: the next pass reads again"))
+      (finally (b/stop! buf)))))
+
 (deftest a-workstream-is-read-only-for-an-open-watch-that-names-it-and-once
   (let [now     (System/currentTimeMillis)
         set-on  (fn [on] (step unit-ws {:command :set-watch :on on :why "w" :by :conductor :now now}))

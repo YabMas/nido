@@ -728,15 +728,21 @@
    hold — a start hands the rules no closed workstream nothing is owed for — as `read-ws` ((fn [ws])
    -> {:state :pos}, or nil for one no commit made) reads it, nil kept as its answer too. One already
    in `known`, what the last pass answered, is not read again: a commit since would have put it in
-   `states`."
+   `states`. One whose read throws is logged and left out, to be read again on the next pass: it holds
+   back no other workstream's watch, and those naming it still lapse."
   [read-ws known states]
-  (into {} (for [ws (distinct (for [{:keys [state]} (vals states)
-                                    :when (not (:closed? state))
-                                    w (vals (:watches state))
-                                    :let [ws (get-in w [:on :ws])]
-                                    :when (and ws (not (contains? states ws)))]
-                                ws))]
-             [ws (if (contains? known ws) (get known ws) (read-ws ws))])))
+  (into {} (keep (fn [ws]
+                   (if-let [answered (find known ws)]
+                     answered
+                     (try [ws (read-ws ws)]
+                          (catch Throwable e
+                            (binding [*out* *err*] (println "nido.core.buffer: reading" ws "for a watch:" (.getMessage e))))))))
+        (distinct (for [{:keys [state]} (vals states)
+                        :when (not (:closed? state))
+                        w (vals (:watches state))
+                        :let [ws (get-in w [:on :ws])]
+                        :when (and ws (not (contains? states ws)))]
+                    ws))))
 
 (defn- next-watch-in
   "Milliseconds from `now` until the earliest moment a watch among `states` ({ws {:state :pos}})

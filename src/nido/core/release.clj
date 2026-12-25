@@ -849,7 +849,7 @@
                  (seq (:unpaid-landings (:state %))))
             all-wss)))
 
-(defn- committed
+(defn- held-in-store
   "Workstream `ws` as store `s` holds it, {:state :pos}, or nil where no commit made it: what the
    conductor's rules read of one a start did not hand them (`rules-seed`), so a watch naming a closed
    workstream is decided over it all the same [every-watch-lapses]."
@@ -930,7 +930,7 @@
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
                    :machine machine
-                   :read-ws #(committed s %)
+                   :read-ws #(held-in-store s %)
                    ;; the release's own verb, so what rebases a working copy is never that copy's code
                    :rebase-argv (fn [ws unit onto]
                                   (let [[project ws-id] ((req 'nido.core.client/split-key) ws)]
