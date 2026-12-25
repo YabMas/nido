@@ -744,15 +744,18 @@
 (defn- lifted
   "`command` with what stands inside its words lifted out: `{:text t :inner [line …] :bodies
    [{:text b :fed? b} …] :unclosed? b}`. Each substitution is `outside-word` in `t`, its command
-   line among `:inner`; an arithmetic one is a number; a heredoc's body leaves its line for
+   line among `:inner`; an arithmetic one is a number, the command lines of the substitutions in it
+   among `:inner` too; a heredoc's body leaves its line for
    `:bodies`, `:fed?` when that line feeds it to a shell; a comment is dropped; and a `$'…'` is the
    text it writes, `unread-word` where it writes one by code. `:unclosed?` when a quote is left
-   open, so that the shell and the gate may part the command differently."
-  [^String s]
+   open, so that the shell and the gate may part the command differently. With `quote` `:expanded`,
+   `command` is text the shell only expands — an arithmetic expression, a heredoc's body — where a
+   quote is a plain character."
+  [^String s & [quote]]
   (let [n   (count s)
         at  (fn [i] (when (< -1 i n) (.charAt s i)))
         out (StringBuilder.)]
-    (loop [i 0, quote nil, waiting [], inner [], bodies []]
+    (loop [i 0, quote quote, waiting [], inner [], bodies []]
       (if (>= i n)
         {:text (str out) :inner inner :bodies bodies :unclosed? (some? quote)}
         (let [c (.charAt s i)
@@ -769,7 +772,9 @@
 
             (and (= c \$) (= \( (at (inc i))) (= \( (at (+ i 2)))
                  (= \) (at (inc (closing s (+ i 3))))))
-            (do (.append out "0") (recur (+ 2 (closing s (+ i 3))) quote waiting inner bodies))
+            (let [end (closing s (+ i 3))]
+              (.append out "0")
+              (recur (+ 2 end) quote waiting (into inner (:inner (lifted (subs s (+ i 3) end) :expanded))) bodies))
 
             (and (= c \$) (= \( (at (inc i))))
             (let [end (closing s (+ i 2))]
@@ -780,6 +785,9 @@
             (let [end (or (str/index-of s "`" (inc i)) n)]
               (.append out ^String (str "${" (subs outside-word 1) "}"))
               (recur (inc end) quote waiting (conj inner (subs s (inc i) end)) bodies))
+
+            (= quote :expanded)
+            (do (.append out c) (recur (inc i) quote waiting inner bodies))
 
             (= quote \")
             (do (.append out c) (recur (inc i) (when (not= c \") quote) waiting inner bodies))
@@ -818,7 +826,7 @@
                                   m     (re-matcher (re-pattern (str "(?m)^\\t*" (java.util.regex.Pattern/quote end) "$")) rest*)
                                   [b e] (if (.find m) [(.start m) (.end m)] [(count rest*) (count rest*)])
                                   body  (subs rest* 0 b)]
-                              [(+ j e) (if plain? inner (into inner (:inner (lifted (str \" (str/replace body "\"" "\\\"") \")))))
+                              [(+ j e) (if plain? inner (into inner (:inner (lifted body :expanded))))
                                (conj bodies {:text body :fed? fed?})]))
                           [(inc i) inner bodies] waiting)]
               (.append out \newline)

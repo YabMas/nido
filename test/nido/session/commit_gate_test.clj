@@ -210,6 +210,18 @@
     (is (not-any? #{{:kind :gh-pr :verb "merge"}}
                   (gate/acts "cat > n.md <<'EOF'\nrun `gh pr merge 12`\nEOF" "/s"))
         "and one a quoted heredoc only writes down is not"))
+  (testing "so is one substituted inside an arithmetic expression, or in a heredoc the shell expands"
+    (doseq [cmd ["echo $(( $(gh pr merge 7; echo 0) + 1 ))"
+                 "echo \"$(( $(gh pr merge 7; echo 0) + 1 ))\""
+                 "echo $(( 1 + $(( $(gh pr merge 7) )) ))"
+                 "echo $(( `gh pr merge 7` ))"
+                 "echo $(( \"$(\"gh\" pr merge 7)\" ))"
+                 "echo $(( ${n:-$(gh pr merge 7)} << 2 ))"
+                 "N=$(( $(M=merge; gh pr $M 7) )); echo $N"
+                 "cat <<EOF\nit's $(\"gh\" pr merge 7)\nEOF"]]
+      (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts cmd "/s")) cmd))
+    (doseq [cmd ["echo $(( 1 + 2 )); gh pr view 7" "echo $(( $(gh pr list | wc -l) + 1 ))"]]
+      (is (not-any? #(#{"merge" :unread} (:verb %)) (gate/acts cmd "/s")) cmd)))
   (testing "a push is no act"
     (is (= [] (gate/acts "jj git push -b main" "/s")))
     (is (= [] (gate/acts "git push origin HEAD:main" "/s"))))
