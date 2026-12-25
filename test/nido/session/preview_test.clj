@@ -91,6 +91,23 @@
                                                                 "/gitlibs/lexicon/src"
                                                                 "/home/core/releases/r1/libraries/dock/src"
                                                                 "/home/core/releases/r1/libraries/dock/resources"]))]
-    (is (= ["/wt/src" "/wt/resources" "/m2/malli.jar" "/gitlibs/lexicon/src"
+    (is (= ["/wt/src" "/wt/resources" "/wt/test" "/m2/malli.jar" "/gitlibs/lexicon/src"
             "/wt/libraries/dock/src" "/wt/libraries/dock/resources"]
            (str/split (#'pv/classpath "/wt") #":")))))
+
+(deftest a-preview-started-through-a-link-to-a-release-runs-none-of-the-release
+  ;; The installed dashboard runs `core/dashboard`, a link to its release: its own paths name the
+  ;; link, and its libraries' the release the link points at.
+  (let [home (str (fs/canonicalize (fs/create-temp-dir)))
+        rel  (str (fs/path home "releases" "r1"))
+        link (str (fs/path home "dashboard"))]
+    (try
+      (fs/create-dirs (fs/path rel "libraries" "dock" "src"))
+      (fs/create-sym-link link rel)
+      (with-redefs [core/loaded-root (constantly link)
+                    cp/get-classpath (constantly (str/join ":" [(str link "/src") (str link "/resources")
+                                                                (str link "/test") "/m2/malli.jar"
+                                                                (str rel "/libraries/dock/src")]))]
+        (is (= ["/wt/src" "/wt/resources" "/wt/test" "/m2/malli.jar" "/wt/libraries/dock/src"]
+               (str/split (#'pv/classpath "/wt") #":"))))
+      (finally (fs/delete-tree home)))))

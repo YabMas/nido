@@ -57,19 +57,29 @@
 (defn- listening? [port]
   (try (with-open [_ (Socket. "127.0.0.1" (int port))] true) (catch Exception _ false)))
 
+(defn- in-tree
+  "Where `entry`, a classpath entry, lies in the tree at `root`, relative to it (\"\" for the root
+   itself); nil for one outside it. The two may spell the tree differently: a dashboard runs its
+   release through a link (`core/dashboard`), so its own paths name the link, while a library's
+   are resolved to the release itself."
+  [root entry]
+  (some (fn [spell]
+          (let [root (spell root) entry (spell entry)]
+            (when (fs/starts-with? entry root) (str (fs/relativize root entry)))))
+        [(comp fs/normalize fs/absolutize) fs/canonicalize]))
+
 (defn- classpath
   "The checkout's own `src` and `resources`, then every other entry of this process's classpath: one
-   under the tree this process runs (`core/loaded-root`, a release's copy in a dashboard running
+   in the tree this process runs (`core/loaded-root`, a release's copy in a dashboard running
    one) — a library nido keeps beside its own code — as the checkout has it, and every dependency
    from outside it, jar or directory, as it is. The checkout shares those unless it changed
    `bb.edn`."
   [code-dir]
-  (let [source (str (core/loaded-root) "/")]
+  (let [root (core/loaded-root)]
     (->> (str/split (or (cp/get-classpath) "") #":")
          (remove str/blank?)
-         (map #(if (str/starts-with? % source) (str (fs/path code-dir (subs % (count source)))) %))
+         (map #(if-let [path (in-tree root %)] (str (fs/path code-dir path)) %))
          (concat [(str (fs/path code-dir "src")) (str (fs/path code-dir "resources"))])
-         (remove #{(str (fs/path code-dir "test"))})
          distinct
          (str/join ":"))))
 
