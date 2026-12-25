@@ -2854,12 +2854,22 @@
                 :else [(:release standing) (str (name (:part standing)) ": " (:why standing))])}))
 
 (defn- schedule-outcome
-  "A scheduled trigger's last fire in words: its status, the subject its report named, and when."
-  [{:keys [last]}]
-  (if last
-    (str (name (:status last)) (when (:subject last) (str " at " (:subject last)))
-         (when (:fired-at last) (str " · " (ago (:fired-at last)))))
-    "never fired"))
+  "A scheduled trigger's last fire in words: its status, the subject its report named — as
+   `subject` draws it, in full without one — and when."
+  ([row] (schedule-outcome row identity))
+  ([{:keys [last]} subject]
+   (if last
+     (list (name (:status last)) (when (:subject last) (list " at " (subject (:subject last))))
+           (when (:fired-at last) (str " · " (ago (:fired-at last)))))
+     "never fired")))
+
+(defn- short-subject
+  "A run's subject for a card's narrow line: a commit id by its first 12 characters, the whole of it
+   on hover; anything else as it is."
+  [subject]
+  (if (re-matches #"[0-9a-f]{40}" subject)
+    [:span {:title subject} (subs subject 0 12)]
+    subject))
 
 (defn- schedule-next
   "When a scheduled trigger is next due, and what would keep that instant from starting
@@ -2890,7 +2900,8 @@
       :tone     (when (or (nil? model) (seq reds) (seq unavailable)) :you)
       :lines    (concat
                  (for [r rows]
-                   (str (:project r) "/" (:trigger r) " · " (schedule-next r) " · last " (schedule-outcome r)))
+                   (list (:project r) "/" (:trigger r) " · " (schedule-next r) " · last "
+                         (schedule-outcome r short-subject)))
                  (for [[p why] unavailable] (str p ": could not be read — " why)))})))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] [:maybe :HostModel] [:maybe :ReleaseStanding] [:maybe :map]

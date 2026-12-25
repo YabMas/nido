@@ -36,6 +36,15 @@
       (is (re-find #"nido/nightly-suite · next " h)))
     (is (< (str/index-of h "nido/other") (str/index-of h "nido/nightly-suite")) "red ones first")))
 
+(deftest the-card-names-a-commit-by-its-short-id
+  (let [id    "db1790d60e0b08150a77318b471a181089513cd0"
+        model {:schedules [(assoc-in green [:last :subject] id)] :unavailable {}}
+        text  #(str/replace % #"<[^>]+>" "")]
+    (is (str/includes? (text (home model)) "last done at db1790d60e0b · ") "short enough for the card")
+    (is (not (str/includes? (text (home model)) id)))
+    (is (str/includes? (home model) (str "title=\"" id "\"")) "the whole id on hover")
+    (is (str/includes? (text (views/schedules-fragment model)) (str "done at " id)) "the page has the room")))
+
 (deftest a-line-with-no-next-fire-says-so-beside-the-projects-that-could-not-be-read
   (let [h (home {:schedules [(assoc green :next nil)] :unavailable {"brian" "core down"}})]
     (is (re-find #"nido/nightly-suite · no next fire" h))
