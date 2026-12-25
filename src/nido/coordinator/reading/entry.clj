@@ -34,3 +34,22 @@
    record has no read contract. nil where it says none."
   [digest]
   (when digest (*read* ::progress digest :progress)))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} record-read
+  "Record `r` of a run or a journal read against its kind's read contract, as an entry is, with its :at
+   and its :from; nil when it does not read, being of a kind this reader is too old or too new for. :at
+   is absent on a record appended before records carried it."
+  [{:keys [kind at from] :as r}]
+  (try (when-let [e (report/parse-event kind (-> r (dissoc :kind :seq :at :from) (assoc :format kind)))]
+         (cond-> (-> e (dissoc :format) (assoc :kind (:format e))) at (assoc :at at) from (assoc :from from)))
+       (catch Exception _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :map]]} record
+  "The record whose body is kept under `digest`, as `record-read` reads it; nil where it does not read."
+  [digest]
+  (when digest (*read* ::record digest record-read)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :any]} value
+  "The value kept under `digest` as it was recorded, its paths resolved; nil where there is none."
+  [digest]
+  (when digest (*read* ::value digest identity)))

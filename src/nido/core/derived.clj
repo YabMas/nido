@@ -7,7 +7,7 @@
 
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
    alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
-   the mains and what is owed onto them; `board`, its status and its board row. A path in any row is as
+   the mains and what is owed onto them; `recovery`, the sessions whose failed start is held; `board`, its status and its board row. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]
             [nido.core.mains :as mains]))
@@ -182,6 +182,56 @@
                     :reads {:units units
                             :main {:rel :project-main :by [:project] :on [:project] :broadcast true :bounded 1}}}}))
 
+(def ^:private failures-bound "The most failures of one session, or recoveries of one failure, a reading is handed." 4096)
+
+(def ^{:malli/schema :map} recovery
+  "The sessions whose failed start is held on a nido defect, each found from the failures the clutch kept."
+  (let [f       #(reading :recovery %)
+        rec     (fn [from fn-name k] {:group [:ws :seq] :key k :fn (f fn-name) :reads {:record {:rel from :bounded 1}}})
+        records (fn [pred] {:select {:from :record :where (f pred)}})
+        of-said (fn [fn-name k] {:group [:ws] :key k :fn (f fn-name) :reads {:said {:rel :recovery-said :bounded 1}}})
+        by      (fn [attrs rel] {:rel rel :by attrs :bounded failures-bound})]
+    {:running-source     {:group [:ws] :key [:ws] :reads {:r {:rel :running-release}}
+                          :fold {:init nil :add (f :release-add) :extract (f :release-extract)
+                                 :order (reading :workstream :fact-order)}}
+     :run-opened         {:select {:from :stream-opened :where (f :run-opening?)}}
+     :run-records        (records :run-record?)
+     :recovery-said      {:group [:ws] :key [:ws] :fn (f :said)
+                          :reads {:opened {:rel :run-opened :bounded 1} :records (entries :run-records)}}
+     :recovery-named     (of-said :named [:ws :failure])
+     :recovery-settled   (of-said :settled [:ws :failure])
+     :recovery-phoned    (of-said :phoned [:ws :failure :source])
+
+     :start-records      (records :start-record?)
+     :dismissal-records  (records :dismissal-record?)
+     :kept-records       (records :kept-record?)
+     :start-failure      (rec :start-records :start-failure [:ws :seq])
+     :recovery-dismissal (rec :dismissal-records :dismissal [:ws :seq])
+     :kept-settled       (rec :kept-records :kept-settled [:ws :seq :failure])
+     :kept-held          (rec :kept-records :kept-held [:ws :seq :failure :source])
+
+     ;; a person's dismissal settles every failure named on the run
+     :recovery-dismissed {:group [:run] :key [:run] :fn (f :dismissed) :reads {:dismissals (by [:run] :recovery-dismissal)}}
+     :dismissed-failure  {:join {:left :recovery-named :right :recovery-dismissed :on [[:run :run]]
+                                 :bounded {:left failures-bound}}
+                          :key [:ws :run :failure]}
+     :failure-settled    {:group [:failure] :key [:failure] :fn (f :failure-settled)
+                          :reads {:run (by [:failure] :recovery-settled) :dismissed (by [:failure] :dismissed-failure)
+                                  :kept (by [:failure] :kept-settled)}}
+     :failure-phoned     {:group [:failure :source] :key [:failure :source] :fn (f :failure-phoned)
+                          :reads {:run (by [:failure :source] :recovery-phoned) :kept (by [:failure :source] :kept-held)}}
+     :failure-held       {:join {:left :failure-phoned :right :running-source :on [[:source :source]]
+                                 :bounded {:left failures-bound :right 1}}
+                          :key [:failure :source]}
+     :start-owed         {:anti-join {:left :start-failure :right :failure-settled :on [[:failure :failure]]
+                                      :bounded {:left 64}}
+                          :key [:ws :seq :failure]}
+     :start-held         {:join {:left :start-owed :right :failure-held :on [[:failure :failure]]
+                                 :bounded {:left 64 :right 1}}
+                          :key [:ws :seq :failure]}
+     :held-start         {:group [:project :session] :key [:project :session] :fn (f :held-start)
+                          :reads {:held (by [:project :session] :start-held)}}}))
+
 (def ^{:malli/schema :map} board
   "A workstream's status, and its board row."
   (let [f    #(reading :board %)
@@ -197,10 +247,11 @@
 
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing drain rebases board))
+  (merge state ledger standing drain rebases recovery board))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read
    by any other is counted as undeclared."
   [:ws-closure :loop-progress :standing-marks :design-premises :standing :slice-of :cleared :landing-request
-   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position :pipeline :board-row])
+   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position :pipeline :board-row
+   :recovery-said :start-failure :recovery-dismissal :kept-settled :kept-held])

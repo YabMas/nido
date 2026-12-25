@@ -49,16 +49,29 @@
   [records]
   (= :closed (:kind (last (filter #(#{:closed :reopened} (:kind %)) records)))))
 
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} recovery?
+  "Whether the payload a run was fired with is a recovery's."
+  [payload]
+  (= adapter (keyword (:adapter payload))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:sequential :map]] :map]} said
+  "What one recovery says of the failures, of the payload it was fired with and its records, oldest first:
+   those :named on it, those its records settled (:settled), and whether those records end :closed?."
+  [payload records]
+  {:named   (-> (set (split-ids (:failures payload)))
+                (into (some-> (first-named (:id payload)) vector))
+                (into (map :failure) (outcomes-of records)))
+   :settled (settled-by records)
+   :closed? (closed? records)})
+
 (defn- recovery-of
   "Recovery run `r` as `recoveries` answers it, `dropped` being the record of its dismissal, or nil,
    and `settled` every failure some recovery run settled."
   [{:keys [id records] :as r} dropped settled cause-of]
   (let [payload (-> r :run :payload)
-        named   (-> (set (split-ids (:failures payload)))
-                    (into (some-> (first-named (:id payload)) vector))
-                    (into (map :failure) (outcomes-of records)))
-        closed  (or (some? dropped) (closed? records))
-        mine    (if closed named (settled-by records))
+        {:keys [named closed?] by-records :settled} (said payload records)
+        closed  (or (some? dropped) closed?)
+        mine    (if closed named by-records)
         state   (run-state r (every? (into settled mine) named))
         fired   (-> r :run :fired-at)
         last-at (or (some :at (reverse records)) fired)]
@@ -90,7 +103,7 @@
    without it every :cause is nil."
   [{:keys [runs dismissed kept cause-of]}]
   (let [rs      (->> runs
-                     (filter #(= adapter (keyword (-> % :run :payload :adapter))))
+                     (filter #(recovery? (-> % :run :payload)))
                      (sort-by #(str (-> % :run :fired-at))))
         settled (into #{} (mapcat (comp settled-by :records)) rs)
         kept-settled (into #{} (mapcat :settled) kept)

@@ -11,6 +11,7 @@
    [nido.coordinator.reading.entry :as entry]
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.pipeline :as pipeline]
+   [nido.coordinator.reading.recovery :as recovery]
    [nido.coordinator.reading.standing :as standing]
    [nido.coordinator.report :as report]
    [nido.core.answers :as answers]
@@ -218,6 +219,30 @@
         :let [[p id] (str/split (subs k (count prefix)) #"/" 2)]]
     [p id st]))
 
+(defn- records-of [w k] (keep entry/record-read (get @(:records w) k)))
+
+(defn- runs [w]
+  (for [[p id st] (streams-of w "work:") :let [s (d/summary st)]]
+    (assoc s :project p :id id :run (:unit-of-work s) :records (vec (records-of w (str "work:" p "/" id))))))
+
+(defn- archived [w]
+  (for [[p nm _] (streams-of w "journal:") :when (str/starts-with? nm "archive/")
+        :let [rs (records-of w (str "journal:" p "/" nm)) {:keys [holder ref]} (:from (first rs))] :when holder]
+    {:id holder :project p :status :done :run {:payload ref :fired-at (:at (first rs))} :records (vec rs)}))
+
+(defn held-start?
+  "Whether session `session` of `project` has a failed start held on a nido defect."
+  [w project session]
+  (let [journal (for [[p nm _] (streams-of w "journal:") :when (= "recovery" nm)
+                      r (records-of w (str "journal:" p "/recovery"))] r)
+        kind    (fn [k] (filter #(= k (:kind %)) journal))]
+    (recovery/held-start?
+     {:recoveries (recovery/recoveries {:runs (concat (archived w) (runs w)) :kept (kind :recovery-kept)
+                                        :dismissed (into {} (map (juxt :recovery identity)) (kind :recovery-dismissed))})
+      :failures   (kind :start-failure)
+      :release    (:running-release (state w d/release-stream))}
+     project session)))
+
 (defn live-sessions
   "Every session that is up, as [project name]."
   [w]
@@ -275,10 +300,17 @@
    :pipeline      [#(or-unreadable (one %1 :pipeline %2) :status) status]
    :board-row     [#(or-unreadable (one %1 :board-row %2) :entry) board-row]})
 
+(defn- started-sessions [w]
+  (into #{} (for [[p nm _] (streams-of w "journal:") :when (= "recovery" nm)
+                  r (records-of w (str "journal:" p "/recovery")) :when (and (= :start-failure (:kind r)) (:session r))]
+              [(:project r) (:session r)])))
+
 (def ^:private of-all
   "Of the whole clutch, by relation: what the engine holds, and what the states say."
   {:rebases-owed  [#(set (rows % :rebases-owed)) rebases-owed]
-   :live-session  [#(into #{} (map (juxt :project :name)) (rows % :live-session)) live-sessions]})
+   :live-session  [#(into #{} (map (juxt :project :name)) (rows % :live-session)) live-sessions]
+   :held-start    [#(into #{} (map (juxt :project :session)) (rows % :held-start))
+                   (fn [w] (into #{} (filter (fn [[p s]] (held-start? w p s))) (started-sessions w)))]})
 
 (defn differences
   "Every relation that says of some workstream, or of the clutch, another thing than the states do, those

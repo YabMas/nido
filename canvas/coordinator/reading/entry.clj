@@ -22,4 +22,16 @@
     {:signature [:=> [:catn [:digest [:maybe :string]]] [:maybe :string]]})
   (Operation progress
     "The progress of the loop's record whose body is kept under a digest, as it was appended, or nil."
+    {:signature [:=> [:catn [:digest [:maybe :string]]] :any]})
+  (Operation record-read
+    "A run's or a journal's record read against its kind's read contract, with its time and what it came
+     from; nil when it does not read."
+    {:signature [:=> [:catn [:r :map]] [:maybe :map]]
+     :delegates [report/parse-event]})
+  (Operation record
+    "The record whose body is kept under a digest, as record-read reads it."
+    {:signature [:=> [:catn [:digest [:maybe :string]]] [:maybe :map]]
+     :delegates [record-read]})
+  (Operation value
+    "The value kept under a digest as it was recorded, its paths resolved; nil where there is none."
     {:signature [:=> [:catn [:digest [:maybe :string]]] :any]}))

@@ -11,10 +11,18 @@
    a recovery still, and which are held until the clutch runs other code. It is handed the recovery
    runs, what people decided about them, what a split kept, the failures kept and the release that
    runs, and fetches none of them."
+  (Operation recovery?
+    "Whether the payload a run was fired with is a recovery's."
+    {:signature [:=> [:catn [:payload :any]] :boolean]})
+  (Operation said
+    "What one recovery says of the failures: those named on it, those its records settled, and whether
+     they end closed."
+    {:signature [:=> [:catn [:payload [:maybe :map]] [:records [:sequential :map]]] :map]})
   (Operation recoveries
     "Every recovery among the runs handed in, oldest first, each with the failures it named and settled
      and its records by kind; and what a split kept, as one closed recovery with no runs."
-    {:signature [:=> [:catn [:held :map]] [:vector :map]]})
+    {:signature [:=> [:catn [:held :map]] [:vector :map]]
+     :delegates [recovery? said]})
   (Operation discharged-ids
     "The ids of every failure settled: restored or withdrawn by a recovery, or named by one that closed."
     {:signature [:=> [:catn [:recoveries [:vector :map]]] [:set :string]]})

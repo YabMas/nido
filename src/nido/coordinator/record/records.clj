@@ -20,6 +20,7 @@
   (:require
    [clojure.edn :as edn]
    [clojure.walk :as walk]
+   [nido.coordinator.reading.entry :as entry]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.report :as report]
    [nido.core.client :as client]
@@ -38,14 +39,9 @@
   (-> e (dissoc :format) (assoc :kind (:format e))))
 
 (defn- ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} parse
-  "Record `r` read against its kind's read contract, as `report/parse-event` reads an entry, with
-   its `:seq`, `:at` and `:from`; nil when it does not read — a record of a kind this reader is too
-   old or too new for. `:at` is absent on a record appended before records carried it."
+  "Record `r` as `reading.entry/record-read` reads it, with its `:seq`; nil when it does not read."
   [r]
-  (try (some-> (report/parse-event (:kind r) (->event r)) ->record (assoc :seq (:seq r))
-               (cond-> (:at r) (assoc :at (:at r))
-                       (:from r) (assoc :from (:from r))))
-       (catch Exception _ nil)))
+  (some-> (entry/record-read r) (assoc :seq (:seq r))))
 
 (defn- ^{:malli/schema [:=> [:cat :map] :map]} checked
   "Record `r` when it satisfies its kind's write contract; throws `report/validate-event`'s
