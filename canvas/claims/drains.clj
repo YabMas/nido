@@ -35,7 +35,7 @@
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim no-slice-without-recipe-and-census
-  "A slice start on a drain whose ledger holds no :recipe, or no :census entry citing its current :recipe entry, is refused, naming which is missing, before any workstream or session is made."
+  "A slice start on an open drain whose ledger holds no :recipe, or no :census entry citing its current :recipe entry, is refused, naming which is missing, before any workstream or session is made; a closed drain's start is refused as :drain-closed before either is asked ([a-closed-drain-starts-no-slice])."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
 (Claim a-closed-drain-starts-no-slice
