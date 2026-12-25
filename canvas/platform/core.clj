@@ -19,8 +19,9 @@
      nido-source-dir reads in that copy."
     {:signature [:=> [:catn [:copy-dir :string] [:from-dir :string]] :nil]})
   (Operation loaded-root
-    "The directory this namespace was loaded from — in a process that runs a release, the
-     release's copy. What a reading of the code a process runs takes."
+    "The real directory this namespace was loaded from, read as it loads — in a process that runs a
+     release, that release's copy, wherever the link it was started by points since. What a reading
+     of the code a process runs takes."
     {:signature [:=> [:catn] :string]})
   (Operation nido-source-dir
     "The nido checkout: loaded-root, or, when that is a copy mark-source! marked, the checkout it

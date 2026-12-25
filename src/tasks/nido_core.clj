@@ -240,16 +240,20 @@
               (finally (api/disconnect c))))
        (catch Exception _ false)))
 
+(declare dashboard-on-its-release?)
+
 (defn- serving?
   "Whether service `k`, restarted at `since-ms`, serves: the intake host has written a heartbeat
-   since, the dashboard answers on its port. A supervisor's exit code says only that the manager
+   since; the dashboard answers on its port, from the release its link points at where it has one
+   (`dashboard-on-its-release?`). A supervisor's exit code says only that the manager
    took the command: a host that dies loading its namespaces, or a dashboard that cannot bind,
    still answers 0."
   [k since-ms]
   (case k
     :read      (read-model-answers?)
     :intake    (intake-heartbeat-since? since-ms)
-    :dashboard (proc/tcp-open? (dashboard-port))))
+    :dashboard (and (proc/tcp-open? (dashboard-port))
+                    (or (nil? (release/dashboard-release (release/paths))) (dashboard-on-its-release?)))))
 
 (defn- tool
   "The path of OS command `cmd`: on the PATH, or in the system directories a service's PATH may
@@ -648,7 +652,7 @@
   "Wait for the dashboard, restarted at `since-ms`, to answer on its port from the release its link
    points at; nil once it does, or why not."
   [since-ms]
-  (not-serving [:dashboard] since-ms #(and (serving? %1 %2) (dashboard-on-its-release?))))
+  (not-serving [:dashboard] since-ms))
 
 (defn- restart-dashboard!
   "move-dashboard!'s :restart!: install the dashboard's definition anew from `bb-service-spec`,

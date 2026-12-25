@@ -26,23 +26,29 @@
   (spit (str (fs/path copy-dir source-mark)) (str (fs/canonicalize from-dir) "\n"))
   nil)
 
+(def ^:private running-tree
+  "The real directory this process's nido was loaded from, or nil. Read as this namespace loads,
+   with every link resolved, never at a later call: a service's classpath names a link an upgrade
+   moves (`core/current`, `core/dashboard`), which later leads to another release than the one this
+   process runs."
+  (some-> (io/resource "nido/platform/core.clj")
+          .toURI
+          java.io.File.
+          .getParentFile      ; platform/
+          .getParentFile      ; nido/
+          .getParentFile      ; src/
+          .getParentFile      ; project root
+          .getCanonicalPath))
+
 (defn ^{:malli/schema [:=> [:cat] :string]}
   loaded-root
   "The directory this namespace was loaded from — <root>/src/nido/platform/core.clj → <root>. In
-   a process that runs a release it is the release's copy: what a reading of the code a process
-   runs takes (a hash of its src/, the resources it ships)."
+   a process that runs a release it is that release's copy, whatever release the link it was
+   started by points at since: what a reading of the code a process runs takes (a hash of its src/,
+   the resources it ships)."
   []
-  (let [url (io/resource "nido/platform/core.clj")]
-    (when-not url
-      (throw (ex-info "Could not resolve nido source dir from classpath" {})))
-    (-> url
-        .toURI
-        java.io.File.
-        .getParentFile      ; platform/
-        .getParentFile      ; nido/
-        .getParentFile      ; src/
-        .getParentFile      ; project root
-        .getAbsolutePath)))
+  (or running-tree
+      (throw (ex-info "Could not resolve nido source dir from classpath" {}))))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   nido-source-dir
@@ -54,13 +60,6 @@
         mark (io/file root source-mark)]
     (or (when (.isFile mark) (not-empty (str/trim (slurp mark))))
         root)))
-
-;; Services are started through a link an upgrade moves (`core/current`, `core/dashboard`), and one
-;; still running when it moves has loaded the release the link named before: resolved as this
-;; namespace loads, never at a later call.
-(def ^:private running-tree
-  "The directory this process's nido was loaded from, no link in it: a release's own directory."
-  (str (fs/canonicalize (loaded-root))))
 
 (defn- installed-release
   "The directory of the release the current clutch has installed — the one its `core/current` link

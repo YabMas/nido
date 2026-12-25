@@ -778,6 +778,31 @@
           (is (str/ends-with? (str (release/dashboard-release ps)) link)))
         (finally (babashka.fs/delete-tree root))))))
 
+(deftest a-port-another-process-answers-never-keeps-an-upgrade
+  ;; The core and the intake host serve; the dashboard's port is open whoever listens there.
+  (doseq [[listener verdict exits link]
+          [["r2"  #"release r2" nil "/r2"]
+           ["r1"  #"core upgrade REFUSED — .*dashboard did not serve.* — restored r1" 1 "/r1"]
+           [nil   #"core upgrade FAILED — .*dashboard did not serve.* — previous r1 not restored" 1 "/r1"]]]
+    (let [{:keys [root ps] :as h} (unit-home!)]
+      (try
+        (let [{:keys [out exit]}
+              (upgrade-in! h {#'release/serving?                (constantly true)
+                              #'nido-core/intake-heartbeat-since? (constantly true)
+                              #'nido-core/separate-read-model?  (constantly false)
+                              #'nido-core/unreachable           (constantly nil)
+                              #'nido-core/service-path          (constantly "/narrow/bin")
+                              #'nido.platform.process/tcp-open? (constantly true)
+                              #'nido-core/dashboard-port        (constantly 1)
+                              #'nido-core/listener-dirs
+                              (fn [_] [(if listener
+                                         (str (babashka.fs/canonicalize (str (:core ps) "/releases/" listener)))
+                                         "/somewhere/else")])})]
+          (is (re-find verdict out) out)
+          (is (= exits exit) out)
+          (is (str/ends-with? (str (release/current-release ps)) link)))
+        (finally (babashka.fs/delete-tree root))))))
+
 (deftest a-listener-is-known-by-the-directory-it-runs-in
   (with-open [s (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
     (is (= [(str (babashka.fs/canonicalize "."))]
