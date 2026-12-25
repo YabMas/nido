@@ -18,6 +18,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.review-queue :as review-queue]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work.core :as wcore]
    [nido.platform.clutch :as clutch]
@@ -85,6 +86,21 @@
                  (some #{:opaque} pos)
                  (kinds (try (keyword kind) (catch Exception _ nil)))))))
 
+(def ^:private firing-tasks
+  "The nido tasks that start the run of the trigger their first argument names: a fire, and the
+   release of one a breaker held back."
+  #{"nido:trigger:fire" "nido:trigger:held:fire"})
+
+(defn- starts-review-apply?
+  "Whether the act starts the run that carries out a review-queue plan
+   (`review-queue/apply-trigger`), or may: the trigger's name is a word the gate cannot read."
+  [{:keys [kind task args]}]
+  (boolean
+   (when (and (= :nido-task kind) (firing-tasks task))
+     (let [[[trigger]] (try (task-args/split-args args) (catch Exception _ nil))]
+       (or (= :opaque trigger)
+           (and (string? trigger) (= (name review-queue/apply-trigger) (name (keyword trigger)))))))))
+
 (defn- persons-act
   "What a person's act `act` — one of commit-gate/acts — is, as a phrase, or nil. Pushing and
    opening or readying a PR are not a person's act; merging one is, and so is passing word on
@@ -98,6 +114,7 @@
     :nido-task (cond (person-tasks task) task
                      (= :unread task) "a nido task that may be one only the person runs"
                      (and (generic-appends task) (appends-kind? person-kinds args)) (str task " of a person's kind")
+                     (starts-review-apply? act) (str task " of " (name review-queue/apply-trigger))
                      (and (= "nido:workstream:tell" task)
                           (or (some #(or (not (string? %)) (re-matches #"(?i):?grants" %)) args)
                               (contains? (second (try (task-args/split-args args #{:text :images}) (catch Exception _ nil))) :grants)))
@@ -112,8 +129,8 @@
 (defn- acts-named
   "The person's acts a text the gate does not read names in plain words (`:text` of one of
    commit-gate/acts), as acts of that kind, each `:in-text?`; any other act as it is. A generic
-   append names one with each of `person-kinds` that stands in the text as a word, and words passed
-   on do with the word `grants`. Which workstream or directory it is for is not read, so no
+   append names one with each of `person-kinds` that stands in the text as a word, words passed
+   on do with the word `grants`, and a trigger's fire with the review-queue apply trigger's name. Which workstream or directory it is for is not read, so no
    grant covers it."
   [{:keys [kind text merges?] :as act}]
   (if (not= :unread kind)
@@ -122,6 +139,8 @@
                  (for [task (distinct (map #(str "nido:" (second %)) (re-seq task-named text)))
                        args (cond (generic-appends task) (for [k person-kinds :when (re-find (re-pattern (str "(?<![\\w-])" (name k) "(?![\\w-])")) text)]
                                                            [":kind" (name k)])
+                                  (firing-tasks task) (let [t (name review-queue/apply-trigger)]
+                                                        (when (re-find (re-pattern (str "(?<![\\w-])" t "(?![\\w-])")) text) [[t]]))
                                   (= "nido:workstream:tell" task) [(if (re-find #"(?<![\w-])grants(?![\w-])" text) [":grants"] [])]
                                   :else [[]])]
                    {:kind :nido-task :task task :args args}))
@@ -136,12 +155,14 @@
   "Whether the person's act `act` is refused a background run's turn: one the gate cannot read;
    landing or merging, which takes the person's Land and a run has no workstream to hold one; giving a grant — an ask's
    answer, words passed on with one, a drain slice's Land — taking one back by sending a landing
-   back, setting a drain's mode, or confirming an Establish workstream's outcome. The other person's
+   back, setting a drain's mode, confirming an Establish workstream's outcome, or starting the
+   apply of a review-queue plan. The other person's
    acts are not refused there, because a run's skill is made to do them — a recovery restores the
    sessions it repaired."
   [{:keys [kind task args] :as act}]
   (or (landing-act? act)
       (= :unread task)
+      (starts-review-apply? act)
       (#{"nido:drain:mode" "nido:drain:claim" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
         "nido:workstream:send-back" "nido:workstream:pr:land" "nido:establish:confirm"} task)
       (and (generic-appends task) (appends-kind? never-a-runs-kinds args))))
@@ -305,6 +326,13 @@
   [end f]
   (deref (future (try (f) (catch Throwable _ nil))) (max 0 (- end (System/currentTimeMillis))) nil))
 
+(def ^:private review-apply-refusal
+  "Why a turn's command that starts the apply of a review-queue plan, or may, must not run."
+  (str "Blocked: this command starts `" (name review-queue/apply-trigger) "`, or names its trigger in a way the gate "
+       "cannot read. That run writes a review-queue plan to the project's Review tickets, and only the person starts "
+       "it, on the Operations page under Review queue, or nido's nightly run. Do not start it another way: say "
+       "that the plan is there to decide. If you meant another trigger, write its name out in the command."))
+
 (defn ^{:malli/schema [:=> [:cat :map [:? [:maybe :map]]] [:maybe :string]]}
   refusal
   "Why a Bash command must not run, or nil: a person's act — an answer, a landing, a PR
@@ -354,6 +382,8 @@
                (cond
                  (:in-text? a)
                  (in-text act (theirs @state "ask them, or end the turn and say so where it is a landing."))
+
+                 (starts-review-apply? a) review-apply-refusal
 
                  (goal-entry? a)
                  (str "Blocked: a turn nido runs writes the goal of its own workstream only, and the gate cannot tell "
@@ -407,6 +437,7 @@
                     (when-let [act (persons-act %)]
                       (cond
                         (:in-text? %) (in-text act (if k "leave it undone and say so in your answer." "ask them."))
+                        (starts-review-apply? %) review-apply-refusal
                         (unread? %) (unreadable % act (if k "leave it undone and say so in your answer." "ask them."))
                         k           (str "Blocked: " act " is the person's to do, and nido started this agent outside "
                                          "any workstream, so no grant of theirs can reach it. Leave it undone, and say "

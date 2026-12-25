@@ -562,7 +562,11 @@
                     "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'"
                     "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'"]
                    "a-drains-claim-is-approved-by-the-persons-answer"
-                   ["bb nido:drain:claim :project brian :drain ws-1 :design 3" "bb --config /n/bb.edn nido:drain:claim :design 3"]}
+                   ["bb nido:drain:claim :project brian :drain ws-1 :design 3" "bb --config /n/bb.edn nido:drain:claim :design 3"]
+                   "a-written-start-of-a-review-apply-is-refused"
+                   (for [bb ["bb" "bb --config /n/bb.edn"] verb ["nido:trigger:fire" "nido:trigger:held:fire"]
+                         args [":project brian review-queue-apply" "review-queue-apply :id x" ":project brian \"$T\""]]
+                     (str bb " " verb " " args))}
             env   {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}]
         (doseq [[claim cmds] forms, cmd cmds
                 as [identity #(str "cd " *wt* " && " %) #(str "echo a; " %) #(str "true && " %) #(str "echo a\n" %)
@@ -638,3 +642,30 @@
             (is (nil? (gate/refusal (bash "python -c 'run(\"bb nido:recovery:restore\")'" "/x") run)))))
         (testing "and the person's own chat runs what it likes"
           (is (nil? (gate/refusal (bash (str "python -c '" code "'") "/x") {}))))))))
+(deftest a-review-queue-plan-is-applied-from-no-turns-command
+  ;; the person decided (2026-12-25): agents do not start the clean-up of the Review tickets
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
+                                        {:command :give-grant :grant :merge :by "person"}])
+      (doseq [env [{"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "brian/ws-1"}
+                   {"NIDO_CORE_WORK" "work:brian/run-1"} {"NIDO_CORE_WS" (client/operator-key)}]
+              :let [why #(gate/refusal (bash % *wt*) env)]]
+        (doseq [cmd ["bb nido:trigger:fire :project brian review-queue-apply :plan-run r1 :id a"
+                     "nido trigger:fire review-queue-apply :project brian :plan-run r1"
+                     "bb --config /n/bb.edn nido:trigger:held:fire :project brian review-queue-apply :identity i"
+                     "T=review-queue-apply; bb nido:trigger:fire :project brian $T :plan-run r1"
+                     "for T in triage-new review-queue-apply; do bb nido:trigger:fire :project brian $T; done"
+                     "bash -c 'bb nido:trigger:fire :project brian review-queue-apply'"
+                     "bb nido:trigger:fire :project brian \"$T\" :plan-run r1"]]
+          (is (re-find #"Operations page under Review queue" (str (why cmd))) (pr-str env cmd)))
+        (is (re-find #"hands a program a text that names nido:trigger:fire of review-queue-apply"
+                     (str (why "python3 -c 'run([\"bb\", \"nido:trigger:fire\", \":project\", \"brian\", \"review-queue-apply\"])'"))))
+        (doseq [cmd ["bb nido:trigger:fire :project brian review-queue :id x" "bb nido:trigger:fire :project brian triage-new :title \"$T\""
+                     "bb nido:trigger:list :project brian" "bb nido:trigger:held"
+                     "python3 -c 'run(\"bb nido:trigger:fire :project brian triage-new\")'"
+                     "echo review-queue-apply-24b3c2bc > by" "echo 'bb nido:trigger:fire review-queue-apply'"]]
+          (is (nil? (why cmd)) (pr-str env cmd))))
+      (is (nil? (gate/refusal (bash "bb nido:trigger:fire :project brian review-queue-apply :plan-run r1" *wt*) {}))
+          "the person's own shell starts it"))))
+

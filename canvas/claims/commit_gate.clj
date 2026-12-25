@@ -50,6 +50,10 @@
   "In a background run's turn, which no person's Land can reach, refusal refuses every landing it reads in the command: nido:workstream:pr:land, nido:land, nido:ship and a gh merge."
   {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
+(Claim a-written-start-of-a-review-apply-is-refused
+  "In a turn the core runs, whatever is granted, starting the run that writes a review-queue plan to the project's tickets, written out as a command of its own in one of these forms, is refused by refusal: `nido:trigger:fire` or `nido:trigger:held:fire`, run by `bb` or by `bb --config <path>`, with review-queue-apply written out as the trigger. A trigger that stands in a variable is outside this promise. A command of its own is as [raw-merge-never-granted] has it. An act written any other way is outside this promise: the gate stops an agent's slip, it is no wall against one that hides an act."
+  {:evidence "test" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
 (Claim gate-that-cannot-run-blocks-a-core-turn
   "The installed hook blocks the command it was started for when the gate itself could not run in a turn the core runs; in a person's session it lets the command through."
   {:evidence "test" :owner with-gate :reads [with-gate] :kind "guarantee" :source "judged"})

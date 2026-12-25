@@ -18,7 +18,9 @@
    [nido.platform.io :as io]
    [nido.platform.project :as project]
    [nido.test.runs :as runs]
-   [nido.ui.views :as views]))
+   [nido.ui.server :as server]
+   [nido.ui.views :as views]
+   [tasks.nido-commit-gate :as gate]))
 
 (def ^:private config
   {:type :review-queue-nightly :project :brian :at "00:00" :zone "Europe/Amsterdam"})
@@ -120,6 +122,24 @@
           (is (= 1 (count envs)) "the source, a second poll and the page's Apply queue one apply")
           (is (= {:project :brian :trigger :review-queue-apply} (:target (first envs))))
           (is (= id (get-in (first envs) [:payload :plan-run]))))))))
+
+(deftest the-night-and-the-page-apply-without-an-agents-command
+  ;; the commit gate refuses the apply to an agent's command: neither of these runs one
+  (with-root
+    (fn []
+      (with-redefs [gate/refusal        (fn [& _] (throw (ex-info "the gate was asked" {})))
+                    server/read-rail-daemon (constantly {:state :up})]
+        (let [applied #(mapv (juxt (comp :trigger :target) (comp :plan-run :payload)) (queue/drain!))
+              night   (nightly-run! "2026-10-19" :done plan)]
+          (poll-at after-midnight)
+          (queue/drain!)
+          (poll-at after-midnight)
+          (is (= [[:review-queue-apply night]] (applied)) "the nightly source queues it from the intake host")
+          (let [persons (plan-run! {:id "x"} :done plan)
+                post!   #(server/handle-request {:request-method :post :uri (str "/operations/review-queue/brian/" persons %)})]
+            (post! "/approve-all")
+            (post! "/apply")
+            (is (= [[:review-queue-apply persons]] (applied)) "and the page's Apply from the dashboard")))))))
 
 (deftest a-nightly-plan-with-nothing-to-approve-is-still-applied
   ;; So a nightly grooming always ends applied, and the log never shows one waiting on nobody.

@@ -30,6 +30,8 @@
      core-api, admits it — or, for approving a drain's claim, the person's answer there that
      approves it. An agent nido starts outside any workstream is refused every one. A turn
      whose environment names no stream of the core is the person's, and its acts are allowed.
+     Starting the run that writes a review-queue plan to the project's tickets is refused whatever
+     is granted.
      Writing down the goal of the turn's own workstream, pushing, whatever the branch, and opening
      or readying a PR are not a person's act."
     {:signature [:=> [:catn [:input :map] [:env [:? [:maybe :map]]]] [:maybe :string]]
