@@ -123,6 +123,11 @@
      gate refuses, when the old coordinator could run beside it, or when the commit gate every run
      carries cannot be read; hands what it read to the executors it builds."
     {:signature [:=> [:catn [:opts :map]] :any]})
+  (Operation -main
+    "The process a release is run as, by its first word: the daemon, a rebuild, the gate's answer,
+     or the setup of a clutch's store."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [run!]})
   (Operation upgrade!
     "Make a release of a checkout live for all three of a clutch's services, or restore the one
      that ran for all three: stop the daemon, rebuild the stored state when the fold changed, point

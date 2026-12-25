@@ -1460,7 +1460,7 @@
               {:unrestored pname :why (str why "; " back)}
               {:restored pname :why why})))))))
 
-(defn ^:export -main
+(defn ^{:export true :malli/schema [:=> [:cat [:* :any]] :any]} -main
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
    name — the supervisor runs it in `current`). `rebuild`: nothing — every state is folded from the
    log when the store opens. `decode-store`: refused — the log has no earlier format.
