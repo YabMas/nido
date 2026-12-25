@@ -14,7 +14,7 @@ record (a blocker, an escalation, a triage verdict) and a core ask (the `ask` to
 | its context | `:summary` (`:context`) | `explored` | what the answer depends on |
 | a recommendation | `:recommendation` | `recommendation` | the answer your reasoning supports, and why — optional |
 | what follows | `:after` | `after` | what runs once they answer, and what waits |
-| the options | `:options` | `options` | the branches of one decision, each with what taking it costs |
+| the options | `:options` (a triage question's `:directions`) | `options` | the branches of one decision, each with what taking it costs |
 | several questions | `:questions` | `questions` | one entry per decision, in place of a single question's options |
 
 **Give a recommendation only when it is a genuine one** — when you hold a view on which answer is

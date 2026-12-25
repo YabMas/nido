@@ -6,6 +6,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
+   [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]))
 
 (def ^:private intent
@@ -214,6 +215,10 @@
       "a design round's question is briefed with its own addendum")
   (is (= (ask/guidance :assert-gate) (str/trim (ask/guidance :generic)))
       "a kind with no addendum is briefed with the generic guidance alone"))
+
+(deftest guidance-names-every-part-a-triage-question-is-written-in
+  (doseq [[field] (m/children report/TriageQuestion)]
+    (is (str/includes? (ask/guidance :accept-triage) (str "`" field "`")))))
 
 (deftest no-kind-says-what-waits-on-its-answer
   (doseq [[kind record] {:answer-blocker blocker
