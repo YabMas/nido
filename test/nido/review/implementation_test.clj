@@ -747,7 +747,18 @@
                        (argument "discharge" "rely" :holds))
           r   (impl/route tip {:claims ["rely"] :unaccounted []} {})]
       (is (= ["h" "rely"] (:at-stake r)))
-      (is (= ["h"] (:judge r))))))
+      (is (= ["h"] (:judge r)))))
+  (testing "an unmoved premise due only for an unjudged argument has that argument judged; one whose
+            argument is refuted is not this change's"
+    (doseq [[status judged more] [[:unjudged ["discharge"] {}] [:rebutted [] {:failed true}]]]
+      (let [tip (reading {} (claim "c" :due :why [{:because :premise-not-met :justification "j" :premises ["rely"]}])
+                         (claim "rely" :due :assumption true
+                                :why [{:because :argument-not-met :justifications ["discharge"]}])
+                         (merge (argument "discharge" "rely" status) more))
+            r   (impl/route tip {:claims ["c"] :unaccounted []} {})]
+        (is (= judged (:judge-just r)))
+        (is (= [{:id "c" :why :waiting}] (:agent r)))
+        (is (false? (:clear? r)))))))
 
 (deftest the-judge-is-asked-the-change-s-arguments-and-its-verdicts-are-recorded
   (let [asked (atom [])

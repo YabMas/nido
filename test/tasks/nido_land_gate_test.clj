@@ -664,7 +664,7 @@
           [["they hold" {:refuted [] :unanswered [] :ran? true} (check-report 0) [:landed nil]]
            ["one does not" {:refuted ["c"] :unanswered [] :ran? true} (check-report 1 :refuted ["c"]) [:needs-work :claim-refuted]]
            ["the judge gave no verdict" {:refuted [] :unanswered ["c"] :ran? true} (check-report 1 :unjudged ["c"]) [:interrupted :unreadable]]
-           ["some it left out" {:refuted [] :unanswered [] :ran? true} (check-report 1 :unjudged ["c"]) [:needs-work :claim-unjudged]]
+           ["its verdicts bring out another nobody was asked about" {:refuted [] :unanswered [] :ran? true} (check-report 1 :unjudged ["d"]) [:interrupted :unreadable]]
            ["the judge could not run" {:refuted [] :unanswered ["c"] :ran? false} (check-report 1 :unjudged ["c"]) [:interrupted :unreadable]]]]
     (testing label
       (let [asked (atom 0)

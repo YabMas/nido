@@ -119,7 +119,7 @@
   {:evidence "round" :owner land/prepare! :reads [land/prepare!] :kind "guarantee" :source "judged"})
 
 (Claim unanswered-question-is-no-refusal
-  "An attempt in which no question refused the change and some question could not be answered ends :interrupted, never :needs-work — save where what could not be read is a record of the change itself, its ledger or its newest review's outcome, or commits that outcome names and jj no longer holds: no later attempt reads those, so it ends :needs-work and says how to repair them. A jj that fails over commits it still holds is a question not answered."
+  "An attempt in which no question refused the change and some question could not be answered ends :interrupted, never :needs-work — save where what could not be read is a record of the change itself, its ledger or its newest review's outcome, or commits that outcome names and jj no longer holds: no later attempt reads those, so it ends :needs-work and says how to repair them. A jj that fails over commits it still holds is a question not answered, and so is a claim nothing holds back but a verdict nobody has given, on it, on an argument for it or on a premise of it; one that wants anything changed or accepted refuses the change."
   {:evidence "round" :owner land/nido-land :reads [land/prepare! land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim reported-refusal-outlives-the-check

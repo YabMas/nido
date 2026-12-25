@@ -570,7 +570,12 @@
                   impl/outcome-of    (constantly {:lens :answered :gaps []})]
       (let [code (atom nil)]
         (with-out-str (reset! code (land/claims-check "/wt" "/wt")))
-        (is (= 1 @code))))))
+        (is (= 1 @code)))))
+  (testing "a landing reads it as a question not answered, never as the change refused"
+    (let [f      (str (fs/path (fs/create-temp-dir) "report.edn"))
+          [code] (run {:session? false :unplaced? true :args [":report" f]})]
+      (is (pos? code))
+      (is (= :interrupted (:outcome (#'land/check-answer {:exit code :report (edn/read-string (slurp f))})))))))
 
 (deftest a-worktree-no-session-owns-is-still-its-projects
   (with-redefs [lifecycle/session-from-cwd (constantly nil)
@@ -860,6 +865,113 @@
         (is (= {:unjudged ["c"] :refuted [] :owed []}
                (select-keys (first (filter #(= :claims (:check %)) checks)) [:unjudged :refuted :owed]))
             "which sends the change back to be prepared, where the judge is asked")))))
+
+(deftest only-what-refuses-the-change-is-reported-owed
+  ;; [unanswered-question-is-no-refusal]: a verdict nobody gave is all that is missing in the first ones
+  (let [due     (fn [id & whys] {:node id :kind :claim :status :due :root-cause true :why (vec whys)})
+        p       (due "p" {:because :no-valid-evidence})
+        waits   (fn [id & on] (assoc (due id {:because :premise-not-met :justification "j" :premises (vec on)}) :root-cause false))
+        rely    (fn [& js] (assoc (due "rely" {:because :argument-not-met :justifications (vec js)}) :assumption true :root-cause false))
+        arg     (fn [id status & {:as more}] (merge {:node id :kind :justification :target "rely" :premises ["g"] :status status} more))
+        assumed (fn [& whys] (assoc (apply due "assumed" (map #(hash-map :because %) whys)) :assumption true))
+        answer  (fn [rows]
+                  (let [f (str (fs/path (fs/create-temp-dir) "report.edn"))
+                        [code] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                                     :fabric {:tip (apply fabric-reading rows)
+                                              :agenda {:claims (into [] (comp (filter #(= :claim (:kind %))) (remove :off-agenda) (map :node)) rows)
+                                                       :unaccounted []}}
+                                     :args [":report" f]})]
+                    (is (= 1 code) "the check itself still holds the landing")
+                    (#'land/check-answer {:exit code :report (edn/read-string (slurp f))})))]
+    (doseq [[why rows] {"an assumption merely unaccepted" [p (assumed :unaccepted)]
+                        "a claim waiting on the unjudged one, at any depth" [p (waits "c" "p") (waits "d" "c")]
+                        "a claim waiting on a rely whose argument is unjudged" [(waits "c" "rely") (rely "j") (arg "j" :unjudged)]
+                        "one waiting on such a rely the change never moved"
+                        [(waits "c" "rely") (assoc (rely "j") :off-agenda true) (arg "j" :unjudged)]
+                        "a waiting claim with an open finding of its own"
+                        [p (update (waits "c" "p") :why conj {:because :rebutted :by ["rb"]})]}]
+      (testing why (is (:unjudged (answer rows)))))
+    (doseq [[why rows] {"a finding against an assumption" [p (assumed :unaccepted :rebutted)]
+                        "a claim waiting on more than a verdict" [p (assumed :unaccepted) (waits "c" "p" "assumed")]
+                        "a claim waiting on a rely whose argument is refuted"
+                        [p (waits "c" "rely" "p") (rely "j") (arg "j" :rebutted :failed true)]
+                        "a circle of premises" [p (waits "c" "d") (waits "d" "c")]}]
+      (testing why (is (= [:needs-work :check-refused] ((juxt :outcome :cause) (answer rows))))))))
+
+(deftest every-reason-fukan-gives-is-a-missing-verdict-or-a-refusal
+  ;; [unanswered-question-is-no-refusal], over the reasons of fukan's liveness reading, one by one
+  ;; and as the premise another claim waits on
+  (let [row    (fn [id & {:as more}] (merge {:node id :kind :claim :status :due} more))
+        arg    (fn [status & {:as more}] (merge {:node "j" :kind :justification :target "p" :premises [] :status status} more))
+        behind (row "c" :why [{:because :premise-not-met :justification "k" :premises ["p"]}])
+        answer (fn [rows]
+                 (let [f (str (fs/path (fs/create-temp-dir) "report.edn"))
+                       [code] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                                    :fabric {:tip (apply fabric-reading rows)
+                                             :agenda {:claims (into [] (comp (filter #(= :claim (:kind %))) (map :node)) rows)
+                                                      :unaccounted []}}
+                                    :args [":report" f]})]
+                   (is (= 1 code))
+                   (#'land/check-answer {:exit code :report (edn/read-string (slurp f))})))
+        p      (fn [because more] (merge (row "p" :why [(merge {:because because} (select-keys more [:justifications :premises :by]))])
+                                         (dissoc more :justifications :premises :by)))]
+    (doseq [[why rows] {:no-valid-evidence [(p :no-valid-evidence {:root-cause true})]
+                        :rebutted          [(p :rebutted {:root-cause true :by ["rb"]})]
+                        :argument-not-met  [(p :argument-not-met {:assumption true :justifications ["j"]}) (arg :unjudged)]
+                        :premise-not-met   [(p :premise-not-met {:premises ["q"]})
+                                            (row "q" :root-cause true :why [{:because :no-valid-evidence}])]}]
+      (testing (str why ": a verdict is all that is missing")
+        (is (:unjudged (answer rows)))
+        (is (:unjudged (answer (conj rows behind))) "and behind a claim that waits on it")))
+    (doseq [[why rows] {:failed             [(p :failed {:root-cause true})]
+                        :broken             [(p :broken {:assumption true})]
+                        :unanswered         [(p :unanswered {:computed true :root-cause true})]
+                        "a rebutted assumption" [(p :rebutted {:assumption true :by ["rb"]})]
+                        "a refuted argument"    [(p :argument-not-met {:assumption true :justifications ["j"]})
+                                                 (arg :rebutted :failed true)]
+                        "an instance of an element not built"
+                        [(p :no-valid-evidence {:root-cause true :instance-of "g" :realized false})]
+                        "a reason nido does not know"  [(p :reason-to-come {:root-cause true})]}]
+      (testing (str why ": something is to change")
+        (is (= :needs-work (:outcome (answer rows))))
+        (is (= :needs-work (:outcome (answer (conj rows behind)))))))
+    (testing ":compound: the claim is to be split"
+      (let [rows [(p :compound {:root-cause true})]
+            f    (str (fs/path (fs/create-temp-dir) "report.edn"))
+            [code] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                         :fabric {:tip (assoc-in (apply fabric-reading rows) [:flags :compound] [{:claim "p"}])
+                                  :agenda {:claims ["p"] :unaccounted []}}
+                         :args [":report" f]})]
+        (is (= :needs-work (:outcome (#'land/check-answer {:exit code :report (edn/read-string (slurp f))}))))))
+    (testing ":unaccepted: holds nothing itself, and refuses for what waits on it"
+      (let [assumed (p :unaccepted {:assumption true})
+            other   (row "q" :root-cause true :why [{:because :no-valid-evidence}])]
+        (is (:unjudged (answer [assumed other])))
+        (is (= :needs-work (:outcome (answer [assumed other behind]))))))))
+
+(deftest a-claim-main-already-fails-does-not-turn-an-unanswered-one-into-a-refusal
+  ;; [unanswered-question-is-no-refusal]: the judge refutes "a", which fails on main too, so the
+  ;; second check holds nothing against the change but "b", which the judge gave no verdict on
+  (let [ended (fn [judged after]
+                (let [answers (atom [{:unjudged true :unjudged? true :words "first"} after])]
+                  (with-redefs [land/not-the-mothership (constantly nil)
+                                change/tip-of           (constantly "@-")
+                                change/one-commit       (constantly "tip")
+                                land/jj-out             (constantly "a change")
+                                land/fetch!             (constantly nil)
+                                land/on-main?           (constantly false)
+                                land/on-a-copy          (fn [_ _ f] (f {:dir "/copy" :onto "main" :tip "tip"}))
+                                land/read-check         (fn [& _] (let [a (first @answers)] (swap! answers rest) a))
+                                land/rejudge-copy!      (constantly judged)]
+                    (let [r (atom nil)]
+                      (with-out-str (reset! r (land/prepare! "/w")))
+                      ((juxt :outcome :cause) @r)))))
+        refused {:outcome :needs-work :cause :claim-refuted :words "w"}]
+    (is (= [:interrupted :unreadable]
+           (ended {:refuted ["a"] :unanswered ["b"] :ran? true} {:unjudged true :unjudged? true :words "w"})))
+    (is (= [:needs-work :claim-refuted]
+           (ended {:refuted ["a"] :unanswered ["b"] :ran? true} (assoc refused :unjudged? true)))
+        "one that holds the change is the check's own refusal")))
 
 (deftest a-claim-its-judge-left-unanswered-refuses-though-another-review-cleared-it-since
   (let [{:keys [code out asked]} (ask-run {:rows [passed-but-objected] :after [held-now] :answered []})]

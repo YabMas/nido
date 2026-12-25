@@ -210,3 +210,56 @@
           (review-passed! s v)
           (is (= :slice-autonomous (at s)))
           (is (= :mechanical (mode s))))))))
+
+(deftest a-question-or-a-finding-outranks-a-slices-landing-its-qa-and-its-drains-mode
+  ;; [positions-owed-by-mode]
+  (let [ask!     (fn [ws-id] (ws/append-entry! p ws-id {:kind :blocker}
+                                               (pr-str {:format :blocker :summary "The landing stopped." :needs "Which of the two lands?" :after "The one chosen lands."})))
+        find!    (fn [ws-id] (ws/append-entry! p ws-id {:kind :findings}
+                                               (pr-str {:format :findings :round 1 :items [{:id "f1" :summary "a" :severity :tweak}]})))
+        outranks (fn [ws-id placed]
+                   (testing placed
+                     (is (= placed (at ws-id)))
+                     (find! ws-id)
+                     (is (= :findings-open (at ws-id)))
+                     (is (= :working-copy (mode ws-id)) "the agent's")
+                     (ask! ws-id)
+                     (is (= :blocked (at ws-id)))
+                     (is (= :human (mode ws-id)))
+                     (is (some? (owes ws-id)) "the person is asked")))
+        started  (fn [f]
+                   (with-tmp
+                     (fn [_]
+                       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
+                             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
+                         (f d v)))))
+        cleared  (fn [f]
+                   (started
+                    (fn [d v]
+                      (let [c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+                            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
+                        (review-passed! s v)
+                        (drain/clear-slice! p d s)
+                        (f d s)))))]
+    (cleared (fn [_ s] (outranks s :slice-cleared)))
+    (cleared (fn [d s] (drain/grant-autonomy! p d) (outranks s :slice-autonomous)))
+    (cleared (fn [_ s]
+               (units/open-unit! p s "u1" {:session "s1"})
+               (client/command! (client/ws-key p s) "grant" {:command :give-grant :grant :merge :by "nido"})
+               (outranks s :slice-landing)))
+    (cleared (fn [_ s]
+               (let [qa* (var-get #'nido.coordinator.reading.standing/qa*)]
+                 (with-redefs [nido.coordinator.reading.standing/qa* (fn [& args] (assoc (apply qa* args) :state :failed))]
+                   (outranks s :qa-failed)))))
+    (started (fn [d v]
+               (drain/record-census! p d {:recipe v :remaining 0 :due []})
+               (outranks d :drain-exhausted)))
+    (started (fn [d v]
+               (drain/record-census! p d {:recipe v :remaining 0 :due []})
+               (drain/grant-autonomy! p d)
+               (testing "a recipe proposal pending on an exhausted drain is the person's to decide first"
+                 (is (= :drain-closing (at d)))
+                 (let [prop (drain/propose-recipe! p d {:reason "amend" :recipe a-recipe})]
+                   (is (some? prop))
+                   (is (= :recipe-proposed (at d)))
+                   (is (= :human (mode d)))))))))

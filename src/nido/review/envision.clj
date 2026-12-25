@@ -1016,6 +1016,10 @@
         serving?  (fn [r] (some ws-obs (:serves r)))
         claims    (filter #(and (= :claim (:kind %)) (serving? %)) rows)
         justs     (filter #(and (= :justification (:kind %)) (contains? ws-obs (:target %))) rows)
+        ;; the arguments a claim the design rests on is due for: a rely's discharge, say, which
+        ;; targets the claim and no part, and is nobody's to judge unless it is asked for here
+        due-for   (into #{} (comp (mapcat :why) (filter #(= :argument-not-met (:because %))) (mapcat :justifications)) claims)
+        named-js  (filter #(and (= :justification (:kind %)) (due-for (:node %))) rows)
         argued    (set (map :target justs))
         unformed  (set (map :claim (get-in reading [:flags :unformed])))
         compound  (set (map :claim (get-in reading [:flags :compound])))
@@ -1037,7 +1041,7 @@
                             (for [g (sort stated) :when (and (unformed g) (not (g-compound g)))] g))
         ;; an argument never judged, or one a finding stands against with no valid failing evidence
         ;; beside it (fukan marks a refuted one :failed) — an amended refutation, as for claims
-        judge-just  (for [j justs :when (argument-open? j)] (:node j))
+        judge-just  (for [j (concat justs named-js) :when (argument-open? j)] (:node j))
         scope       (set (:scope design))
         unserved    (let [served (set (mapcat val (merge-with into (:serves design) (:establishes design))))]
                       (for [i (range 1 (inc (count (:done-when intent)))) :when (not (served i))]

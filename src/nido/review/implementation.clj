@@ -455,7 +455,19 @@
         ;; verdict, is at stake too: what waits on it cannot hold until it is judged, and nothing
         ;; else asks for it — a neighbour's guarantee discharging a rely the change wrote, which
         ;; the change never moved, or that guarantee's own premise. Followed through every unmet
-        ;; premise in this reading, so a premise waiting on a deeper one never hides it.
+        ;; premise in this reading, so a premise waiting on a deeper one never hides it. A premise
+        ;; due only for arguments the judge owes a verdict on wants one just the same: at stake,
+        ;; its arguments are routed.
+        open-j   (into #{} (comp (filter #(and (= :justification (:kind %)) (ev/argument-open? %))) (map :node))
+                       (:nodes reading))
+        wants?   (fn [id]
+                   (let [r (rows id)]
+                     (case (ev/claim-actor r (contains? compound id))
+                       :judge    true
+                       :argument (every? #(and (= :argument-not-met (:because %)) (seq (:justifications %))
+                                               (every? open-j (:justifications %)))
+                                         (:why r))
+                       false)))
         waited   (loop [todo (vec put) seen (set put) out []]
                    (if-let [id (peek todo)]
                      (let [ps (for [{:keys [because premises]} (:why (rows id))
@@ -463,7 +475,7 @@
                                     p premises :when (and (rows p) (not (seen p)))]
                                 p)]
                        (recur (into (pop todo) ps) (into seen ps)
-                              (into out (filter #(= :judge (ev/claim-actor (rows %) (contains? compound %))) ps))))
+                              (into out (filter wants? ps))))
                      out))
         ids      (vec (sort (distinct (concat put waited))))
         at       (map rows ids)

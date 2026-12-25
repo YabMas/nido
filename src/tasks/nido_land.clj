@@ -195,7 +195,8 @@
 
 (def ^:private ^:dynamic *found*
   "While a check is read for its typed report (`check-report`), an atom of what it found beside its
-   exit code: :unjudged, :refuted and :owed, each the claim ids. Nil otherwise."
+   exit code: :unjudged, :refuted and :owed, each the claim ids, and :untold, what kept a question
+   from being asked at all. Nil otherwise."
   nil)
 
 (defn- found!
@@ -309,8 +310,10 @@
 (defn- unplaced
   "Refuse a tree checked for `cwd` when `cwd` is in no project's checkout and in no session
    (`coords` nil): `unasked`, what a check could not ask of it, is unknown, and unknown is never a
-   pass. Answers the exit code."
+   pass. Answers the exit code. A typed report is told it was never asked (:untold), so a landing
+   reads it as a question not answered, never as one that refused the change."
   [cwd unasked]
+  (found! {:untold [unasked]})
   (println (str "land:check REFUSED · " cwd " belongs to no project nido holds, so " unasked))
   (println "\nHow to clear it:")
   (println (str "  Run it from the project's checkout or one of its session worktrees — or register the\n"
@@ -573,6 +576,46 @@
                        (str "its review found claims the design is missing: "
                             (str/join "; " (map :statement (:gaps outcome))))))}))))
 
+(defn- awaiting-verdict
+  "The claims `routed` hands the agent as :waiting that wait on nothing but a verdict nobody has
+   given: every reason each is due is its own want of one — an open finding against a guarantee, which
+   the judge rules on, included — an argument routed to the judge, or a premise that is live, is
+   routed to the judge, or itself waits so. Nothing refuses the change over them; one that waits on anything
+   else — a failing premise, an assumption nobody accepted, an element not built — is not among them.
+
+   Every reason fukan gives is read here: :no-valid-evidence, :rebutted, :argument-not-met and
+   :premise-not-met as above; :failed, :broken, :compound, :unanswered (a computed claim no rule
+   answers) and :unaccepted each want something changed or accepted, and so does any reason fukan
+   gives that is not one of these."
+  [tip routed]
+  (let [rows   (into {} (comp (filter #(= :claim (:kind %))) (map (juxt :node identity))) (:nodes tip))
+        judge? (set (:judge routed))
+        just?  (set (:judge-just routed))
+        waits? (fn waits? [seen id]
+                 (let [{:keys [status why assumption instance-of realized]} (rows id)]
+                   (or (= :live status)
+                       (contains? judge? id)
+                       (and (= :due status) (seq why) (not (contains? seen id))
+                            (not (and instance-of (false? realized)))
+                            (some (comp #{:premise-not-met :argument-not-met} :because) why)
+                            (every? (fn [{:keys [because premises justifications]}]
+                                      (case because
+                                        :no-valid-evidence true
+                                        :rebutted          (not assumption)
+                                        :argument-not-met  (and (seq justifications) (every? just? justifications))
+                                        :premise-not-met   (and (seq premises)
+                                                                (every? #(waits? (conj seen id) %) premises))
+                                        false))
+                                    why)))))]
+    (into #{} (comp (filter #(= :waiting (:why %))) (map :id) (filter #(waits? #{} %))) (:agent routed))))
+
+(defn- rebutted-assumptions
+  "The assumptions `routed` hands the person that hold the change: those a finding stands against.
+   One merely not accepted yet holds nothing (`impl/route`)."
+  [tip routed]
+  (let [rebutted (into #{} (comp (filter #(some (comp #{:rebutted} :because) (:why %))) (map :node)) (:nodes tip))]
+    (filter rebutted (:person routed))))
+
 (defn- implementation-verdict
   "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
    review saw the change as it is (`implementation-reading`):
@@ -588,7 +631,9 @@
    `:recorded`, the ids of what it recorded, and `:unanswered`, the claims it gave no verdict on:
    each of those refuses, even one another review has cleared since. Where all that is missing is
    whether a review saw the change, which jj could not tell (`:unread?`), nothing refuses the change
-   and the answer is 2, a question not answered. A fabric law the change breaks that main did not is printed as a note
+   and the answer is 2, a question not answered. What the typed report calls :owed is what refuses
+   the change: not an assumption merely unaccepted, nor a claim that only waits on one of the
+   :unjudged (`awaiting-verdict`). A fabric law the change breaks that main did not is printed as a note
    (`law-notes`), never a refusal."
   [{:keys [error base tip agenda laws routed owed unseen unread?] :as reading} asked {:keys [recorded unanswered]}]
   (if error
@@ -612,7 +657,9 @@
           (do (found! {:unjudged (distinct (concat (:judge routed) (:judge-just routed)
                                                    (remove (set owed) unanswered)))
                        :refuted  (map :id (:fixer routed))
-                       :owed     (concat (map :id (:agent routed)) (:person routed) (when (and unseen (not unread?)) ["review"]))})
+                       :owed     (concat (remove (awaiting-verdict tip routed) (map :id (:agent routed)))
+                                         (rebutted-assumptions tip routed)
+                                         (when (and unseen (not unread?)) ["review"]))})
               (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
                             (when unseen (str " — " unseen))))
               (doseq [id (distinct (concat owed unanswered))]
@@ -744,9 +791,11 @@
                                out    (with-out-str (vreset! answer (asked f files ws)))
                                why    (:unasked @answer)]
                            (print out) (flush)
-                           ;; one the core did not answer reads as every question nobody could
-                           ;; answer does: 2, never the 1 that refuses the change itself
-                           (cond-> (assoc @*found* :check k :code (if why 2 @answer) :out out)
+                           ;; one the core did not answer, or that could not be asked of this
+                           ;; tree, reads as every question nobody could answer does: 2, never the
+                           ;; 1 that refuses the change itself
+                           (cond-> (assoc (dissoc @*found* :untold) :check k :out out
+                                          :code (if (or why (:untold @*found*)) 2 @answer))
                              why (assoc :unasked why :out (str out "the core could not be asked — " why "\n"))))))
             noted    (atom [])
             ;; written whole or not at all, so a process ended here leaves the answers before it
@@ -1750,14 +1799,18 @@
                          again  (read-check cwd copy :checks true)]
                      (cond
                        (:clear again)          (ready again)
+                       ;; a claim the judge refuted that holds the change is this answer's; one it
+                       ;; leaves out fails on main already, and refuses nothing
                        (not (:unjudged again)) (as-outcome again)
-                       (seq (:refuted judged)) (needs-work :claim-refuted (:words again))
                        (not (:ran? judged))    (interrupted :unreadable "the judge could not be asked: "
                                                             (or (:error judged) (:words again)))
                        (seq (:unanswered judged))
                        (interrupted :unreadable "the judge gave no verdict on "
                                     (str/join ", " (:unanswered judged)) "\n" (:words again))
-                       :else                   (needs-work :claim-unjudged (:words again))))))))))))))))
+                       ;; a verdict given here can bring out a claim due behind it, which no judge
+                       ;; was asked about yet: the next attempt asks, and nothing refused the change
+                       :else                   (interrupted :unreadable "the judge answered all it was asked, and claims"
+                                                            " are unjudged still\n" (:words again))))))))))))))))
 
 (defn- holding-slot
   "Call `f` holding the machine's test slot for a landing from `cwd`, saying `land · queued for the

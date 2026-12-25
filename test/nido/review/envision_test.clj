@@ -127,6 +127,16 @@
                       ws intent design)]
       (is (empty? (:judge-truth r)))
       (is (= ["design:board-lists"] (:waiting r)))))
+  (testing "the argument a claim the design rests on is due for is the judge's, though it argues for no part"
+    (let [rely     (assoc claim :assumption true :root-cause false
+                          :why [{:because :argument-not-met :justifications ["discharge"]}])
+          judged   (fn [status & {:as more}]
+                     (:judge-just (ev/route (reading rely (assoc argument :status :holds) (obligation :due)
+                                                     (merge {:node "discharge" :kind :justification
+                                                             :target "design:board-lists" :premises [] :status status} more))
+                                            ws intent design)))]
+      (is (= ["discharge"] (judged :unjudged)))
+      (is (= [] (judged :rebutted {:failed true})) "one refuted is not asked again")))
   (testing "a claim serving no obligation of this workstream is nobody's here"
     (let [r (ev/route (reading (assoc claim :serves ["other⊗x"]) argument (obligation :due)) ws intent design)]
       (is (empty? (:judge-truth r)))
