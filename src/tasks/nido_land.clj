@@ -1691,39 +1691,45 @@
              ;; is asked again, at little cost; the whole check only when a review has ended on this
              ;; change since, or objected to anything the check may rest on.
              ;; Asked until nothing new was said since the check last read, a last time right before
-             ;; the admission: what is said while a check runs is newer than that check.
-             (loop [review review left left rechecks 0]
+             ;; the admission: what is said while a check runs is newer than that check. Every round
+             ;; but the one that keeps the push (`kept?`, once) reads the check again, so
+             ;; `max-rechecks` bounds them all.
+             (loop [review review left left rechecks 0 kept? false]
                (or
                 (ledger-check cwd)
-                (if (spoken-since? review (review-seen dir cwd) left)
+                (cond
+                  (spoken-since? review (review-seen dir cwd) left)
                   (if (= max-rechecks rechecks)
                     (interrupted :unreadable "what reviews say of this change kept changing, or could not be read, "
                                  "through " max-rechecks " readings of the check")
                     (let [again (read-check cwd copy :recheck false)]
                       (if (:clear again)
-                        (recur (:review again) (:left again) (inc rechecks))
+                        (recur (:review again) (:left again) (inc rechecks) kept?)
                         (not-clear again))))
-                 ;; Kept before the admission, so a push cut off leaves what to look for on main
-                 ;; and what it landed with. Main is pointed at the commit before the admission,
-                 ;; and put back where the core does not admit it: the push begins with its
-                 ;; admission, nothing between.
-                 (let [_       (keep! {:pushing tip :flaky flaky :surface-only? (boolean (:surface-only? fp))})
-                       pointed (point-main! dir tip)]
-                   (cond
-                     (:outcome pointed) pointed
-                     (spoken-since? review (review-seen dir cwd) left)
-                     (do (unpoint-main! dir (:was pointed))
-                         (recur review left rechecks))
-                     :else
-                     (or (when-let [stop (try (admit! tip)
-                                              (catch Throwable e (unpoint-main! dir (:was pointed)) (throw e)))]
-                           (unpoint-main! dir (:was pointed))
-                           stop)
-                         (let [pushed (push! cwd dir tip unpushed!)]
-                           (if (:landed? pushed)
-                             (do (println (str "land pushed · " tip)) (flush)
-                                 ^{:footprint fp} {:outcome :landed :commit tip :flaky flaky})
-                             pushed)))))))))))))))
+
+                  ;; Kept before the admission, so a push cut off leaves what to look for on main
+                  ;; and what it landed with.
+                  (not kept?)
+                  (do (keep! {:pushing tip :flaky flaky :surface-only? (boolean (:surface-only? fp))})
+                      (recur review left rechecks true))
+
+                  ;; Main is pointed at the commit before the admission, and put back where the
+                  ;; core does not admit it: the push begins with its admission, nothing between.
+                  ;; No review is read once main is pointed: a change's base is read off local main,
+                  ;; so with main on its tip the change reads as empty and its review as another's.
+                  :else
+                  (let [pointed (point-main! dir tip)]
+                    (if (:outcome pointed)
+                      pointed
+                      (or (when-let [stop (try (admit! tip)
+                                               (catch Throwable e (unpoint-main! dir (:was pointed)) (throw e)))]
+                            (unpoint-main! dir (:was pointed))
+                            stop)
+                          (let [pushed (push! cwd dir tip unpushed!)]
+                            (if (:landed? pushed)
+                              (do (println (str "land pushed · " tip)) (flush)
+                                  ^{:footprint fp} {:outcome :landed :commit tip :flaky flaky})
+                              pushed)))))))))))))))
 
 (defn- cut-off-push
   "What main says of `pushing`, the commit an earlier attempt's unanswered push named, read with

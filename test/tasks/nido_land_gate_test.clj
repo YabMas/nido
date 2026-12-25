@@ -190,6 +190,36 @@
         (is (= ["r1" :answered] [(:run outcome) (:lens outcome)]))
         (is (= outcome (edn/read-string (:outcome by-seen))))))))
 
+(deftest pointing-main-for-the-push-is-not-heard-as-a-review-speaking
+  ;; the change's base is read off local main, which the push points at the change's own tip: read
+  ;; then, the review of the change is another's, and the gate asked again without end
+  (let [wt     (repo!)
+        fabric (str (fs/path (fs/parent wt) "fabric"))
+        seen   land/review-seen
+        kept   (atom 0)]
+    (with-redefs [rf/project-fabric-dir    (constantly fabric)
+                  rf/read-project-records  (constantly [])
+                  rcwd/project+ws-from-cwd (constantly nil)
+                  land/coords              (fn [files _] ["p" files])
+                  impl/read-change!        (fn [_] {:tip {:status :read :nodes [] :digests {} :flags {}}
+                                                    :change (impl/change wt)
+                                                    :agenda {:claims [] :unaccounted []}})]
+      (impl/review! {:project "p" :worktree wt :run "r1" :lens (fn [& _] [])})
+      ;; a newer review of another change, whose commits jj no longer holds
+      (let [d (fs/path fabric "review" "r2")]
+        (fs/create-dirs d)
+        (spit (str (fs/path d "outcome.edn"))
+              (pr-str {:base (str/join (repeat 40 "a")) :tip (str/join (repeat 40 "b")) :files ["other.txt"]
+                       :status :converged :lens :answered :gaps [] :raised [] :run "r2"
+                       :at (+ 1000 (System/currentTimeMillis))})))
+      (let [{:keys [result out]}
+            (run-gate wt nil :review seen
+                      :gate {:keep! (fn [_] (when (< 2 (swap! kept inc))
+                                              (throw (ex-info "the gate goes round without end" {}))))})]
+        (is (= :landed (:outcome result)) (pr-str result out))
+        (is (= 1 @kept) "one round: no review spoke")
+        (is (= (:commit result) (rev wt "main@origin")))))))
+
 (deftest a-landing-the-check-refuses-takes-no-slot-and-runs-no-suite
   (let [wt     (repo!)
         before (rev wt "main@origin")
@@ -796,7 +826,8 @@
       (let [{:keys [landed]} (run-gate wt nil :ledger (fn [_] (swap! events conj :ledger) nil)
                                        :admit (fn [c] (swap! events conj [:admit c]) nil)
                                        :gate {:keep! (fn [m] (swap! events conj [:keep m]))})]
-        (is (= [:ledger [:keep {:pushing landed :flaky [] :surface-only? false}] [:point landed] [:admit landed] :push]
+        (is (= [:ledger [:keep {:pushing landed :flaky [] :surface-only? false}] :ledger
+                [:point landed] [:admit landed] :push]
                @events))))))
 
 (deftest a-passing-copy-lands-once-its-gates-clear
@@ -821,7 +852,7 @@
         (is (= :landed (:outcome result)) (pr-str result))
         (is (not= before (:commit result)))
         (is (= (:commit result) (rev wt "main@origin")) "origin's main holds the copy's commit")
-        (is (= [:check :ledger :check :ledger [:admit (:commit result)]] @events)
+        (is (= [:check :ledger :check :ledger :ledger [:admit (:commit result)]] @events)
             "the ledger asked again, the check read again where a review spoke, the push admitted")
         (is (core-landing/outcome? result))))))
 
