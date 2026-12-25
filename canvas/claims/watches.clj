@@ -68,7 +68,7 @@
   {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch
-  "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up puts one item in the conductor's inbox, the firing of that watch, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
+  "A workstream holds at most one open watch waiting for any one unit's session to be ready, its own unit's or another workstream's, whoever set it; two workstreams may each hold one, each waking its own conductor. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when the workstream already holds an open readiness watch on that session, removes the open one and adds the new one in the same events, so the session coming up puts one item in the conductor's inbox, the firing of that watch, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
   {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim withdraw-is-silent

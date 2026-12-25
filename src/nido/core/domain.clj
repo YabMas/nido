@@ -2763,15 +2763,18 @@
   [on]
   (get-in watch-kinds [(:kind on) :decided-by]))
 
-(defn- readiness?
-  "Whether `on` waits for a unit's session of the watching workstream to be ready."
+(defn- readiness-of
+  "The session condition `on` waits for to be ready — {:unit}, with the :ws of another workstream's —
+   or nil when it waits for anything else."
   [on]
-  (and (= :session (:kind on)) (= :ready (:status on)) (nil? (:ws on))))
+  (when (and (= :session (:kind on)) (= :ready (:status on)))
+    (select-keys on [:unit :ws])))
 
 (defn- open-readiness
-  "The open watch on `state` waiting for unit `unit`'s session to be ready, or nil."
-  [state unit]
-  (first (filter #(and (readiness? (:on %)) (= unit (get-in % [:on :unit]))) (vals (:watches state)))))
+  "The open watch on `state` waiting for `session` ({:unit}, with the :ws of another workstream's) to
+   be ready, or nil."
+  [state session]
+  (first (filter #(= session (readiness-of (:on %))) (vals (:watches state)))))
 
 (defn- condition-observed
   "What workstream `state` shows of core-decided condition `on` at epoch ms `now` when it holds —
@@ -2880,7 +2883,7 @@
   (let [given  (parse-condition on)
         parsed (cond-> given (and (some? watcher) (= watcher (:ws given))) (dissoc :ws))
         lapse  (if (nil? lapse-ms) default-lapse-ms lapse-ms)
-        taken  (when (and parsed (readiness? parsed)) (open-readiness state (:unit parsed)))]
+        taken  (some->> (readiness-of parsed) (open-readiness state))]
     (cond
       (watches-on? state)                          (refuse (watches-on? state))
       (not (int? now))                             (refuse :watch-needs-the-time)
@@ -3027,7 +3030,7 @@
                            (not (get-in state [:units unit :first-job]))
                            (not-any? #(and (= unit (:unit %)) (not (core-rebase? %))) (vals (:jobs state)))
                            (not-any? #(= {:kind :unit-ready :unit unit} (dissoc % :id)) (vals (:inbox state)))
-                           (nil? (open-readiness state unit)))
+                           (nil? (open-readiness state {:unit unit})))
                       (assoc :unit-ready? true))
                     (when gave-up? {:event :provision-gave-up :unit unit})))))
 
@@ -3045,7 +3048,7 @@
     :else (accept {:event :session-lost :unit unit})))
 
 (defmethod decide :retry-provision [state {:keys [unit now]}]
-  (let [open (open-readiness state unit)]
+  (let [open (open-readiness state {:unit unit})]
     (cond
       (not= :failed (get-in state [:units unit :session :status])) (refuse :session-not-failed :unit unit)
       (not (int? now))                                             (refuse :watch-needs-the-time)
@@ -4855,9 +4858,9 @@
        [{:violation :closed-with-open-watch}])
      (when (> (count (:watches state)) max-watches)
        [{:violation :too-many-watches :count (count (:watches state))}])
-     (for [[u ws] (group-by #(get-in % [:on :unit]) (filter #(readiness? (:on %)) (vals (:watches state))))
-           :when (> (count ws) 1)]
-       {:violation :two-readiness-watches :unit u})
+     (for [[session n] (frequencies (keep (comp readiness-of :on) (vals (:watches state))))
+           :when (> n 1)]
+       (assoc session :violation :two-readiness-watches))
      (for [w (vals (:watches state))
            :when (not (and (int? (:lapses-at w)) (int? (:set-at w))
                            (<= (- (:lapses-at w) (:set-at w)) max-lapse-ms)))]

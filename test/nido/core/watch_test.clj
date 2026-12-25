@@ -252,6 +252,27 @@
     (let [s (reduce (fn [s i] (watch s {:kind :time :at (+ t0 i)})) failed (range 8))]
       (is (= :too-many-watches (refusal s {:command :retry-provision :unit "u" :now t0}))))))
 
+(deftest one-readiness-watch-per-session-of-another-workstream
+  ;; [conductor-watch-replaces-core-watch] one wait per session waited for, whichever workstream's
+  (let [on      (fn [w] {:kind :session :unit "u" :status :ready :ws w})
+        others  (fn [s] (map (juxt :why (comp :ws :on)) (sort-by :id (vals (:watches s)))))
+        waiting (watch ws (on "nido/a") :why "first")]
+    (testing "a second one on the same session takes over the first, in one slot"
+      (let [s (watch waiting (on "nido/a") :why "second" :by :person)]
+        (is (= [["second" "nido/a"]] (others s)))
+        (is (empty? (d/violations s)))))
+    (testing "at eight open it still takes over"
+      (let [full (reduce (fn [s i] (watch s {:kind :time :at (+ t0 i)})) waiting (range 7))]
+        (is (= 8 (count (:watches (watch full (on "nido/a") :why "second")))))))
+    (testing "the same unit id elsewhere is another session, and so is one of this workstream's own"
+      (let [s (-> waiting (watch (on "nido/b") :why "b's") (watch {:kind :session :unit "u" :status :ready} :why "own"))]
+        (is (= [["first" "nido/a"] ["b's" "nido/b"] ["own" nil]] (others s)))
+        (is (empty? (d/violations s)))))
+    (testing "a retry of this workstream's own session is waited for beside one on another's"
+      (let [s (-> failed (watch (on "nido/a") :why "first") (step! {:command :retry-provision :unit "u" :now t0}))]
+        (is (= 1 (count (readiness s))))
+        (is (= 2 (count (:watches s))))))))
+
 (deftest next-due-is-the-earliest-moment-no-commit-announces
   (let [held (step! ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 500})
         s    (-> held
