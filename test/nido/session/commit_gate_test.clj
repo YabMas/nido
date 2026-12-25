@@ -529,6 +529,12 @@
   (doseq [cmd ["gh pr view 7 --json x -q merge" "gh pr list --search merge" "gh pr create --title pr --body merge" "gh api -i repos/o/r/pulls/7"]]
     (is (not-any? #(#{"merge" "api" :unread} (:verb %)) (gate/acts cmd "/s")) cmd)))
 
+(deftest a-command-find-runs-elsewhere-has-no-known-directory
+  (doseq [flag ["-execdir" "-okdir"]]
+    (is (= [nil] (map :dir (gate/acts (str "find /other/unit -name bb.edn " flag " bb nido:workstream:pr:land \\;") "/s"))) flag)
+    (is (= ["/s" nil] (map :dir (gate/acts (str "find . -exec bb nido:a \\; " flag " bb nido:b \\;") "/s"))) flag))
+  (is (= ["/s"] (map :dir (gate/acts "find . -exec bb nido:workstream:pr:land \\;" "/s"))) "-exec runs where find does"))
+
 (deftest every-act-of-a-command-is-read
   (doseq [cmd ["find . -maxdepth 0 -exec gh pr view 7 \\; -exec gh pr merge 7 \\;" "find . -exec sh -c 'gh pr view 7' \\; -exec gh pr merge 7 +"
                "parallel gh pr view 7 ::: gh pr merge 7" "gh -R o/r -R o/r --repo o/r pr -R o/r merge 7"]]

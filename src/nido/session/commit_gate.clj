@@ -1570,11 +1570,12 @@
                    (concat (rest (take-while #(not (shell-runner? %)) (take upto ws))) (when-not shell? fed))))}))
 
 (defn- acts-of-words
-  "`acts-of-one` of the words `ws`, each command a `find -exec` among them runs on its own."
+  "`acts-of-one` of the words `ws`, each command a `find -exec` among them runs on its own, one it
+   runs by `-execdir` or `-okdir` in a directory the gate cannot tell: that of each file it finds."
   [ws fed dir]
   (let [runs (reduce (fn [out w] (if (#{"-exec" "-execdir" "-ok" "-okdir"} w) (conj out [w]) (conj (pop out) (conj (peek out) w)))) [[]] ws)]
     (apply merge-with into {:acts [] :lines [] :code []}
-           (map #(acts-of-one % fed dir) runs))))
+           (map #(acts-of-one % fed (when-not (#{"-execdir" "-okdir"} (first %)) dir)) runs))))
 
 (defn- unread-part
   "What of the simple command `text` an agent is told the gate cannot read, as it wrote it: the first

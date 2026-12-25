@@ -273,7 +273,10 @@
             (is (nil? (refused (str land " :pr 7"))))
             (is (nil? (refused (str land " :pr o/r#7"))))
             (is (some? (refused (str land " :pr 8"))))
-            (is (some? (refused (str land " :pr o/other#7"))))))))))
+            (is (some? (refused (str land " :pr o/other#7")))))
+          (testing "nor does it land in a directory the command does not show"
+            (doseq [flag ["-execdir" "-okdir"]]
+              (is (some? (refused (str "find /other/unit -name bb.edn " flag " " land " \\;"))) flag))))))))
 
 (deftest a-text-handed-to-another-program-is-refused-when-it-names-a-persons-act
   ;; the gate reads shell; of any other text it knows only what it names
