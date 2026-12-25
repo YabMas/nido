@@ -314,7 +314,7 @@
 ;; ── what the next turn is told ──────────────────────────────────────────────
 
 (Claim moved-base-is-told-to-the-next-turn
-  "The first agent Job of a unit admitted after the unit's base changed is told the commit its base was and the commit it is now."
+  "The first agent Job of a unit admitted after the unit's base changed from a commit nido knew it to be is told that commit and the commit it is now, and that an earlier result still stands unless what the new base brought in changes something it rests on."
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 ;; ── the risk, and the figures ───────────────────────────────────────────────

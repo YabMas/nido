@@ -530,6 +530,18 @@
     (is (not (str/includes? (get-in (-> s (turn-started "t" 20) (turn-admitted "t" 21)) [:jobs "t" :spec :instructions])
                             "rebased")))))
 
+(deftest a-told-move-says-that-earlier-results-stand
+  ;; [moved-base-is-told-to-the-next-turn]: told only that nothing was checked, an agent runs
+  ;; everything again on each move of main
+  (let [s    (-> d/empty-state
+                 (assoc-in [:units "u"] {:id "u" :base "c1" :moved {:from "c0"}})
+                 (assoc-in [:jobs "t"] {:id "t" :unit "u" :spec {:instructions "go"}
+                                        :machine {:admissions [] :attempts []}}))
+        said (get-in (#'d/told-of-the-move s "t") [:jobs "t" :spec :instructions])]
+    (is (str/includes? said "its base was c0 and is now c1"))
+    (is (str/includes? said "still stands unless what main brought in between"))
+    (is (str/ends-with? said "\n\ngo") "and then what it was asked")))
+
 (deftest the-core-s-rebase-keeps-a-read-only-its-command-gave-outside-code-held
   ;; [code-held-admits-the-rebase]
   (let [spec-of (fn [state extra]

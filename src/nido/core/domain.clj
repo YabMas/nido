@@ -1436,11 +1436,16 @@
       (assoc :moved {:from known}))))
 
 (defn- moved-note
-  "What an agent Job is told of its working copy having moved since the unit's last one."
+  "What an agent Job is told of its working copy having moved since the unit's last one. It says
+   what the move costs as well as that it happened: an agent told only that nothing was checked
+   runs everything again on each move of main, and main can move faster than that ends."
   [{:keys [from]} onto]
   (str "Since this unit's last turn its working copy was rebased onto a newer main: its base was "
        from " and is now " onto ". Files may differ from what "
-       "you last read, and nido ran no check or test after the rebase."))
+       "you last read, and nido ran no check or test after the rebase. The move alone "
+       "does not undo earlier results: a review, check or test you have a result for still stands "
+       "unless what main brought in between changes something it rests on. Look at that "
+       "difference first, repeat only what it touches, and wait for nothing else because of it."))
 
 (defn- told-of-the-move
   "`state` with unit Job `job-id`, admitted for the first time, told first that its unit's base moved
