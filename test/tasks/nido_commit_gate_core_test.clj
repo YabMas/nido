@@ -146,7 +146,14 @@
         (is (re-find #"in the command itself" (why {"NIDO_CORE_WORK" "work:brian/r"})))
         (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
         (is (re-find #"(?s)nido:workstream:pr:land.*in the command itself" (why env))
-            "and, under a grant, how it lands")))))
+            "and, under a grant, how it lands")
+        (doseq [cmd ["sh -c 'R=\"o/r/pulls/1/merge -X PUT\"; gh api repos/$R'"
+                     (str "for R in " (str/join " " (map #(str "'o/r pr view " % "'") (range 64)))
+                          " 'o/r pr merge 1'; do gh -R $R; done")
+                     (str "for R in " (str/join " " (for [a "abcdefghi" b "abcdefghi"] (str "o/" a b)))
+                          " 'o/r/pulls/7/merge -X PUT'; do gh api repos/$R; done")]]
+          (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash cmd *wt*) env) ""))
+              "a merge spelled out in a nested line or a long list is refused under a grant"))))))
 
 (deftest a-drains-mode-is-never-set-from-a-turn
   ;; [drain-mode-is-the-persons]: the mode verb is a person's task, refused from a drain's

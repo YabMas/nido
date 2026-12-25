@@ -87,6 +87,33 @@
       (is (= ["api"] (map :verb (gate/acts "H='X-A:b repos/o/r/pulls/1/merge -X PUT'; gh api -H $H" "/s"))))
       (is (= ["view"] (map :verb (gate/acts "R=o/r; gh pr view 7 -R $R" "/s"))))
       (is (= [] (gate/acts "gh -R $REQUEST" "/s")) "one set outside the command is not seen"))
+    (testing "a command line nested in a word is filled in as the command is"
+      (doseq [cmd ["sh -c 'R=\"o/r/pulls/1/merge -X PUT\"; gh api repos/$R'"
+                   "sh -c \"R='o/r/pulls/1/merge -X PUT'; gh api repos/\\$R\""
+                   "R='o/r/pulls/1/merge -X PUT'; sh -c \"gh api repos/$R\""
+                   "export R='o/r/pulls/1/merge -X PUT'; bash -c 'gh api repos/$R'"
+                   "A='-X PUT'; export R=\"o/r/pulls/1/merge $A\"; bash -c 'gh api repos/$R'"
+                   "R='o/r/pulls/1/merge -X PUT'; out=\"$(gh api repos/$R)\""
+                   "out=\"$(R='o/r/pulls/1/merge -X PUT'; gh api repos/$R)\""
+                   "eval \"R='o/r/pulls/1/merge -X PUT'\"; gh api repos/$R"
+                   "sh -c \"sh -c 'gh api -X PUT repos/o/r/pulls/$N/merge'\""]]
+        (is (some #{"api"} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (= ["merge"] (map :verb (gate/acts "sh -c \"gh pr merge $N\"" "/s"))))
+      (is (= [] (gate/acts "R=o/r; out=\"$(gh api repos/$R/pulls/7)\"" "/s"))))
+    (testing "a value written with another, or with itself, is filled in whole"
+      (doseq [cmd ["A='o/r/pulls/1/merge -X PUT'; for R in 7 $A; do gh api repos/$R -X$R; done"
+                   "R=o/r/pulls/1/merge; R=\"$R -X PUT\"; gh api repos/$R"
+                   "A='-X PUT'; B=1; B=\"o/r/pulls/1/merge $A\"; gh api repos/$B --jq $A"]]
+        (is (= ["api"] (map :verb (gate/acts cmd "/s"))) cmd)))
+    (testing "every literal of a list is read, and a list too long to read is not read in part"
+      (let [each (fn [vs cmd] (gate/acts (str "for R in " (str/join " " (map #(str "'" % "'") vs)) "; do " cmd "; done") "/s"))
+            word (fn [i] (apply str (map #(char (+ 97 (mod (quot i %) 26))) [26 1])))]
+        (is (= ["view" "merge"] (map :verb (each (conj (mapv #(str "o/r pr view " %) (range 64)) "o/r pr merge 1") "gh -R $R"))))
+        (is (= [] (each (range 200) "gh api repos/o/r/pulls/$R")) "numbers read alike")
+        (is (= [] (each (map word (range 60)) "gh api repos/o/$R")))
+        (is (= [{:kind :gh-pr :verb :unread :unread? true}]
+               (each (conj (mapv #(str "o/" (word %)) (range 70)) "o/r/pulls/7/merge -X PUT") "gh api repos/$R")
+               (each (conj (mapv #(str "o/" (word %)) (range 70)) "o/r/pulls/7/merge -X PUT") "sh -c \"gh api repos/$R\"")))))
     (testing "what another program or the environment puts into a call is not seen"
       (doseq [cmd ["J=$(gh api repos/o/r/actions/runs/1/jobs); gh api repos/o/r/actions/jobs/$J/logs"
                    "gh api repos/$REQUEST" "read id; gh api repos/o/r/actions/jobs/$id/logs"]]
