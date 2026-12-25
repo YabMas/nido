@@ -518,6 +518,14 @@
         .drain-head h1 { margin:0; }
         .drain-need { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-10) var(--space-12);
                       margin:var(--space-8) 0; max-width:var(--measure); }
+        .finding { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-10) var(--space-12);
+                   margin:var(--space-8) 0; max-width:var(--measure); }
+        .finding-says { margin:0; }
+        .finding-acts { display:flex; gap:var(--space-8); align-items:center; margin:var(--space-6) 0 0; }
+        .finding-acts input { flex:1; }
+        .finding-ask { margin:var(--space-8) 0 0; }
+        .finding-ask p { margin:0; }
+        .finding-answers { display:flex; gap:var(--space-8); margin:var(--space-6) 0 0; }
         .drain-stats { display:flex; flex-wrap:wrap; gap:var(--space-18); margin:var(--space-6) 0; }
         .drain-burndown { margin:var(--space-10) 0; }
         .drain-reject { display:flex; flex-direction:column; gap:var(--space-4); margin:var(--space-8) 0 0; max-width:var(--measure); }

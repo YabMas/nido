@@ -19,6 +19,7 @@
             [nido.ui.components.ask :as ask]
             [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
+            [nido.ui.components.finding :as finding]
             [nido.coordinator.work :as work]
             [nido.ui.forms :as forms]
             [nido.ui.live :as live]))
@@ -2183,6 +2184,20 @@
     [:div (c/button {"data-on:click" (forms/posting (forms/form :findings) (str "/workstreams/" project "/" ws-id "/findings"))}
                     "File findings & reopen")])])
 
+(defn- open-findings
+  "The findings round workstream `ws-id` still owes (`finding/open-findings`), each finding,
+   once the person confirms it, posting to /workstreams/:project/:ws-id/findings/:round/:id/done,
+   :round the seq of the entry that filed the round."
+  [project ws-id {filed-at :seq :as owed}]
+  (finding/open-findings
+   owed
+   (forms/finding-asking ws-id filed-at)
+   (fn [id]
+     (let [form (forms/form :finding-done ws-id filed-at id)]
+       {:by   (forms/bound form :by)
+        :done (forms/posting form (str "/workstreams/" project "/" ws-id "/findings/" filed-at "/"
+                                       (java.net.URLEncoder/encode (str id) "UTF-8") "/done"))}))))
+
 (defn- pane-ask
   "The Ask card of workstream `ws` — the one render of it on the dashboard, whether the pane
    draws it inline or the workstream page's Ask panel does. On the workstream's id as instance, so
@@ -2199,7 +2214,7 @@
    `:head` — what orients the reader, down to the gate's note — `:ask?`, whether its question card
    goes between, and `:tail`, from the action bar on. `page?` says the regions are drawn on the
    workstream's own page, whose fragment keeps them current."
-  [{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds arc doing plan status replyable? gate pending? pause]
+  [{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds findings arc doing plan status replyable? gate pending? pause]
     :or {on-latest? true}} session-dev-states machine-facts page?]
   (let [pos  {:project project :ws-id ws-id :entry selected-seq :rounds open-rounds
               :stage open-stage :history? history? :page? page?}
@@ -2235,6 +2250,7 @@
          (when (seq (:stages arc))
            (arc-block pos arc entries report in-stage? (state/round-label doing)))
          (when (seq holds) (holds-block holds))
+         (when findings (open-findings project ws-id findings))
          ;; A gate that asks nothing — a stopped conductor, a failed start, a landing — says
          ;; what it is: what failed and why, or the card's note. Its controls are the action
          ;; bar's below, never a question card.

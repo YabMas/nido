@@ -401,6 +401,8 @@
     {:signature [:=> [:catn [:k :keyword] [:row [:* :any]]] [:vector :any]]})
   (Operation bound "The signal a field of a form is typed into."
     {:signature [:=> [:catn [:form [:vector :any]] [:k :keyword]] :string]})
+  (Operation finding-asking "The signal naming which finding of a round asks whether it is done."
+    {:signature [:=> [:catn [:ws-id :string] [:round :int]] :string]})
   (Operation posting "The expression that posts a form to a URL."
     {:signature [:=> [:catn [:form [:vector :any]] [:url :string]] :string]
      :delegates [lib/expression]})
@@ -409,6 +411,17 @@
      failure."
     {:signature [:=> [:catn [:form [:vector :any]] [:body [:maybe :string]]] :map]
      :delegates [lib/decode]}))
+
+(Module ui-components-finding
+  "What a findings round still owes, as the person works through it: one row per open finding, the
+   most pressing first, each with a field for what fixed it, the button that marks it done and the
+   question that button asks first.
+
+   HIDES how a finding is laid out and in which order, and how the question is asked. The signal a field is typed into and the
+   request a button makes are its caller's router's. It stands with `ui-components-drain`, outside
+   the levels."
+  (Operation open-findings "The open findings of a round, or nothing when none is open."
+    {:signature [:=> [:catn [:owed :map] [:asking :string] [:router fn?]] :any]}))
 
 (Module ui-components-drain
   "A drain as the person operates it, as four functions over the value `View` reads a drain as:

@@ -153,6 +153,19 @@
   (let [{:keys [gates unavailable]} (work/read-gates)]
     (tally gates (side-chat/unseen) unavailable)))
 
+(defn- finding-key
+  "Where a Mark as done that was refused, or whose conductor was not told, keeps its reason: a key
+   of its own, never the \"<project>/<ws-id>\" one, which holds the pending mark of a resolve or
+   wind-down that may still be running."
+  [project ws-id]
+  (str project "/" ws-id "/finding-done"))
+
+(defn- ws-error
+  "Why the last acts on workstream `ws-id` failed, of `errors` (`dev/failed-ws-errors`): its gate
+   resolve's or wind-down's reason and its Mark as done's, or nil when neither failed."
+  [errors project ws-id]
+  (not-empty (str/join " · " (keep errors [(str project "/" ws-id) (finding-key project ws-id)]))))
+
 (defn ^{:malli/schema [:=> [:cat :any [:? :map]] :Screen]}
   derive-screen
   "Impure wiring: gather what only IO can produce (grouped rows, gates, in-flight
@@ -184,7 +197,7 @@
         ;; carries the reason — the resolve is async, so this is the only place the
         ;; user ever learns the click did something and that something went wrong.
         with-error (fn [g]
-                     (let [err (get ws-errors (str (:project g) "/" (:ws-id g)))]
+                     (let [err (ws-error ws-errors (:project g) (:ws-id g))]
                        (cond-> g
                          (and err (not (:pending? g))) (assoc :error-msg err))))
         ;; Every project's gates as the home list shows them, whatever the view is focused on:
@@ -207,8 +220,8 @@
                                                      :history?    (:history? view-state)
                                                      :pending?    (contains? (dev/pending-resolve-keys)
                                                                              (str (:project sel) "/" (:ws-id sel))))
-                                     (get ws-errors (str (:project sel) "/" (:ws-id sel)))
-                                     (assoc :error-msg (get ws-errors (str (:project sel) "/" (:ws-id sel)))))
+                                     (ws-error ws-errors (:project sel) (:ws-id sel))
+                                     (assoc :error-msg (ws-error ws-errors (:project sel) (:ws-id sel))))
                                :dev-states (dev/ws-session-dev-states (:project sel) ws)
                                :machine (work/machine-facts (:project sel) (map :name (:sessions ws))))))))
         (update :gates #(mapv with-error %))
@@ -608,7 +621,7 @@
   [project ws-id {:keys [entry rounds stage history?]}]
   (let [ws  (work/workstream project ws-id entry)
         k   (str project "/" ws-id)
-        err (get (dev/failed-ws-errors) k)]
+        err (ws-error (dev/failed-ws-errors) project ws-id)]
     [(cond-> ws
        rounds   (assoc :open-rounds rounds)
        stage    (assoc :open-stage stage)
@@ -768,6 +781,7 @@
     (if (contains? (dev/pending-resolve-keys) k)
       false
       (do
+        (dev/clear-app-state! (finding-key project ws-id))
         (dev/set-app-state! k (if (or (= :reply action-id) (work/option-action? action-id))
                                 :resuming :resolving))
         (*run-resolve*
@@ -946,6 +960,7 @@
       ;; key-space as gate-resolve!) marks the row pending until down! settles.
       (and (= 4 (count segs)) (= "workstreams" (first segs)) (= "winddown" (nth segs 3)))
       (let [project (nth segs 1) ws-id (nth segs 2) k (str project "/" ws-id)]
+        (dev/clear-app-state! (finding-key project ws-id))
         (dev/set-app-state! k :stopping)
         (future
           (let [err (try (doseq [session (:downed (work/bring-down! project ws-id))]
@@ -972,6 +987,34 @@
                                  {:items items :staging-ref (not-empty staging)})
             (catch Exception e
               (println "[nido ui] work/file-findings! failed:" (ex-message e)))))
+        (refresh-acted! project ws-id)
+        (ws-pane-fragment-response project ws-id nil (parse-json-text raw)))
+
+      ;; POST /workstreams/:project/:ws-id/findings/:round/:id/done — the person marks one finding of
+      ;; the round done, saying what fixed it when they typed it. :round is the seq of the entry that
+      ;; filed the round.
+      (and (= 7 (count segs)) (= "workstreams" (first segs)) (= "findings" (nth segs 3))
+           (parse-long (nth segs 4)) (= "done" (nth segs 6)))
+      (let [project (nth segs 1)
+            ws-id   (nth segs 2)
+            round   (parse-long (nth segs 4))
+            id      (java.net.URLDecoder/decode ^String (nth segs 5) "UTF-8")
+            raw     (some-> body slurp)
+            posted  (forms/posted (forms/form :finding-done ws-id round id) raw)
+            {:keys [refused unsettled untold]}
+            (if (:failure posted)
+              {:refused (decode-failure-msg posted)}
+              (try (work/finding-done! (keyword project) ws-id round id (:by (:ok posted)))
+                   (catch Exception e {:refused (or (ex-message e) (str e))})))
+            failed  (cond refused              (str "Not marked done: " refused)
+                          (or unsettled untold) (str "Marked done, but "
+                                                     (str/join "; and " (cond-> []
+                                                                          unsettled (conj unsettled)
+                                                                          untold    (conj (str "the conductor was not told: " untold))))))]
+        ;; on the pane, where every failed act on a workstream says why, until the next one
+        (if failed
+          (dev/set-app-state! (finding-key project ws-id) :failed failed)
+          (dev/clear-app-state! (finding-key project ws-id)))
         (refresh-acted! project ws-id)
         (ws-pane-fragment-response project ws-id nil (parse-json-text raw)))
 

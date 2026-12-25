@@ -10,6 +10,7 @@
    [hiccup2.core :as h]
    [nido.coordinator.work :as work]
    [nido.notion.client :as client]
+   [nido.ui.dev :as dev]
    [nido.ui.server :as server]
    [nido.ui.views :as views]))
 
@@ -122,3 +123,85 @@
         (is (= [:brian "ws-1" {:items [{:summary "Save fails" :severity :blocker :area "Login"}]
                                :staging-ref "staging-12"}]
                @called))))))
+
+(deftest a-finding-is-marked-done-from-the-pane
+  (let [called (atom [])]
+    (with-redefs [work/finding-done! (fn [& args] (swap! called conj (vec args)) {:open #{}})]
+      (let [html (str (h/html (#'views/open-findings "brian" "ws-1"
+                                                     {:round 1 :seq 2 :items [{:id "f 1" :severity :blocker :summary "Save fails"}]})))]
+        (submit! html "/workstreams/brian/ws-1/findings/2/f+1/done"
+                 {(bound-to html "What fixed it: Save fails") "#812"})
+        (submit! html "/workstreams/brian/ws-1/findings/2/f+1/done" {})
+        (is (= [[:brian "ws-1" 2 "f 1" "#812"] [:brian "ws-1" 2 "f 1" nil]] @called))))))
+
+(deftest marking-a-finding-done-leaves-a-running-acts-mark
+  (let [html  (str (h/html (#'views/open-findings "brian" "ws-mark"
+                                                  {:round 1 :seq 2 :items [{:id "f1" :severity :blocker :summary "Save fails"}]})))
+        done! #(str (:body (submit! html "/workstreams/brian/ws-mark/findings/2/f1/done" {})))
+        k     "brian/ws-mark"]
+    (try
+      (doseq [state [:resolving :resuming :stopping]
+              answer [{:open #{}} {:refused "a newer round stands"}]]
+        (testing (str state " " answer)
+          (dev/set-app-state! k state)
+          (with-redefs [work/finding-done! (fn [& _] answer)
+                        work/workstream    (fn [& _] {:project "brian" :ws-id "ws-mark" :label "Save" :sessions []})]
+            (is (= (boolean (:refused answer))
+                   (str/includes? (done!) "Not marked done: a newer round stands"))
+                "a refusal is said, and gone once a finding is marked"))
+          (is (= {:state state} (dev/current-app-state k)) "the act still running keeps its mark")))
+      (testing "one recorded whose conductor was not told is said as that"
+        (with-redefs [work/finding-done! (fn [& _] {:open #{} :untold "timeout"})
+                      work/workstream    (fn [& _] {:project "brian" :ws-id "ws-mark" :label "Save" :sessions []})]
+          (let [answer (done!)]
+            (is (str/includes? answer "Marked done, but the conductor was not told: timeout"))
+            (is (not (str/includes? answer "Not marked done")))))
+        (with-redefs [work/finding-done! (fn [& _] {:open #{} :unsettled "the workstream was not returned"})
+                      work/workstream    (fn [& _] {:project "brian" :ws-id "ws-mark" :label "Save" :sessions []})]
+          (is (str/includes? (done!) "Marked done, but the workstream was not returned"))))
+      (testing "the next gate action drops the refusal"
+        (dev/clear-app-state! k)
+        (with-redefs [work/resolve-gate!      (fn [& _] {:decision :applied})
+                      work/refresh-selected!  (fn [& _])
+                      server/*run-resolve*    (fn [f] (f))]
+          (#'server/gate-resolve! "brian" "ws-mark" :apply nil))
+        (is (empty? (filter #(str/starts-with? (key %) k) (dev/failed-ws-errors)))))
+      (finally
+        (dev/clear-app-state! k)
+        (dev/clear-app-state! (#'server/finding-key "brian" "ws-mark"))))))
+
+(deftest a-finding-is-done-only-once-confirmed
+  ;; [a-finding-is-done-only-once-confirmed]
+  (let [html   (unescaped (str (h/html (#'views/open-findings "brian" "ws-1"
+                                                              {:round 1 :seq 2 :items [{:id "f1" :severity :blocker :summary "Save fails"}
+                                                                                {:id "f2" :severity :tweak :summary "The date wraps"}]}))))
+        click  (fn [mark] (let [tag (first (filter #(str/includes? % (str "aria-label=\"" mark "\"")) (re-seq #"<button\b[^>]*>" html)))]
+                            (second (re-find #"data-on:click=\"([^\"]*)\"" (str tag)))))
+        shown  (fn [class] (map second (re-seq (re-pattern (str "class=\"" class "\" data-show=\"([^\"]*)\"")) html)))
+        asks   (fn [finding] (click (str "Mark as done: " finding)))
+        yes    (fn [finding] (click (str "Yes, it's done: " finding)))
+        signal (second (re-find #"^(\$\w+) = '\w+'$" (asks "Save fails")))]
+    (is (some? signal) "Mark as done only names the finding that asks")
+    (is (re-matches (re-pattern (str "\\" signal " = '\\w+'")) (asks "The date wraps")) "one signal, so one finding asks at a time")
+    (is (not= (asks "Save fails") (asks "The date wraps")))
+    (is (= [(str/replace (asks "Save fails") " = " " === ") (str/replace (asks "The date wraps") " = " " === ")] (shown "finding-ask"))
+        "each question shows in its own finding's card")
+    (doseq [[finding id] [["Save fails" "f1"] ["The date wraps" "f2"]]]
+      (is (= (str signal " = ''") (click (str "Keep it open: " finding))) "takes the question back, and leaves the typed text")
+      (is (str/starts-with? (yes finding) (str signal " = ''; ")) "the question goes with its answer")
+      (is (str/includes? (yes finding) (str "/workstreams/brian/ws-1/findings/2/" id "/done"))))
+    (is (= 2 (count (re-seq #"@post" html))) "nothing but the two answers posts")
+    (is (= 2 (count (re-seq #"can't be reopened" html))))
+    (is (str/includes? html (str "data-signals__ifmissing=\"{\"" (subs signal 1) "\": \"\"}\"")) "a redraw keeps the question")))
+
+(deftest findings-whose-ids-differ-share-no-signal
+  ;; [a-finding-is-done-only-once-confirmed]
+  (let [ids    ["login-1" "login.1" "login_1" "login 1" "login_002d1" "login1" "-" "--" "é" "è"]
+        html   (unescaped (str (h/html (#'views/open-findings "brian" "ws-1"
+                                                              {:round 1 :seq 2 :items (mapv (fn [id] {:id id :severity :tweak :summary (str "<" id ">")}) ids)}))))
+        fields (map second (re-seq #"data-bind=\"([^\"]*)\"" html))
+        asks   (map second (re-seq #"class=\"finding-ask\" data-show=\"([^\"]*)\"" html))]
+    (is (= (count ids) (count (distinct fields))) "each fix is typed into its own field")
+    (is (= (count ids) (count (distinct asks))) "one card asks at a time")
+    (is (every? #(re-matches #"[A-Za-z]\w*" %) fields))
+    (is (not-any? #(str/includes? % "__") fields) "Datastar keeps the double underscore for modifiers")))

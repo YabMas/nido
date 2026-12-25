@@ -387,6 +387,10 @@
      :delegates [triggers/load-for-project triggers/find-by-name queue/enqueue!]})
   (Operation file-findings! "File a findings round on a shipped workstream."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]})
+  (Operation finding-done!
+    "The person marks one finding of a round done, naming what fixed it or nothing."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:round :int] [:id :string]
+                            [:by [:maybe :string]]] :map]})
   (Operation core-open?
     "Whether the core holds workstream `ws-id` open: it has heard of it, and has not closed it."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})

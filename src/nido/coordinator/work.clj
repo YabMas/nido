@@ -1339,6 +1339,16 @@
        (filter #(and (:open? %) (= :ready (:status %))))
        last))
 
+(defn- owed-findings
+  "What the newest findings round of workstream record `w` still owes: {:round n :seq s :items
+   [item …]}, the round's items not done yet and the seq of the entry that filed it, or nil when it
+   holds no round or none of it is open. Only the seq names a round for good: a new generation
+   numbers its rounds from 1 again."
+  [project ws-id w]
+  (when-let [{:keys [round items seq]} (standing/newest-findings project ws-id w)]
+    (when-let [open (not-empty (filterv (comp (standing/open-findings project ws-id) :id) items))]
+      {:round round :seq seq :items open})))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   holds
   "The three records that CURRENTLY hold — what this workstream is for, what it
@@ -1743,6 +1753,8 @@
         ;; A phased workstream's plan, phase by phase — nil for an unphased one.
         :plan         (plan project ws-id w)
         :holds        (holds project ws-id)
+        ;; What a findings round still owes, while the workstream is open: the person's to mark done.
+        :findings     (when-not (cws/closure w) (owed-findings project ws-id w))
         :entries      index
         :selected-seq sel
         ;; Nothing open, or the open entry is the CURRENT one. Live actions are
@@ -3875,10 +3887,15 @@
 
 (defn- tell-conductor!
   "Post `text` to `ws-id`'s conductor as nido's notice `id`, which wakes it. Nil once the core holds
-   it, else why it does not."
+   it, else why it does not. The core keeps an id once for the workstream's life, so `id` names the
+   event and nothing later. A post the core gave no answer is asked once more under the same key,
+   which posts it once however the first ended."
   [project ws-id id text]
-  (let [o (wcore/act! project ws-id {:command :post-notice :notice id :text text})]
-    (when-not (wcore/admitted? o)
+  (let [k    (str "notice/" (name project) "/" ws-id "/" id "@" (random-uuid))
+        ask! #(wcore/act! project ws-id {:command :post-notice :notice id :text text} {:key k})
+        o    (ask!)
+        o    (if (contains? o :error) (ask!) o)]
+    (when-not (or (wcore/admitted? o) (= :notice-exists (get-in o [:refused :reason])))
       (str (or (some-> (get-in o [:refused :reason]) name) (:error o) "refused")))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
@@ -5490,6 +5507,41 @@
       (tell-conductor! project ws-id (str "findings/" (:round r))
                        (str "The person filed findings round " (:round r) " on this workstream.")))
     r))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int :string [:maybe :string]] :map]}
+  finding-done!
+  "The person marks finding `id` done, `by` naming what fixed it — a PR or a commit — or nil, which
+   records that the person said so. `round` names its findings round by the seq of the entry that
+   filed it, since a new generation numbers its rounds from 1 again. The same :findings-resolved
+   entry an agent records (`findings/resolve!`), so the round's last one lets the work go on, and an
+   activated workstream's conductor is told of it. Answers {:open #{ids still open}}, with
+   :unsettled why when the finding is recorded but the workstream could not be returned to its phase
+   gate, and :untold why when the core did not take the conductor's notice; or {:refused why} —
+   another round is the newest, or the finding is not open in it — recording nothing."
+  [project ws-id round id by]
+  (let [{:keys [refused unsettled open] n :round}
+        (try (findings/resolve! project ws-id [id]
+                                (or (some-> by str/trim not-empty) "the person, from the dashboard")
+                                {:person? true :filed-at round})
+             (catch clojure.lang.ExceptionInfo e
+               (if-let [recorded (:recorded (ex-data e))]
+                 (assoc recorded :unsettled (ex-message e))
+                 (throw e))))]
+    (if refused
+      {:refused refused}
+      ;; the finding is recorded by now, so nothing below is a refusal of it
+      (let [untold (try
+                     (let [w (cws/read-ws project ws-id)]
+                       (when (and (nil? (cws/closure w)) (= :activated (cws/activation w)))
+                         (tell-conductor! project ws-id (str "findings/entry-" round "/done/" id)
+                                          (str "The person marked finding " id " of round " n " done"
+                                               (if (empty? open) "; none of the round is left open."
+                                                   (str "; " (count open) " left open."))
+                                               (when unsettled (str " But " unsettled "."))))))
+                     (catch Exception e (or (ex-message e) "the core could not be asked")))]
+        (cond-> {:open open}
+          unsettled (assoc :unsettled unsettled)
+          untold    (assoc :untold untold))))))
 
 ;; ── drains ──────────────────────────────────────────────────────────────────
 

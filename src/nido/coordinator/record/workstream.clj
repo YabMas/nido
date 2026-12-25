@@ -1964,8 +1964,9 @@
 (defn- person-entry?
   "Whether an entry of `kind` holding `payload` is one a person's act on coordination leaves: their
    activation, deactivation or pause, their answer to a blocker, the :landing :renewed of their
-   Land at a refused landing, or a close, a reopen or a stage choice that says it is theirs. Its
-   append is sent as their input, ahead of the background's."
+   Land at a refused landing, or a close, a reopen or a stage choice that says it is theirs. A kind
+   an agent appends too, whose payload does not say who did, is theirs when its writer says so
+   (`append-entry!`'s :person?). Its append is sent as their input, ahead of the background's."
   [kind payload]
   (let [says (fn [k v] (= v (k (try (edn/read-string payload) (catch Exception _ nil)))))]
     (or (contains? #{:activated :deactivated :paused :resumed :blocker-answered} kind)
@@ -1978,16 +1979,17 @@
    `w` was read — which the append lock should make impossible — and that refusal is thrown, so
    no entry is ever numbered from a ledger it was not checked against. `how` is merged into the
    command: an append made under a review claim names its holder, which the core decides against
-   the claim it holds."
-  [project ws-id w row payload how]
+   the claim it holds. Its :person? is no part of the command: it says the append is a person's
+   act, sent as their input."
+  [project ws-id w row payload {:keys [person?] :as how}]
   (let [after (or (:seq (peek (vec (:entries w)))) 0)
         k     (client/ws-key project ws-id)
         ck    (command-key k (:kind row) ws-id (str "append/" k "/" (random-uuid)))
         cmd   (merge (cond-> {:command :append-entry :after after :row row :content payload}
                        ;; an activation binds the recipe again, as the registry declares it now
                        (= :activated (:kind row)) (assoc :binding (registry-binding project)))
-                     how)
-        o     (if (person-entry? (:kind row) payload)
+                     (dissoc how :person?))
+        o     (if (or person? (person-entry? (:kind row) payload))
                 (client/command! k (:key ck) cmd {:input? true})
                 (client/command! k (:key ck) cmd))]
     (when (client/unavailable? o) (client/value! o :events))
@@ -2033,8 +2035,9 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] :int]}
   append-entry!
   "Append an immutable entry to the workstream's ledger in the core, after the checks every
-   append runs. `entry` = {:kind <kw> :session <str>? :amended-by <run-id>?}, kept as the entry's
-   index row; :amended-by is for a review loop's amender alone (`amended-seqs`). Returns the
+   append runs. `entry` = {:kind <kw> :session <str>? :amended-by <run-id>? :person? <bool>?}, kept
+   as the entry's index row; :amended-by is for a review loop's amender alone (`amended-seqs`), and
+   :person?, which the row leaves out, says a person's act is what appends it. Returns the
    seq the core committed the entry at — the one answer to which entry this append wrote, since
    the ledger's newest entry, reread once the lock is released, may be another writer's.
 
@@ -2057,7 +2060,7 @@
                       (or (read-ws project ws-id)
                           (throw (ex-info "Workstream not found"
                                           {:project project :ws-id ws-id})))
-                      entry content))))
+                      (dissoc entry :person?) content (select-keys entry [:person?])))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map :string] [:or :int :map]]}
   append-entry-holding-claim!
@@ -2103,7 +2106,9 @@
    it is a fact about a past reading that nothing here can reconstruct; it has
    to be carried in. nil is refused rather than treated as `don't care`, so a
    caller that forgets to thread the position fails closed instead of appending
-   a decision to whatever the ledger happens to hold now."
+   a decision to whatever the ledger happens to hold now.
+
+   `entry` may carry :person?, as `append-entry!`'s does."
   [project ws-id expected-seq entry content]
   (refuse-unguarded-gate! (:kind entry))
   (locked project ws-id
@@ -2136,8 +2141,8 @@
                 _     (check-first-design-supersedes! w (:kind entry) payload)
                 _     (check-clearance-earned! w (:kind entry) payload latest)
                 payload (stamp-implementation-claims w (:kind entry) payload)
-                row   (index-row entry payload ext)]
-            (commit-entry! project ws-id w row payload nil)))))))
+                row   (index-row (dissoc entry :person?) payload ext)]
+            (commit-entry! project ws-id w row payload (select-keys entry [:person?]))))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string :any] :map]}
   append-entry-once!

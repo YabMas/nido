@@ -1054,6 +1054,14 @@
         (is (= [true] (input? #(ws/append-entry! :brian id {:kind :landing} (pr-str {:format :landing :step :renewed})))))
         (is (= [false] (input? #(ws/append-entry! :brian id {:kind :note} "read the code")))
             "what an agent writes waits its turn")
+        (testing "a finding's resolution is theirs when its writer says so, which its row leaves out"
+          (let [done (pr-str {:format :findings-resolved :round 1 :items ["f1"] :by "#812"})]
+            (is (= [false] (input? #(ws/append-entry! :brian id {:kind :findings-resolved} done))))
+            (is (= [true] (input? #(ws/append-entry! :brian id {:kind :findings-resolved :person? true} done))))
+            (is (not (contains? (peek (vec (:entries (ws/read-ws :brian id)))) :person?)))
+            (is (= [true] (input? #(ws/append-entry-at! :brian id (ws/latest-seq :brian id)
+                                                        {:kind :findings-resolved :person? true} done))))
+            (is (not (contains? (peek (vec (:entries (ws/read-ws :brian id)))) :person?)))))
         (testing "a stage choice, a close or a reopen is theirs when it says so"
           (is (= [true] (input? #(ws/close! :brian id :done nil :person))))
           (is (= [true] (input? #(ws/reopen! :brian id :triaging :person))))

@@ -10,6 +10,7 @@
    [nido.core.client :as core-client]
    [nido.core.domain :as d]
    [nido.core.replica :as replica]
+   [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.view.activity :as act]
@@ -18,7 +19,8 @@
    [nido.ui.components.state :as ui-state]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
-   [nido.test.fake-core :as fake-core]))
+   [nido.test.fake-core :as fake-core]
+   [nido.test.old-records :as old-records]))
 
 (defn- with-ws
   "Call `(f core ws-id)` with a fresh nido home holding one brian workstream, and a fake core."
@@ -1080,3 +1082,139 @@
               (reset! asks {"s1" stop})
               (again)
               (is (= [:wake-conductor :wake-conductor] @sent)))))))))
+
+(deftest the-person-marks-a-finding-done
+  ;; [the-person-marks-a-finding-done]
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (work/activate! :brian ws-id nil)
+      (let [round    (workstream/append-entry! :brian ws-id {:kind :findings}
+                                               (pr-str {:format :findings :round 2
+                                                        :items [{:id "f1" :severity :blocker :summary "Save fails"}
+                                                                {:id "f2" :severity :tweak :summary "The date wraps"}]}))
+            resolved #(count (filter (fn [e] (= :findings-resolved (:kind e))) (:entries (workstream/read-ws :brian ws-id))))
+            owed     #(mapv :id (get-in (work/workstream :brian ws-id) [:findings :items]))
+            told     #(filter (fn [t] (clojure.string/includes? t "marked finding"))
+                              (map str (tree-seq coll? seq (core-state c ws-id))))]
+        (is (= ["f1" "f2"] (owed)))
+        (is (:refused (work/finding-done! :brian ws-id (dec round) "f1" nil)) "not the newest round")
+        (is (:refused (work/finding-done! :brian ws-id round "f9" nil)) "no such finding")
+        (is (zero? (resolved)) "a refusal records nothing")
+        (is (= {:open #{"f2"}} (work/finding-done! :brian ws-id round "f1" " #812 ")))
+        (is (= ["f2"] (owed)))
+        (is (= "#812" (:by (workstream/latest-entry :brian ws-id :findings-resolved))))
+        (is (some #(clojure.string/includes? % "f1 of round 2 done; 1 left open") (told)) "its conductor is told")
+        (is (:refused (work/finding-done! :brian ws-id round "f1" nil)) "done already")
+        (is (= {:open #{}} (work/finding-done! :brian ws-id round "f2" "")))
+        (is (= "the person, from the dashboard" (:by (workstream/latest-entry :brian ws-id :findings-resolved))))
+        (is (nil? (:findings (work/workstream :brian ws-id))) "nothing is left to mark")))))
+
+(deftest a-finding-of-a-round-numbered-again-is-told-too
+  ;; [the-person-marks-a-finding-done]
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (work/activate! :brian ws-id nil)
+      (let [seq-now #(:seq (last (:entries (workstream/read-ws :brian ws-id))))
+            round!  #(workstream/append-entry! :brian ws-id {:kind :findings}
+                                               (pr-str {:format :findings :round 1
+                                                        :items [{:id "f1" :severity :blocker :summary "Save fails"}]}))
+            told    #(count (filter (fn [n] (re-find #"/done/f1$" n)) (:notices (core-state c ws-id))))
+            first-round (round!)]
+        (is (= {:open #{}} (work/finding-done! :brian ws-id first-round "f1" nil)))
+        (is (= 1 (told)))
+        (workstream/append-stamped! :brian ws-id {:format :tension :by {:as :seat :seat "agg" :session "s"} :to :conductor
+                                                  :about ["agg"] :statement "two secrets"})
+        (workstream/append-stamped! :brian ws-id {:format :recut :by {:as :person} :ids ["agg"] :why "split it"
+                                                  :tensions [{:seq (seq-now)}]})
+        (old-records/writes-old-records
+         #(old-records/open-generation! :brian ws-id {:format :generation :recut {:seq (seq-now)} :words "go"
+                                                      :ids ["agg"] :base-rev "abc"}))
+        (let [again (round!)]
+          (is (:refused (work/finding-done! :brian ws-id first-round "f1" nil))
+              "a page drawn for the earlier generation's round 1 marks nothing in this one")
+          (is (= #{"f1"} (standing/open-findings :brian ws-id)))
+          (is (= {:open #{}} (work/finding-done! :brian ws-id again "f1" nil)))
+          (is (= 2 (told)) "the new generation's round 1 is another round"))))))
+
+(deftest a-finding-is-marked-only-on-the-ledger-it-was-checked-against
+  ;; [the-person-marks-a-finding-done]
+  (let [item     {:id "f1" :severity :blocker :summary "Save fails"}
+        findings #(pr-str {:format :findings :round % :items [item]})]
+    (doseq [[why kind content open] [["a newer round is filed meanwhile" :findings (findings 2) #{"f1"}]
+                                     ["another writer resolves it meanwhile" :findings-resolved
+                                      (pr-str {:format :findings-resolved :round 1 :items ["f1"] :by "#1"}) #{}]
+                                     ["an unrelated entry lands meanwhile" :note "a note" nil]]]
+      (testing why
+        (with-ws
+          (fn [_ ws-id]
+            (let [round     (workstream/append-entry! :brian ws-id {:kind :findings} (findings 1))
+                  append-at workstream/append-entry-at!
+                  raced     (atom false)
+                  answer    (with-redefs [workstream/append-entry-at!
+                                          (fn [& args]
+                                            (when (compare-and-set! raced false true)
+                                              (workstream/append-entry! :brian ws-id {:kind kind} content))
+                                            (apply append-at args))]
+                              (work/finding-done! :brian ws-id round "f1" "#2"))
+                  by        (map :by (workstream/entries-of :brian ws-id :findings-resolved))]
+              (is @raced)
+              (if open
+                (do (is (:refused answer))
+                    (is (= open (standing/open-findings :brian ws-id)))
+                    (is (not-any? #{"#2"} by) "a refusal records nothing"))
+                (do (is (= {:open #{}} answer))
+                    (is (= ["#2"] by)))))))))))
+
+(deftest a-recorded-finding-is-never-answered-as-refused
+  ;; [the-person-marks-a-finding-done]
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (work/activate! :brian ws-id nil)
+      (let [round  (workstream/append-entry! :brian ws-id {:kind :findings}
+                                             (pr-str {:format :findings :round 1 :between-phases 3
+                                                      :items [{:id "f1" :severity :blocker :summary "Save fails"}]}))
+            answer (with-redefs [workstream/close! (fn [& _] (throw (ex-info "no core" {})))]
+                     (work/finding-done! :brian ws-id round "f1" nil))]
+        (is (= #{} (:open answer)))
+        (is (clojure.string/includes? (str (:unsettled answer)) "no core"))
+        (is (not (contains? answer :refused)))
+        (is (some #(clojure.string/includes? (str %) "f1 of round 1 done")
+                  (tree-seq coll? seq (core-state c ws-id))) "the conductor of the workstream left open is told")
+        (let [settled (atom nil)]
+          (with-redefs [workstream/close! (fn [& args] (reset! settled (vec args)))]
+            (findings/resolve! :brian ws-id ["f1"] "again"))
+          (is (= [:brian ws-id :between-phases 3] @settled) "resolving it again settles the workstream"))))))
+
+(deftest a-finding-done-says-when-its-conductor-was-not-told
+  ;; [the-person-marks-a-finding-done]
+  (doseq [[why failures untold] [["no answer once" 1 nil]
+                                 ["no answer at all" 9 "timeout"]
+                                 ["an unreachable core" :throw "no core"]]]
+    (testing why
+      (with-ws
+        (fn [c ws-id]
+          (fake-core/seed! c :brian ws-id
+                           [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+          (work/activate! :brian ws-id nil)
+          (let [round (workstream/append-entry! :brian ws-id {:kind :findings}
+                                                (pr-str {:format :findings :round 1
+                                                         :items [{:id "f1" :severity :blocker :summary "Save fails"}]}))
+                act!  wcore/act!
+                asked (atom [])]
+            (with-redefs [wcore/act! (fn [p w command & [opts]]
+                                       (if (= :post-notice (:command command))
+                                         (let [n (count (swap! asked conj (:key opts)))]
+                                           (cond (= :throw failures) (throw (ex-info "no core" {}))
+                                                 (<= n failures)     {:error "timeout"}
+                                                 :else               (act! p w command (or opts {}))))
+                                         (act! p w command (or opts {}))))]
+              (is (= (cond-> {:open #{}} untold (assoc :untold untold))
+                     (work/finding-done! :brian ws-id round "f1" nil))))
+            (is (= 1 (count (distinct @asked))) "asked again under the one key")
+            (is (some? (workstream/latest-entry :brian ws-id :findings-resolved)) "recorded either way")))))))

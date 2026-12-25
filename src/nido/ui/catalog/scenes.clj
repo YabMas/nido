@@ -21,6 +21,7 @@
             [nido.ui.components.dialog :as dialog]
             [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
+            [nido.ui.components.finding :as finding]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]))
 
@@ -695,6 +696,18 @@
              (drain-tab-scene "an act refused" "What an act was refused for, under the header."
                               draining-drain :overview "Land refused: the slice has not passed its review")]}])
 
+(defn- finding-scenes []
+  [{:name "open-findings"
+    :note "What a findings round still owes, on the workstream's page while it is open."
+    :scenes [{:title "three findings, the blocker first"
+              :note  "Each is marked done on its own, with what fixed it when the person says so. Mark as done asks first; only Yes, it's done posts."
+              :render #(finding/open-findings
+                        {:round 2 :items [{:id "f1" :severity :nice-to-have :summary "The total could say which currency it is in"}
+                                          {:id "f2" :severity :blocker :area "Login" :summary "Save answers with an error when the name is empty"}
+                                          {:id "f3" :severity :tweak :area "Orders" :summary "The date column wraps on a narrow window"}]}
+                        "fdAsk"
+                        (fn [id] {:by (str "fd_" id) :done "@post('_catalog/nowhere/finding-done')"}))}]}])
+
 ;; A vocabulary as fukan's `domain` verb reads it from fukan's reference shop: one vocabulary
 ;; drawing on another, a value shape spoken only through the attribute that embeds it, and
 ;; words nothing speaks.
@@ -776,6 +789,9 @@
     :note "A drain as the person operates it: the index of open drains, the start of one, and a
            drain's page one tab at a time, over two sample drains. Every act posts to a dead end."
     :blocks (drain-scenes)}
+   {:id "findings" :title "Findings"
+    :note "What a findings round still owes, as the workstream's page shows it."
+    :blocks (finding-scenes)}
    {:id "domain" :title "Domain"
     :note "A project's Lexicon vocabulary as fukan reads it from the code: what the Domain slice
            shows over the value fukan's domain verb prints."

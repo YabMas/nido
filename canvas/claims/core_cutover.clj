@@ -17,7 +17,7 @@
             [canvas.core.store :refer [core-store]]
             [canvas.core.turn :refer [core-turn]]
             [canvas.core.writer :refer [core-writer]]
-            [canvas.ui.surface :refer [ui-server ui-tui]]))
+            [canvas.ui.surface :refer [ui-server ui-tui workstream-pane]]))
 
 (Claim start-is-recovery
   "Starting the core daemon with run! is its only recovery path, and it assumes nothing a crash left in flight done or not done: it opens the store, folding every stream from the log, ends each turn the last core left running and records its outcome, save one left for a later pass of the reaper [start-is-recovery-ends-running-turns], and then hands the conductor rules and core-provision the committed state of every workstream not closed, read through the store's existing reads, as a commit hands them a change, so whatever they owed at a kill is issued again and nothing already done is done twice, their commands being keyed and admitted against that state and the session verb a provisioning attempt calls being idempotent. It starts no turn over — what follows an ended turn is its conductor's to decide — and needs no shutdown step, so a kill at any instant loses no acknowledged command."
@@ -58,6 +58,14 @@
 (Claim a-findings-round-reaches-the-conductor
   "file-findings! reopens the workstream in the core and then asks the core, in a commit after the reopen, for something to wake its conductor: the unit of a ticket started again, else, on an activated workstream, a notice of the round. One never activated is only reopened."
   {:evidence "test" :owner canvas.coordinator.work/file-findings! :reads [canvas.coordinator.work/file-findings!] :kind "guarantee" :source "judged"})
+
+(Claim the-person-marks-a-finding-done
+  "finding-done! records the finding as resolved exactly as lane-findings' resolve! does, by what the person says fixed it or, where they say nothing, by the person — only when the round it names is the workstream's newest and that finding is still open in it; otherwise it refuses, saying why, and records nothing. On an activated workstream it leaves open, its conductor is told which finding was marked done and how many are left."
+  {:evidence "test" :owner canvas.coordinator.work/finding-done! :reads [canvas.coordinator.work/finding-done!] :kind "guarantee" :source "judged"})
+
+(Claim a-finding-is-done-only-once-confirmed
+  "The workstream pane asks before a finding is marked done: Mark as done posts nothing and asks, in that finding's own card, whether it is done, saying that it can't be reopened. Only the answer Yes, it's done carries the request that marks it done, for that finding; Keep it open posts nothing and takes the question back. One finding asks at a time, and neither asking nor either answer clears what was typed about the fix. The answers stand below the row Mark as done stands in, so its second click never lands on one."
+  {:evidence "test" :owner workstream-pane :reads [workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim a-close-that-stops-is-one-commit
   "A :close-workstream command told to stop is never refused over open units: in the commit that closes the workstream it cancels every running job of its units and of its conductor, each read as a store cancel whose Attempt's exit is still awaited, so the runner ends its process, and retracts every open unit's goal. On a workstream closed already, which a close between phases leaves its running jobs, one told to stop cancels those in its commit and closes nothing again. Told nothing, a close is refused while a unit is open and changes nothing."

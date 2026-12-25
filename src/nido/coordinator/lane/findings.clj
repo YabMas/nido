@@ -8,6 +8,7 @@
    docs/superpowers/specs/2026-07-13-staging-findings-round-design.md."
   (:require
    [clojure.pprint :as pprint]
+   [clojure.string :as str]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]))
@@ -84,6 +85,18 @@
                (not (published-since-round? w)))
       (ws/close! project ws-id :between-phases (:between-phases round)))))
 
+(defn- settle-recorded!
+  "`settle-between-phases!` once the round's last resolution is on the ledger. A failure is thrown
+   with `answer`, what was recorded, as :recorded, so no caller reads it as nothing recorded."
+  [project ws-id round answer]
+  (try
+    (settle-between-phases! project ws-id round)
+    (catch Exception e
+      (throw (ex-info (str "the workstream was not returned to its phase gate: "
+                           (or (ex-message e) (str e))
+                           ". Run `bb nido:findings:resolve` for the finding again to return it")
+                      {:project project :ws-id ws-id :recorded answer} e)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :map]}
   resolve!
   "Mark items of the newest findings round resolved by PR/commit `by`: record the ones still
@@ -91,19 +104,46 @@
    resolving none records nothing. Throws when the workstream holds no findings round. Returns
    `{:round n :open #{ids still open}}`.
 
+   The entry is appended only to the ledger the round and its open items were read from; one that
+   moved meanwhile is read and decided again.
+
    Resolving the last open item of a round filed on a phased workstream between
-   its phases settles it between phases again (`settle-between-phases!`)."
-  [project ws-id item-ids by]
-  (let [w     (ws/read-ws project ws-id)
-        round (when w (standing/newest-findings project ws-id w))]
-    (when-not round
-      (throw (ex-info "No open findings round" {:project project :ws-id ws-id})))
-    (let [open (standing/open-findings project ws-id)
-          ids  (vec (distinct (filter open item-ids)))]
-      (when (seq ids)
-        (ws/append-entry! project ws-id {:kind :findings-resolved}
-                          (pr-str {:format :findings-resolved :round (:round round)
-                                   :items ids :by (str by)})))
-      (let [left (reduce disj open ids)]
-        (when (empty? left) (settle-between-phases! project ws-id round))
-        {:round (:round round) :open left}))))
+   its phases settles it between phases again (`settle-between-phases!`). When only that fails, the
+   throw carries the answer as :recorded; calling again settles it.
+
+   `person?` says it is the person marking them, whose entry is appended as their input. `filed-at`,
+   the seq of the entry that filed the round meant, makes the call exact: unless that round is the
+   newest and every id is open in it, it answers `{:refused why}` and records nothing."
+  ([project ws-id item-ids by] (resolve! project ws-id item-ids by nil))
+  ([project ws-id item-ids by {:keys [person? filed-at]}]
+   (loop []
+     (let [{:keys [round open latest]}
+           (ws/holding-ledger project ws-id
+                              (fn [w]
+                                (let [round (standing/newest-findings project ws-id w)]
+                                  {:round  round
+                                   :open   (when round (standing/open-findings project ws-id))
+                                   :latest (:seq (peek (vec (:entries w))))})))
+           ids    (vec (distinct (filter (or open #{}) item-ids)))
+           closed (when filed-at (seq (remove (or open #{}) item-ids)))]
+       (cond
+         (and filed-at (not= filed-at (:seq round)))
+         {:refused "its findings round is no longer the newest one"}
+
+         closed
+         {:refused (str "finding " (str/join ", " closed) " is not open")}
+
+         (nil? round)
+         (throw (ex-info "No open findings round" {:project project :ws-id ws-id}))
+
+         (and (seq ids)
+              (map? (ws/append-entry-at! project ws-id latest
+                                         {:kind :findings-resolved :person? person?}
+                                         (pr-str {:format :findings-resolved :round (:round round)
+                                                  :items ids :by (str by)}))))
+         (recur)
+
+         :else
+         (let [answer {:round (:round round) :open (reduce disj open ids)}]
+           (when (empty? (:open answer)) (settle-recorded! project ws-id round answer))
+           answer))))))
