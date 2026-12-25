@@ -27,7 +27,7 @@
   {:evidence "round" :owner canvas.core.turn/start :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor-buffer
-  "core-buffer names an executor in an agent turn's spec only when it was given one: the person's configured conductor's executor for a conductor's turn, or the executor the conductor named in its start_unit_job call for a unit's; otherwise that spec names none and the runner's default runs it. This says nothing of a Job that runs no agent turn."
+  "core-buffer names an executor in an agent turn's spec only when it was given one: the person's configured conductor's executor for a conductor's turn, the executor the conductor named in its start_unit_job call for a unit's, or the one already in the spec of the first turn a unit was opened with, which core-buffer starts as it stands; otherwise that spec names none and the runner's default runs it. This says nothing of a Job that runs no agent turn."
   {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor-work

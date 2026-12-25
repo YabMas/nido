@@ -308,6 +308,15 @@
         (is (= "/w" (get-in s [:jobs "u first" :spec :cwd])) "it runs in the unit's session")
         (is (empty? (d/first-jobs-owed s)) "and is owed once")))))
 
+(deftest a-first-turn-names-the-executor-its-unit-was-opened-with-and-no-other
+  ;; [spec-names-no-executor-buffer]
+  (doseq [turn-spec [{:instructions "/triage-bug BR-1"} {:executor :codex :instructions "/triage-bug BR-1"}]]
+    (let [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :first-job {:spec turn-spec}}
+                          {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done
+                           :cwd "/w"}])]
+      (is (= [turn-spec] (keep #(when (= :start-job (get-in % [:command :command])) (get-in % [:command :spec]))
+                               (b/decisions (assoc opts :executor :claude) "ws" s 2)))))))
+
 (deftest a-triggers-first-turn-waits-for-the-rebase-its-unit-owes
   ;; [first-turn-waits-for-the-rebase]: a trigger's unit whose project's main moved before its
   ;; first job started does not start that job on the old main.
