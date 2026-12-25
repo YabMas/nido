@@ -274,3 +274,57 @@
             (is (nil? (refused (str land " :pr o/r#7"))))
             (is (some? (refused (str land " :pr 8"))))
             (is (some? (refused (str land " :pr o/other#7"))))))))))
+
+(deftest a-text-handed-to-another-program-is-refused-when-it-names-a-persons-act
+  ;; the gate reads shell; of any other text it knows only what it names
+  (fake-core/with-fake-core
+    (fn [c]
+      (fake-core/seed! c :brian "ws-1" [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd *wt*}
+                                        {:command :give-grant :grant :merge :by "person"}])
+      (let [env     {"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"}
+            refused (fn [cmd] (gate/refusal (bash cmd *wt*) env))
+            code    "import os; os.system(\"gh pr merge 7\")"]
+        (testing "whatever the program, however the text reaches it, and under a grant too"
+          (doseq [cmd [(str "python -c '" code "'")
+                       (str "nice python3 -c '" code "'")
+                       (str "python3 - <<'E'\n" code "\nE")
+                       (str "python3 <<< '" code "'")
+                       (str "echo '" code "' | python3")
+                       (str "(cat <<'E'\n" code "\nE\n) |& python3")
+                       (str "python3 <(echo '" code "')")
+                       (str "echo '" code "' > >(python3)")
+                       (str "python3 -c \"$(cat <<'E'\n" code "\nE\n)\"")
+                       (str "S='" code "'; python3 -c \"$S\"")
+                       "python3 -c 'run([\"gh\", \"pr\", \"merge\", \"7\"])'"
+                       "node -e 'run([\"gh\", \"api\", \"-X\", \"PUT\", \"repos/o/r/pulls/7/merge\"])'"
+                       "perl -e 'system(\"gh api graphql -f query=mutation{enqueuePullRequest(input:{})}\")'"
+                       "bb -e '(shell \"bb nido:land\")'"
+                       "bb -e '(shell \"gh pr merge 7\")' nido:session:status"
+                       "osascript -e 'do shell script \"nido land\"'"
+                       "python3 -c 'run(\"bb nido:workstream:pr:land\")'"
+                       "python3 -c 'run(\"bb nido:drain:approve :drain ws-d\")'"
+                       "python3 -c 'run(\"bb nido:workstream:tell :words go :grants merge\")'"
+                       "python3 -c 'run(\"bb nido:workstream:entry:add :kind grant :file f\")'"]]
+            (is (re-find #"hands a program a text that names" (str (refused cmd))) cmd)))
+        (testing "a shell's text is read, a here-string's too"
+          (doseq [cmd ["bash <<< 'gh pr merge 7'" "X='gh pr merge 7'; bash <<< \"$X\"" "nido land"]]
+            (is (some? (refused cmd)) cmd)))
+        (testing "a text that names none, or that nothing runs, is let through"
+          (doseq [cmd ["python3 -c 'x = \"gh\"; print(\"merge the lists\")'"
+                       "python3 - <<'E'\nrun('gh pr view 7')\nprint('merge')\nE"
+                       "bb -e \"(require 'tasks.nido-land)\""
+                       "python3 -c 'run(\"bb nido:land:check\")'"
+                       "python3 -c 'run(\"bb nido:workstream:tell :words go\")'"
+                       "cat > notes.md <<'E'\nrun `gh pr merge 7`\nE"
+                       "cat <<< 'gh pr merge 7'"
+                       "echo 'then gh pr merge 7'"
+                       "grep -rn 'gh pr merge' docs | head"
+                       "for t in nido:land nido:ship; do grep $t bb.edn; done"
+                       "gh pr create --title x --body 'before gh pr merge'"]]
+            (is (nil? (refused cmd)) cmd)))
+        (testing "a background run is refused only what it is never granted"
+          (let [run {"NIDO_CORE_WORK" "work:brian/run-1"}]
+            (is (some? (gate/refusal (bash (str "python -c '" code "'") "/x") run)))
+            (is (nil? (gate/refusal (bash "python -c 'run(\"bb nido:recovery:restore\")'" "/x") run)))))
+        (testing "and the person's own chat runs what it likes"
+          (is (nil? (gate/refusal (bash (str "python -c '" code "'") "/x") {}))))))))

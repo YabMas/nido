@@ -98,6 +98,29 @@
                      "nido:workstream:tell with a grant")
     nil))
 
+(def ^:private task-named
+  "A nido task in a text, as `nido:<verb>` or as the shell wrapper's `nido <verb>`, written as a
+   command line or as the list of its words."
+  #"(?<![\w:-])nido(?::|[\s\"',]{1,4})([a-z][a-z:-]*[a-z])(?![\w:-])")
+
+(defn- acts-named
+  "The person's acts a text the gate does not read names in plain words (`:text` of one of
+   commit-gate/acts), as acts of that kind, each `:in-text?`; any other act as it is. A generic
+   append names one with each of `person-kinds` the text holds as a keyword or a string, and words
+   passed on do with the word `grants`. Which workstream or directory it is for is not read, so no
+   grant covers it."
+  [{:keys [kind text merges?] :as act}]
+  (if (not= :unread kind)
+    [act]
+    (->> (concat (when merges? [{:kind :gh-pr :verb "merge"}])
+                 (for [task (distinct (map #(str "nido:" (second %)) (re-seq task-named text)))
+                       args (cond (generic-appends task) (for [k person-kinds :when (re-find (re-pattern (str "[:\"' ]" (name k) "(?![\\w-])")) text)]
+                                                           [":kind" (name k)])
+                                  (= "nido:workstream:tell" task) [(if (str/includes? text "grants") [":grants"] [])]
+                                  :else [[]])]
+                   {:kind :nido-task :task task :args args}))
+         (mapv #(assoc % :in-text? true)))))
+
 (defn- landing-act?
   "Whether `act` lands the workstream by a route other than `nido:workstream:pr:land`."
   [{:keys [kind task]}]
@@ -181,6 +204,16 @@
        "the command itself, or set it with a plain `R=word` or `for R in …` and use it as `$R`; a gh api call's "
        "path, method and query stand in the command, never in a file. If it is the person's to do, " theirs))
 
+(defn- in-text
+  "Why a command is refused for `act`, read as `phrase`, which stands in a text it hands to a
+   program: how to run it so that the gate reads it, and `theirs`, what to do where it is the
+   person's after all."
+  [phrase theirs]
+  (str "Blocked: this command hands a program a text that names " phrase ", and the gate reads shell only, so it "
+       "cannot tell whether the program runs it. Run each nido task and `gh` command as a command of its own, not "
+       "from inside such a text. If the text only mentions it, write the text to a file first, with `cat` or an edit, "
+       "and hand the program the file. If it is the person's to do, " theirs))
+
 (defn- unread?
   "Whether `act` is one the gate only says may be a person's, because it cannot read the command."
   [{:keys [verb task] :as act}]
@@ -214,7 +247,7 @@
          k   (not-empty (get env "NIDO_CORE_WS"))
          run (not-empty (get env "NIDO_CORE_WORK"))]
      (when (and (or k run) (= "Bash" tool_name) (string? (:command tool_input)))
-       (let [acts  (gate/acts (:command tool_input) cwd)
+       (let [acts  (mapcat acts-named (gate/acts (:command tool_input) cwd))
              ask   (fn [act] (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Ask the "
                                   "person instead, with nido's ask tool: say what they need to do and why."))
              [p ws-id] (when k (wcore/split-key k))]
@@ -229,6 +262,9 @@
                                            [% phrase]))
                                       acts)]
                (cond
+                 (:in-text? a)
+                 (in-text act "ask them, or end the turn and say so where it is a landing.")
+
                  (goal-entry? a)
                  (str "Blocked: a turn nido runs writes the goal of its own workstream only, and the gate cannot tell "
                       "that this command does. Write it out: `bb --config <nido>/bb.edn nido:workstream:entry:add "
@@ -274,6 +310,7 @@
            (some #(when (or k (never-a-runs? %))
                     (when-let [act (persons-act %)]
                       (cond
+                        (:in-text? %) (in-text act (if k "leave it undone and say so in your answer." "ask them."))
                         (unread? %) (unreadable % act (if k "leave it undone and say so in your answer." "ask them."))
                         k           (str "Blocked: " act " is the person's to do, and nido started this agent outside "
                                          "any workstream, so no grant of theirs can reach it. Leave it undone, and say "

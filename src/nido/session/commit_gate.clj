@@ -656,7 +656,7 @@
     (or (when (= "bb" (first strs))
           (when-let [i (first (keep-indexed (fn [i w] (when (str/starts-with? w "nido:") i)) strs))]
             {:task (nth strs i) :args (subvec (vec words) (inc (.indexOf ^java.util.List (vec words) (nth strs i))))}))
-        (when (and (= "nido" (first words)) (string? (second words)) (str/includes? (second words) ":"))
+        (when (and (= "nido" (first words)) (string? (second words)) (re-matches #"[a-z][a-z:-]*" (second words)))
           {:task (str "nido:" (second words)) :args (vec (drop 2 words))}))))
 
 (defn- gh-pr
@@ -689,8 +689,15 @@
   (let [res (for [{:keys [words]} act-readers]
               (re-pattern (str/join "[\\s\\S]*"
                                     (map #(if (re-matches #"\w+" %) (str "\\b" % "\\b") (java.util.regex.Pattern/quote %))
-                                         words))))]
+                                         words))))
+        ;; the wrapper names a task with no `nido:` before it
+        res (conj (vec res) #"\bnido[\s\"',]{1,4}[a-z]")]
     (fn [w] (and (string? w) (boolean (some #(re-find % w) res))))))
+
+(def ^:private text-only-programs
+  "The programs that run nothing they are handed: what they are given, they write out, search for or
+   compare. Any other may run it, so a text naming an act is not read past there."
+  #{"cat" "tee" "echo" "printf" "grep" "egrep" "fgrep" "rg" "pgrep" "test" "[" "[["})
 
 ;; Which command a word is part of, and what a variable in it stands for, is read by a CLOSED list
 ;; of forms. What the command itself spells out in any other form is not guessed at: it is read as
@@ -743,10 +750,11 @@
 
 (defn- lifted
   "`command` with what stands inside its words lifted out: `{:text t :inner [line …] :bodies
-   [{:text b :fed? b} …] :unclosed? b}`. Each substitution is `outside-word` in `t`, its command
+   [{:text b :fed? b :by l :piped? b} …] :unclosed? b}`. Each substitution is `outside-word` in `t`, its command
    line among `:inner`; an arithmetic one is a number, the command lines of the substitutions in it
    among `:inner` too; a heredoc's body leaves its line for
-   `:bodies`, `:fed?` when that line feeds it to a shell; a comment is dropped; and a `$'…'` is the
+   `:bodies`, `:fed?` when that line feeds it to a shell, `:by` what stands before it on that line and
+   `:piped?` when the command it is handed to is piped on; a comment is dropped; and a `$'…'` is the
    text it writes, `unread-word` where it writes one by code. `:unclosed?` when a quote is left
    open, so that the shell and the gate may part the command differently. With `quote` `:expanded`,
    `command` is text the shell only expands — an arithmetic expression, a heredoc's body — where a
@@ -814,20 +822,21 @@
             (if-let [[all _ q word] (re-find #"^<<(-?)\s*(['\"\\]?)([\w.-]+)['\"]?" (subs s i))]
               (let [line (subs s (inc (or (str/last-index-of s "\n" i) -1)) i)]
                 (recur (+ i (count all)) nil
-                       (conj waiting {:end word :plain? (seq q)
+                       (conj waiting {:end word :plain? (seq q) :by line
+                                      :piped? (boolean (re-find #"^[^|;&\n]*(?:\|(?!\|)|>\()" (subs s i)))
                                       :fed? (boolean (re-find #"\b(sh|bash|zsh|eval)\b" (str line (first (str/split-lines (subs s i))))))})
                        inner bodies))
               (do (.append out "<<") (recur (+ i 2) nil waiting inner bodies)))
 
             (and (= c \newline) (seq waiting))
             (let [[j inner bodies]
-                  (reduce (fn [[j inner bodies] {:keys [end plain? fed?]}]
+                  (reduce (fn [[j inner bodies] {:keys [end plain?] :as waits}]
                             (let [rest* (subs s (min n j))
                                   m     (re-matcher (re-pattern (str "(?m)^\\t*" (java.util.regex.Pattern/quote end) "$")) rest*)
                                   [b e] (if (.find m) [(.start m) (.end m)] [(count rest*) (count rest*)])
                                   body  (subs rest* 0 b)]
                               [(+ j e) (if plain? inner (into inner (:inner (lifted body :expanded))))
-                               (conj bodies {:text body :fed? fed?})]))
+                               (conj bodies (assoc (select-keys waits [:fed? :by :piped?]) :text body))]))
                           [(inc i) inner bodies] waiting)]
               (.append out \newline)
               (recur (long j) nil [] inner bodies))
@@ -853,6 +862,7 @@
               quote                          (recur (inc i) from (when (not= c quote) quote) op out)
               (#{\' \"} c)                   (recur (inc i) from c op out)
               (= "${" two)                   (recur (long (brace-end s (+ i 2) nil)) from quote op out)
+              (= "|&" two)                   (recur (+ i 2) (+ i 2) nil "|" (cut out))
               (#{"&&" "||"} two)             (recur (+ i 2) (+ i 2) nil two (cut out))
               (or (= "&>" two) (and (= c \&) (#{\> \<} pre)) (and (= c \|) (= \> pre)))
               (recur (inc i) from nil op out)
@@ -1357,19 +1367,74 @@
 
           :else (recur more dir false after outer (conj out c)))))))
 
+(defn- only-text?
+  "Whether the command words `ws` hand what they hold to a program that runs none of it
+   (`text-only-programs`), which hands it on to no other where `piped?`. What a search is told to
+   look for it does not write out, but what it is `fed` it may."
+  [ws piped? fed?]
+  (let [program (some-> (first (remove #(= "!" %) (from-program ws))) text-of (str/split #"/") last)]
+    (boolean (or (#{"for" "select" "case"} (text-of (first ws)))
+                 (and (text-only-programs program)
+                      (or (not piped?)
+                          (and (#{"grep" "egrep" "fgrep" "rg" "pgrep" "test" "[" "[["} program)
+                               (not fed?))))))))
+
+(defn- piped-on?
+  "Whether what the `i`th of the simple commands `parts` writes goes to another program: a pipe
+   follows it, or the group or the branch it may stand in, or it stands in a `<(…)` or writes to a
+   `>(…)`."
+  [parts i]
+  (let [after (drop (inc i) parts)]
+    (boolean (or (= "|" (:op (first after)))
+                 (and (= :open (first after)) (re-find #">\s*$" (:text (nth parts i) "")))
+                 (some (fn [[a b]] (and (= :open b) (re-find #"<\s*$" (:text a "")))) (partition 2 1 (take i parts)))
+                 (some (fn [[a b]] (and (= "|" (:op b))
+                                        (or (= :close a) (re-find #"^\s*(?:\}|done|fi|esac)" (:text a "")))))
+                       (partition 2 1 after))))))
+
+(def ^:private merge-named
+  "A merge of a pull request, as a text names it: `gh` and then a `pr merge`, a `pulls/<n>/merge`
+   path, or a GraphQL mutation that merges one or queues it to be — written as a command line or as
+   the list of its words."
+  #"(?i)(?<![\w-])gh(?![\w-])(?:\W+(?:-R|--repo)\W+[\w./-]+)?(?:\W+pr(?:\W+(?:-R|--repo)\W+[\w./-]+)?\W+merge\b|\W+api\b[\s\S]*?(?:pulls/[^\s/]+/merge\b|\b(?:merge|enqueue)PullRequest\b|PullRequestAutoMerge\b))")
+
+(defn- code-act
+  "The act of handing `text`, which names an act and is no shell command line, to a program that may
+   run it. The gate reads shell and does not read the text; `:merges?` when it names a merge."
+  [text]
+  (assoc (unread "it is code or data handed to a program, which the gate does not read")
+         :text text :merges? (boolean (re-find merge-named text))))
+
 (def ^:private unread-act
   "An act the gate cannot tell from a merge: a `gh` command it cannot read."
   {:kind :gh-pr :verb :unread :unread? true})
 
+(defn- here-strings
+  "The words the simple command `text` is fed by a `<<<`, which `words` leaves out."
+  [^String text]
+  (loop [i 0, quote nil, out []]
+    (if (>= i (count text))
+      out
+      (let [c (.charAt text i)]
+        (cond
+          (and (= c \\) (not= quote \')) (recur (+ i 2) quote out)
+          quote                          (recur (inc i) (when (not= c quote) quote) out)
+          (#{\' \"} c)                   (recur (inc i) c out)
+          (str/starts-with? (subs text i) "<<<") (recur (+ i 3) nil (into out (take 1 (words (subs text (+ i 3))))))
+          :else                          (recur (inc i) nil out))))))
+
 (defn- acts-of-words
-  "The acts the words `ws` of one simple command make in `dir`, and the command lines they hand to
-   a shell, as `{:acts [a …] :lines [l …]}`."
-  [ws dir]
+  "The acts the words `ws` of one simple command, fed the words `fed`, make in `dir`, and the
+   command lines they hand to
+   a shell, as `{:acts [a …] :lines [l …] :code [w …]}`, `:code` the words naming an act that are
+   none of its arguments, which the program they are handed to may run."
+  [ws fed dir]
   (let [ws     (strip-prefix ws)
+        shell? (some shell-runners ws)
         dir    (when-not (some #(re-matches #"-C.*|--chdir.*" (text-of %)) (take-while #(not (#{"bb" "nido"} %)) ws)) dir)
         ;; The program wherever it stands: a wrapper (`nice`, `env`, `xargs` …) runs it as surely
         ;; as the shell does.
-        act    (some (fn [i] (when (string? (nth ws i)) (some #((:read %) (subvec ws i) dir) act-readers))) (range (count ws)))
+        [act at] (some (fn [i] (when (string? (nth ws i)) (some #(some-> ((:read %) (subvec ws i) dir) (vector i)) act-readers))) (range (count ws)))
         verb   (when-not act
                  (some (fn [i] (when (and (#{"bb" "nido"} (nth ws i)) (not-any? #{"bb" "nido"} (take i ws))
                                           ;; a task's name, `nido:` and what follows it, in part or in whole
@@ -1388,11 +1453,15 @@
                                                     :else before))))
                                  {:kind :nido-task :task :unread :args [] :dir nil :unread? true}))
                        (range (count ws))))
-        lines  (map text-of (rest (drop-while #(not (shell-runners %)) ws)))]
+        lines  (map text-of (concat (rest (drop-while #(not (shell-runners %)) ws)) (when shell? fed)))]
     {:acts (cond-> [] act (conj act) verb (conj verb)) :lines lines
-     ;; Anything else naming one of these past the first word runs it through something the gate
-     ;; does not read.
-     :named? (boolean (and (not act) (some act-named (rest ws))))}))
+     ;; Anything else naming one of these past the first word may run it through something the gate
+     ;; does not read. What a shell is handed is read as `lines`.
+     :code (let [upto (cond (not act) (count ws)
+                            (= :nido-task (:kind act)) (or (first (keep-indexed (fn [i w] (when (and (<= at i) (= w (:task act))) i)) ws)) at)
+                            :else at)]
+             (into [] (comp (map text-of) (filter act-named))
+                   (concat (rest (take-while #(not (shell-runners %)) (take upto ws))) (when-not shell? fed))))}))
 
 (defn- unread-part
   "What of the simple command `text` an agent is told the gate cannot read, as it wrote it: the first
@@ -1436,16 +1505,20 @@
 (defn- acts-in
   "What the command line `command` does in `cwd`, under the `settings` of the whole command it is
    part of: each simple command as written, then in every way it can be filled in (`readings`), and
-   each command line it substitutes or hands to a shell. `left` counts the readings still allowed."
-  [command cwd settings telling left]
+   each command line it substitutes or hands to a shell. `left` counts the readings still allowed;
+   `written?` when what the line writes is put into another command."
+  [command cwd settings telling left written?]
   (let [{:keys [text inner bodies unclosed?]} (lifted command)
         parts   (simple-commands text)
         told    (followed parts text settings)
         inside  (when-not (re-find move-word text) cwd)
-        nested  (fn [line dir] (if (neg? @left) [] (acts-in line dir settings telling left)))
-        of      (fn [{:keys [text dir]}]
+        nested  (fn [line dir] (if (neg? @left) [] (acts-in line dir settings telling left written?)))
+        ;; a text naming an act, handed to a program that may run it
+        code    (fn [ws texts piped? fed?] (when-not (only-text? ws (or written? piped?) fed?) (map code-act texts)))
+        of      (fn [{:keys [text dir piped?]}]
                   (let [ws      (words text)
-                        as-is   (acts-of-words ws dir)
+                        fed     (here-strings text)
+                        as-is   (acts-of-words ws fed dir)
                         ;; what a function is called with is read where it is called, in whatever place
                         ;; it stands there, so a function that only runs it adds nothing unread
                         handed-on? (let [[w & more] (from-program ws)] (and (nil? more) w (re-matches #"\$(?:@|\{@(?::\d+)?\})" (text-of w))))
@@ -1457,9 +1530,11 @@
                                   (cond
                                     (or (neg? (vswap! left dec)) (= ::endless t))
                                     [(assoc unread-act :part (str (unread-part text settings) ", which may be more than the gate goes through"))]
-                                    :else (let [ws (words t)
-                                                {:keys [acts lines]} (acts-of-words ws dir)]
-                                            (cond-> (into (vec acts) (mapcat #(nested % dir)) lines)
+                                    :else (let [ws (words t), fed (here-strings t)
+                                                {:keys [acts lines] texts :code} (acts-of-words ws fed dir)]
+                                            (cond-> (-> (vec acts)
+                                                        (into (mapcat #(nested % dir)) lines)
+                                                        (into (code ws texts piped? (seq fed))))
                                               (when-let [program (when-not handed-on? (first (from-program ws)))]
                                                 (and (map? program) (str/includes? (:text program) unread-word)
                                                      ;; what stands before it may begin an act's program, or a shell
@@ -1480,13 +1555,23 @@
                         ;; and one read in some way for certain is not also said to be unread
                         (into (comp (remove (comp (into #{} (map same-act) found) same-act)) (distinct))
                               (remove #(and (:unread? %) (some (fn [w] (= w (dissoc % :unread? :part))) ways)) ways))
-                        (cond-> (and (:named? as-is) (empty? inner*))
-                          (conj (unread "it runs through a wrapper or a shell the gate does not read"))))
+                        (into (code ws (:code as-is) piped? (seq fed))))
                          (mapv #(told-of % text settings)))))]
     (-> []
-        (into (mapcat #(nested % inside)) inner)
-        (into (mapcat of) (remove keyword? (map-indexed (fn [i c] (if (and (map? c) (<= told i)) (assoc c :dir nil) c))
+        (into (mapcat #(if (neg? @left) [] (acts-in % inside settings telling left true))) inner)
+        (into (mapcat of) (remove keyword? (map-indexed (fn [i c]
+                                                         (if (map? c)
+                                                           (cond-> (assoc c :piped? (piped-on? parts i)) (<= told i) (assoc :dir nil))
+                                                           c))
                                                        (in-directories parts cwd))))
+        (into (mapcat (fn [{:keys [text fed? by piped?]}]
+                        (when (and (not fed?) (act-named text))
+                          (let [by (str/trim (or (:text (last (remove keyword? (simple-commands (:text (lifted by)))))) ""))]
+                            (code (words by) [text]
+                                  (or piped? (some (fn [[i c]] (and (map? c) (str/starts-with? (str/trim (:text c)) by) (piped-on? parts i)))
+                                                   (map-indexed vector parts)))
+                                  true)))))
+              bodies)
         (into (comp (filter :fed?) (mapcat #(nested (:text %) nil))) bodies)
         (cond-> (and unclosed? (act-named text)) (conj (assoc unread-act :part "a quote that is never closed"))))))
 
@@ -1497,8 +1582,9 @@
    `{:kind :gh-pr :verb \"api\"}` (`:unread? true` when it may only be one) for each `gh api` write that may merge a pull request
    (`gh-api-pr-merge`); `{:kind :nido-task :task t :args [word …] :dir d}` for each nido task it
    runs, `d` the directory it runs in — nil when the gate cannot tell; and
-   `{:kind :unread :what <why>}` for a later word naming one, unless it is a command line handed to a
-   shell that yields one. Each is found wherever its program stands, so a wrapper (`nice`, `env` …)
+   `{:kind :unread :what <why> :text t :merges? b}` for a text `t` naming one that is handed to a
+   program which may run it, as code in another language or as data, `:merges?` when it names a
+   merge: the gate reads shell, and no other text. Each is found wherever its program stands, so a wrapper (`nice`, `env` …)
    hides none.
 
    What the command spells out is read or said to be unread, never guessed: a variable it sets is
@@ -1510,7 +1596,7 @@
    word it stands in."
   [command cwd]
   (let [settings (settings-in command)]
-    (into [] (distinct) (acts-in command cwd settings (telling-names settings) (volatile! most-readings)))))
+    (into [] (distinct) (acts-in command cwd settings (telling-names settings) (volatile! most-readings) false))))
 
 (defn- check-rejection
   "The first rejection `check` meets, as `{:subject s :output o :hook h}`, or nil."

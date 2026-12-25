@@ -227,7 +227,8 @@
     (is (= [] (gate/acts "git push origin HEAD:main" "/s"))))
   (testing "a command line handed to a shell is read as one; what it cannot read, it says so"
     (is (= [{:kind :gh-pr :verb "merge"}] (gate/acts "sh -c 'gh pr merge 1'" "/s")))
-    (is (= [:unread] (map :kind (gate/acts "echo 'gh pr merge 1'" "/s"))))
+    (is (= [] (gate/acts "echo 'gh pr merge 1'" "/s")) "one a program only writes out is none")
+    (is (= [:unread] (map :kind (gate/acts "python3 -c 'run(\"gh pr merge 1\")'" "/s"))))
     (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts "sh -c 'gh pr merge 12 --squash' gh pr view" "/s"))
         "a shell's command line is read even when another of its words reads as an act")))
 
