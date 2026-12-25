@@ -62,7 +62,8 @@
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
             [nido.platform.project :as project]
-            [nido.review.launch :as launch]))
+            [nido.review.launch :as launch]
+            [nido.review.own-state :as own-state]))
 
 ;; ── identities ───────────────────────────────────────────────────────────────
 
@@ -314,25 +315,44 @@
                 :when (seq open)]
             [(:node r) open]))))
 
+(defn- unaccepted
+  "The due assumptions of `reading` that only the person's acceptance could meet and that no acceptance
+   among `records` covers at what the reading reads now. A rely (any assumption but a world one,
+   `:species` `:assumption`) with an argument not refuted is not among them: the argument may meet it."
+  [reading records]
+  (let [current?  (design/trace-current? reading)
+        accepted  (into #{} (comp (filter :of) (filter #(current? [(:of %) (:read %)])) (map :of)) records)
+        arguable? (into #{} (comp (filter #(and (= :justification (:kind %)) (not (:failed %)))) (map :target))
+                        (:nodes reading))]
+    (into #{}
+          (comp (filter #(and (= :claim (:kind %)) (:assumption %) (= :due (:status %))))
+                (remove #(accepted (:node %)))
+                (filter #(or (= :assumption (:species %)) (not (arguable? (:node %)))))
+                (map :node))
+          (:nodes reading))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
   with-unruled
   "`reading` with what `unruled` finds in `records`: `:unruled` `{claim-id [finding-id …]}`, and
    each such claim's row marked `:unruled`, so whoever routes it asks the judge again
-   (`claim-actor`) and the judge is shown those findings again (`open-findings`). A due claim whose
-   newest judgement valid here holds has its row marked `:passed`: the fabric names a finding as the
-   one reason such a claim is due, and names it alone for one nothing valid ever judged too. A
-   reading that was not read is returned as it is."
+   (`claim-actor`) and the judge is shown those findings again (`open-findings`). A claim whose
+   newest judgement valid here holds has its row marked `:passed`, and an assumption only the person's
+   acceptance could meet and nobody accepted (`unaccepted`) has its row marked `:unaccepted`: the
+   reasons fukan gives do not always say either (`own-state/own-state`). A reading that was not read is
+   returned as it is."
   [reading records]
   (if (not= :read (:status reading))
     reading
     (let [u       (unruled reading records)
           on      (judged-here reading records)
-          passed? #(and (= :claim (:kind %)) (= :due (:status %))
+          open    (unaccepted reading records)
+          passed? #(and (= :claim (:kind %))
                         (= :holds (some-> (newest (on (:node %))) :verdict keyword)))]
       (-> (assoc reading :unruled u)
           (update :nodes (fn [rows] (mapv #(cond-> %
                                              (contains? u (:node %)) (assoc :unruled true)
-                                             (passed? %)             (assoc :passed true))
+                                             (passed? %)             (assoc :passed true)
+                                             (open (:node %))        (assoc :unaccepted true))
                                           rows)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
@@ -982,14 +1002,10 @@
 ;; person to accept?
 
 (defn- acceptance-open?
-  "Whether the reading's `row` is an assumption the person's acceptance would settle: nobody accepted
-   it, or a finding stands against it, and nothing else but a premise of an argument for it keeps it
-   from being met. A compound or a broken one is not: accepting it as it stands meets nothing."
+  "Whether the reading's `row` is an assumption whose acceptance is the person's to give, though it
+   may have to be split or changed besides."
   [row]
-  (let [b (becauses row)]
-    (boolean (and (:assumption row) (= :due (:status row))
-                  (some b [:unaccepted :rebutted])
-                  (every? #{:unaccepted :rebutted :premise-not-met} b)))))
+  (contains? (own-state/own-state row) :awaits-acceptance))
 
 (defn- awaited-by
   "The assumptions the obligations `obs` are argued only through and the person has not accepted

@@ -38,6 +38,7 @@
    [nido.review.envision :as envision]
    [nido.review.implementation :as impl]
    [nido.review.launch :as review-launch]
+   [nido.review.own-state :as own-state]
    [nido.coordinator.record.fabric :as rf]
    [nido.review.cwd :as rcwd]
    [nido.session.change :as change]
@@ -483,20 +484,18 @@
   (update reading :nodes (partial mapv #(if (contains? (set ids) (:node %)) (-> % (assoc :status :live) (dissoc :why)) %))))
 
 (defn- as-accepted
-  "`reading` as it would read were the assumptions `ids` accepted: those live, and with them every due
-   claim they were all that kept from being met. A claim is met through an argument for it that holds
-   and whose every premise is live, unless a finding stands against it or it is compound — and never
-   a world assumption (`:species` `:assumption`), which acceptance alone meets. Followed until nothing
-   more is met, since an argument can rest on a claim another argument meets."
+  "`reading` as it would read were the assumptions `ids` accepted: live, those acceptance makes live as
+   they stand, and with them every due claim an argument then met makes live (`own-state/own-state`:
+   `:acceptance-lifts`, `:argument-lifts`). An argument is met when it holds and its every premise is
+   live. Followed until nothing more is met, since an argument can rest on a claim another meets."
   [reading ids]
-  (let [args (group-by :target (filter #(and (= :justification (:kind %)) (= :holds (:status %))) (:nodes reading)))]
-    (loop [reading (as-live reading ids)]
+  (let [args    (group-by :target (filter #(and (= :justification (:kind %)) (= :holds (:status %))) (:nodes reading)))
+        lifted  (fn [by] (into #{} (comp (filter #(= :claim (:kind %))) (filter #(by (own-state/own-state %))) (map :node))
+                               (:nodes reading)))
+        argued  (lifted :argument-lifts)]
+    (loop [reading (as-live reading (filter (lifted :acceptance-lifts) ids))]
       (let [live (into #{} (comp (filter #(= :live (:status %))) (map :node)) (:nodes reading))
-            met  (for [r (:nodes reading)
-                       :when (and (= :claim (:kind r)) (= :due (:status r)) (not= :assumption (:species r))
-                                  (not-any? #{:rebutted :compound :broken} (map :because (:why r)))
-                                  (some #(every? live (:premises %)) (args (:node r))))]
-                   (:node r))]
+            met  (filter (fn [id] (and (not (live id)) (some #(every? live (:premises %)) (args id)))) argued)]
         (if (seq met) (recur (as-live reading met)) reading)))))
 
 (defn- envisioned-reading
@@ -523,8 +522,7 @@
    `held` — still does, though `:owed` names neither. A claim this reading holds back for more
    than a finding is left as it reads."
   [{:keys [reading intent error]} ws-id design held]
-  (let [alone?  #(and (contains? (set held) (:node %)) (not (:unruled %))
-                      (= #{:rebutted} (set (map :because (:why %)))))]
+  (let [alone?  #(and (contains? (set held) (:node %)) (own-state/finding-alone? %))]
     (and (not error)
          (:cleared? (envision/route (as-live reading (map :node (filter alone? (:nodes reading)))) ws-id intent design)))))
 
@@ -636,7 +634,8 @@
         judge? (set (:judge routed))
         just?  (set (:judge-just routed))
         waits? (fn waits? [seen id]
-                 (let [{:keys [status why assumption instance-of realized]} (rows id)]
+                 (let [{:keys [status why instance-of realized] :as row} (rows id)
+                       own? (contains? (own-state/own-state row) :awaits-verdict)]
                    (or (= :live status)
                        (contains? judge? id)
                        (and (= :due status) (seq why) (not (contains? seen id))
@@ -644,11 +643,10 @@
                             (some (comp #{:premise-not-met :argument-not-met} :because) why)
                             (every? (fn [{:keys [because premises justifications]}]
                                       (case because
-                                        :no-valid-evidence true
-                                        :rebutted          (not assumption)
-                                        :argument-not-met  (and (seq justifications) (every? just? justifications))
-                                        :premise-not-met   (and (seq premises)
-                                                                (every? #(waits? (conj seen id) %) premises))
+                                        (:no-valid-evidence :rebutted) own?
+                                        :argument-not-met (and (seq justifications) (every? just? justifications))
+                                        :premise-not-met  (and (seq premises)
+                                                               (every? #(waits? (conj seen id) %) premises))
                                         false))
                                     why)))))]
     (into #{} (comp (filter #(= :waiting (:why %))) (map :id) (filter #(waits? #{} %))) (:agent routed))))

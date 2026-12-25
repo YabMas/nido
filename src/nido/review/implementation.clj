@@ -59,6 +59,7 @@
             [nido.platform.project :as project]
             [nido.review.envision :as ev]
             [nido.review.launch :as launch]
+            [nido.review.own-state :as own-state]
             [nido.session.commit-gate :as commit-gate]))
 
 ;; ── the change ───────────────────────────────────────────────────────────────
@@ -937,17 +938,15 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   held-by-findings
   "The claims of `routed` (`route`'s answer at `reading`) that a finding alone holds back, when they
-   are all that keeps the change from being clear — else empty. Each passed (`ev/with-unruled`'s
-   `:passed`): the newest judgement valid at what it reads holds, so a finding standing against it
-   is the one reason it is due. The reason alone does not say so: a claim never judged reads it too.
+   are all that keeps the change from being clear — else empty. Each passed on the tree read
+   (`own-state/finding-alone?`).
    An assumption the person has not accepted keeps nothing from clear, as in `route`; one a finding
    stands against does."
   [reading routed]
   (let [rows  (claims-by-node reading)
         why   (fn [id] (set (map :because (:why (rows id)))))
-        alone (fn [id] (and (:passed (rows id)) (not (:unruled (rows id))) (= #{:rebutted} (why id))))
         ids   (vec (:judge routed))]
-    (if (and (seq ids) (every? alone ids)
+    (if (and (seq ids) (every? (comp own-state/finding-alone? rows) ids)
              (every? empty? (map routed [:judge-just :fixer :agent]))
              (not-any? (comp :rebutted why) (:person routed)))
       ids

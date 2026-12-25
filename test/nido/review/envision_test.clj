@@ -638,9 +638,26 @@
       (is (= ["a"] (awaited (assumed "a" :rebutted) (arg "j1" ob ["a"]))))
       (is (= ["a" "r"] (awaited a (assumed "r" :rebutted :premise-not-met)
                                 (arg "j1" ob ["r"]) (arg "j2" "r" ["a"])))))
-    (testing "accepting a compound or a broken one would settle nothing"
-      (is (= [] (awaited (assumed "a" :compound) (arg "j1" ob ["a"]))))
-      (is (= [] (awaited (assumed "a" :broken) (arg "j1" ob ["a"])))))))
+    (testing "a compound or a broken one is awaited where the ledger says nobody accepted it"
+      (doseq [why [:compound :broken]]
+        (is (= [] (awaited (assumed "a" why) (arg "j1" ob ["a"]))))
+        (is (= ["a"] (awaited (assoc (assumed "a" why) :unaccepted true) (arg "j1" ob ["a"]))))))))
+
+(deftest an-assumption-only-acceptance-could-meet-is-marked-while-nobody-accepted-it
+  (let [rely    (assoc claim :assumption true :species :rely :why [{:because :compound}])
+        arg     (fn [& {:as m}] (merge {:node "j" :kind :justification :target (:node claim) :premises []} m))
+        refuted (arg :status :rebutted :failed true)
+        ac      (fn [digest] (rec-at 100 {:id "ac-1" :of (:node claim) :read digest :by "person"}))
+        marked? (fn [records & rows]
+                  (boolean (:unaccepted (first (:nodes (ev/with-unruled (apply reading rows) records))))))]
+    (is (true? (marked? [] rely)))
+    (is (true? (marked? [(ac "d-then")] rely)) "accepted as it read before")
+    (is (false? (marked? [(ac "d1")] rely)))
+    (is (true? (marked? [] rely refuted)))
+    (is (false? (marked? [] rely refuted (arg :node "j2" :status :unjudged))) "the judge may let it stand")
+    (is (true? (marked? [] (assoc rely :species :assumption) (arg :status :holds))) "no argument meets it")
+    (is (false? (marked? [] (assoc rely :status :live :why []))))
+    (is (false? (marked? [] claim)) "a guarantee is not accepted")))
 
 (deftest the-designer-owes-only-what-the-change-made-unaccounted
   (let [r (ev/route (-> (reading claim)

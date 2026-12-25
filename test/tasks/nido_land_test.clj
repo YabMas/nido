@@ -1051,15 +1051,53 @@
                                                    {:because :premise-not-met :justification "for-r2" :premises ["assumed"]}]})]
             (is (= 1 code) out)
             (is (str/includes? out "rests on assumptions the person has not accepted\n  assumed  — One writer runs at a time.\n  r2  — Its caller holds the lock."))))
-        (testing "but not one an argument cannot meet"
+        (testing "and so is a world assumption, which no argument meets"
           (let [{:keys [code out]} (through {:species :assumption})]
             (is (= 1 code) out)
-            (is (str/includes? out "no longer clears on this tree"))))))
+            (is (str/includes? out "rests on assumptions the person has not accepted\n  assumed  — One writer runs at a time.\n  r2"))))))
     (testing "one a finding stands against is named, with what it says and how it is accepted"
       (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed"]) (assumed :rebutted))]
         (is (= 1 code) out)
         (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
         (is (str/includes? out command))))
+    (testing "a rely whose own argument is refuted is met by acceptance alone"
+      (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed"])
+                                      {:node "for-it" :kind :justification :target "assumed" :status :rebutted
+                                       :failed true :premises []}
+                                      (assoc (assumed :argument-not-met) :unaccepted true))]
+        (is (= 1 code) out)
+        (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
+        (is (str/includes? out command))))
+    (testing "a compound or broken one is named too, though accepting it does not clear the design"
+      (doseq [whys [[:compound] [:broken] [:compound :rebutted]]]
+        (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed"])
+                                        (assoc (apply assumed whys) :unaccepted true))]
+          (is (= 1 code) out)
+          (is (str/includes? out "no longer clears on this tree"))
+          (is (str/includes? out (str "and by the person — accept (" command ")")))
+          (is (str/includes? out "\n  assumed  — One writer runs at a time.")))))
+    (testing "a claim argued through it goes live with it only where an argument can meet it"
+      (let [behind (fn [m & whys]
+                     (check (ob-row :due) (why ["assumed" "ruled"]) (assumed :unaccepted)
+                            (merge {:node "ruled" :kind :claim :species :guarantee :status :due :serves [ob]
+                                    :why (conj (mapv #(hash-map :because %) whys)
+                                               {:because :premise-not-met :justification "for-it" :premises ["assumed"]})}
+                                   m)
+                            {:node "for-it" :kind :justification :target "ruled" :status :holds :premises ["assumed"]}))
+            alone  "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."]
+        (doseq [[m whys] [[{} []] [{} [:no-valid-evidence]] [{} [:argument-not-met]] [{:species :rely :assumption true} [:unaccepted]]
+                          [{} [:failed]] [{:computed true} [:unanswered]]]]
+          (let [{:keys [code out]} (apply behind m whys)]
+            (is (= 1 code) out)
+            (is (str/includes? out alone) (pr-str m whys))))
+        (doseq [[m whys] [[{:computed true} [:failed]] [{} [:rebutted]] [{} [:failed :rebutted]] [{} [:compound]]
+                          [{:species :assumption :assumption true} [:broken]] [{} [:a-reason-to-come]]]]
+          (let [{:keys [code out]} (apply behind m whys)]
+            (is (= 1 code) out)
+            (is (not (str/includes? out alone)) (pr-str m whys))
+            (is (str/includes? out "\nand by the person — accept (") (pr-str m whys))))
+        (is (str/includes? (:out (behind {:computed true} :failed)) "no longer clears on this tree\n  ruled\nand by the person")
+            "a rule that fails is named as owed beside it")))
     (testing "an argument waiting only on the judge carries the part: the person is asked nothing"
       (let [{:keys [code out claims]} (check (ob-row :due) (why ["assumed"]) (assoc (why ["d"]) :node "j2")
                                              (assumed :unaccepted)

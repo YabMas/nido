@@ -143,6 +143,7 @@
             [canvas.requirements.admission :as requirements-admission]
             [canvas.review.implementation :as review-implementation]
             [canvas.review.merge :as review-merge]
+            [canvas.review.own-state :as review-own-state]
             [canvas.review.passes :as review-passes]
             [canvas.review.tree :as review-tree]
             [canvas.session.briefing :as session-briefing]
@@ -331,6 +332,7 @@
             platform-verdict/platform-verdict
             review-implementation/review-implementation
             review-merge/review-merge
+            review-own-state/review-own-state
             review-passes/review-launch
             review-tree/review-tree
             session-briefing/session-launcher
