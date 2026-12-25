@@ -23,7 +23,7 @@
   {:evidence "test" :owner coordinator-work :reads [gates read-gates canvas.coordinator.work/all-gates core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-ledger-keeps-its-ask
-  "An ask the core holds on a workstream no close settled is carded by read-gates and by gate though an entry of that workstream's ledger cannot be read, and every other workstream of its project keeps its card: the project is not among :unavailable for it."
+  "An ask the core holds on a workstream no close settled is carded by read-gates and by gate though an entry of that workstream's ledger cannot be read. An unreadable ledger costs no other workstream of its project the card its own ask or stall makes, nor puts the project among read-gates' :unavailable; whether its own workstream is stalled is then not said."
   {:evidence "test" :owner coordinator-work :reads [read-gates canvas.coordinator.work/gate] :kind "guarantee" :source "judged"})
 
 (Claim withdrawn-ask-is-not-shown

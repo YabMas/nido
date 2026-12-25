@@ -1326,12 +1326,22 @@
               (some #(= :landing (:kind %)) (:ledger st))
               (some #(and (= :open (:status %)) (not (:held? %))) (vals (:units st))))))))
 
+(defn- or-unreadable
+  "What `f` answers, or what `else` answers of the exception when an entry `f` needs of a ledger
+   cannot be read (:reason :unreadable-ledger). Any other failure is thrown on. What keeps one
+   workstream's unreadable ledger from failing the asks and stalls read of its whole project."
+  [f else]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (if (= :unreadable-ledger (:reason (ex-data e))) (else e) (throw e)))))
+
 (defn- stall-gates
   "The Needs you cards of every workstream of `project` the core holds whose activity reads it
    stalled (`stall-gate`), each built from the core's held state and that workstream's own
    records — never from rows this process holds, so a process that holds none, or has built
    none yet, still cards every stall. Leaves out the workstreams in `asked`, and with `only` every
-   workstream but that one."
+   workstream but that one. One whose ledger holds an entry its status needs and cannot read is
+   left out: whether it is stalled cannot be said, and no other stall loses its card to it."
   ([project asked] (stall-gates project asked nil))
   ([project asked only]
    (let [;; The project's open workstreams as the core holds them now: the process's copy of the
@@ -1344,10 +1354,12 @@
                      (when (and (or (nil? only) (= only ws-id))
                                 (not (contains? asked ws-id)) (stall-candidate? {:state st}))
                        (when-let [w (cws/read-ws project ws-id)]
-                         (let [row (with-status project (wsv/workstream-row project w) false
-                                                (wcore/of-state st))]
-                           (when (not= :dismissed (:stage row))
-                             (some-> (stall-gate project row) (assoc :needs :system-error)))))))))
+                         (or-unreadable
+                          #(let [row (with-status project (wsv/workstream-row project w) false
+                                                  (wcore/of-state st))]
+                             (when (not= :dismissed (:stage row))
+                               (some-> (stall-gate project row) (assoc :needs :system-error))))
+                          (constantly nil)))))))
            (sort-by key open)))))
 
 (defn- asking-gate
@@ -1359,7 +1371,7 @@
    nothing to wake, a ticket settled in Notion with no close on its ledger included. Of one its
    ledger closed with any outcome but :between-phases nothing is read past the close that says so.
    One whose ledger holds an entry its status needs and cannot read is read off the core alone:
-   what the core still asks is asked, and no other workstream of its project loses a card to it."
+   what the core still asks is asked, and no other ask of its project loses its card to it."
   [project ws-id held]
   (let [w      (cws/record-of-state ws-id (:state held))
         closed (when w (cws/closure w))]
@@ -1368,9 +1380,9 @@
             ;; of has no row, and is read off the core alone.
             of-core #(board/coordination (act/of (observation project ws-id held false nil nil)))
             a (if w
-                (try (with-status project {:ws-id ws-id :source (classify-origin w)} false held)
-                     (catch clojure.lang.ExceptionInfo e
-                       (if (= :unreadable-ledger (:reason (ex-data e))) (of-core) (throw e))))
+                (or-unreadable
+                 #(with-status project {:ws-id ws-id :source (classify-origin w)} false held)
+                 (fn [_] (of-core)))
                 (of-core))]
         (when (:needs-you a)
           (let [sessions (when w (cws/sessions project ws-id))

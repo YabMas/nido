@@ -1021,6 +1021,31 @@
             (is (= both (read)) "neither its own ask nor another workstream's goes missing")
             (is (= :ask (:needs (work/gate :brian broken))) "and its pane asks it")))))))
 
+(deftest a-stall-that-cannot-be-read-costs-no-other-its-card
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (let [open! #(:id (workstream/create! :brian {:external-refs [{:adapter :notion :id % :title "t"}]
+                                                      :activated? true}))
+              [asking broken stalled] (map open! ["BR-9" "BR-10" "BR-11"])
+              read  #(update (work/read-gates) :gates (partial into #{} (map (juxt :ws-id :needs))))]
+          (raise-person-ask! asking "ask-1" "Carry on with the rebase?")
+          ;; past its intent, so an agent owes the move, on an open unit the core does nothing on
+          (doseq [id [broken stalled]]
+            (workstream/append-entry! :brian id {:kind :intent}
+                                      (pr-str {:format :intent :goal "g" :done-when ["d"]}))
+            (client/command! (client/ws-key :brian id) (str id "/open")
+                             {:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}))
+          (is (= {:gates #{[asking :ask] [broken :system-error] [stalled :system-error]} :unavailable {}} (read)))
+          (let [seq (workstream/append-entry!
+                     :brian broken {:kind :findings}
+                     (pr-str {:format :findings :round 1
+                              :items [{:id "f1" :summary "a" :severity :tweak}]}))]
+            (history/rewrite! :brian broken seq "{:format :findings :this-will-not"))
+          (is (= {:gates #{[asking :ask] [stalled :system-error]} :unavailable {}} (read))
+              "the other stall and the ask stand"))))))
+
 (deftest a-close-only-its-ledger-holds-is-carried-to-the-core-once-nothing-runs
   (with-tmp
     (fn [_]
