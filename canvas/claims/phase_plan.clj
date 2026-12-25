@@ -51,11 +51,11 @@
   {:evidence "round" :owner restore! :reads [restore!] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase-findings-reclose
-  "A findings round file! files on a workstream closed :between-phases keeps the design its close named on the round's tracker, and when resolve! resolves the round's last open item with no fix published since the round, it closes the workstream :between-phases under that design again; a fix published since closes it so when it lands."
+  "A findings round file! files on a workstream closed :between-phases keeps the design its close named on the round's :findings entry, and when resolve! resolves the round's last open item with no fix published since the round, it closes the workstream :between-phases under that design again; a fix published since closes it so when it lands."
   {:evidence "round" :owner canvas.coordinator.lane.work/lane-findings :reads [file! resolve!] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-owed-by-person
-  "reading-pipeline places a workstream closed :between-phases at :awaiting-gate, whose next action is a person's :assert-gate, and there is no :phase-landed position."
+  "reading-pipeline places a workstream closed :between-phases at :awaiting-gate, whose next action is a person's :assert-gate, save an Establish workstream whose decidable proposal awaits the person, which is placed by that proposal [establish-placed-by-standard-arc]; and there is no :phase-landed position."
   {:evidence "round" :owner position/reading-pipeline :reads [position/of position/next-action] :kind "guarantee" :source "judged"})
 
 (Claim trail-restarts-at-gate

@@ -28,7 +28,7 @@
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-review-owing-the-agent-holds-the-landing
-  "of places a standard workstream whose newest implementation review standing in its trail, written after its newest build, ended :agent at :review-owed, next :address-findings in :working-copy mode — above QA owed and every position whose next action is a landing, whatever its grants or its landing declaration say, and below a failed QA walk alone, which owes a build and leaves that review to be owed again — so no Land is offered while what the review found is the agent's to settle."
+  "of places a standard workstream whose newest implementation review standing in its trail, written after its newest build, ended :agent at :review-owed, next :address-findings in :working-copy mode — above QA owed and every position whose next action is a landing, whatever its grants or its landing declaration say, and below only what already closes the workstream, has it wait on an answer or on open findings, or sends it back to an earlier stage, a failed QA walk among them, which owes a build and leaves that review to be owed again — so no Land is offered while what the review found is the agent's to settle."
   {:evidence "round" :owner position/of :reads [position/of] :kind "guarantee" :source "judged"})
 
 (Claim a-review-ends-its-stream-whether-it-returns-or-throws
