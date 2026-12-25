@@ -7,7 +7,7 @@
 
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
    alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
-   the mains and what is owed onto them. A path in any row is as
+   the mains and what is owed onto them; `board`, its status and its board row. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]
             [nido.core.mains :as mains]))
@@ -177,12 +177,25 @@
                     :reads {:units units
                             :main {:rel :project-main :by [:project] :on [:project] :broadcast true :bounded 1}}}}))
 
+(def ^{:malli/schema :map} board
+  "A workstream's status, and its board row."
+  (let [f    #(reading :board %)
+        one  (fn [rel] {:rel rel :bounded 1})
+        both {:ix (entries :ledger-index) :standing (entries :standing) :sessions (one :ws-sessions)}]
+    {:pipeline  {:group [:ws] :key [:ws] :fn (f :status)
+                 :reads (merge both {:live (live) :binding {:rel :binding} :slice-pos (one :slice-position)
+                                     :drain-pos (one :drain-position)})}
+     :board-row {:group [:ws] :key [:ws] :fn (f :row)
+                 :reads (merge both {:rec (one :ws-record) :core (one :ws-core) :pipeline (one :pipeline)
+                                     :progress (one :claim-progress)
+                                     :open-slices {:rel :open-slice :bounded slices-bound}})}}))
+
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing drain rebases))
+  (merge state ledger standing drain rebases board))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read
    by any other is counted as undeclared."
   [:ws-closure :loop-progress :standing-marks :design-premises :standing :slice-of :cleared :landing-request
-   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position])
+   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position :pipeline :board-row])

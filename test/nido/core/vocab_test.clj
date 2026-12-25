@@ -43,6 +43,8 @@
     (testing "an edit of the domain rebuilds the stream states and what is read of them, and nothing read of a ledger alone"
       (let [kept (set/difference (set (keys (:derived vocab/declaration))) (:derived (edited 'nido.core.domain)))]
         (is (set/subset? #{:fact :ledger-index :binding :loop-progress :standing-marks :design-premises :drain-entries} kept))
-        (is (empty? (set/intersection #{:ws-state :ws-core :ws-live :rebases-owed} kept)))))
+        (is (empty? (set/intersection #{:ws-state :ws-core :ws-live :rebases-owed :pipeline :board-row} kept)))))
+    (testing "an edit of how a row of the board is made rebuilds the board's rows alone"
+      (is (= #{:pipeline :board-row} (:derived (edited 'nido.coordinator.reading.relation.board)))))
     (testing "an edit of how a path is read moves the relations holding one"
       (is (contains? (:base (edited 'nido.core.path)) :job)))))

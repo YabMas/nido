@@ -47,6 +47,7 @@
             [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
             [canvas.coordinator.reading.recovery :as coordinator-reading-recovery]
             [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
+            [canvas.coordinator.reading.relation.board :as coordinator-reading-relation-board]
             [canvas.coordinator.reading.relation.drain :as coordinator-reading-relation-drain]
             [canvas.coordinator.reading.relation.standing :as coordinator-reading-relation-standing]
             [canvas.coordinator.reading.relation.workstream :as coordinator-reading-relation-workstream]
@@ -258,6 +259,7 @@
             coordinator-reading-pipeline/reading-pipeline
             coordinator-reading-recovery/reading-recovery
             coordinator-reading-reentry/reading-reentry
+            coordinator-reading-relation-board/reading-relation-board
             coordinator-reading-relation-drain/reading-relation-drain
             coordinator-reading-relation-standing/reading-relation-standing
             coordinator-reading-relation-workstream/reading-relation-workstream
