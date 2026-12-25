@@ -808,22 +808,6 @@
                            " without saying what each provides and reading its level")
                       {:seq (:seq baseline) :strata (vec bare)})))))
 
-(defn- check-breaks-restated!
-  "A design that lists an element of its baseline under :baseline :breaks says what that element
-   becomes — states it anew, or removes it. A claim it lists is taken out of its effective model by
-   saying so (`report-model/effective`), but an element's new description is the design's to give:
-   left alone, a child forked from the design describes it as it was. An entry naming no element
-   the baseline holds is left to the round that judges :breaks. Records from before the shared
-   model are left to the readers that refuse them."
-  [baseline record]
-  (when (and (contains? baseline :model) (contains? record :model))
-    (when-let [kept (seq (report-model/unrestated-elements
-                          (:model baseline) (:model record) (report/broken-ids record)))]
-      (throw (ex-info (str "Design lists " (str/join ", " kept) " under :baseline :breaks but leaves"
-                           " each as baseline entry " (:seq baseline) " describes it — state each as"
-                           " it is after the change, or list it under :model :removed")
-                      {:seq (:seq baseline) :unrestated (vec kept)})))))
-
 (defn- check-broken-ids-unclaimed!
   "A design states no claim under an id it lists under :baseline :breaks. Under that id the
    ledger holds the baseline's property, and the round reading the design then confirms the
@@ -872,7 +856,6 @@
         (let [baseline (read-entry-at w n)]
           (check-routes-total! baseline record)
           (check-modules-described! baseline record)
-          (check-breaks-restated! baseline record)
           (check-broken-ids-unclaimed! record)))
       (when-let [n (get-in record [:intent :seq])]
         (let [e (->> (:entries w) (filter #(= n (:seq %))) first)]

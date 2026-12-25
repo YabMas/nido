@@ -22,8 +22,8 @@
    `overlay`, the model a design leaves when laid over the baseline it cites, and `combine`, three
    such models put together by id. Both read models only, never a record's own fields, and
    `predates` says which records hold a model they can be given. What a design declares broken
-   bears on both — `effective` takes out the claims it names, `unrestated-elements` names the
-   elements it leaves as they were — and each is handed those ids rather than reading the record."
+   bears on the first — `effective` takes out the claims it names, handed those ids rather than
+   reading the record."
   (:require
    [clojure.walk :as walk]
    [nido.coordinator.report :as report]))
@@ -237,29 +237,13 @@
    otherwise be carried as true — into the baseline a child is forked with, and into a merge.
    Saying it breaks is saying it no longer holds, so nothing more need be said to take it out. A
    claim the design does state is the design's word and stands. Elements are not taken out: an
-   element under :breaks is a module or operation whose description moves, not one that is gone,
-   and what it becomes is the design's to state (`unrestated-elements`)."
+   element under :breaks is a module or operation whose description moves, not one that is gone."
   [baseline design broken]
   (let [stated (into #{} (map :id) (:claims design))
         held   (into #{} (map :id) (:claims baseline))
         gone   (into [] (comp (filter held) (remove stated) (distinct)) broken)]
     (overlay baseline (cond-> design
                         (seq gone) (update-in [:removed :claims] (fnil into []) gone)))))
-
-(defn ^{:malli/schema [:=> [:cat :Model :Model [:sequential :string]] [:vector :string]]}
-  unrestated-elements
-  "The ids among `broken` — what a design declares it breaks, as `report/break-id` reads its
-   :breaks — of elements `baseline` holds that `design`, laid over it, leaves exactly as the
-   baseline describes them, distinct and in the order given. Naming one by id alone leaves it so.
-
-   An element declared broken has a description that no longer holds, and only the design can say
-   what replaces it; carried unchanged, a baseline derived from the two describes it as it was. An
-   id the baseline holds as no element is not one of them — a claim is answered by `effective`, and
-   whether :breaks names the right ids at all is a round's judgement."
-  [baseline design broken]
-  (let [was  (by-id (:elements baseline))
-        laid (by-id (:elements (overlay baseline design)))]
-    (into [] (comp (filter #(and (was %) (= (was %) (laid %)))) (distinct)) broken)))
 
 (defn- bracket-cited
   "Every id `record` names in brackets — `[some-id]` — in any string it carries, however deep."

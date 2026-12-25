@@ -174,11 +174,7 @@
       (is (= (:elements (model/overlay baseline design))
              (:elements (model/effective baseline design broken)))))
     (is (= (model/overlay baseline design) (model/effective baseline design []))
-        "a design declaring nothing broken leaves exactly its overlay")
-    (testing "an element declared broken and left as the baseline describes it is named, once"
-      (is (= ["agg"] (model/unrestated-elements baseline design broken))
-          "agg is named by id alone; store is stated anew; the claims and the unknown id are not elements")
-      (is (= [] (model/unrestated-elements baseline design ["c2" "store"]))))))
+        "a design declaring nothing broken leaves exactly its overlay")))
 
 (deftest three-models-combine-by-id-against-the-base
   (let [c    (fn [id s] {:id id :about ["agg"] :statement s :falsified-by "f" :evidence {:by :round}})

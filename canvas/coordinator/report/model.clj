@@ -105,13 +105,6 @@
      those ids, it reads no record; with none it is the overlay exactly."
     {:signature [:=> [:catn [:baseline Model] [:design Model] [:broken [:sequential :string]]] Model]
      :delegates [overlay]})
-  (Operation unrestated-elements
-    "The elements of the baseline a design declares broken and leaves as the baseline describes
-     them. Only the design can say what such an element becomes, so a baseline derived from the
-     two would describe it as it was."
-    {:signature [:=> [:catn [:baseline Model] [:design Model] [:broken [:sequential :string]]]
-                 [:vector :string]]
-     :delegates [overlay]})
   (Operation premises
     "The survey claims a design rests on: those its effective model carries unchanged — neither
      declared broken nor restated under their id — that are about an element the design's own
