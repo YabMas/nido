@@ -339,7 +339,7 @@
         held    (after {:command :hold-unit :unit "u"})]
     (is (= [:cancelled 1 nil] ((juxt :status :exited :output) held))
         "its exit is recorded, and its report is not")
-    (is (= {:outcome "late"} (:output (after {:command :withdraw-landing})))
+    (is (= {:outcome "late"} (:output (after {:command :spend-grant :grant :merge})))
         "a landing cancelled any other way keeps it")))
 
 (deftest a-step-the-core-s-restart-cut-off-is-tried-again-by-the-queue
