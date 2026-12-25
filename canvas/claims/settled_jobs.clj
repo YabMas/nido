@@ -15,7 +15,7 @@
   {:evidence "test" :owner domain/core-domain :reads [domain/job-settled? domain/settle-events domain/served] :kind "guarantee" :source "judged"})
 
 (Claim settled-clients-bounded
-  "A stream's state holds at most the newest hundred settled client Jobs to settle, a Session's service Jobs aside; an older one leaves it, its AccountingRow its record, and the one a transaction settles is held after it. A workstream's own turns, conductor and unit Jobs, never leave it. What the stream holds to know which settled client Jobs it keeps retains those hundred ids and no other, whatever collection backs it, so its memory does not grow with the settled Jobs it has ever had."
+  "Of its settled client Jobs, a Session's service Jobs aside, and the core's own rebases, a stream's state holds the newest hundred to settle, both kinds counted together; an older one leaves it, its AccountingRow its record, and the one a transaction settles is held after it. No other Job of a workstream's conductor or units leaves it. What the stream holds to know which of these settled Jobs it keeps retains those hundred ids and no other, whatever collection backs it, so its memory does not grow with the settled Jobs it has ever had."
   {:evidence "test" :owner domain/core-domain :reads [domain/settle-events domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim settling-is-the-folds
