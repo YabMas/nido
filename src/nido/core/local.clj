@@ -16,7 +16,7 @@
   (atom {}))
 
 (def ^:private empty-core
-  {:states {} :stamps {} :entries {} :records {} :accounting [] :outcomes {} :pos 0 :leases {}})
+  {:states {} :stamps {} :entries {} :records {} :accounting [] :outcomes {} :pos 0 :leases {} :times {:any 0 :session 0}})
 
 (defn- with-lease
   "`leases` with what events `evs` of stream `ws`, whose claim was `claim`, leave of its lease —
@@ -62,9 +62,12 @@
                  (when (job/stray-meter? ws key command) {:error :meter-under-another-key}))]
     [c o]
     (let [st (get-in c [:states ws] d/empty-state)
+          ;; by the writer's own rule, but for its wait: this counts on where the writer waits
+          times (d/next-times (:times c) (d/session-command? st command) (System/currentTimeMillis))
+          now   (:any times)
           ;; Decided at this core's own clock, as the writer decides (`nido.core.writer`): a
           ;; lease is judged at the time a command is decided, never the time its sender stamped.
-          [st' evs refused] (d/step st (cond-> (assoc command :now (System/currentTimeMillis) :stream ws)
+          [st' evs refused] (d/step st (cond-> (assoc command :now now :stream ws)
                                          ;; and a watch with the sources the core holds running
                                          (= :set-watch (:command command))
                                          (assoc :watcher ws
@@ -94,7 +97,7 @@
           o (cond refused   {:refused refused}
                   (seq evs) {:events (vec evs) :position pos}
                   :else     {:events []})]
-      [(cond-> (assoc-in c [:outcomes key] o)
+      [(cond-> (-> c (assoc :times times) (assoc-in [:outcomes key] o))
          (seq evs) (-> (update :leases with-lease ws (:review-claim st) evs)
                        (assoc-in [:states ws] st')
                        (assoc :pos pos)

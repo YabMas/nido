@@ -192,12 +192,15 @@
 
 (defn- chat-held?
   "Whether a chat Session `sk` of `states` held at `at` is held still: no down has ended it since,
-   on that Session or on the one each down that left it to another names."
+   on that Session or on the one each down that left it to another names. A down stamped the very
+   time the chat was left there ends it; each down is followed once, so moves that share a time
+   never lead round in a circle."
   [states sk at]
-  (loop [sk sk past? #(>= % at)]
-    (let [{:keys [to] :as end} (some #(when (past? (:at %)) %) (:chat-ends (get states sk)))]
+  (loop [sk sk at at followed #{}]
+    (let [{:keys [to] :as end} (some #(when (and (>= (:at %) at) (not (followed [sk %]))) %)
+                                     (:chat-ends (get states sk)))]
       (cond (nil? end) true
-            to         (recur to #(> % (:at end)))
+            to         (recur to (:at end) (conj followed [sk end]))
             :else      false))))
 
 (defn- downed-chat-enclosures

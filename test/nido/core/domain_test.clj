@@ -2170,3 +2170,12 @@
       (is (two? core-rb (agent-rb (running "r")) (waiting "u first")) "the agent's rebase admitted is a second")
       (is (two? core-rb (agent-rb (waiting "r")) (waiting "t")) "any job but the first is one too many")
       (is (two? core-rb (agent-rb (waiting "r")) (waiting "u first") (waiting "t"))))))
+
+(deftest a-core-gives-times-that-order-every-sessions-commands
+  (let [run (fn [asks] (rest (reductions (fn [t [session? wall]] (d/next-times t session? wall)) {:any 0 :session 0} asks)))]
+    (is (= [10 11 11 11 12 20] (map :any (run [[true 10] [true 10] [false 10] [false 5] [true 11] [false 20]]))))
+    (is (= [10 20 20 20 21] (map :any (run [[true 10] [false 20] [true 20] [false 20] [true 3]])))
+        "a Session's may share the time of a command on another stream, never that of a Session's"))
+  (is (d/session-command? d/empty-state {:command :open-session}))
+  (is (d/session-command? {:session-stream {:id "s"}} {:command :commit-session-down}))
+  (is (not (d/session-command? d/empty-state {:command :open-unit}))))

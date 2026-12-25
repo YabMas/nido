@@ -21,7 +21,12 @@
    Time. Every command is decided with :now set to the writer's own clock at the moment it is
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
    renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
-   so one that waited in the queue past a lease's end cannot revive it. What control keeps is
+   so one that waited in the queue past a lease's end cannot revive it. A command on a
+   Session's stream is given a time later than that of every earlier one on any Session's stream,
+   across a restart too (`latest-session-time`), so times committed on different Sessions' streams
+   say which came first. Any other may be given the time of the command before it. None is given a
+   time before the last one given, nor before what the Sessions held when the writer started, also
+   where the system's clock is set back (`ticking`). What control keeps is
    stamped on the commands that read it (`stamped`): a `:set-watch` is decided with the ids of the
    source instances the intake host last recorded running, so a watch on an event names only a
    source running when it was set, and a `:lapse-review-claim` with the claim's lease as control
@@ -72,6 +77,34 @@
     (= :lapse-review-claim (:command command))
     (assoc :lease lease)))
 
+(defn- latest-session-time
+  "The latest time committed on any Session's stream of `store`, in epoch ms, 0 with none: of its
+   downs, its chats' coming and leaving, its conversations, its members and its service Jobs'
+   opening — the times one Session's are told from another's by."
+  [store]
+  (transduce (comp (filter :session-stream)
+                   (mapcat (fn [{:keys [down-at chat-ends chat-enclosures chat-conversations members jobs]}]
+                             (concat [down-at] (map :at chat-ends) (map :at chat-enclosures)
+                                     (vals chat-conversations) (map :at (vals members))
+                                     (map #(get-in % [:machine :opened-at]) (vals jobs)))))
+                   (filter int?))
+             max 0 (vals (store/states store ""))))
+
+(defn- ticking
+  "A clock over the system's, in epoch ms, asked with whether the command is on a Session's stream
+   and answering by `d/next-times`, from `floor` on. Only a Session's waits: asked for one within
+   the millisecond of the last Session's, it waits that millisecond out, so it does not run ahead
+   of the system's however fast it is asked, since what is stamped there is compared with times
+   others wrote, a transcript's among them. Where the system's stands behind the last answer, as
+   one set back does, a Session's is the millisecond after the last Session's, or the last answer
+   where that is later. For one thread, the writer's."
+  [floor]
+  (let [times (volatile! {:any floor :session floor})]
+    (fn [session?]
+      (when (and session? (<= (System/currentTimeMillis) (:session @times)))
+        (Thread/sleep 1))
+      (:any (vswap! times d/next-times session? (System/currentTimeMillis))))))
+
 (defn- report! [what ^Throwable t]
   (binding [*out* *err*]
     (println "nido.core.writer:" what "-" (.getMessage t) (or (some-> (ex-data t) pr-str) ""))))
@@ -92,7 +125,7 @@
             lease (when (= :lapse-review-claim (:command command)) (store/lease store ws))
             recorded? (when (#{:open-job :start-job} (:command command))
                         (store/job-recorded? store ws (:job command)))
-            [st' evs refused] (decide st (stamped command (clock) srcs lease ws recorded?))
+            [st' evs refused] (decide st (stamped command (clock (d/session-command? st command)) srcs lease ws recorded?))
             o (if refused {:refused refused} {:events (vec evs)})
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
             o (cond-> o pos (assoc :position pos))]
@@ -156,10 +189,11 @@
                  changes, [{:ws :pos :state} ...] in commit order; it must not block (default no-op)
      :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)
      :clock      (fn []) -> epoch ms, stamped as :now on each command as it is decided
-                 (default `System/currentTimeMillis`)"
+                 (default the system's time, as `ticking` gives it)"
   [store {:keys [max-batch publish decide clock]
-          :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) decide d/step clock #(System/currentTimeMillis)}}]
-  (let [w {:store     store
+          :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) decide d/step}}]
+  (let [clock (if clock (fn [_] (clock)) (ticking (latest-session-time store)))
+        w {:store     store
            :decide    decide
            :clock     clock
            :publish   publish

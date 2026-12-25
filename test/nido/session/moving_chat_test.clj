@@ -819,3 +819,25 @@
                     {:event :session-down :at 20}])]
     (is (nil? (d/session-chat-enclosure st)))
     (is (= ["e"] (#'reconcile/downed-chat-enclosures {"s" st})))))
+
+(deftest a-moved-chat-ends-with-a-down-stamped-the-time-it-moved
+  (let [opened {:session-stream {:id "a"} :chat-enclosures [{:enclosure {:id "e"} :at 50}]}
+        ended  (fn [a-ends b-ends]
+                 (#'reconcile/downed-chat-enclosures
+                  {"a" (assoc opened :chat-ends a-ends)
+                   "b" {:session-stream {:id "b"} :chat-ends b-ends}}))]
+    (is (= [] (ended [{:at 100 :to "b"}] [])))
+    (is (= [] (ended [{:at 100 :to "b"}] [{:at 99}])) "a down before it came is not its end")
+    (is (= ["e"] (ended [{:at 100 :to "b"}] [{:at 100}])))
+    (is (= ["e"] (ended [{:at 100 :to "b"}] [{:at 101}])))
+    (testing "there and back at one time, it is held where it came back to until a down there"
+      (is (= [] (ended [{:at 100 :to "b"}] [{:at 100 :to "a"}])))
+      (is (= ["e"] (ended [{:at 100 :to "b"} {:at 100}] [{:at 100 :to "a"}]))))))
+
+(deftest no-two-commands-on-a-session-are-given-one-time
+  (run-in :shared
+    (fn [{:keys [row]}]
+      (let [k (client/session-key "p" "p--ws-1") ids (mapv #(str "c" %) (range 200))]
+        (client/command! k "open" {:command :open-session :session {:id k :project "p" :instance-id "p--ws-1"}})
+        (doseq [id ids] (client/command! k id {:command :record-chat-conversation :conversation id}))
+        (is (apply < (map (:chat-conversations (row "p--ws-1")) ids)))))))

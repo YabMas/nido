@@ -1943,6 +1943,22 @@
                     chat                              (assoc :chat chat)
                     (and (string? chat) (seq dirs)) (assoc :dirs (vec dirs))))))
 
+(defn ^{:malli/schema [:=> [:cat :map :map] :boolean]} session-command?
+  "Whether `command`, decided against stream state `state`, is on a Session's stream: one the state
+   holds open, or the one this command opens."
+  [state command]
+  (boolean (or (:session-stream state) (= :open-session (:command command)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :boolean :int] :map]} next-times
+  "The times a core has given, {:any :session} — the latest to any command, and to any on a
+   Session's stream — once it gives one more, :any of the answer, at `wall`, the system's time.
+   One on a Session's stream (`session?`) is given a time later than that of every one before it on
+   any Session's, and none is given a time before the latest given, so a system clock set back
+   takes no time back. Any other may be given the same time as the command before it."
+  [{:keys [any session]} session? wall]
+  (let [now (cond-> (max wall any) session? (max (inc session)))]
+    {:any now :session (if session? now session)}))
+
 (defn- chat-since
   "When the Session whose stream state is `state` last stopped holding a chat, by a down that ended
    it or left it to another Session: 0 when none did. What the Session holds of its chat was

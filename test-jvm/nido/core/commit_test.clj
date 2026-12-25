@@ -267,6 +267,50 @@
             (api/disconnect c) (api/disconnect sub))
           (finally (api/close! srv)))))))
 
+;; [session-enclosure] [session-row]: which of two Sessions' downs and moves came first is told by
+;; their times, and a chat's spend by whether it was written before or after one.
+(deftest a-sessions-commands-are-given-times-that-say-which-came-first
+  (let [times (atom []) k "session:p/i"]
+    (with-writer [w s db {:decide (fn [st c] (swap! times conj [(:stream c) (:now c) (System/currentTimeMillis)]) (d/step st c))}]
+      (answer (writer/submit! w {:key "open" :ws k :command {:command :open-session :session {:id k :project "p" :instance-id "i"}}}))
+      (run! answer (mapcat (fn [i] [(writer/submit! w (open-unit "ws" (str "k" i) (str "u" i)))
+                                    (writer/submit! w {:key (str "c" i) :ws k :command {:command :record-chat-conversation :conversation (str i)}})])
+                           (range 50)))
+      (is (= 101 (count @times)))
+      (is (apply < (map second (filter #(= k (first %)) @times))) "each later than every Session's before it")
+      (is (apply <= (map second @times)) "none before the one before it")
+      (is (every? (fn [[_ now wall]] (<= now wall)) @times) "a burst never runs the clock ahead"))))
+
+(deftest a-burst-off-every-session-waits-for-nothing
+  (let [given (#'writer/ticking 0)
+        times (vec (repeatedly 20000 #(given false)))]
+    (is (apply <= times))
+    (is (not (apply < times)) "commands of one millisecond share it")))
+
+(deftest a-clock-set-back-takes-no-time-back
+  (let [ahead (+ (System/currentTimeMillis) 3600000)
+        given (#'writer/ticking ahead)]
+    (is (= [ahead ahead (+ ahead 1) (+ ahead 1) (+ ahead 2)]
+           [(given false) (given false) (given true) (given false) (given true)]))))
+
+(deftest a-writer-started-again-goes-on-from-the-times-its-sessions-hold
+  (let [db    (str (temp-dir) "/core.db")
+        ahead (+ (System/currentTimeMillis) 3600000)
+        run   (fn [opts commands]
+                (let [s (store/open db) w (writer/start s opts)]
+                  (try (doseq [[k ws c] commands]
+                         (is (:events (answer (writer/submit! w {:key k :ws ws :command c})))))
+                       (into {} (map (fn [ws] [ws (:down-at (store/state s ws))])) ["session/a" "session/b"])
+                       (finally (writer/stop! w) (store/close s)))))
+        open  (fn [id] {:command :open-session :session {:id id :project "p" :instance-id id}})
+        down  {:command :commit-session-down}]
+    (is (= {"session/a" ahead "session/b" nil}
+           (run {:clock (constantly ahead)} [["a" "session/a" (open "session/a")]
+                                             ["b" "session/b" (open "session/b")]
+                                             ["a-down" "session/a" down]])))
+    (is (< ahead (get (run {} [["b-down" "session/b" down]]) "session/b"))
+        "though the system's clock now stands before the first down")))
+
 (deftest a-lease-is-judged-at-the-writers-clock-not-the-senders
   (let [clock (atom 1000)]
     (with-writer [w s db {:clock #(deref clock)}]
@@ -333,3 +377,12 @@
         (let [r (store/open-reader db)]
           (try (is (= #{"github:abc"} (:running-sources (store/state r d/sources-stream))))
                (finally (store/close r))))))))
+
+(deftest no-two-commands-on-a-session-are-decided-at-one-time
+  (with-writer [w s db {}]
+    (let [k "session:p/i" ids (mapv #(str "c" %) (range 500))]
+      (answer (writer/submit! w {:key "open" :ws k
+                                 :command {:command :open-session :session {:id k :project "p" :instance-id "i"}}}))
+      (run! answer (mapv #(writer/submit! w {:key % :ws k :command {:command :record-chat-conversation :conversation %}})
+                         ids))
+      (is (apply < (map (:chat-conversations (store/state s k)) ids))))))

@@ -204,6 +204,15 @@
      conversations, in which directories, from when — its own chat's from its latest down, and each
      chat's that came from another Session from when that one accounted for it."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
+  (Operation session-command?
+    "Whether a command decided against a stream state is on a Session's stream, the one that opens
+     it among them."
+    {:signature [:=> [:catn [:state :map] [:command :map]] :boolean]})
+  (Operation next-times
+    "The latest times a core has given, to any command and to one on a Session's stream, once it
+     gives the next at the system's time: later than every Session's before it for one on a
+     Session's stream, and never before the latest given for any."
+    {:signature [:=> [:catn [:times :map] [:session :boolean] [:wall :int]] :map]})
   (Operation session-chat-to-carry
     "What the Session `to` names records of the chat it takes over from the one whose stream state
      it is — its Enclosures, the windows that one has not accounted for, and when it left — or nil."
