@@ -857,6 +857,27 @@
            (work/conductor-failures state))
         "a cancelled turn counts toward no stop, so it is not said as what stopped it")))
 
+(deftest failures-from-before-a-turn-that-asked-are-not-what-stopped-the-conductor
+  ;; The core counts anew once a turn asks or completes, whatever that turn came to afterwards.
+  (let [failed (fn [id started attempts]
+                 [id {:id id :started started :status :failed :machine {:attempts attempts}}])
+        bad    (fn [n] {:n n :ended :failed :detail {:reason :never-started}})
+        turns  (fn [& ts] (map (juxt :turn :attempt) (work/conductor-failures {:jobs (into {} ts)})))]
+    (is (= [["conductor-2" 2] ["conductor-3" 1]]
+           (turns (failed "conductor-1" 1 [(bad 1)])
+                  (failed "conductor-2" 2 [{:n 1 :ended :held} (bad 2)])
+                  (failed "conductor-3" 3 [(bad 1)]))))
+    (is (= [["conductor-3" 1]]
+           (turns (failed "conductor-1" 1 [(bad 1)])
+                  ["conductor-2" {:id "conductor-2" :started 2 :status :cancelled
+                                  :machine {:attempts [{:n 1 :ended :held}]}}]
+                  (failed "conductor-3" 3 [(bad 1)])))
+        "one that asked and was then cancelled ends the list as well")
+    (is (= [["conductor-1" 1] ["conductor-2" 2]]
+           (turns (failed "conductor-1" 1 [(bad 1)])
+                  (failed "conductor-2" 2 [{:n 1 :ended :pending} (bad 2)])))
+        "an Attempt the host refused resources counts neither way")))
+
 (deftest conductor-turns-are-read-in-the-order-they-started
   ;; Nothing makes a turn's id sort by when it started: the core's ordinal says.
   (let [t (fn [id started status] [id {:id id :started started :status status :detail {:reason :deadline}}])]

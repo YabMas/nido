@@ -2029,13 +2029,32 @@
   "How an Attempt that did not succeed ended, as its Job's machine records it."
   #{:failed :aborted :cancelled})
 
+(def ^:private counts-anew
+  "How an Attempt ended after which the core counts its conductor's failures from none again: it
+   completed, or asked. One the host refused resources (:pending) counts neither way."
+  #{:succeeded :held})
+
+(defn- attempts-of [turn] (get-in turn [:machine :attempts]))
+
+(defn- since-last-anew
+  "Conductor `turns`, newest first, as far back as failures count toward a stop: up to the newest
+   that neither failed nor was cancelled, and no further than one of whose Attempts completed or
+   asked, itself among them for the Attempts it failed at afterwards."
+  [turns]
+  (reduce (fn [acc {:keys [status] :as t}]
+            (cond
+              (not (#{:failed :cancelled} status))        (reduced acc)
+              (some (comp counts-anew :ended) (attempts-of t)) (reduced (conj acc t))
+              :else                                       (conj acc t)))
+          [] turns))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :map]]}
   conductor-failures
   "The Attempts of the conductor turns of core state `state` that failed since one last completed,
    asked or ran, oldest first — what stopped its conductor, a cancelled turn among them counting
    toward no stop [handover-wakes-are-capped] — each as
-   {:turn :attempt :outcome :why :stderr?}: every Attempt of such a turn that failed since one of
-   its Attempts last did not, as its Job's machine recorded it, :why saying its recorded reason in
+   {:turn :attempt :outcome :why :stderr?}: every Attempt that failed since any Attempt of a
+   conductor turn last completed or asked, as its Job's machine recorded it, :why saying its recorded reason in
    words and :stderr the last its run wrote there when the core kept it. A turn whose machine
    records no Attempt is reported once, from what the turn itself recorded."
   [state]
@@ -2043,13 +2062,14 @@
        (filter #(and (nil? (:unit %)) (nil? (:owner %))))
        (sort-by turn-pos)
        reverse
-       (take-while #(#{:failed :cancelled} (:status %)))
+       since-last-anew
        reverse
        (filter #(= :failed (:status %)))
        (into [] (mapcat
                  (fn [{:keys [id status detail ended-by] :as t}]
-                   (let [as (->> (get-in t [:machine :attempts]) reverse
-                                 (take-while #(failed-ends (:ended %))) reverse)]
+                   (let [as (->> (attempts-of t) reverse
+                                 (take-while #(not (counts-anew (:ended %))))
+                                 (filter #(failed-ends (:ended %))) reverse)]
                      (if (seq as)
                        (for [{:keys [n ended] :as a} as
                              :let [d (or (:detail a) (when (= n (:n (last as))) detail))]]
