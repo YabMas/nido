@@ -286,6 +286,43 @@
         (review! wt "r3")
         (is (= "r3" (:run (stands wt))))))))
 
+(deftest a-jj-that-fails-over-commits-it-holds-answers-nothing
+  (let [wt     (worktree)
+        _      (review! wt "r1")
+        mine   (stands wt)
+        path   (str (fs/path *root* "fabric" "review" "r1" "outcome.edn"))
+        jj!    nido.platform.jj/jj!
+        ;; every jj call `failing?` holds for exits non-zero, as one does whose store is locked
+        asked  (fn [failing?]
+                 (let [chg (impl/change wt)]
+                   (with-redefs [nido.platform.jj/jj! (fn [dir & args]
+                                                        (if (failing? args)
+                                                          {:exit 255 :out "" :err "Internal error: the store is locked"}
+                                                          (apply jj! dir args)))]
+                     (impl/outcome-of "p" wt chg))))
+        replay? #(= "duplicate" (first %))]
+    (doseq [[what failing?] {"the replay failed"                      replay?
+                             "nothing jj was asked had an answer" (constantly true)}]
+      (testing what
+        (let [o (asked failing?)]
+          (is (= {:status :unreadable :unreadable [path] :lens nil} (select-keys o [:status :unreadable :lens])))
+          (is (str/includes? (str (:unanswered o)) "the store is locked"))
+          (is (str/includes? (impl/unsearched o) "could not be told"))
+          (is (not (str/includes? (impl/unsearched o) "review the change again"))))))
+    (is (= mine (stands wt)) "asked again, it answers")
+    (testing "beside an outcome no asking again makes readable, the change is reviewed again"
+      (let [torn (outcome! "r2" {:lens :answered :gaps [] :at (:at mine)})
+            o    (asked replay?)]
+        (is (= [path torn] (:unreadable o)))
+        (is (nil? (:unanswered o)))))
+    (testing "commits jj no longer holds stay gone, whatever else jj fails at"
+      (fs/delete-tree (fs/path *root* "fabric" "review" "r2"))
+      (outcome! "r1" (assoc mine :tip (apply str (repeat 40 "e"))))
+      (let [o (asked replay?)]
+        (is (= :unreadable (:status o)))
+        (is (nil? (:unanswered o)))
+        (is (str/includes? (impl/unsearched o) "review the change again"))))))
+
 (deftest nobody-sees-the-replay
   (let [wt    (worktree)
         other (str (fs/path *root* "beside"))

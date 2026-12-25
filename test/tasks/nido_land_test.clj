@@ -980,6 +980,25 @@
       (is (= 1 code))
       (is (str/includes? out "no defect search was made")))))
 
+(deftest a-review-jj-could-not-place-refuses-nothing-and-clears-nothing
+  (let [unread  {:status :unreadable :unreadable ["/r/outcome.edn"] :unanswered "the store is locked"
+                 :lens nil :gaps [] :raised []}
+        live    {:node "c" :kind :claim :status :live}
+        failing {:node "c" :kind :claim :status :due :root-cause true
+                 :why [{:because :failed} {:because :rebutted :by ["rb"]}]}
+        land    #(run (merge {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                              :outcome unread} %))
+        fabric  (fn [row] {:tip (fabric-reading row) :agenda {:claims ["c"] :unaccounted []}})]
+    (let [[code out] (land {:fabric (fabric live)})]
+      (is (= 2 code) out)
+      (is (str/includes? out "UNANSWERED"))
+      (is (str/includes? out "the store is locked"))
+      (is (not (str/includes? out "REFUSED"))))
+    (testing "what the fabric says against the change refuses it all the same"
+      (let [[code out] (land {:fabric (fabric failing)})]
+        (is (= 1 code) out)
+        (is (str/includes? out "  c"))))))
+
 (deftest the-claims-are-checked-against-the-workstream-of-the-landings-session
   ;; `coords` names the project as a string, the session's workstream as a keyword
   (let [seen (atom nil)]

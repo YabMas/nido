@@ -1042,10 +1042,21 @@
           :else                                    (put "-"))))
     (.formatHex (java.util.HexFormat/of) (.digest md))))
 
+(defn- holds-commits?
+  "Whether the repository of `worktree` holds the two commits outcome `o` names. True where jj could
+   not say: only its answer that one is missing makes them gone."
+  [worktree {:keys [base tip]}]
+  (try (= (set [base tip])
+          (set (str/split-lines (jj-out worktree "log" "--ignore-working-copy" "--no-graph" "--color" "never"
+                                        "-r" (str "present(" base ") | present(" tip ")")
+                                        "-T" "commit_id ++ \"\\n\""))))
+       (catch Exception _ true)))
+
 (defn- standing
   "What the outcome `o` is to the change `chg` at `worktree`: `:stands` when its commits, replayed
    onto the change's base, meet no conflict at the tip and give the change's own tree; `:unknown`
-   when that cannot be told and it may be the change's; nil when it is of another change.
+   when that cannot be told and it may be the change's; `{:unanswered why}` when it may be and jj
+   failed over commits it still holds, so asking again may tell; nil when it is of another change.
 
    A replay touches no path its commits do not, so one whose commits leave a path of the change
    alone is another's without asking jj. An outcome that names no commits but the `content-key` of
@@ -1058,7 +1069,10 @@
     (not-every? (set (:files o)) (:files chg))     nil
     :else (try (let [{:keys [tip op conflict?]} (replay worktree o (:base chg))]
                  (when (and (not conflict?) (same-tree? worktree tip (:tip chg) op)) :stands))
-               (catch Exception _ :unknown))))
+               (catch Exception e
+                 (if (holds-commits? worktree o)
+                   {:unanswered (str/trim (or (ex-message e) (str (class e))))}
+                   :unknown)))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
   unsearched
@@ -1067,6 +1081,8 @@
   [o]
   (cond
     (nil? o)                     "no review has seen the change as it is"
+    (:unanswered o)              (str "whether the newest review saw the change as it is could not be told: jj"
+                                      " failed over the commits it read (" (:unanswered o) ")")
     (= :unreadable (:status o))  (str "the newest review outcome cannot be read ("
                                       (str/join ", " (:unreadable o)) ") — review the change again")
     (not= :answered (:lens o))   "its review's lens answered nothing: no defect search was made"))
@@ -1084,7 +1100,9 @@
    review read (save one whose `:key` shows its files were not this change's — written before
    outcomes named their commits), or names commits jj cannot replay while touching every path the change does, the
    answer is `{:status :unreadable :unreadable [path …]}`, naming the newest such — no lens, no
-   verdict — which the landing refuses. A review run since writes a newer outcome and settles it."
+   verdict — which the landing refuses. A review run since writes a newer outcome and settles it.
+   Where all that stood in the way is that jj failed over commits it still holds, it carries
+   `:unanswered`, what jj said: nothing was found out, and asking again may tell."
   [project worktree chg]
   (let [d   (fs/path (rf/project-fabric-dir project) "review")
         key (delay (content-key worktree chg))]
@@ -1096,11 +1114,14 @@
            (sort-by :at >)
            (partition-by :at)
            (some (fn [as-old]
-                   (let [by (group-by #(standing worktree chg key (:o %)) as-old)]
-                     (if-let [unknown (seq (:unknown by))]
-                       {:status :unreadable :unreadable (vec (sort (map :path unknown)))
-                        :lens nil :gaps [] :raised []}
-                       (:o (first (:stands by)))))))))))
+                   (let [read       (mapv #(assoc % :is (standing worktree chg key (:o %))) as-old)
+                         unanswered (filter (comp :unanswered :is) read)
+                         unknown    (filter #(= :unknown (:is %)) read)]
+                     (if-let [in-the-way (seq (concat unknown unanswered))]
+                       (cond-> {:status :unreadable :unreadable (vec (sort (map :path in-the-way)))
+                                :lens nil :gaps [] :raised []}
+                         (empty? unknown) (assoc :unanswered (:unanswered (:is (first unanswered)))))
+                       (:o (first (filter #(= :stands (:is %)) read)))))))))))
 
 (defn- outage
   "What a run whose launches the core refused says: the refusal, how many, and that nothing was

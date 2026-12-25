@@ -94,7 +94,8 @@
   (Operation outcome-of
     "The review outcome that stands for a change, read in a worktree whose repository holds it: the
      newest whose reviewed commits, replayed onto the commit the change left main at, give the
-     change's tree; :unreadable when a newer one could be the change's and cannot be read; nil when
+     change's tree; :unreadable when a newer one could be the change's and cannot be read, told
+     apart where asking jj again may tell; nil when
      no review has seen the change."
     {:signature [:=> [:catn [:project :project/id] [:worktree :string] [:change :map]] [:maybe :map]]
      :delegates [jj/jj!]})

@@ -29,7 +29,7 @@
   {:evidence "round" :owner canvas.review.implementation/outcome-of :reads [canvas.review.implementation/outcome-of] :kind "guarantee" :source "judged"})
 
 (Claim an-outcome-that-may-be-newer-is-never-skipped
-  "outcome-of answers :unreadable, with no lens and no verdict, when an outcome no older than the newest that stands for the change cannot be read, or names commits jj could not replay while the paths it touched include every path the change touches."
+  "outcome-of answers :unreadable, with no lens and no verdict, when an outcome no older than the newest that stands for the change cannot be read, or names commits jj could not replay while the paths it touched include every path the change touches. The answer carries :unanswered, what jj said, exactly when every outcome it names is one whose commits jj was not found to have lost, so that asking again may tell."
   {:evidence "round" :owner canvas.review.implementation/outcome-of :reads [canvas.review.implementation/outcome-of] :kind "guarantee" :source "judged"})
 
 (Claim a-replay-is-seen-by-nobody
@@ -41,7 +41,7 @@
   {:evidence "round" :owner canvas.tasks.nido-land/claims-check :reads [canvas.tasks.nido-land/claims-check] :kind "guarantee" :source "judged"})
 
 (Claim the-landing-wants-an-answered-lens
-  "claims-check refuses unless outcome-of answers it an outcome whose lens answered, which no outcome and an :unreadable one are not."
+  "claims-check answers 0 only when outcome-of answers it an outcome whose lens answered, which no outcome and an :unreadable one are not. Without one it refuses the change, save where the outcome is :unanswered and nothing else refuses the change: there it answers 2, a question not answered."
   {:evidence "round" :owner canvas.tasks.nido-land/claims-check :reads [canvas.tasks.nido-land/claims-check] :kind "guarantee" :source "judged"})
 
 (Claim a-review-standing-answers-for-no-claim

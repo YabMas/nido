@@ -540,13 +540,13 @@
 (defn- implementation-reading
   "What the fabric, read on the tree being landed, says of what the change put at stake in the
    design, routed as the implementation review routes it (`impl/read-change!`, `impl/route`):
-   `{:base :tip :agenda :laws :routed :owed :unseen :recorded}`, or `{:error}`.
+   `{:base :tip :agenda :laws :routed :owed :unseen :unread? :recorded}`, or `{:error}`.
 
    A claim failing at the change's base already (`impl/base-verdicts!`) is main's and is not owed.
    What the base's ledgers do not answer is asked of a judge only when `asked` names it: `asked` is
    the claims a judge was just asked again about, and `ctx` the judge's (`judge-ctx`). Every other
    verdict is read off the ledgers. `:unseen` says why no review stands for the change
-   (`impl/outcome-of`), nil when one does."
+   (`impl/outcome-of`), nil when one does, and `:unread?` that jj could not tell."
   [project ws-id worktree design ctx asked]
   (let [chg     (impl/change worktree)
         outcome (impl/outcome-of project worktree chg)
@@ -566,6 +566,7 @@
             bv2     (when (seq open) (at-base open (:judge ctx)))
             r       (impl/route tip agenda {:raised raised :pre (concat (keys (:pre bv)) (keys (:pre bv2)))})]
         {:base base :tip tip :agenda agenda :laws laws :routed r :recorded (:recorded bv2)
+         :unread? (some? (:unanswered outcome))
          :owed   (concat (:judge r) (:judge-just r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
          :unseen (or (impl/unsearched outcome)
                      (when (seq (:gaps outcome))
@@ -585,23 +586,33 @@
 
    `asked` is the claims a judge was asked again about before this reading, and its answer is
    `:recorded`, the ids of what it recorded, and `:unanswered`, the claims it gave no verdict on:
-   each of those refuses, even one another review has cleared since. A fabric law the change breaks that main did not is printed as a note
+   each of those refuses, even one another review has cleared since. Where all that is missing is
+   whether a review saw the change, which jj could not tell (`:unread?`), nothing refuses the change
+   and the answer is 2, a question not answered. A fabric law the change breaks that main did not is printed as a note
    (`law-notes`), never a refusal."
-  [{:keys [error base tip agenda laws routed owed unseen] :as reading} asked {:keys [recorded unanswered]}]
+  [{:keys [error base tip agenda laws routed owed unseen unread?] :as reading} asked {:keys [recorded unanswered]}]
   (if error
     (unreadable-fabric error)
     (do (law-notes laws)
         (note-elsewhere! tip (concat (:at-stake routed) (:arguments agenda) owed) base
                          (concat recorded (:recorded reading)))
-        (if (and (:clear? routed) (nil? unseen) (empty? unanswered))
+        (cond
+          (and (:clear? routed) (nil? unseen) (empty? unanswered))
           (do (println (str "land:check ok · the fabric holds every claim this change put at stake ("
                             (count (:at-stake routed)) " — " (count (:pre-existing routed)) " failing on main already)"
                             " on this tree"))
               0)
+
+          (and (:clear? routed) unread? (empty? unanswered))
+          (do (println (str "land:check UNANSWERED · " unseen))
+              (println "\nNothing was found against the change. Run it again once jj answers.")
+              2)
+
+          :else
           (do (found! {:unjudged (distinct (concat (:judge routed) (:judge-just routed)
                                                    (remove (set owed) unanswered)))
                        :refuted  (map :id (:fixer routed))
-                       :owed     (concat (map :id (:agent routed)) (:person routed) (when unseen ["review"]))})
+                       :owed     (concat (map :id (:agent routed)) (:person routed) (when (and unseen (not unread?)) ["review"]))})
               (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
                             (when unseen (str " — " unseen))))
               (doseq [id (distinct (concat owed unanswered))]
@@ -686,8 +697,10 @@
            ask?      (and may-ask? (seq held)
                           (or (nil? stage) (clears-but-for? stage ws-id design held)))
            verdicts  (fn [change stage asked answer]
-                       (max (implementation-verdict change asked answer)
-                            (if stage (envisioned-verdict design stage) 0)))]
+                       (let [codes [(implementation-verdict change asked answer)
+                                    (if stage (envisioned-verdict design stage) 0)]]
+                         ;; a refusal outranks a question nobody could answer
+                         (if (some #{1} codes) 1 (apply max codes))))]
        (if-not ask?
          (verdicts change stage nil nil)
          (binding [review-launch/*deadline-ms* (+ (System/currentTimeMillis) ask-wall-clock-ms)]
