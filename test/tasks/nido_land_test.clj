@@ -10,6 +10,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
    [nido.design.check :as design]
+   [nido.core.release :as release]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.review.cwd :as rcwd]
@@ -63,15 +64,15 @@
   "Drive the landing record with the repository and the ledger stubbed. `held?` is whether origin's
    main holds the tip, and `design` the newest design (default `a-design`; pass nil for none).
    Returns [exit-code output calls], calls being the writes in the order made."
-  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design args]
-    :or {design a-design}}]
+  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design args owner]
+    :or {design a-design owner [:nido "ws-1"]}}]
   (let [out   (java.io.StringWriter.)
         calls (atom [])
         tmp   (or root (str (fs/create-temp-dir)))]
     (binding [*out* out]
       (with-redefs [core/nido-root (constantly tmp)
                     lifecycle/worktree-from-cwd (fn [g] g)
-                    rcwd/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                    rcwd/project+ws-from-cwd (fn [_] owner)
                     jj/jj! (fn [_ & args]
                              (cond
                                (= ["git" "remote" "list"] (vec args))
@@ -107,6 +108,55 @@
     (is (str/includes? out "origin could not be fetched"))
     (is (str/includes? out "failed to connect") "and says what the fetch answered")
     (is (empty? calls) "nothing is closed or appended on a stale reading of main")))
+
+(deftest a-recording-the-core-cannot-answer-refuses-and-names-the-way-out
+  (let [down      (fn [& _] (throw (ex-info "the core daemon does not answer" {:core :unreachable})))
+        refused?  (fn [[code out calls] why]
+                    (is (= 1 code))
+                    (is (str/includes? out (str "land:record REFUSED · " why)))
+                    (is (str/includes? out "the core daemon does not answer") "naming the reason")
+                    (is (str/includes? out "then run this again") "and the way out")
+                    (is (empty? calls) "nothing is closed or appended"))]
+    (testing "while it reads the design"
+      (let [real @#'land/design-read]
+        (with-redefs [land/design-read (fn [& args]
+                                         (with-redefs [standing/governing-design down] (apply real args)))]
+          (refused? (record-run {:held? true :standing {:cleared? true}})
+                    "the workstream's design could not be read"))))
+    (testing "while it reads the design's standing"
+      (let [real @#'land/design-read]
+        (with-redefs [land/design-read (fn [& args]
+                                         (with-redefs [standing/of-design down] (apply real args)))]
+          (refused? (record-run {:held? true :standing {:cleared? true}})
+                    "the workstream's design could not be read"))))
+    (testing "while it reads which workstream owns the worktree"
+      (with-redefs [rcwd/owner down]
+        (refused? (record-run {:held? true :standing {:cleared? true} :owner nil})
+                  "the workstream that owns /wt could not be read")))
+    (testing "a worktree the core says none owns is still told so"
+      (with-redefs [rcwd/owner (constantly nil)]
+        (let [[code out _] (record-run {:held? true :owner nil})]
+          (is (= 1 code))
+          (is (str/includes? out "/wt belongs to no nido session")))))))
+
+(deftest a-landing-whose-owner-cannot-be-read-is-not-called-unowned
+  (let [run (fn [owner]
+              (let [out (java.io.StringWriter.)]
+                (binding [*out* out]
+                  (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
+                                rcwd/owner        owner
+                                land/gate!        (fn [& _] {:landed sha})
+                                land/after-push!  (fn [& _] {:upgraded sha})
+                                release/with-upgrade-lock (fn [_ f] (f))]
+                    [(land/land ":cwd" "/wt") (str out)]))))]
+    (let [[code out] (run (fn [_] (throw (ex-info "the core daemon does not answer" {}))))]
+      (is (= 1 code) "the landing is on main and unrecorded, so it does not end as a success")
+      (is (str/includes? out "land:record REFUSED"))
+      (is (str/includes? out "the core daemon does not answer"))
+      (is (str/includes? out "core upgraded onto") "and the services are put onto it all the same"))
+    (let [[code out] (run (constantly nil))]
+      (is (= 0 code))
+      (is (str/includes? out "no workstream owns /wt, so no landing is recorded")))))
 
 (deftest a-landing-is-recorded-only-while-its-design-stands
   (let [[code out calls] (record-run {:held? true :standing {:cleared? false}})]

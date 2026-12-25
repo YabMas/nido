@@ -670,6 +670,23 @@
   (println (str "  " way-out))
   1)
 
+(defn- owner-unread
+  "Why the workstream that owns `cwd`, just read as none, cannot be taken for none; nil when the core
+   answers that none does."
+  [cwd]
+  (try
+    (when (rcwd/owner cwd) "it did not answer a moment ago")
+    (catch Throwable e (or (ex-message e) (str (class e))))))
+
+(defn- design-read
+  "The design a landing of `ws-id` is held to and its standing, as {:design :standing}; {:unread why}
+   when they could not be read, the core being out of reach."
+  [project ws-id]
+  (try
+    (let [design (landing-design project ws-id)]
+      {:design design :standing (when design (standing/of-design project ws-id design))})
+    (catch Exception e {:unread (or (ex-message e) (str (class e)))})))
+
 (defn- record-merge-in-core!
   "Tell the core the landing at `tip` merged `ws-id`'s open units, and close it there as `outcome`; keyed by the
    commit, so a re-run is answered rather than repeated. Said and not thrown when the core is not
@@ -708,16 +725,18 @@
         cwd      (or (lifecycle/worktree-from-cwd given) given)
         [project ws-id] (rcwd/project+ws-from-cwd cwd)]
     (if-not ws-id
-      (unrecorded (str cwd " belongs to no nido session, so there is no workstream to record a landing on")
-                  "run it from the worktree of the session whose work landed")
+      (if-let [why (owner-unread cwd)]
+        (unrecorded (str "the workstream that owns " cwd " could not be read: " why)
+                    "bring the core back — bb nido:core:status says whether it serves — then run this again")
+        (unrecorded (str cwd " belongs to no nido session, so there is no workstream to record a landing on")
+                    "run it from the worktree of the session whose work landed"))
       (let [fetched (jj/fetch-origin! cwd)
             ;; The worktree's own tip: the nearest change at or below @ that carries content, since
             ;; a push leaves an empty working copy on top of what it pushed.
             tip    (or (:commit opts)
                        (change/one-commit cwd (change/tip-of "@")))
             landed (when tip (resolve-rev cwd (str tip " & ::main@origin")))
-            design (landing-design project ws-id)
-            st     (when design (standing/of-design project ws-id design))]
+            {design :design st :standing unread :unread} (design-read project ws-id)]
         (cond
           ;; A stale main@origin would read as a tip nobody pushed, and send the way out to a push
           ;; that already happened.
@@ -732,6 +751,10 @@
           (nil? landed)
           (unrecorded (str "origin's main does not hold the worktree's tip " (subs tip 0 (min 12 (count tip))))
                       "push it — jj git push -b main — then run this again")
+
+          unread
+          (unrecorded (str "the workstream's design could not be read: " unread)
+                      "bring the core back — bb nido:core:status says whether it serves — then run this again")
 
           (and design (not (:cleared? st)))
           (let [b (uncleared-refusal design st)]
@@ -1369,7 +1392,8 @@
           (println (str "\nHow to clear it:\n  " way-out))
           1)
 
-      (nil? (second (rcwd/project+ws-from-cwd cwd)))
+      ;; an owner that could not be read is `record`'s to refuse, not a worktree none owns
+      (and (nil? (second (rcwd/project+ws-from-cwd cwd))) (nil? (owner-unread cwd)))
       (do (println (str "land ok · " (short-id landed) " is on origin's main · no workstream owns "
                         cwd ", so no landing is recorded"))
           (restart 0))
