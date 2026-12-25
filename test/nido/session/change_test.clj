@@ -816,6 +816,29 @@
           (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2)))
           (is (:holds? (change/holds? :nido "s" m2))))))))
 
+(deftest conflicts-of-other-work-on-main-do-not-stop-an-arc-moved-past-the-recorded-main
+  ;; [others-conflicts-stop-no-rebase]: the arc is moved by hand onto a newer main than the one
+  ;; recorded, so main's own commits lie between that one and the working copy
+  (with-wt [wt]
+    (with-home [_]
+      (let [main! (fn [path text] (move-main! wt path text) (rev wt "main@origin"))
+            m1    (main! "m.txt" "m\n")
+            _     (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1)))
+            m2    (main! "n.txt" "n\n")
+            _     (jj wt "rebase" "-b" "@" "-d" m2)
+            at    (rev wt "@")]
+        ;; somebody else's commit on that main, no workspace on it, conflicted by its own rebase
+        (jj wt "new" m1)
+        (spit (str (fs/path wt "n.txt")) "n, by another\n")
+        (jj wt "describe" "-m" "Another's work")
+        (let [other (rev wt "@")]
+          (jj wt "edit" at)
+          (jj wt "rebase" "-r" other "-d" m2))
+        (is (seq (rev wt "conflicts()")) "the other work holds a conflict")
+        (let [m3 (main! "o.txt" "o\n")]
+          (is (= {:conflicts []} (change/rebase-onto! :nido "s" m3)))
+          (is (:holds? (change/holds? :nido "s" m3))))))))
+
 (deftest only-the-arc-s-own-commits-count-as-its-conflicts
   ;; [rebase-is-undoable]: a commit another workspace's working copy stands on is that workspace's,
   ;; and so are its conflicts

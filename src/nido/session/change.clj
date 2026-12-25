@@ -334,9 +334,12 @@
 
 (defn- arc-over
   "The revset of what `jj rebase -b @ -d <commit>` rewrites: the arc between `commit` and the working
-   copy, with every descendant of its roots — the layers above the working copy included."
+   copy, with every descendant of its roots — the layers above the working copy included. A commit
+   jj will not rewrite, main's own above all, is no part of it: where the working copy has moved past
+   `commit` onto a newer main, main's commits between the two would otherwise be its roots, and
+   everything standing on main its descendants [others-conflicts-stop-no-rebase]."
   [commit]
-  (str "roots(" commit "..@)::"))
+  (str "roots((" commit "..@) & mutable())::"))
 
 (defn- own
   "The revset of `arc`'s own commits [rebase-is-undoable]: those the working copy sits on and its

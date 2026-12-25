@@ -211,6 +211,10 @@
   "bring-onto! answers :failed for a rebase that rebase-onto! cut off part-way."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
 
+(Claim others-conflicts-stop-no-rebase
+  "rebase-onto! never refuses a jj working copy's rebase for a conflict held only in commits that neither the working copy sits on nor stand on a commit of its own arc — other work on main, also where the arc was moved by hand onto a newer main than its last recorded rebase."
+  {:evidence "round" :owner chat/rebase-onto! :reads [chat/rebase-onto!] :kind "guarantee" :source "judged"})
+
 (Claim conflict-answers-conflicted
   "bring-onto! answers :conflicted, naming every conflicted path, whenever the rebase it makes leaves a conflict and the arc is put back."
   {:evidence "round" :owner lrebase/bring-onto! :reads [lrebase/bring-onto!] :kind "guarantee" :source "judged"})
