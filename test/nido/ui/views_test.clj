@@ -6,6 +6,7 @@
             [nido.coordinator.report.ask :as ask]
             [nido.coordinator.work :as work]
             [nido.ui.components.ask :as ui-ask]
+            [nido.ui.components.drain :as drain-ui]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]
             [nido.libraries.ui.block :as block]
@@ -1835,8 +1836,24 @@
                            selector (str/split selectors #",")]
                        (str/trim selector)))]
     (doseq [block [".plan .cl" ".plan .pm" ".hold .hb" ".hold .hf" ".pause-line > span" ".pane p" ".ws-dock-panel p"
-                   ".arc-past > span" ".error-block h3" ".error-block p" ".error-failures" ".action-err" ".md"]]
-      (is (contains? bounded block)))))
+                   ".arc-past > span" ".error-block h3" ".error-block p" ".error-failures" ".action-err" ".md"
+                   ".act-said"]]
+      (is (contains? bounded block)))
+    (is (str/includes? (views/gate-action-skip-fragment "already running" "brian" "ws-1" "ws-pane") "<h1 class=\"act-said\">")
+        "what the pane says of an act is one of them")))
+
+(deftest a-recipes-sentences-are-proportional-and-its-command-is-not
+  (let [css  (str/replace (registry/assembled-stylesheet) #"(?s)/\*.*?\*/" "")
+        mono (set (for [[_ selectors body] (re-seq #"([^{}]+)\{([^{}]*)\}" css)
+                        :when (str/includes? body "font-family:var(--font-mono)")
+                        selector (str/split selectors #",")]
+                    (str/trim selector)))
+        html (str (h/html (#'drain-ui/diff-block [[:steps [[:add "move each caller"]]]
+                                                  [:counter [[:add "command: bb countdown"]]]])))]
+    (is (not (contains? mono ".rd-lines")))
+    (is (contains? mono ".rd-lines.rd-command"))
+    (is (= ["rd-lines" "rd-lines rd-command"]
+           (map second (re-seq #"<ol class=\"([^\"]*)\"" html))))))
 
 (deftest the-ask-cards-own-rules-hold-its-answers-to-the-reading-measure
   ;; [prose-keeps-the-reading-measure-ask]

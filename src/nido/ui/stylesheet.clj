@@ -88,6 +88,8 @@
         .needs { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--needs); box-shadow:var(--glow-needs); }
         .gate-tag { color:var(--text-muted); font-family:var(--font-mono); font-size:var(--fs-xs); margin:var(--space-2) 0 0 var(--space-26);
                     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        /* a tag that is a sentence of nido's, not an id */
+        .gate-tag.gate-says { font-family:inherit; }
         .pane-tag { color:var(--text-muted); font-family:var(--font-mono); font-size:var(--fs-xs); margin:-6px 0 var(--space-8); }
         .pane-tag-id { user-select:all; }
         .gate-sub { display:flex; align-items:center; gap:var(--space-8); color:var(--text-faint); font-size:var(--fs-xs); margin:var(--space-3) 0 0 var(--space-26); }
@@ -214,7 +216,7 @@
         /* The pane's sentences: every paragraph, a plan's claims, evidence and gates, a hold's
            verdict, a pause's reason, what failed. */
         .plan .cl, .plan .pm, .gate-criterion, .hold .hf, .pause-line > span, .arc-past > span,
-        .error-block h3, .pane p, .ws-dock-panel p { max-width:var(--measure); overflow-wrap:anywhere; }
+        .error-block h3, .act-said, .pane p, .ws-dock-panel p { max-width:var(--measure); overflow-wrap:anywhere; }
         .gate-criterion { font-size:var(--fs-xs); color:var(--needs-dim); margin-top:var(--space-3); }
         /* One per row, full text. Three columns fitted the cards on screen and
            made the RECORDS unreadable: a baseline's area or a design's summary is
@@ -566,7 +568,8 @@
         .recipe-diff { margin:var(--space-6) 0; }
         .rd-field { margin:var(--space-6) 0; }
         .rd-field-h { color:var(--text-muted); font-size:var(--fs-xs); }
-        .rd-lines { list-style:none; margin:var(--space-2) 0; padding:0; font-family:var(--font-mono); font-size:var(--fs-xs); }
+        .rd-lines { list-style:none; margin:var(--space-2) 0; padding:0; font-size:var(--fs-xs); }
+        .rd-lines.rd-command { font-family:var(--font-mono); }
         .rd-lines li { overflow-wrap:anywhere; padding:0 var(--space-4); border-radius:var(--radius-2); }
         .rd-sign { display:inline-block; width:1.5em; color:var(--text-faint); }
         .rd-add { background:var(--ok-bg); color:var(--ok); }

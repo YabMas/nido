@@ -167,7 +167,8 @@
   {:add ["rd-add" "+" "added"] :del ["rd-del" "−" "removed"] :same ["rd-same" " " "unchanged"]})
 
 (defn- diff-block
-  "A recipe diff as view-drains reads it — [field lines] — line by line, each line marked."
+  "A recipe diff as view-drains reads it — [field lines] — line by line, each line marked. The
+   census counter's lines are a command, set as one; every other field's are sentences."
   [diff]
   [:div.recipe-diff
    (for [[k lines] diff]
@@ -175,7 +176,7 @@
       [:div.rd-field-h (get recipe-field-label k (name k))]
       (if (empty? lines)
         [:p.meta "empty in both"]
-        [:ol.rd-lines
+        [:ol.rd-lines {:class (when (= :counter k) "rd-command")}
          (for [[mark line] lines
                :let [[cls sign words] (diff-mark mark)]]
            [:li {:class cls :title words} [:span.rd-sign sign] line])])])])

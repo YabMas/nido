@@ -766,7 +766,7 @@
        ;; A drain its slices raised escalations through: their questions are answered on
        ;; the drains page, which lists them beside the drain's own.
        (when (seq (:raised-by item))
-         [:a.gate-tag {:href (str "/drains?scope=" project)}
+         [:a.gate-tag.gate-says {:href (str "/drains?scope=" project)}
           (str (count (:raised-by item)) " slice question" (when (< 1 (count (:raised-by item))) "s")
                " on the drains page →")]))
       (block/render row/board-row sel
@@ -822,7 +822,7 @@
   (str
    (h/html
     [:div (into {:id pane-id} (live/site 3 (pane-fragment-url {:project project :ws-id ws-id :page? page?})))
-     [:h1 msg]
+     [:h1.act-said msg]
      [:p.meta "ws " ws-id]
      [:p "Follow it: "
       [:a {:href (ws-page-href project ws-id)} "open workstream →"]
