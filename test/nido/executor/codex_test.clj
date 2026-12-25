@@ -99,6 +99,15 @@
     (is (= "Sep 7th, 2026 9:42 AM" (:retry-at unavailable)))
     (is (str/includes? (:message unavailable) "purchase more credits") "the line verbatim")))
 
+(deftest an-empty-answer-file-is-no-answer
+  ;; codex makes the answer file before it is refused, and leaves it empty. Read as an answer it
+  ;; hid the quota line, so the reviewer that stands in on a quota never ran.
+  (let [r (read-log usage-limit-log "")]
+    (is (= :unavailable (:status r)))
+    (is (= :usage-limit (get-in r [:unavailable :signal])))
+    (is (not (contains? r :answer))))
+  (is (= :failed (:status (read-log "ERROR: something else\n" "\n"))) "and no reason to be unavailable by itself"))
+
 (deftest a-quota-line-in-typographic-punctuation-is-still-a-quota
   (let [line (str "ERROR: You\u2019ve hit your usage limit. Visit"
                   " https://chatgpt.com/codex/settings/usage to purchase more credits or"

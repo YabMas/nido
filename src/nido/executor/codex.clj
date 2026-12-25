@@ -238,8 +238,8 @@
 (defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
   "The log a call left at `log-path`, with the answer file beside it, read as the call's
    provider-neutral report — what the log alone says; launch! adds the process's exit and budget:
-     :status        :answered when codex left an answer, else :unavailable when its log says it
-                    could not be run, else :failed
+     :status        :answered when codex left an answer — an empty answer file is none —, else
+                    :unavailable when its log says it could not be run, else :failed
      :answer        the answer: its JSON parsed when it parses, else its text
      :result-text   the answer's text
      :unavailable   {:signal :message :retry-at}
@@ -259,8 +259,10 @@
   ([log-path from]
   (let [log    (log-text log-path from)
         tail   (log-tail log tail-chars)
-        ans    (let [f (io/file (answer-file log-path))]
-                 (when (.exists f) (try (slurp f) (catch Throwable _ nil))))
+        ;; codex leaves the file empty when it is refused before it answers: that is no answer
+        ans    (let [f (io/file (answer-file log-path))
+                     s (when (.exists f) (try (slurp f) (catch Throwable _ nil)))]
+                 (when-not (str/blank? s) s))
         u      (when-not ans (unavailability tail))
         total  (tokens-used log)
         sid    (conversation log)]
