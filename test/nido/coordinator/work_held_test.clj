@@ -422,3 +422,44 @@
                 (is (soon #(= #{"s-1" "s-2"} (up))) "a Session moved: its project's names are read again"))
               (is (= [a] (map :ws-id (work/list-workstreams :p))) "and the rows are as they were"))
             (finally (work/on-commit! :nido.coordinator.work/session-liveness nil))))))))
+
+(defn- sweep-with
+  "One sweep run during which `(meanwhile)` happens, after the run has read project :p and before
+   it installs. Whole reads made in `meanwhile` find `gone` no longer held by the core."
+  [gone meanwhile]
+  (let [whole workstream/over-project
+        run?  (atom true)]
+    (with-redefs [workstream/over-project
+                  (fn [p f]
+                    (if (compare-and-set! run? true false)
+                      (let [r (whole p f)] (meanwhile) r)
+                      (whole p (fn [records] (f (remove #(contains? gone (:id %)) records))))))]
+      (work/sweep!))))
+
+(deftest a-workstream-the-feed-missed-shows-after-a-sweep-another-refresh-overlapped
+  ;; [held-rows-staleness]: whatever refresh lands while the run reads, what the run found new is
+  ;; installed — a run overlapped every time would otherwise never show it.
+  (doseq [[what meanwhile] [["a row refreshed" (fn [a] (work/refresh-selected! :p a))]
+                            ["the live names read again" (fn [_] (#'work/refresh-liveness! :p))]]]
+    (with-store (atom #{})
+      (fn []
+        (let [a (open-one! "a")]
+          (work/hold! {:sweep? false})
+          (work/grouped :p)
+          (let [b (open-one! "b")]
+            (sweep-with #{} #(meanwhile a))
+            (is (= [a b] (map :ws-id (work/list-workstreams :p))) (str what " while the sweep read"))
+            (is (some #(= b (:ws-id %)) (:in-progress (work/grouped :p))) "in its band too")))))))
+
+(deftest a-workstream-a-list-refresh-found-gone-stays-gone-past-an-older-sweep-reading
+  (doseq [held? [true false]]
+    (with-store (atom #{})
+      (fn []
+        (let [a  (open-one! "a")
+              b1 (when held? (open-one! "b"))]
+          (work/hold! {:sweep? false})
+          (work/grouped :p)
+          (let [b (or b1 (open-one! "b"))]
+            (sweep-with #{b} #(work/refresh-list! :p))
+            (is (= [a] (map :ws-id (work/list-workstreams :p)))
+                (str "read later than the run, " (if held? "of a row held before it" "of one the run found")))))))))

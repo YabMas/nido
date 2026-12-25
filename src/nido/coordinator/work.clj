@@ -2539,17 +2539,20 @@
 (defn- next-read! [] (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong read-seq))
 
 (defn- read-at
-  "The number of the refresh that last re-read held key `k` of `p` — [:entry id] or
-   [:session name] — counting a refresh that re-read every session's liveness (`:live`) as having
-   re-read `k`. 0 for a key no refresh of this process read."
-  [p k]
+  "The number of the refresh that last re-read key `k` of `p` — [:entry id] or [:session name] —
+   counting a refresh that re-read every session's liveness (`:live`) as having re-read each
+   session, and one that read which workstreams there are (`:members`) as having read each that
+   `p` holds no row for: it found none. 0 for a key no refresh of this process read."
+  [p [kind id :as k]]
   (max (get-in p [:read k] 0)
-       (case (first k) :session (get-in p [:read :live] 0) 0)))
+       (case kind
+         :session (get-in p [:read :live] 0)
+         :entry   (if (contains? (:entries p) id) 0 (get-in p [:read :members] 0)))))
 
 (defn- read-whole
-  "`read`, a held value's read stamps, after a refresh numbered `at` re-read every session's
-   liveness and the rows of `reached`: those stamped `at`, and every per-session stamp it
-   subsumes dropped, as are the rows no longer held."
+  "`read`, a held value's read stamps, after a refresh numbered `at` re-read the project's
+   membership, every session's liveness and the rows of `reached`: those stamped `at`, and every
+   per-session stamp it subsumes dropped, as are the rows no longer held."
   [read at entries reached]
   (-> (into {} (remove (fn [[k v]] (and (vector? k)
                                         (case (first k)
@@ -2557,7 +2560,7 @@
                                           :entry   (not (contains? entries (second k)))
                                           false))))
             read)
-      (assoc :live at)
+      (assoc :live at :members at)
       (into (map (fn [id] [[:entry id] at])) reached)))
 
 (declare refresh-project*)
@@ -2886,7 +2889,9 @@
                                  newer?  (fn [kind] (fn [k] (> (read-at cur [kind k]) at)))]
                              (index-project
                               pr (assoc cur
-                                        :entries (install-over (newer? :entry) (keys (:entries p0))
+                                        ;; what the run found new is last, as a refresh adds it
+                                        :order   (into (vec (:order cur)) (remove (set (:order cur))) (:order p1))
+                                        :entries (install-over (newer? :entry) (ks (:entries p0) (:entries p1))
                                                                (:entries p1) (:entries cur))
                                         :live    (set (keys (install-over (newer? :session)
                                                                           (ks (by-name p1) (by-name cur))
