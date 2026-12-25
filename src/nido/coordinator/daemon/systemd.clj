@@ -98,7 +98,7 @@
         (let [[decoded more] (unescape (next cs))] (recur (seq more) (str word decoded) quote out))
         quote (if (= c quote) (recur (next cs) (str word) nil out) (recur (next cs) (str word c) quote out))
         (#{\" \'} c) (recur (next cs) (str word) c out)
-        (Character/isWhitespace ^char c) (recur (next cs) nil nil (cond-> out word (conj word)))
+        (#{\space \tab \newline \return} c) (recur (next cs) nil nil (cond-> out word (conj word)))
         :else (recur (next cs) (str word c) nil out))
       (cond-> out word (conj word)))))
 
@@ -118,7 +118,7 @@
   "The PATH unit file `text` gives its service, or nil when it sets none: of every Environment=
    assignment, quoted or not, the last to set PATH — a later one overrides an earlier one, as
    systemd reads them, and an empty Environment= clears what came before it; a `%%` read as the
-   `%` systemd resolves it to. Read whole, never trimmed: a directory may end in whitespace."
+   `%` systemd resolves it to. A line ends at a newline alone. Read whole, never trimmed: a directory may end in whitespace."
   [text]
   (some-> (reduce (fn [path [_ v]]
                     (if (str/blank? v)
@@ -126,7 +126,7 @@
                       (reduce (fn [p w] (if (str/starts-with? w "PATH=") (str/replace (subs w 5) "%%" "%") p))
                               path (words v))))
                   nil
-                  (re-seq #"(?m)^\s*Environment\s*=(.*)$" (or text "")))
+                  (re-seq #"(?md)^[ \t]*Environment[ \t]*=([^\n]*)" (or text "")))
           not-empty))
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}

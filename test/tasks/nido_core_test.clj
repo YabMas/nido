@@ -648,6 +648,10 @@
         (is (str/includes? unit "\"PATH=/usr/bin:/opt/line\\x0abreak/bin:/opt/tab\\x09bin\"")
             "a control character is written as an escape, never a line break")
         (is (= path (sd/path-env-of unit)) "a directory with a newline in it is read back whole"))
+      (let [path "/usr/bin:/opt/a\u0085b/bin:/opt/c\u2028Environment=x/bin:/opt/d\u2029e/bin:/opt/f\u2003g/bin:/last"]
+        (is (= path (sd/path-env-of (sd/render-unit {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})))
+            "a directory holding what other readers take for a line's end is read back whole")
+        (is (= "/a\u2028b:/c" (sd/path-env-of "[Service]\nEnvironment=PATH=/a\u2028b:/c\n")) "unquoted too"))
       (is (= "/opt/Tool Bin:/usr/bin"
              (sd/path-env-of "[Service]\nEnvironment=\"PATH=/opt/Tool\\x20Bin:/usr/bin\"\n"))
           "a C-style escape is decoded, as systemd decodes it")
