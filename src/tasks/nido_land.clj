@@ -801,40 +801,225 @@
     (catch Exception e
       (println (str "land:record · the core was not told of the merge (" (ex-message e) ")")))))
 
+(defn- recorded-dir [] (fs/path (core/nido-root) "landings" "recorded"))
+
+(defn- marks-of
+  "Every mark kept of a landing on workstream `ws-id`, or on any when it is nil, as `append-merged!`
+   wrote it. One that does not read is left out."
+  [ws-id]
+  (when (fs/exists? (recorded-dir))
+    (for [f (fs/list-dir (recorded-dir))
+          :when (or (nil? ws-id) (str/starts-with? (fs/file-name f) (str ws-id "__")))
+          :let [m (try (edn/read-string (slurp (str f))) (catch Exception _ nil))]
+          :when (map? m)]
+      m)))
+
+(defn- by-name
+  "The command that completes, by name, the recording of the landing at `commit` on `ws-id`."
+  [project ws-id commit]
+  (str "bb nido:land:record :project " (name project) " :ws " ws-id " :commit " commit))
+
 (defn- append-merged!
   "Attempt to append `landing`, a :merged, to `ws-id`'s ledger: once per commit, however often its
    landing is recorded. The attempt is marked on disk before it is made, so a later run — a queued
    landing whose close failed is recorded again — never tries a failed append a second time.
+   The mark keeps what a run naming the landing completes it from (`record-named`): the landing
+   itself, the worktree `cwd` it was recorded from, the newest entry the ledger `w` held, `close`,
+   the close the landing is due, and whether that is the core's to write, the landing being `queued?`.
    Answers {:appended seq}, {:existing seq-or-true} when the ledger holds it, or nil, with why
    printed. Never throws."
-  [project ws-id {:keys [commit] :as landing}]
+  [project {ws-id :id :as w} {:keys [commit] :as landing} cwd close queued?]
   (try
-    (let [mark (fs/path (core/nido-root) "landings" "recorded" (str ws-id "__" commit))
+    (let [mark (fs/path (recorded-dir) (str ws-id "__" commit))
           same? #(= commit (:commit %))]
       (if (fs/exists? mark)
         (if (some same? (cws/entries-of project ws-id :merged))
           {:existing true}
-          (println "land:record · the :merged was tried once and is not on the ledger; it is not tried again"))
+          (println (str "land:record · the :merged was tried once and is not on the ledger; it is not tried again"
+                        " by itself · " (by-name project ws-id commit))))
         (do (fs/create-dirs (fs/parent mark))
-            (spit (str mark) "")
+            (io/write-edn! (str mark) {:project (name project) :ws-id ws-id :landing landing :cwd (str cwd)
+                                       :after (or (:seq (peek (vec (:entries w)))) 0)
+                                       :close close :queued? (boolean queued?)})
             (cws/append-entry-once! project ws-id {:kind :merged} (pr-str landing) same?))))
     (catch Exception e
-      (println (str "land:record · the :merged could not be appended (" (ex-message e) "); closing anyway")))))
+      (println (str "land:record · the :merged could not be appended (" (ex-message e) "); closing anyway"))
+      (println (str "  to append it once the cause is repaired: " (by-name project ws-id commit))))))
+
+(def ^:private cores-own-kinds
+  "The entries the core writes of a unit's landing and rebase, which no work follows from."
+  #{:landing :rebased :rebase-failed})
+
+(defn- own-close?
+  "Whether `closed`, a :closed entry as read, is the close `close` a landing was due: its outcome and
+   design, and nobody named as having settled it, which a landing's close never does. One that does
+   not read is not."
+  [{:keys [outcome design]} closed]
+  (and (some? closed) (nil? (:by closed)) (= [outcome design] [(:outcome closed) (:design closed)])))
+
+(defn- late-standing
+  "Where the ledger `w` stands to the landing `mark` keeps, `held` being the seq its :merged is at, or
+   nil, and `closes` the ledger's :closed entries as read. Of what followed the landing's recording,
+   its own :merged and the core's records aside: :close-owed when nothing did; :closed when its own
+   close (`own-close?`) alone did, with nothing at all after it; :complete when its own close did and
+   its :merged is held; :moved-on otherwise, a close made for any other reason included."
+  [w {:keys [after close]} held closes]
+  (let [tail           (filter #(and (> (:seq %) after) (not= held (:seq %))) (:entries w))
+        [before since] (split-with #(not= :closed (:kind %)) tail)]
+    (cond
+      (not-every? (comp cores-own-kinds :kind) before) :moved-on
+      (empty? since)                                   :close-owed
+      (not (own-close? close (some #(when (= (:seq (first since)) (:seq %)) %) closes))) :moved-on
+      held                                             :complete
+      (= 1 (count since))                              :closed
+      :else                                            :moved-on)))
+
+(defn- complete-landing!
+  "Complete on `ws-id` the recording of the landing `mark` keeps, and answer the exit code: append its
+   :merged exactly as kept, unless the ledger holds one for its commit, and write the close that was
+   due where the landing never closed the workstream. Where it stands is read under the append lock
+   both are made under, the core told of the merge within it, so nothing comes between: a :merged is
+   appended late only while nothing follows the landing's own close, since readers take the work a
+   :merged stands after for the work it landed.
+   The append is best-effort, as the first run's is: one that fails does not keep the close from
+   being written, and the run then refuses, naming why and the run that appends it later.
+   Where the ledger moved on before that close was written and the workstream is still open, it is
+   left open and the run refuses, naming the close: work since is not this landing's to close over."
+  [project ws-id {{:keys [commit] :as landing} :landing :keys [close queued?] :as mark}]
+  (let [{:keys [stands held unclosed? failed]}
+        (cws/appending! project ws-id
+                        (fn [{:keys [w append!]}]
+                          (let [held   (some #(when (= commit (:commit %)) (:seq %)) (cws/entries-of project ws-id :merged))
+                                closes (cws/entries-of project ws-id :closed)
+                                stands (late-standing w mark held closes)
+                                failed (when (and (nil? held) (#{:closed :close-owed} stands))
+                                         (try (append! {:kind :merged} (pr-str landing))
+                                              nil
+                                              (catch Exception e (or (ex-message e) (str (class e))))))]
+                            (when (and (= :close-owed stands) (not queued?))
+                              (record-merge-in-core! project ws-id commit (:outcome close))
+                              (append! {:kind :closed} (pr-str (assoc close :format :closed))))
+                            {:stands    stands
+                             :held      held
+                             :failed    failed
+                             ;; closed and since reopened was closed: only a close never written is owed
+                             :unclosed? (not (or (cws/closure w)
+                                                 (some #(and (> (:seq %) (:after mark)) (own-close? close %)) closes)))})))
+        short  (subs commit 0 (min 12 (count commit)))
+        said   (str "the landing of " short " is " (if held "already on" "recorded on") " the ledger of " ws-id)
+        owed?  (and unclosed? (not queued?))
+        finish (str "Once the work since is finished too, close it: bb nido:workstream:close :project "
+                    (name project) " :ws-id " ws-id " :outcome done")]
+    (cond
+      failed
+      (unrecorded (str "the :merged of the landing of " short " could not be appended to the ledger of " ws-id
+                       " (" failed ")"
+                       (cond
+                         (= :closed stands) "; it was closed already"
+                         queued?            "; it stays open, its close being the landing queue's"
+                         :else              (str "; it is closed " (name (:outcome close)) " all the same")))
+                  (str "repair what it names, then run this again: " (by-name project ws-id commit)))
+
+      (and (= :moved-on stands) held owed?)
+      (unrecorded (str said ", but " ws-id " was never closed for it and has moved on since, so that close"
+                       " can no longer be written; the workstream stays open")
+                  finish)
+
+      (and (= :moved-on stands) held)
+      (do (println (str "land:record ok · " said "; the workstream has moved on since and is left as it stands"
+                        (when unclosed? ", open, its close being the landing queue's"))) 0)
+
+      (= :moved-on stands)
+      (unrecorded (str ws-id " has moved on since the landing of " short ", so its :merged can no longer be appended"
+                       (when owed? ", nor the close it was due be written; the workstream stays open"))
+                  (str "nothing is left to run: the change is on main, and the ledger stays without this landing's"
+                       " :merged. " (if owed? finish "The workstream is left as it stands.")))
+
+      (and (= :close-owed stands) (not queued?))
+      (do (println (str "land:record ok · " said ", and it is closed " (name (:outcome close))))
+          0)
+
+      :else
+      (do (println (str "land:record ok · " said
+                        (when (= :close-owed stands) "; it stays open, its close being the landing queue's")))
+          0))))
+
+(defn- record-named
+  "Complete the recording of the landing of `commit` on `project`'s workstream `ws-id`, whether that is
+   open or closed and whether or not the worktree it landed from still exists; its exit code. Main is
+   asked in the project's registered checkout, and what is written is what the landing kept when it was
+   recorded (`append-merged!`), never worked out again: with nothing kept, or a ledger that moved on,
+   it refuses."
+  [project ws-id commit]
+  (let [dir     (some-> (get (config/read-projects) project) :directory str)
+        fetched (when dir (jj/fetch-origin! dir))
+        landed  (when (and dir (zero? (:exit fetched))) (resolve-rev dir (str "(" commit ") & ::main@origin")))
+        stays   " Nothing was appended or closed."
+        ran     (str "then run this again: " (by-name project ws-id commit))]
+    (cond
+      (nil? dir)
+      (unrecorded (str "the projects registry names no checkout for " project ", so main could not be asked." stays)
+                  "name a registered project — bb nido:clutch:list names the clutches that hold one")
+
+      (not (zero? (:exit fetched)))
+      (unrecorded (str "origin could not be fetched, so whether main holds " commit " is unknown: "
+                       (str/trim (str (or (:err fetched) (:out fetched)))) "." stays)
+                  (str "check the origin remote and the network, " ran))
+
+      (nil? landed)
+      (unrecorded (str "origin's main does not hold " commit "." stays)
+                  "name the commit main took; `jj log -r ::main@origin` lists them")
+
+      :else
+      (try
+        (if-not (cws/read-ws (keyword project) ws-id)
+          (unrecorded (str project " has no workstream " ws-id "." stays) "name the workstream the landing was made for")
+          (if-let [mark (some #(when (= landed (get-in % [:landing :commit])) %) (marks-of ws-id))]
+            (complete-landing! (keyword project) ws-id mark)
+            (unrecorded (str "nido kept no landing of " (subs landed 0 (min 12 (count landed))) " for " ws-id
+                             ", so what its :merged would say is not known." stays)
+                        "if the workstream is still open, run bb nido:land:record in the worktree that landed it")))
+        (catch Exception e
+          (unrecorded (str "the recording did not complete: " (or (ex-message e) (str (class e)))
+                           ". What it had not said it wrote is still undone.")
+                      (str "repair what it names, " ran)))))))
+
+(defn- stood-in
+  "The open workstream a recording at `cwd` is for: {:ws [project ws-id]}, :ws nil where there is none,
+   or {:unread why} where that could not be read. By hand it is the one whose worktree `cwd` is, whatever
+   turn the process runs in; a queued landing's is the one its Job runs for."
+  [cwd queued?]
+  (if queued?
+    (if-let [w (rcwd/project+ws-from-cwd cwd)] {:ws w} {:unread (owner-unread cwd)})
+    (try {:ws (rcwd/session-ws cwd)}
+         (catch Throwable e {:unread (or (ex-message e) (str (class e)))}))))
+
+(defn- in-no-open-workstream
+  "Refuse to record a landing at `cwd`, the worktree of no open workstream, naming the landings nido
+   kept from there; the exit code."
+  [cwd]
+  (unrecorded (str cwd " is in no open workstream's worktree, so there is none to record a landing on;"
+                   " nothing was appended or closed")
+              (let [kept (sort-by (comp - :after) (filter #(= (str cwd) (:cwd %)) (marks-of nil)))]
+                (str "run it from the worktree of the open workstream whose work landed, or name the landing:\n  "
+                     (if (seq kept)
+                       (str/join "\n  " (map #(by-name (:project %) (:ws-id %) (get-in % [:landing :commit])) kept))
+                       "bb nido:land:record :project <project> :ws <workstream> :commit <commit on main>")))))
 
 (defn- record-at
   "Record the landing of `commit`, else the tip of the worktree `cwd`, as `record` says; its exit
-   code. `end!` (fn [design phase-outcome]) stands in for telling the core its open units merged and
+   code. The landing goes by the full id of the commit main holds, however `commit` abbreviates it.
+   `end!` (fn [design phase-outcome]) stands in for telling the core its open units merged and
    closing the workstream, for a landing of one unit alone, and answers whether it closed it. Called
    after the one best-effort attempt to append the :merged: a failed append is said, never retried,
    and the close goes on over it."
   [cwd commit end!]
-  (let [[project ws-id] (rcwd/project+ws-from-cwd cwd)]
+  (let [{[project ws-id] :ws unowned :unread} (stood-in cwd (some? end!))]
     (if-not ws-id
-      (if-let [why (owner-unread cwd)]
-        (unrecorded (str "the workstream that owns " cwd " could not be read: " why)
+      (if unowned
+        (unrecorded (str "the workstream that owns " cwd " could not be read: " unowned)
                     "bring the core back — bb nido:core:status says whether it serves — then run this again")
-        (unrecorded (str cwd " belongs to no nido session, so there is no workstream to record a landing on")
-                    "run it from the worktree of the session whose work landed"))
+        (in-no-open-workstream cwd))
       (let [fetched (jj/fetch-origin! cwd)
             ;; The worktree's own tip: the nearest change at or below @ that carries content, since
             ;; a push leaves an empty working copy on top of what it pushed.
@@ -872,18 +1057,24 @@
                           "bb nido:land:check says why; repair that, then run this again")))
 
           :else
-          (let [title  (str/trim (or (:out (jj/jj! cwd "log" "-r" tip "--no-graph" "-T" "description.first_line()")) ""))
+          (let [title  (str/trim (or (:out (jj/jj! cwd "log" "-r" landed "--no-graph" "-T" "description.first_line()")) ""))
                 slug   (origin-slug cwd)
                 landing {:format :merged
-                         :commit tip
-                         :url    (if slug (str "https://github.com/" slug "/commit/" tip) tip)
+                         :commit landed
+                         :url    (if slug (str "https://github.com/" slug "/commit/" landed) landed)
                          :title  title}]
             (try
               (let [w (cws/read-ws project ws-id)]
-                (if (cws/closure w)
+                (cond
+                  ;; closed since it was read as open
+                  (and (cws/closure w) (not end!)) (in-no-open-workstream cwd)
+
+                  (cws/closure w)
                   (do (println (str "land:record ok · " ws-id " was already closed; a landing is recorded"
                                     " only before its close, so nothing was written"))
                       0)
+
+                  :else
                   (let [outcome (phase/landing-outcome design (:entries w))
                         ;; A project whose design nido holds takes the landed design's delta into it,
                         ;; for the next change to find (`nido.coordinator.record.fabric`). Before the
@@ -894,27 +1085,32 @@
                             (rf/fold-design! project delta)
                             (println (str "land:record · the design nido holds for " project
                                           " now carries this landing's")))
-                        result (append-merged! project ws-id
-                                               (cond-> landing design (assoc :design {:seq (:seq design)})))]
+                        close  (cond-> {:outcome outcome}
+                                 (= :between-phases outcome) (assoc :design {:seq (:seq design)}))
+                        result (append-merged! project w
+                                               (cond-> landing design (assoc :design {:seq (:seq design)}))
+                                               cwd close (some? end!))]
                     ;; By hand the core hears the merge first: the :between-phases close is what lets
                     ;; the next phase open a unit, and the core must not take that one for this
                     ;; landing's. A queued landing's `end!` tells it both at once (`end-queued!`).
                     (let [closed? (if end!
                                     (end! design outcome)
-                                    (do (record-merge-in-core! project ws-id tip outcome)
-                                        (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
+                                    (do (record-merge-in-core! project ws-id landed outcome)
+                                        (cws/close! project ws-id outcome (get-in close [:design :seq]))
                                         true))]
                       (println (str "land:record ok · " ws-id
                                     (if closed? (str " is closed " (name outcome)) " stays open, another unit being open on it")
                                     ", and its landing at "
-                                  (subs tip 0 (min 12 (count tip))) " is "
+                                  (subs landed 0 (min 12 (count landed))) " is "
                                   (cond (:appended result) "recorded"
                                         (:existing result) "already on the ledger"
                                         :else              "not recorded"))))
                     0)))
               (catch Exception e
                 (unrecorded (str "a write failed: " (ex-message e))
-                            "repair what it names, then run this again — a re-run completes what this one left undone")))))))))
+                            (str "repair what it names, then run this again — a re-run completes what this one left undone"
+                                 (when (some #(= landed (get-in % [:landing :commit])) (marks-of ws-id))
+                                   (str ".\n  From anywhere, the worktree gone or not: " (by-name project ws-id landed)))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :int]}
   record
@@ -922,6 +1118,10 @@
    a :merged naming that commit and the design that stands, then close the workstream. Returns an exit
    code. `land` names the commit its gate pushed, which is a copy of the worktree's revision rather
    than the revision itself.
+
+   Given `:project`, `:ws` and `:commit` together it completes that landing's recording by name, from
+   anywhere and on a workstream already closed (`record-named`). Without them it records on the open
+   workstream whose worktree it stands in, and is refused in any other.
 
    The landing recipe's step after `jj git push -b main`. It records nothing it cannot see landed —
    a tip origin's main does not hold, or a newest design that does not stand — and a re-run
@@ -934,13 +1134,19 @@
 
    The :merged is appended BEFORE the close and only then: best-effort, so a failed append leaves
    no record and the close still happens, and a re-run that finds the workstream already closed
-   writes nothing. The close is the landing's record for a phase gate, and appending first is
+   writes nothing and is refused. The close is the landing's record for a phase gate, and appending first is
    what keeps a landing's :merged ahead of the gate that opens the next phase."
   [& args]
   ;; an all-digit id, or one like 1e11…, reads as a number and would name another commit
-  (let [[_ opts] (task-args/split-args args #{:commit})
-        given    (str (or (:cwd opts) (System/getProperty "user.dir")))]
-    (record-at (or (lifecycle/worktree-from-cwd given) given) (some-> (:commit opts) str) nil)))
+  (let [[_ opts] (task-args/split-args args #{:commit :project :ws})
+        given    (str (or (:cwd opts) (System/getProperty "user.dir")))
+        {:keys [project ws commit]} (update-vals (select-keys opts [:project :ws :commit]) str)]
+    (cond
+      (not (or project ws)) (record-at (or (lifecycle/worktree-from-cwd given) given) commit nil)
+      (some str/blank? [project ws commit])
+      (unrecorded "a landing is named by its project, its workstream and its commit together; nothing was appended or closed"
+                  "bb nido:land:record :project <project> :ws <workstream> :commit <commit on main>")
+      :else (record-named (str/replace project #"^:" "") ws commit))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   record-cmd
@@ -2096,12 +2302,16 @@
 (defn- landing-code
   "The exit code of landing `args`. In the landing's own Job, for a landing naming a `:rev`, which the
    worktree need not hold, and in a clutch that lands nothing, it is the landing's own (`land`): the
-   gate refuses those itself. Any other is reviewed first, its code and its revision fixed before the
-   review runs, and refused before anything is prepared or any Job opens where `unreviewed` says why."
+   gate refuses those itself — one naming a `:rev` over a copy of its code taken first, since the
+   worktree may be edited from its first line on. Any other is reviewed first, its code and its
+   revision fixed before the review runs, and refused before anything is prepared or any Job opens
+   where `unreviewed` says why."
   [args]
   (let [[_ opts] (task-args/split-args args #{:rev :gate :cwd})]
-    (if (or (in-landing-job?) (:rev opts) (not-the-mothership))
-      (apply land args)
+    (cond
+      (or (in-landing-job?) (not-the-mothership)) (apply land args)
+      (:rev opts)                                 (with-code-copy #(apply land args))
+      :else
       (with-code-copy
        (fn []
          (let [given (or (:cwd opts) (System/getProperty "user.dir"))

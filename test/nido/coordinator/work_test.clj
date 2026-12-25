@@ -1117,6 +1117,31 @@
                     "and Needs you lists it")
                 (finally (work/release!))))))))))
 
+(deftest a-workstream-closed-for-good-needs-nobody-for-its-stopped-conductor
+  ;; The same close as a landed Establish proposal's, with nothing left for the person to decide:
+  ;; its row, its pane and Needs you all read it settled, before the core hears of the close and after.
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (let [{:keys [id]} (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :title "Fix the thing"}]})
+              said (fn []
+                     (try
+                       (work/hold! {:sweep? false})
+                       (work/grouped :brian)
+                       {:row  (some #(when (= id (:ws-id %)) ((juxt :stage :needs-you :engagement) %))
+                                    (work/list-workstreams :brian))
+                        :pane (:gate (work/workstream :brian id))
+                        :list (filterv (comp #{id} :ws-id) (work/all-gates))}
+                       (finally (work/release!))))]
+          (stop-conductor! id)
+          (is (= [:system-error] (mapv :needs (:list (said)))) "open, the stop needs the person")
+          (workstream/close! :brian id :done)
+          (is (contains? (nido.coordinator.work.core/asking :brian) id) "the core still holds the stop open")
+          (is (= {:row [:done false :settled] :pane nil :list []} (said)))
+          (is (= [id] (work/carry-closes! :brian)))
+          (is (= {:row [:done false :settled] :pane nil :list []} (said)) "and after the core closed it"))))))
+
 (deftest the-pane-s-gate-is-the-list-s-card
   (with-tmp
     (fn [_]

@@ -35,7 +35,7 @@
   {:evidence "round" :owner canvas.coordinator.lane.github/lane-github-merge :reads [on-merged! canvas.coordinator.lane.github/lane-github-merge] :kind "guarantee" :source "judged"})
 
 (Claim landing-closes-by-plan-push-main
-  "record closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it."
+  "record closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes: the append is best-effort, so a failed one leaves no :merged and the close still happens. Nothing retries a failed append by itself: only a run naming the landing appends it later, and only while nothing on the ledger follows the landing but its own close and the core's own records before that. One landing never has two."
   {:evidence "round" :owner record :reads [record] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase

@@ -107,6 +107,7 @@
       (with-redefs [core/nido-root (constantly tmp)
                     lifecycle/worktree-from-cwd (fn [g] g)
                     rcwd/project+ws-from-cwd (fn [_] owner)
+                    rcwd/session-ws (if (fn? owner) owner (fn [_] owner))
                     jj/jj! (fn [_ & args]
                              (cond
                                (= ["git" "remote" "list"] (vec args))
@@ -116,7 +117,10 @@
                                (= "log" (first args)) {:exit 0 :out "feat: land it\n"}
                                :else {:exit 0 :out ""}))
                     change/one-commit (fn [_ rev] (when (= rev (change/tip-of "@")) sha))
-                    land/resolve-rev (fn [_ rev] (when held? rev))
+                    land/resolve-rev (fn [_ rev]
+                                       (when held?
+                                         (let [id (str/replace rev " & ::main@origin" "")]
+                                           (if (str/starts-with? sha id) sha id))))
                     cws/latest-entry (fn [& _] design)
                     standing/governing-design (fn [& _] design)
                     standing/of-design (constantly standing)
@@ -164,14 +168,12 @@
           (refused? (record-run {:held? true :standing {:cleared? true}})
                     "the workstream's design could not be read"))))
     (testing "while it reads which workstream owns the worktree"
-      (with-redefs [rcwd/owner down]
-        (refused? (record-run {:held? true :standing {:cleared? true} :owner nil})
-                  "the workstream that owns /wt could not be read")))
+      (refused? (record-run {:held? true :standing {:cleared? true} :owner down})
+                "the workstream that owns /wt could not be read"))
     (testing "a worktree the core says none owns is still told so"
-      (with-redefs [rcwd/owner (constantly nil)]
-        (let [[code out _] (record-run {:held? true :owner nil})]
-          (is (= 1 code))
-          (is (str/includes? out "/wt belongs to no nido session")))))))
+      (let [[code out _] (record-run {:held? true :owner nil})]
+        (is (= 1 code))
+        (is (str/includes? out "/wt is in no open workstream's worktree"))))))
 
 (deftest a-landing-whose-owner-cannot-be-read-is-not-called-unowned
   (let [run (fn [owner]
@@ -179,6 +181,7 @@
                 (binding [*out* out]
                   (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
                                 rcwd/owner        owner
+                                rcwd/session-ws   owner
                                 land/prepare-and-gate!  (fn [& _] [nil {:outcome :landed :commit sha :flaky [] :ms {}} false])
                                 land/keep-hand-landing! (fn [& _])]
                     [(land/land ":cwd" "/wt") (str out)]))))]
@@ -234,11 +237,38 @@
     (is (= :done outcome))
     (is (str/includes? out "is recorded"))))
 
-(deftest a-re-run-on-a-closed-workstream-writes-nothing
+(deftest a-re-run-on-a-closed-workstream-writes-nothing-and-is-refused
   (let [[code out calls] (record-run {:held? true :standing {:cleared? true} :closed? true})]
-    (is (= 0 code))
+    (is (= 1 code) "the landing it was run for may be unrecorded, so it does not end as a success")
     (is (empty? calls) "neither closed again nor appended after its close")
-    (is (str/includes? out "already closed"))))
+    (is (str/includes? out "in no open workstream's worktree"))))
+
+(deftest a-run-in-a-turn-records-on-the-open-workstream-it-stands-in-alone
+  ;; the turn's own workstream is named whether it is open or not, and wherever the turn moved to
+  (let [ran (fn [there]
+              (let [out (java.io.StringWriter.)]
+                (binding [*out* out]
+                  (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))
+                                cws/turn-ws (constantly [:nido "ws-1"])
+                                lifecycle/worktree-from-cwd identity
+                                lifecycle/session-from-cwd (constantly {:project "nido" :session "s"})
+                                cws/of-session (constantly there)
+                                jj/fetch-origin! (constantly {:exit 1 :err "asked for"})]
+                    [(land/record ":cwd" "/wt" ":commit" sha) (str out)]))))]
+    (let [[code out] (ran nil)]
+      (is (= 1 code))
+      (is (str/includes? out "in no open workstream's worktree")))
+    (is (str/includes? (second (ran "ws-1")) "asked for") "an open one goes on to ask main")))
+
+(deftest a-landing-goes-by-its-full-commit-id-however-it-was-named
+  (let [root  (str (fs/create-temp-dir))
+        opts  {:held? true :standing {:cleared? true} :root root}
+        short (subs sha 0 10)
+        [code _ calls] (record-run (assoc opts :args [":commit" short]))]
+    (is (= [0 sha] [code (:commit (nth (first calls) 2))]))
+    (with-redefs [cws/entries-of (constantly [{:commit sha}])]
+      (doseq [args [[":commit" sha] [":commit" short] []]]
+        (is (= [:close] (mapv first (nth (record-run (assoc opts :args args)) 2))) "never a second :merged")))))
 
 (deftest a-re-run-on-a-closed-workstream-still-has-to-show-its-landing
   (doseq [[why case] {"main does not hold the tip" {:held? false :standing {:cleared? true}}
@@ -276,6 +306,172 @@
       (let [[code out calls] (record-run opts)]
         (is (= [0 [:close]] [code (mapv first calls)]))
         (is (str/includes? out "already on the ledger"))))))
+
+;; ── Recording a landing by name ─────────────────────────────────────────────
+
+;; Whether the stubbed ledger's append lock is held.
+(def ^:private ^:dynamic *locked* false)
+
+(defn- named-run
+  "Fail the append of a landing recorded at /wt on a ledger ending at seq 5, then record it by name
+   over the ledger `after` leaves behind it: [exit-code output calls]. `kept?` false drops what the
+   first run kept, `held?` false has main not hold the commit, `merged` is the seq of a :merged the
+   ledger holds, `queued?` has the first run a queued landing's, `short?` the first run given an
+   abbreviated commit, `fails?` has the named run's append of the :merged fail too. A :closed in
+   `after` is the landing's own unless it says otherwise."
+  [{:keys [after kept? held? merged queued? short? fails? args] :or {kept? true held? true}}]
+  (let [root  (str (fs/create-temp-dir))
+        calls (atom [])
+        first-run {:held? true :standing {:cleared? true} :root root :append-fails? true
+                   :ws {:id "ws-1" :entries [{:kind :design :seq 5}]}
+                   :args (when short? [":commit" (subs sha 0 10)])}
+        w     {:id "ws-1" :entries (into [{:kind :design :seq 5}] after)}
+        out   (java.io.StringWriter.)]
+    (if queued?
+      (with-redefs [land/record (fn [& _] (#'land/record-at "/wt" sha (fn [& _] false)))] (record-run first-run))
+      (record-run first-run))
+    (when-not kept? (fs/delete-tree root))
+    (binding [*out* out]
+      (with-redefs [core/nido-root (constantly root)
+                    nido.platform.config/read-projects (constantly {"nido" {:directory "/src/nido"}})
+                    rcwd/owner (fn [_] (throw (ex-info "a named run asks no directory" {})))
+                    jj/fetch-origin! (fn [dir] (is (= "/src/nido" dir)) {:exit 0})
+                    land/resolve-rev (fn [_ _] (when held? sha))
+                    cws/read-ws (fn [_ id] (when (= "ws-1" id) w))
+                    cws/entries-of (fn [_ _ kind]
+                                     (case kind
+                                       :merged (if merged [{:commit sha :seq merged}] [])
+                                       :closed (for [e after :when (= :closed (:kind e))]
+                                                 (merge {:outcome :done} (dissoc e :kind)))))
+                    cws/closure (fn [w] (let [e (last (filter (comp #{:closed :reopened :phase-gate} :kind) (:entries w)))]
+                                          (when (= :closed (:kind e)) e)))
+                    cws/appending! (fn [p id f]
+                                     (binding [*locked* true]
+                                       (f {:w w :append! (fn [{:keys [kind] :as e} c]
+                                                           (when (and fails? (= :merged kind))
+                                                             (throw (ex-info "still full" {})))
+                                                           (let [{:keys [outcome design] :as said} (read-string c)]
+                                                             (swap! calls conj (if (= :closed kind)
+                                                                                 [:close [p id outcome (:seq design)]]
+                                                                                 [:append e said]))))})))
+                    ;; the ledger may move once the lock is let go, so the merge is told under it
+                    land/record-merge-in-core! (fn [& _] (is *locked*) (swap! calls conj [:core]))
+                    cws/close! (fn [& _] (throw (ex-info "a close of its own lock" {})))]
+        [(apply land/record (or args [":project" "nido" ":ws" "ws-1" ":commit" sha])) (str out) @calls]))))
+
+(deftest a-named-run-completes-what-the-first-one-left-undone
+  (testing "the workstream closed and nothing came after: the :merged is appended as it was kept"
+    (let [[code out calls] (named-run {:after [{:kind :closed :seq 6}]})]
+      (is (= 0 code) out)
+      (is (= [[:append {:kind :merged}
+               {:format :merged :commit sha :url (str "https://github.com/YabMas/nido/commit/" sha)
+                :title "feat: land it" :design {:seq 4}}]]
+             calls))))
+  (testing "first recorded by an abbreviated commit"
+    (let [[code out calls] (named-run {:short? true :after [{:kind :closed :seq 6}]})]
+      (is (= [0 [:append]] [code (mapv first calls)]) out)))
+  (testing "a queued landing the core closed"
+    (let [[code out calls] (named-run {:queued? true :after [{:kind :landing :seq 6} {:kind :closed :seq 7}]})]
+      (is (= [0 [:append]] [code (mapv first calls)]) out)))
+  (testing "the close is owed too"
+    (let [[code _ calls] (named-run {:after [{:kind :landing :seq 6}]})]
+      (is (= [0 [:append :core :close]] [code (mapv first calls)]))
+      (is (= [:nido "ws-1" :done nil] (second (last calls))))))
+  (testing "a queued landing's close is the core's to write"
+    (let [[code out calls] (named-run {:after [] :queued? true})]
+      (is (= [0 [:append]] [code (mapv first calls)]))
+      (is (str/includes? out "it stays open")))))
+
+(deftest a-named-run-completes-a-landing-on-a-ledger-the-core-holds
+  (let [root (str (fs/create-temp-dir))]
+    (with-redefs [core/nido-root (constantly root)
+                  nido.platform.config/read-projects (constantly {"nido" {:directory "/src/nido"}})
+                  jj/fetch-origin! (constantly {:exit 0})
+                  land/resolve-rev (fn [_ _] sha)]
+      (let [{:keys [id]} (cws/create! :nido {:external-refs []})
+            kinds  #(mapv :kind (:entries (cws/read-ws :nido id)))
+            named  #(let [code (atom nil)
+                          out  (with-out-str (reset! code (land/record ":project" "nido" ":ws" id ":commit" sha)))]
+                      [@code out])
+            before (count (kinds))]
+        (with-redefs [cws/append-entry-once! (fn [& _] (throw (ex-info "disk full" {})))]
+          (with-out-str
+            (#'land/append-merged! :nido (cws/read-ws :nido id) {:format :merged :commit sha :url sha :title "t"}
+                                   "/wt" {:outcome :done} false)))
+        (is (= before (count (kinds))) "the first run's append failed, and it died before its close")
+        (let [[code out] (named)]
+          (is (= 0 code) out)
+          (is (= [:merged :closed] (subvec (kinds) before))))
+        (is (= 0 (first (named))) "run again")
+        (is (= [:merged :closed] (subvec (kinds) before)) "it writes nothing more")))))
+
+(deftest a-named-run-closes-over-an-append-that-fails-again
+  (doseq [[opts wrote said] [[{:after []} [:core :close] "is closed done all the same"]
+                             [{:after [{:kind :closed :seq 6}]} [] "was closed already"]
+                             [{:after [] :queued? true} [] "it stays open"]]]
+    (let [[code out calls] (named-run (assoc opts :fails? true))]
+      (is (= [1 wrote] [code (mapv first calls)]) "the close due is written, and the missing :merged is no success")
+      (is (str/includes? out "still full"))
+      (is (str/includes? out said))
+      (is (str/includes? out (str "bb nido:land:record :project nido :ws ws-1 :commit " sha))))))
+
+(deftest a-named-run-never-writes-a-second-record-of-one-landing
+  (let [[code _ calls] (named-run {:merged 6 :after [{:kind :merged :seq 6} {:kind :closed :seq 7}]})]
+    (is (= [0 []] [code calls])))
+  (let [[code _ calls] (named-run {:merged 6 :after [{:kind :merged :seq 6}]})]
+    (is (= [0 [:core :close]] [code (mapv first calls)]) "only the close was missing"))
+  (doseq [since [[{:kind :closed :seq 7} {:kind :reopened :seq 8}]
+                 [{:kind :design :seq 7} {:kind :closed :seq 8 :by :person}]]]
+    (let [[code out calls] (named-run {:merged 6 :after (into [{:kind :merged :seq 6}] since)})]
+      (is (= [0 []] [code calls]) "closed since, whatever came after")
+      (is (str/includes? out "already on the ledger")))))
+
+(deftest a-named-run-says-which-close-a-ledger-that-moved-on-leaves-undone
+  (doseq [since [[{:kind :design :seq 7}]
+                 [{:kind :closed :seq 7 :outcome :dismissed} {:kind :reopened :seq 8}]]]
+    (let [[code out calls] (named-run {:merged 6 :after (into [{:kind :merged :seq 6}] since)})]
+      (is (= [1 []] [code calls]) "work since is not closed over, and the close never written is no success")
+      (is (str/includes? out "never closed for it"))
+      (is (str/includes? out "bb nido:workstream:close :project nido :ws-id ws-1 :outcome done"))))
+  (testing "with the :merged missing too"
+    (let [[code out calls] (named-run {:after [{:kind :design :seq 6}]})]
+      (is (= [1 []] [code calls]))
+      (is (str/includes? out "nor the close it was due be written"))))
+  (testing "a queued landing's close is the core's to write"
+    (let [[code out calls] (named-run {:queued? true :merged 6 :after [{:kind :merged :seq 6} {:kind :design :seq 7}]})]
+      (is (= [0 []] [code calls]))
+      (is (str/includes? out "its close being the landing queue's")))))
+
+(deftest a-named-run-that-can-show-no-landing-writes-nothing
+  (doseq [[why opts said] [["work followed the close" {:after [{:kind :closed :seq 6} {:kind :reopened :seq 7}]} "moved on"]
+                           ["work came before any close" {:after [{:kind :design :seq 6} {:kind :closed :seq 7}]} "moved on"]
+                           ["it was dismissed instead" {:after [{:kind :closed :seq 6 :outcome :dismissed}]} "moved on"]
+                           ["a person closed it as done" {:after [{:kind :closed :seq 6 :by :person}]} "moved on"]
+                           ["another plan's phase closed it" {:after [{:kind :closed :seq 6 :design {:seq 9}}]} "moved on"]
+                           ["nothing was kept" {:kept? false} "kept no landing"]
+                           ["main does not hold it" {:held? false} "does not hold"]
+                           ["no such workstream" {:args [":project" "nido" ":ws" "ws-9" ":commit" sha]} "no workstream ws-9"]
+                           ["no such project" {:args [":project" "other" ":ws" "ws-1" ":commit" sha]} "no checkout for other"]
+                           ["a name in part" {:args [":ws" "ws-1" ":commit" sha]} "named by its project"]]]
+    (let [[code out calls] (named-run opts)]
+      (is (= 1 code) why)
+      (is (str/includes? out "land:record REFUSED") why)
+      (is (str/includes? out said) why)
+      (is (empty? calls) why))))
+
+(deftest a-failure-names-the-command-that-completes-the-landing
+  (let [full (str "bb nido:land:record :project nido :ws ws-1 :commit " sha)
+        root (str (fs/create-temp-dir))
+        opts {:held? true :standing {:cleared? true} :root root}]
+    (is (str/includes? (second (record-run (assoc opts :append-fails? true))) full) "a failed append")
+    (let [real record-run]
+      (with-redefs [land/record-merge-in-core! (fn [& _] (throw (ex-info "no close" {})))]
+        (let [[code out _] (real opts)]
+          (is (= 1 code))
+          (is (str/includes? out full) "a failed close"))))
+    (let [[code out calls] (record-run (assoc opts :owner nil))]
+      (is (= [1 []] [code calls]))
+      (is (str/includes? out full) "a plain re-run from the closed workstream's worktree"))))
 
 (deftest a-queued-landing-is-ended-over-a-failed-append
   ;; The :merged is appended once and best-effort: a queued landing whose append failed is ended
@@ -882,6 +1078,13 @@
       (is (str/includes? out "settle it")))
     (is (= [0 [:land]] (take 2 (run nil true))) "inside its Job the landing asks nothing again")
     (is (= [0 [:land]] (take 2 (run nil false ":rev" "abc"))) "a named revision is the gate's to refuse")
+    (let [code (atom nil)]
+      (with-redefs [tasks.nido-land/in-landing-job?     (constantly false)
+                    tasks.nido-land/not-the-mothership (constantly nil)
+                    land/land (fn [& _] (reset! code @#'tasks.nido-land/*code*) 0)]
+        (#'tasks.nido-land/landing-code [":rev" "abc"])
+        (is (some? @code) "yet it lands with a copy of the code it started with")
+        (is (not (fs/exists? @code)) "which goes with the landing")))
     (run nil false ":cwd" "/tmp/elsewhere")
     (is (= [:review "/tmp/elsewhere"] (first @did)) "the worktree it lands is the one reviewed")
     (with-redefs [tasks.nido-land/in-landing-job?     (constantly false)

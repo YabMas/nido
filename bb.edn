@@ -540,7 +540,7 @@
   nido:land:record
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Record that the worktree's tip landed, once origin's main holds it: close the workstream and append a :merged naming the commit and the design that stands. The landing recipe's step after jj git push -b main; a re-run completes what an earlier run left undone. [:cwd <dir>]"
+   :doc "Record that the worktree's tip landed, once origin's main holds it: close the workstream and append a :merged naming the commit and the design that stands. The landing recipe's step after jj git push -b main; a re-run completes what an earlier run left undone. Named by :project, :ws and :commit together, it completes that landing's recording from anywhere, the workstream closed or its worktree gone. [:cwd <dir>] [:project <p> :ws <id> :commit <sha>]"
    :task (apply nido-land/record-cmd *command-line-args*)}
 
   nido:reentry:report
