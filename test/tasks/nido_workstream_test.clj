@@ -9,6 +9,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.domain :as d]
    [nido.test.fake-core :as fake-core]
    [tasks.nido-envision]
    [tasks.nido-workstream :as task]))
@@ -767,6 +768,30 @@
               (is (= ["g1" stands] ((juxt :goal :seq) (ws/latest-entry :brian id :intent))) "the goal still stands")
               (fake-core/seed! c :brian id [{:command :spend-grant :grant :merge}])
               (is (refused?) "nor once the Land is spent"))))))))
+
+(deftest an-approval-outlives-a-later-answer-in-the-same-job
+  ;; a job keeps its newest call's resolution alone; each answer is still counted by its own words
+  (let [state (fn [asks]
+                (reduce (fn [s [ask answer]]
+                          (reduce d/evolve s
+                                  [{:event :job-asked :job "c1" :call {:id (str "call-" ask) :question "q"}}
+                                   {:event :operator-ask-raised :ask ask :binds ["c1"] :content {:question "Which one?"}}
+                                   {:event :operator-ask-answered :ask ask :answer answer :by :person}
+                                   {:event :job-resumed :job "c1" :attempt 2}]))
+                        (reduce d/evolve d/empty-state
+                                [{:event :unit-opened :unit "u" :goal "g" :project "brian"}
+                                 {:event :job-started :job "c1" :unit "u" :spec {}}])
+                        asks))
+        says  (fn [st] (#'task/says-on-the-goal :brian "ws-none" st))
+        approved ["a" "The goal is approved"]
+        colour   ["b" "Red"]]
+    (is (= {:answered "Red"} (get-in (state [approved colour]) [:jobs "c1" :resolution])))
+    (is (= [1 1 0 0] (map (comp says state) [[approved] [approved colour] [colour] [colour ["c" "Blue"]]])))
+    (testing "once the conductor has heard them"
+      (let [st (state [approved colour])]
+        (is (= 1 (says (d/evolve st {:event :job-started :job "d1" :spec {} :hears (vec (keys (:inbox st)))}))))))
+    (testing "an answer no longer told apart from another's counts"
+      (is (= 2 (says (assoc (state [approved colour]) :inbox {})))))))
 
 (deftest a-goal-is-changed-by-whoever-it-belongs-to
   ;; the person decided (2026-12-24): an agent writes a goal, and changes one an agent wrote; one the

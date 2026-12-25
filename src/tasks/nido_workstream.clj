@@ -131,6 +131,21 @@
   [body]
   (let [r (read-goal body)] (boolean (or (:supersedes r) (:independent r)))))
 
+(defn- answer-words
+  "What answered operator ask `ask` was answered with, as [words …]; empty when `state` no longer
+   says. The person's answer is read from what the conductor was told of it, waiting in its inbox or
+   heard by one of its jobs, which names its ask. Else it is read from the calls the ask bound, and
+   only from a job no other closed ask bound: a job keeps the newest resolution alone, so where two
+   asks bound it, what it holds may be the other's answer."
+  [state {:keys [id binds]}]
+  (let [told   (some #(when (and (= :ask-answered (:kind %)) (= id (:ask %))) (:answer %))
+                     (concat (vals (:inbox state)) (mapcat (comp vals :hears) (vals (:jobs state)))))
+        shared (into #{} (comp (remove #(or (= id (:id %)) (= :open (:status %)))) (mapcat :binds))
+                     (vals (:operator-asks state)))]
+    (if (some? told)
+      [told]
+      (keep #(get-in state [:jobs % :resolution :answered]) (remove shared binds)))))
+
 (defn- says-on-the-goal
   "How often the person had a say on the goal of workstream `ws-id`, whose core state is `state`: each
    ask they answered, blocker they answered, grant recorded in words and message they wrote that
@@ -141,9 +156,9 @@
   (let [entries (fn [k] (keep #(ws/entry-at-seq project ws-id (:seq %))
                               (filter #(= k (:kind %)) (:entries (ws/read-ws project ws-id)))))
         n       (fn [pred xs] (count (filter pred xs)))]
-    (+ (n (fn [{:keys [binds content] :as ask}]
+    (+ (n (fn [{:keys [content] :as ask}]
             (when (and (= :answered (:status ask)) (not (d/machine-ask? ask)))
-              (let [said (keep #(get-in state [:jobs % :resolution :answered]) binds)]
+              (let [said (answer-words state ask)]
                 (or (empty? said) (report/names-goal? content) (some report/names-goal? said)))))
           (vals (:operator-asks state)))
        (n #(and (= :person (:from %)) (report/names-goal? (:text %))) (:chat state))
