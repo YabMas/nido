@@ -318,6 +318,8 @@
                        "cat > notes.md <<'E'\nrun `gh pr merge 7`\nE"
                        "cat <<< 'gh pr merge 7'"
                        "echo 'then gh pr merge 7'"
+                       "echo gh pr merge 7"
+                       "printf %s gh pr merge 7"
                        "grep -rn 'gh pr merge' docs | head"
                        "for t in nido:land nido:ship; do grep $t bb.edn; done"
                        "gh pr create --title x --body 'before gh pr merge'"]]

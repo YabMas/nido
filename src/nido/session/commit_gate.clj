@@ -1401,11 +1401,15 @@
 (defn- only-text?
   "Whether the command words `ws` hand what they hold to a program that runs none of it
    (`text-only-programs`), which hands it on to no other where `piped?`. What a search is told to
-   look for it does not write out, but what it is `fed` it may."
+   look for it does not write out, but what it is `fed` it may. zsh runs what follows the `]]` of an
+   `if [[ … ]] cmd`, so a test with more after it is none."
   [ws piped? fed?]
-  (let [program (some-> (first (remove #(= "!" %) (from-program ws))) text-of (str/split #"/") last)]
+  (let [program (some-> (first (drop-while #(or (#{"!" "command" "builtin" "nice" "nohup" "env"} %) (re-matches assignment (text-of %)))
+                                           (from-program ws)))
+                        text-of (str/split #"/") last)]
     (boolean (or (#{"for" "select" "case"} (text-of (first ws)))
                  (and (text-only-programs program)
+                      (not (and (= "[[" program) (some #{"]]"} (butlast ws))))
                       (or (not piped?)
                           (and (#{"grep" "egrep" "fgrep" "rg" "pgrep" "test" "[" "[["} program)
                                (not fed?))))))))
@@ -1429,6 +1433,18 @@
                  (some (fn [[a b]] (and (= "|" (:op b))
                                         (or (= :close a) (re-find #"^\s*(?:\}|done|fi|esac)" (:text a "")))))
                        (partition 2 1 after))))))
+
+(defn- text-may-run?
+  "Whether `command` makes what one of `text-only-programs` is handed something that may run, where
+   the simple command it stands in does not show it: a function or an alias takes that program's
+   name, a function's output goes on to another program, or `exec` sends all output to one."
+  [command]
+  (let [defined (keys (functions (map :text (all-lines command))))]
+    (boolean (or (some text-only-programs defined)
+                 (some (fn [[_ given]] (some #(text-only-programs (second %)) (re-seq #"(?:^|\s)['\"]?([^\s='\"]+)=" given)))
+                       (re-seq #"\balias\b([^;|&\n]*)" command))
+                 (and (seq defined) (re-find #"(?<!\|)\|(?!\|)|\$\((?!\()|`|[<>]\(" command))
+                 (re-find #"\bexec\b[^;\n]*>\s*\(" command)))))
 
 (def ^:private merge-named
   "A merge of a pull request, as a text names it: `gh` and then a `pr merge`, a `pulls/<n>/merge`
@@ -1573,17 +1589,22 @@
         told    (followed parts text settings)
         inside  (when-not (re-find move-word text) cwd)
         nested  (fn [line dir] (if (neg? @left) [] (acts-in line dir settings telling left written?)))
+        ;; words a program only writes out, searches or compares, whatever they name
+        silent? (fn [ws piped? fed?] (and (not (:text-may-run? settings)) (only-text? ws (or written? piped?) fed?)))
         ;; a text naming an act, handed to a program that may run it
-        code    (fn [ws texts piped? fed?] (when-not (only-text? ws (or written? piped?) fed?) (map code-act texts)))
+        code    (fn [ws texts piped? fed?] (when-not (silent? ws piped? fed?) (map code-act texts)))
+        read-words (fn [ws fed dir piped?]
+                     (if (silent? ws piped? (seq fed)) {:acts [] :lines [] :code []} (acts-of-words ws fed dir)))
         of      (fn [{:keys [text dir piped?]}]
                   (let [ws      (words text)
                         fed     (here-strings text)
-                        as-is   (acts-of-words ws fed dir)
+                        as-is   (read-words ws fed dir piped?)
                         ;; what a function is called with is read where it is called, in whatever place
                         ;; it stands there, so a function that only runs it adds nothing unread
                         handed-on? (let [[w & more] (from-program ws)] (and (nil? more) w (re-matches #"\$(?:@|\{@(?::\d+)?\})" (text-of w))))
                         fill?   (and (re-find #"[${]" text)
-                                     (or (when-let [program (first (from-program ws))] (map? program))
+                                     (or (when-let [program (first (from-program ws))]
+                                           (or (map? program) (re-find #"\{\S*(?:,|\.\.)" program)))
                                          (some #(re-find runs-more (text-of %)) ws)
                                          (some telling (re-seq #"[A-Za-z_]\w*" text))))
                         read    (fn [t]
@@ -1591,7 +1612,7 @@
                                     (or (neg? (vswap! left dec)) (= ::endless t))
                                     [(assoc unread-act :part (str (unread-part text settings) ", which may be more than the gate goes through"))]
                                     :else (let [ws (words t), fed (here-strings t)
-                                                {:keys [acts lines] texts :code} (acts-of-words ws fed dir)]
+                                                {:keys [acts lines] texts :code} (read-words ws fed dir piped?)]
                                             (cond-> (-> (vec acts)
                                                         (into (mapcat #(nested % dir)) lines)
                                                         (into (code ws texts piped? (seq fed))))
@@ -1618,7 +1639,7 @@
                               (remove #(and (:unread? %) (some (fn [w] (= w (dissoc % :unread? :part))) ways)) ways))
                         (into (code ws (:code as-is) piped? (seq fed)))
                         (into (comp (map text-of) (filter (:aliases settings)) (take 1) (map #(assoc unread-act :part %)))
-                              (when-not (= "alias" (first (from-program ws))) ws)))
+                              (when-not (or (= "alias" (first (from-program ws))) (silent? ws piped? (seq fed))) ws)))
                          (mapv #(told-of % text settings)))))]
     (-> []
         (into (mapcat #(if (neg? @left) [] (acts-in % inside settings telling left true))) inner)
@@ -1648,7 +1669,7 @@
    `{:kind :unread :what <why> :text t :merges? b}` for a text `t` naming one that is handed to a
    program which may run it, as code in another language or as data, `:merges?` when it names a
    merge: the gate reads shell, and no other text. Each is found wherever its program stands, so a wrapper (`nice`, `env` …)
-   hides none.
+   hides none; the words of a program that only writes out, searches or compares them name none.
 
    What the command spells out is read or said to be unread, never guessed: a variable it sets is
    filled in where it is read (`readings`), and one set or expanded in a form the gate does not read
@@ -1659,7 +1680,7 @@
    program, a file or the environment puts into a command is not seen, and is taken as part of the
    word it stands in."
   [command cwd]
-  (let [settings (assoc (settings-in command) :aliases (aliases-in command))]
+  (let [settings (assoc (settings-in command) :aliases (aliases-in command) :text-may-run? (text-may-run? command))]
     (into [] (distinct) (acts-in command cwd settings (telling-names settings) (volatile! most-readings) false))))
 
 (defn- check-rejection
@@ -1719,15 +1740,20 @@
    words in order — or its program followed by its first words and then a word the parse cannot
    read (`opaque-marks`), which may stand for the next of them, as `command-path` reads one. A
    nido task is matched by `nido` alone, since the wrapper's `nido <verb>` holds no other fixed
-   text, and by a `bb` whose task the parse may not read."
+   text, and by a `bb` whose task the parse may not read. Every word of an act, its program too, may
+   be put together from variables the command sets, `$'…'` or braces, and then no fixed text of it
+   stands there: any expansion but a substitution, whose inside stands in the text, and any brace
+   in the command, starts the gate. The host's own JSON opens a brace only before `command`."
   (let [pattern (fn [words] (str "*" (str/join "*" (map #(str "'" % "'") words)) "*"))]
     (distinct
-     (for [{:keys [words]} act-readers
-           ws (if (= "nido" (first words))
-                (cons ["nido"] (for [m opaque-marks] ["bb" m]))
-                (cons words (for [i (range 1 (count words)), m opaque-marks]
-                              (conj (subvec words 0 i) m))))]
-       (pattern ws)))))
+     (concat
+      ["*'$'[A-Za-z0-9_{@*=~^+]*" "*'command'*'{'*"]
+      (for [{:keys [words]} act-readers
+            ws (if (= "nido" (first words))
+                 (cons ["nido"] (for [m opaque-marks] ["bb" m]))
+                 (cons words (for [i (range 1 (count words)), m opaque-marks]
+                               (conj (subvec words 0 i) m))))]
+        (pattern ws))))))
 
 (defn- clutch-env
   "The shell prefix pinning the gate to the clutch the session belongs to, whatever NIDO_HOME the
@@ -1738,7 +1764,8 @@
 (defn- gate-command
   "The shell command the host runs on each Bash call. It reads the host's JSON
    once and starts bb only when the command could name a publication — read off
-   `publication-verbs`, as `publications` is — or an act `acts` reads, so nothing
+   `publication-verbs`, as `publications` is — or an act `acts` reads, spelled out or put
+   together from an expansion, so nothing
    either recognises goes unchecked. The patterns are matched against the text with every line
    continuation, quote and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every

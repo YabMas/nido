@@ -242,6 +242,18 @@
   (testing "a command line handed to a shell is read as one; what it cannot read, it says so"
     (is (= [{:kind :gh-pr :verb "merge"}] (gate/acts "sh -c 'gh pr merge 1'" "/s")))
     (is (= [] (gate/acts "echo 'gh pr merge 1'" "/s")) "one a program only writes out is none")
+    (testing "nor are the words of such a program, whatever wraps it"
+      (doseq [cmd ["echo gh pr merge 7" "printf %s gh pr merge 7" "/bin/echo gh pr merge 7" "command echo gh pr merge 7"
+                   "env A=1 echo gh pr merge 7" "echo bb nido:land" "echo sh -c 'gh pr merge 7'" "echo gh pr $V 7" "V=merge; echo gh pr $V 7"
+                   "E=echo; echo gh pr merge 7" "grep gh pr merge | head" "echo gh pr merge 7 | tee f" "[[ gh == gh ]] && echo gh pr merge 7"
+                   "f(){ echo gh pr merge 7; }; f"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
+    (testing "but they are where they may run after all"
+      (doseq [cmd ["echo gh pr merge 7 | sh" "echo gh pr merge 7 | python3" "echo gh pr merge 7 > >(sh)" "$(echo gh pr merge 7)"
+                   "echo \"$(gh pr merge 7)\"" "echo x; gh pr merge 7" "echo(){ \"$@\"; }; echo gh pr merge 7"
+                   "alias echo=env; echo gh pr merge 7" "f(){ echo gh pr merge 7; }; f | sh" "exec > >(sh); echo gh pr merge 7"
+                   "if [[ -n x ]] gh pr merge 7" "for i in 1; do gh pr merge 7; done" "printf -v C '%s ' gh pr merge 7; $C"]]
+        (is (seq (gate/acts cmd "/s")) cmd)))
     (is (= [:unread] (map :kind (gate/acts "python3 -c 'run(\"gh pr merge 1\")'" "/s"))))
     (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts "sh -c 'gh pr merge 12 --squash' gh pr view" "/s"))
         "a shell's command line is read even when another of its words reads as an act")))
@@ -300,7 +312,8 @@
     (doseq [cmd publishing]
       (is (seq (gate/publications cmd "/s")) (str "a publication: " cmd))
       (is (reached? cmd) (str "the hook starts the gate for: " cmd)))
-    (is (not (reached? "ls -la")) "and starts nothing for a command naming none")
+    (doseq [cmd ["ls -la" "grep -rn foo src | head" "echo \"$(date)\"" "cd ../b && ls"]]
+      (is (not (reached? cmd)) (str "and starts nothing for a command naming none: " cmd)))
     (doseq [cmd ["nido  design:approve" "nido\tdesign:approve" "bb nido:design:approve" "gh pr merge 7"
                  ;; Quoting splices a word the parse reads whole, so the prefilter must too.
                  "bb ni''do:design:approve" "n\\ido design:approve" "ni\"\"do design:approve"
@@ -309,6 +322,10 @@
                  ;; a subcommand the parse cannot read may be any
                  "gh \"$SUB\" merge 12 --squash" "gh `echo pr` merge 12" "gh -R o/r $SUB merge 12"
                  "gh p{r,} merge 7" "A=ni; bb ${A}do:land" "bb ni{do,}:land" "A=g; ${A}h pr merge 7; : gh pr"
+                 ;; and so may the program, put together from what the command sets or spells out
+                 "A=g; B=h; $A$B pr merge 7" "A=g; B=h; P=p; $A$B ${P}r merge 7" "for A in g; do ${A}h pr merge 7; done"
+                 "f(){ $1$2 pr merge 7; }; f g h" "${A:-g}h pr merge 7" "$'\\x67h' pr merge 7" "{g..g}h pr merge 7"
+                 "A=b; X=ni; $A$A ${X}do:land" "A=ni; ${A}do land"
                  ;; the wrapper's verb needs no colon, whatever separates it
                  "nido land" "nido ship" "nido\tland" "nido 2>&1 land" "\"nido\" 'land'"
                  ;; a continued line splits a word the parse reads whole
