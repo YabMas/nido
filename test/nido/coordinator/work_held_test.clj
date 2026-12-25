@@ -10,6 +10,7 @@
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.client :as client]
    [nido.core.local :as local]
    [nido.core.replica :as replica]
    [nido.platform.core :as core]
@@ -392,3 +393,32 @@
               "noted though nothing is held yet")
           (work/grouped :p)
           (is (replica/moved? reads) "and the build moves it"))))))
+
+(deftest a-session-commit-on-the-feed-reads-again-which-sessions-are-up
+  ;; Driven through the feed's own delivery (`replica/receive!`), with what hold! gave the feed:
+  ;; `wcore/follow!`'s :on-change names workstreams alone, so a Session reaches the rows only
+  ;; through `on-commit!`. The sweep does nothing here, so nothing else can move the names.
+  (let [live (atom #{"s-1"})
+        feed (atom nil)
+        up   #(get-in @@#'work/model [:projects "p" :live])
+        send! (fn [k] (replica/receive! {:ws k :pos 1 :state {}}
+                                        (assoc @feed :core (client/core-identity)) true))
+        soon (fn [pred] (loop [n 200] (or (pred) (and (pos? n) (do (Thread/sleep 10) (recur (dec n)))))))]
+    (with-store live
+      (fn []
+        (with-redefs [work/sweep!      (fn [])
+                      replica/follow! (fn [opts] (reset! feed opts) nil)]
+          (try
+            (let [a (open-one! "a")]
+              (work/hold!)
+              (work/grouped :p)
+              (is (= #{"s-1"} (up)))
+              (reset! live #{"s-1" "s-2"})
+              (send! "work:p/u-1")
+              (Thread/sleep 50)
+              (is (= #{"s-1"} (up)) "a commit to another stream leaves the names as held")
+              (with-redefs [work/compute-entry (fn [& _] (throw (ex-info "a row was recomputed" {})))]
+                (send! "session:p/s-2")
+                (is (soon #(= #{"s-1" "s-2"} (up))) "a Session moved: its project's names are read again"))
+              (is (= [a] (map :ws-id (work/list-workstreams :p))) "and the rows are as they were"))
+            (finally (work/on-commit! :nido.coordinator.work/session-liveness nil))))))))
