@@ -106,6 +106,7 @@
             [canvas.core.derivation :as core-derivation]
             [canvas.core.derived :as core-derived]
             [canvas.core.domain :as core-domain]
+            [canvas.core.mains :as core-mains]
             [canvas.core.executor-claude :as core-executor-claude]
             [canvas.core.executor-codex :as core-executor-codex]
             [canvas.core.executor-registry :as core-executor-registry]
@@ -318,6 +319,7 @@
             core-derivation/core-derivation
             core-derived/core-derived
             core-domain/core-domain
+            core-mains/core-mains
             core-executor-claude/executor-claude
             core-executor-codex/executor-codex
             core-executor-registry/executor-registry

@@ -6,9 +6,11 @@
    HIDES how each reading is cut into relations, so that what a fact cannot move is not computed again.
 
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
-   alone says; `standing`, how its designs stand; `drain`, where drains and slices stand. A path in any row is as
+   alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
+   the mains and what is owed onto them. A path in any row is as
    it is under this home."
-  (:require [nido.core.aspects :as aspects]))
+  (:require [nido.core.aspects :as aspects]
+            [nido.core.mains :as mains]))
 
 (def ^:private entries-bound
   "The most entries of one ledger a reading is handed. Exceeding a bound fails the step, so each is far
@@ -163,9 +165,21 @@
      :drain-position        {:group [:ws] :key [:ws] :fn (f :drain-position)
                              :reads {:live (live) :ix (entries :ledger-index)}}}))
 
+(def ^{:malli/schema :map} rebases
+  "Each project's newest main, and the rebases its open units owe onto it."
+  (let [units {:rel :open-unit :by [:ws :project] :bounded 256}]
+    {:project-main {:group [:project] :key [:project]
+                    :reads {:m {:rel :main-noted :by [:project] :on [:project]}}
+                    :fold {:init nil :add `mains/main-add :extract `mains/main-extract :order `mains/main-order}}
+     :open-unit    {:group [:ws] :key [:ws :unit] :fn `mains/open-units :reads {:core {:rel :ws-core :bounded 1}}}
+     :units-cold   {:group [:ws :project] :key [:ws :project] :fn `mains/cold :reads {:units units}}
+     :rebases-owed {:group [:ws :project] :key [:ws :project :unit] :fn `mains/owed :tier :units-cold
+                    :reads {:units units
+                            :main {:rel :project-main :by [:project] :on [:project] :broadcast true :bounded 1}}}}))
+
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing drain))
+  (merge state ledger standing drain rebases))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read
