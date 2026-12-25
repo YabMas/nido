@@ -885,6 +885,15 @@
   (println (str "  " way-out))
   1)
 
+(defn- incomplete
+  "Print what a landing recorded in part still misses, with the run that completes it, and return the
+   exit code."
+  [why way-out]
+  (println (str "land:record INCOMPLETE · " why))
+  (println "\nHow to complete it:")
+  (println (str "  " way-out))
+  1)
+
 (defn- design-read
   "The design a landing of `ws-id` is held to and its standing, as {:design :standing}; {:unread why}
    when they could not be read, the core being out of reach."
@@ -896,14 +905,15 @@
 
 (defn- record-merge-in-core!
   "Tell the core the landing at `tip` merged `ws-id`'s open units, and close it there as `outcome`; keyed by the
-   commit, so a re-run is answered rather than repeated. Said and not thrown when the core is not
-   running: the work records above are written either way."
+   commit, so a re-run is answered rather than repeated. Whether the core closed it; that it did not,
+   or could not be told, is said and not thrown."
   [project ws-id tip outcome]
   (try
-    (when-not (work/core-merged! project ws-id tip outcome)
-      (println "land:record · the core did not close the workstream"))
+    (or (boolean (work/core-merged! project ws-id tip outcome))
+        (do (println "land:record · the core did not close the workstream") false))
     (catch Exception e
-      (println (str "land:record · the core was not told of the merge (" (ex-message e) ")")))))
+      (println (str "land:record · the core was not told of the merge (" (ex-message e) ")"))
+      false)))
 
 (defn- recorded-dir [] (fs/path (core/nido-root) "landings" "recorded"))
 
@@ -963,90 +973,97 @@
 
 (defn- late-standing
   "Where the ledger `w` stands to the landing `mark` keeps, `held` being the seq its :merged is at, or
-   nil, and `closes` the ledger's :closed entries as read. Of what followed the landing's recording,
-   its own :merged and the core's records aside: :close-owed when nothing did; :closed when its own
-   close (`own-close?`) alone did, with nothing at all after it; :complete when its own close did and
-   its :merged is held; :moved-on otherwise, a close made for any other reason included."
-  [w {:keys [after close]} held closes]
+   nil, and `closes` the ledger's :closed entries as read. {:stands :closed?}: `closed?` is whether
+   the workstream was closed since the landing, for it or for any other reason; `stands` is
+     :complete  the ledger holds the :merged, and a close since the landing or none is this run's to
+                ask for, the landing being a queued one's;
+     :writable  something is missing, and nothing followed the landing but its own :merged, the
+                core's records and, last, its own close (`own-close?`);
+     :past      something is missing and more than that followed, so no run may write it."
+  [w {:keys [after close queued?]} held closes]
   (let [tail           (filter #(and (> (:seq %) after) (not= held (:seq %))) (:entries w))
-        [before since] (split-with #(not= :closed (:kind %)) tail)]
-    (cond
-      (not-every? (comp cores-own-kinds :kind) before) :moved-on
-      (empty? since)                                   :close-owed
-      (not (own-close? close (some #(when (= (:seq (first since)) (:seq %)) %) closes))) :moved-on
-      held                                             :complete
-      (= 1 (count since))                              :closed
-      :else                                            :moved-on)))
+        own            (into #{} (comp (filter #(own-close? close %)) (map :seq)) closes)
+        [before since] (split-with (comp not own :seq) tail)
+        closed?        (boolean (some (comp #{:closed} :kind) tail))]
+    {:closed? closed?
+     :stands  (cond
+                (and held (or closed? queued?))                  :complete
+                (and (every? (comp cores-own-kinds :kind) before)
+                     (nil? (next since)))                        :writable
+                :else                                            :past)}))
 
 (defn- complete-landing!
   "Complete on `ws-id` the recording of the landing `mark` keeps, and answer the exit code: append its
    :merged exactly as kept, unless the ledger holds one for its commit, and write the close that was
-   due where the landing never closed the workstream. Where it stands is read under the append lock
-   both are made under, the core told of the merge within it, so nothing comes between: a :merged is
+   due where the workstream was not closed since. Where it stands is read under the append lock both
+   are made under, the core told of the merge within it, so nothing comes between: a :merged is
    appended late only while nothing follows the landing's own close, since readers take the work a
    :merged stands after for the work it landed.
    The append is best-effort, as the first run's is: one that fails does not keep the close from
-   being written, and the run then refuses, naming why and the run that appends it later.
-   Where the ledger moved on before that close was written and the workstream is still open, it is
-   left open and the run refuses, naming the close: work since is not this landing's to close over."
+   being written. The close is written only once the core took the merge, so that a later run still
+   finds it owed and tells the core again.
+   Zero is answered when the ledger then holds both, a queued landing's close being the queue's to
+   write. Otherwise the run says INCOMPLETE where it holds one of them and REFUSED where it holds
+   neither, with the run that writes the rest, or that no run can write it any more. A workstream
+   that work left open past its close is left open, and the verb that closes it is named."
   [project ws-id {{:keys [commit] :as landing} :landing :keys [close queued?] :as mark}]
-  (let [{:keys [stands held unclosed? failed]}
+  (let [{:keys [stands held merged? closed? wrote? failed unclosed]}
         (cws/appending! project ws-id
                         (fn [{:keys [w append!]}]
-                          (let [held   (some #(when (= commit (:commit %)) (:seq %)) (cws/entries-of project ws-id :merged))
-                                closes (cws/entries-of project ws-id :closed)
-                                stands (late-standing w mark held closes)
-                                failed (when (and (nil? held) (#{:closed :close-owed} stands))
-                                         (try (append! {:kind :merged} (pr-str landing))
-                                              nil
-                                              (catch Exception e (or (ex-message e) (str (class e))))))]
-                            (when (and (= :close-owed stands) (not queued?))
-                              (record-merge-in-core! project ws-id commit (:outcome close))
-                              (append! {:kind :closed} (pr-str (assoc close :format :closed))))
-                            {:stands    stands
-                             :held      held
-                             :failed    failed
-                             ;; closed and since reopened was closed: only a close never written is owed
-                             :unclosed? (not (or (cws/closure w)
-                                                 (some #(and (> (:seq %) (:after mark)) (own-close? close %)) closes)))})))
-        short  (subs commit 0 (min 12 (count commit)))
-        said   (str "the landing of " short " is " (if held "already on" "recorded on") " the ledger of " ws-id)
-        owed?  (and unclosed? (not queued?))
-        finish (str "Once the work since is finished too, close it: bb nido:workstream:close :project "
-                    (name project) " :ws-id " ws-id " :outcome done")]
+                          (let [held     (some #(when (= commit (:commit %)) (:seq %)) (cws/entries-of project ws-id :merged))
+                                {:keys [stands closed?]} (late-standing w mark held (cws/entries-of project ws-id :closed))
+                                write!   (fn [entry content]
+                                           (try (append! entry (pr-str content))
+                                                nil
+                                                (catch Exception e (or (ex-message e) (str (class e))))))
+                                may?     (= :writable stands)
+                                failed   (when (and may? (nil? held)) (write! {:kind :merged} landing))
+                                due?     (and may? (not closed?) (not queued?))
+                                unclosed (when due?
+                                           (if (record-merge-in-core! project ws-id commit (:outcome close))
+                                             (some->> (write! {:kind :closed} (assoc close :format :closed))
+                                                      (str "the close could not be appended: "))
+                                             "the core did not take the merge, so the close is not written"))
+                                wrote?   (and due? (nil? unclosed))]
+                            {:stands stands :held held :failed failed :unclosed unclosed :wrote? wrote?
+                             :merged? (boolean (or held (and may? (nil? failed))))
+                             :closed? (or closed? wrote?)})))
+        short   (subs commit 0 (min 12 (count commit)))
+        said    (str "the landing of " short " is " (if held "already on" "recorded on") " the ledger of " ws-id)
+        queues? (and queued? (not closed?))
+        missed  (if (or merged? closed?) incomplete unrecorded)]
     (cond
-      failed
-      (unrecorded (str "the :merged of the landing of " short " could not be appended to the ledger of " ws-id
-                       " (" failed ")"
-                       (cond
-                         (= :closed stands) "; it was closed already"
-                         queued?            "; it stays open, its close being the landing queue's"
-                         :else              (str "; it is closed " (name (:outcome close)) " all the same")))
-                  (str "repair what it names, then run this again: " (by-name project ws-id commit)))
-
-      (and (= :moved-on stands) held owed?)
-      (unrecorded (str said ", but " ws-id " was never closed for it and has moved on since, so that close"
-                       " can no longer be written; the workstream stays open")
-                  finish)
-
-      (and (= :moved-on stands) held)
-      (do (println (str "land:record ok · " said "; the workstream has moved on since and is left as it stands"
-                        (when unclosed? ", open, its close being the landing queue's"))) 0)
-
-      (= :moved-on stands)
-      (unrecorded (str ws-id " has moved on since the landing of " short ", so its :merged can no longer be appended"
-                       (when owed? ", nor the close it was due be written; the workstream stays open"))
-                  (str "nothing is left to run: the change is on main, and the ledger stays without this landing's"
-                       " :merged. " (if owed? finish "The workstream is left as it stands.")))
-
-      (and (= :close-owed stands) (not queued?))
-      (do (println (str "land:record ok · " said ", and it is closed " (name (:outcome close))))
+      (and merged? (or closed? queued?))
+      (do (println (str "land:record ok · " said
+                        (cond
+                          wrote?  (str ", and it is closed " (name (:outcome close)))
+                          queues? "; it stays open, its close being the landing queue's"
+                          :else   ", and the workstream was closed since")))
           0)
 
+      (= :writable stands)
+      (missed (str (if failed
+                     (str "the :merged of the landing of " short " could not be appended to the ledger of " ws-id
+                          " (" failed ")")
+                     said)
+                   (cond
+                     unclosed (str "; " unclosed " and the workstream stays open")
+                     queues?  "; the workstream stays open, its close being the landing queue's"
+                     :else    "; the workstream is closed all the same"))
+              (str "repair what it names, then run this again: " (by-name project ws-id commit)))
+
       :else
-      (do (println (str "land:record ok · " said
-                        (when (= :close-owed stands) "; it stays open, its close being the landing queue's")))
-          0))))
+      (missed (if merged?
+                (str said ", but " ws-id " was never closed since and has moved on, so no run can write its close any"
+                     " more; the workstream stays open")
+                (str ws-id " has moved on since the landing of " short ", so no run can write its :merged any more: it"
+                     " would read as landing what followed too"
+                     (cond closed? "" queues? "" :else "; nor can one write its close, and the workstream stays open")))
+              (if (or closed? queued?)
+                (str "nothing is left to run: the change is on main, the ledger stays without this landing's :merged,"
+                     " and the workstream is left as it stands.")
+                (str "once the work since is finished too, close it: bb nido:workstream:close :project "
+                     (name project) " :ws-id " ws-id " :outcome done"))))))
 
 (defn- record-named
   "Complete the recording of the landing of `commit` on `project`'s workstream `ws-id`, whether that is

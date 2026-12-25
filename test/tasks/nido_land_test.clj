@@ -9,6 +9,7 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
+   [nido.coordinator.work :as work]
    [nido.design.check :as design]
    [nido.core.client :as client]
    [nido.platform.core :as core]
@@ -94,17 +95,28 @@
 
 (def ^:private sha "0123456789abcdef0123456789abcdef01234567")
 
+(defn- core-answering
+  "A stand-in for telling the core of a merge, noting in `calls` that it took it: `answer` is
+   :takes-it, :refuses, or :away where it cannot be reached."
+  [answer calls]
+  (fn [& _]
+    (case answer
+      :takes-it (do (swap! calls conj [:core]) true)
+      :refuses  false
+      :away     (throw (ex-info "the core daemon does not answer" {})))))
+
 (defn- record-run
   "Drive the landing record with the repository and the ledger stubbed. `held?` is whether origin's
    main holds the tip, and `design` the newest design (default `a-design`; pass nil for none).
    Returns [exit-code output calls], calls being the writes in the order made."
-  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design args owner]
+  [{:keys [held? standing closed? once-result fetch-fails? ws root append-fails? design args owner core]
     :or {design a-design owner [:nido "ws-1"]}}]
   (let [out   (java.io.StringWriter.)
         calls (atom [])
         tmp   (or root (str (fs/create-temp-dir)))]
     (binding [*out* out]
       (with-redefs [core/nido-root (constantly tmp)
+                    work/core-merged! (if core (core-answering core calls) work/core-merged!)
                     lifecycle/worktree-from-cwd (fn [g] g)
                     rcwd/project+ws-from-cwd (fn [_] owner)
                     rcwd/session-ws (if (fn? owner) owner (fn [_] owner))
@@ -317,9 +329,10 @@
    over the ledger `after` leaves behind it: [exit-code output calls]. `kept?` false drops what the
    first run kept, `held?` false has main not hold the commit, `merged` is the seq of a :merged the
    ledger holds, `queued?` has the first run a queued landing's, `short?` the first run given an
-   abbreviated commit, `fails?` has the named run's append of the :merged fail too. A :closed in
+   abbreviated commit, `fails?` has the named run's append of the :merged fail too, `shut?` its append of the close, `core` is what
+   the core answers the merge (`core-answering`). A :closed in
    `after` is the landing's own unless it says otherwise."
-  [{:keys [after kept? held? merged queued? short? fails? args] :or {kept? true held? true}}]
+  [{:keys [after kept? held? merged queued? short? fails? shut? args core] :or {kept? true held? true core :takes-it}}]
   (let [root  (str (fs/create-temp-dir))
         calls (atom [])
         first-run {:held? true :standing {:cleared? true} :root root :append-fails? true
@@ -343,19 +356,17 @@
                                        :merged (if merged [{:commit sha :seq merged}] [])
                                        :closed (for [e after :when (= :closed (:kind e))]
                                                  (merge {:outcome :done} (dissoc e :kind)))))
-                    cws/closure (fn [w] (let [e (last (filter (comp #{:closed :reopened :phase-gate} :kind) (:entries w)))]
-                                          (when (= :closed (:kind e)) e)))
                     cws/appending! (fn [p id f]
                                      (binding [*locked* true]
                                        (f {:w w :append! (fn [{:keys [kind] :as e} c]
-                                                           (when (and fails? (= :merged kind))
+                                                           (when (if (= :merged kind) fails? shut?)
                                                              (throw (ex-info "still full" {})))
                                                            (let [{:keys [outcome design] :as said} (read-string c)]
                                                              (swap! calls conj (if (= :closed kind)
                                                                                  [:close [p id outcome (:seq design)]]
                                                                                  [:append e said]))))})))
                     ;; the ledger may move once the lock is let go, so the merge is told under it
-                    land/record-merge-in-core! (fn [& _] (is *locked*) (swap! calls conj [:core]))
+                    work/core-merged! (fn [& args] (is *locked*) (apply (core-answering core calls) args))
                     cws/close! (fn [& _] (throw (ex-info "a close of its own lock" {})))]
         [(apply land/record (or args [":project" "nido" ":ws" "ws-1" ":commit" sha])) (str out) @calls]))))
 
@@ -405,50 +416,107 @@
         (is (= 0 (first (named))) "run again")
         (is (= [:merged :closed] (subvec (kinds) before)) "it writes nothing more")))))
 
-(deftest a-named-run-closes-over-an-append-that-fails-again
-  (doseq [[opts wrote said] [[{:after []} [:core :close] "is closed done all the same"]
-                             [{:after [{:kind :closed :seq 6}]} [] "was closed already"]
-                             [{:after [] :queued? true} [] "it stays open"]]]
-    (let [[code out calls] (named-run (assoc opts :fails? true))]
-      (is (= [1 wrote] [code (mapv first calls)]) "the close due is written, and the missing :merged is no success")
-      (is (str/includes? out "still full"))
-      (is (str/includes? out said))
-      (is (str/includes? out (str "bb nido:land:record :project nido :ws ws-1 :commit " sha))))))
+(def ^:private recordings
+  "What a recording writes, says and exits with, by where the ledger stands, whether the append of
+   the :merged works and whether the core takes the merge. REFUSED leaves nothing recorded, or
+   nothing a run may still write; INCOMPLETE leaves half, and names what writes the rest, if anything may."
+  (let [merged [{:kind :merged :seq 6}]
+        closed [{:kind :closed :seq 6}]]
+    ;; run, ledger, append works?, core → writes, word, exit code
+    [[:named {:after []}                         true  :takes-it [:append :core :close] "ok"         0]
+     [:named {:after []}                         false :takes-it [:core :close]         "INCOMPLETE" 1]
+     [:named {:after []}                         true  :refuses  [:append]              "INCOMPLETE" 1]
+     [:named {:after []}                         true  :away     [:append]              "INCOMPLETE" 1]
+     [:named {:after []}                         false :away     []                     "REFUSED"    1]
+     [:named {:after merged :merged 6}           true  :takes-it [:core :close]         "ok"         0]
+     [:named {:after merged :merged 6}           true  :away     []                     "INCOMPLETE" 1]
+     [:named {:after [] :queued? true}           true  :away     [:append]              "ok"         0]
+     [:named {:after [] :queued? true}           false :away     []                     "REFUSED"    1]
+     [:named {:after merged :merged 6 :queued? true} true :away  []                     "ok"         0]
+     [:named {:after closed}                     true  :away     [:append]              "ok"         0]
+     [:named {:after closed}                     false :away     []                     "INCOMPLETE" 1]
+     [:plain {}                                  true  :takes-it [:append :core :close] "ok"         0]
+     [:plain {}                                  false :takes-it [:core :close]         "ok"         0]
+     [:plain {}                                  true  :away     [:append :close]       "ok"         0]
+     [:plain {}                                  false :away     [:close]               "ok"         0]
+     [:plain {:closed? true}                     true  :takes-it []                     "REFUSED"    1]]))
+
+(deftest every-recording-writes-says-and-exits-as-the-table-has-it
+  (doseq [[run opts appends? core writes word exit :as row] recordings]
+    (let [[code out calls]
+          (if (= :named run)
+            (named-run (assoc opts :fails? (not appends?) :core core))
+            (record-run (assoc opts :held? true :standing {:cleared? true} :append-fails? (not appends?) :core core)))]
+      (is (= [writes exit] [(mapv first calls) code]) (pr-str row))
+      (is (= [word] (distinct (map second (re-seq #"land:record (ok|INCOMPLETE|REFUSED) ·" out)))) (pr-str row out))
+      (when (or (and (= "INCOMPLETE" word) (seq writes)) (and (= :named run) (not appends?)))
+        (is (str/includes? out (str "bb nido:land:record :project nido :ws ws-1 :commit " sha))
+            "names the run that completes it")))))
+
+(def ^:private standings
+  "What a named run answers by what the ledger holds of the landing and whether work followed it:
+   [:merged held?, the close since, work since?] → writes, word, exit code; `:queued` is that where a
+   queued landing's differs, its close being the queue's."
+  {[true  nil      false] {:run [[:core :close] "ok" 0] :queued [[] "ok" 0]}
+   [true  nil      true]  {:run [[] "INCOMPLETE" 1]     :queued [[] "ok" 0]}
+   [true  :own     false] {:run [[] "ok" 0]}
+   [true  :own     true]  {:run [[] "ok" 0]}
+   [true  :another false] {:run [[] "ok" 0]}
+   [true  :another true]  {:run [[] "ok" 0]}
+   [false nil      false] {:run [[:append :core :close] "ok" 0] :queued [[:append] "ok" 0]}
+   [false nil      true]  {:run [[] "REFUSED" 1]}
+   [false :own     false] {:run [[:append] "ok" 0]}
+   [false :own     true]  {:run [[] "INCOMPLETE" 1]}
+   [false :another false] {:run [[] "INCOMPLETE" 1]}
+   [false :another true]  {:run [[] "INCOMPLETE" 1]}})
+
+(deftest a-named-run-answers-every-standing-of-the-ledger
+  (is (= (set (for [m [true false] c [nil :own :another] l [true false]] [m c l])) (set (keys standings))))
+  (doseq [[[held? close later?] {:keys [run queued]}] standings
+          queued?      [false true]
+          closed       (case close
+                         nil      [nil]
+                         :own     [{:kind :closed}]
+                         :another [{:kind :closed :outcome :dismissed} {:kind :closed :by :person}
+                                   {:kind :closed :design {:seq 9}}])
+          [work & since] (if later?
+                           (into [[[{:kind :design}] nil]]
+                                 (when closed [[nil [{:kind :reopened}]]
+                                               [nil [{:kind :reopened} {:kind :closed :outcome :dismissed}]]]))
+                           [[nil nil]])
+          :let [entries (->> (concat (when held? [{:kind :merged}]) work (when closed [closed]) (first since))
+                             (map-indexed (fn [i e] (assoc e :seq (+ 6 i)))) vec)
+                [code out calls] (named-run (cond-> {:after entries :queued? queued?} held? (assoc :merged 6)))
+                [writes word exit] (or (when queued? queued) run)
+                said (pr-str entries queued? out)]]
+    (is (= [writes exit] [(mapv first calls) code]) said)
+    (is (= [word] (map second (re-seq #"land:record (ok|INCOMPLETE|REFUSED) ·" out))) said)
+    (is (= (pos? exit) (str/includes? out "no run can write")) said)
+    (is (= (and (pos? exit) (nil? closed) (not queued?))
+           (str/includes? out "bb nido:workstream:close :project nido :ws-id ws-1 :outcome done"))
+        (str "names the verb that closes a workstream work left open: " said))))
+
+(deftest a-close-that-could-not-be-appended-is-written-by-the-next-named-run
+  (let [[code out calls] (named-run {:after [] :shut? true})]
+    (is (= [1 [:append :core]] [code (mapv first calls)]))
+    (is (str/includes? out "land:record INCOMPLETE"))
+    (is (str/includes? out (str "bb nido:land:record :project nido :ws ws-1 :commit " sha)))))
+
+(deftest a-close-the-core-did-not-take-is-written-by-the-next-named-run
+  (let [[_ out calls] (named-run {:after [] :core :away})]
+    (is (= [:append] (mapv first calls)))
+    (is (str/includes? out "the core did not take the merge, so the close is not written")))
+  (let [[code _ calls] (named-run {:after [{:kind :merged :seq 6}] :merged 6})]
+    (is (= [0 [:core :close]] [code (mapv first calls)]))))
 
 (deftest a-named-run-never-writes-a-second-record-of-one-landing
   (let [[code _ calls] (named-run {:merged 6 :after [{:kind :merged :seq 6} {:kind :closed :seq 7}]})]
     (is (= [0 []] [code calls])))
   (let [[code _ calls] (named-run {:merged 6 :after [{:kind :merged :seq 6}]})]
-    (is (= [0 [:core :close]] [code (mapv first calls)]) "only the close was missing"))
-  (doseq [since [[{:kind :closed :seq 7} {:kind :reopened :seq 8}]
-                 [{:kind :design :seq 7} {:kind :closed :seq 8 :by :person}]]]
-    (let [[code out calls] (named-run {:merged 6 :after (into [{:kind :merged :seq 6}] since)})]
-      (is (= [0 []] [code calls]) "closed since, whatever came after")
-      (is (str/includes? out "already on the ledger")))))
-
-(deftest a-named-run-says-which-close-a-ledger-that-moved-on-leaves-undone
-  (doseq [since [[{:kind :design :seq 7}]
-                 [{:kind :closed :seq 7 :outcome :dismissed} {:kind :reopened :seq 8}]]]
-    (let [[code out calls] (named-run {:merged 6 :after (into [{:kind :merged :seq 6}] since)})]
-      (is (= [1 []] [code calls]) "work since is not closed over, and the close never written is no success")
-      (is (str/includes? out "never closed for it"))
-      (is (str/includes? out "bb nido:workstream:close :project nido :ws-id ws-1 :outcome done"))))
-  (testing "with the :merged missing too"
-    (let [[code out calls] (named-run {:after [{:kind :design :seq 6}]})]
-      (is (= [1 []] [code calls]))
-      (is (str/includes? out "nor the close it was due be written"))))
-  (testing "a queued landing's close is the core's to write"
-    (let [[code out calls] (named-run {:queued? true :merged 6 :after [{:kind :merged :seq 6} {:kind :design :seq 7}]})]
-      (is (= [0 []] [code calls]))
-      (is (str/includes? out "its close being the landing queue's")))))
+    (is (= [0 [:core :close]] [code (mapv first calls)]) "only the close was missing")))
 
 (deftest a-named-run-that-can-show-no-landing-writes-nothing
-  (doseq [[why opts said] [["work followed the close" {:after [{:kind :closed :seq 6} {:kind :reopened :seq 7}]} "moved on"]
-                           ["work came before any close" {:after [{:kind :design :seq 6} {:kind :closed :seq 7}]} "moved on"]
-                           ["it was dismissed instead" {:after [{:kind :closed :seq 6 :outcome :dismissed}]} "moved on"]
-                           ["a person closed it as done" {:after [{:kind :closed :seq 6 :by :person}]} "moved on"]
-                           ["another plan's phase closed it" {:after [{:kind :closed :seq 6 :design {:seq 9}}]} "moved on"]
-                           ["nothing was kept" {:kept? false} "kept no landing"]
+  (doseq [[why opts said] [["nothing was kept" {:kept? false} "kept no landing"]
                            ["main does not hold it" {:held? false} "does not hold"]
                            ["no such workstream" {:args [":project" "nido" ":ws" "ws-9" ":commit" sha]} "no workstream ws-9"]
                            ["no such project" {:args [":project" "other" ":ws" "ws-1" ":commit" sha]} "no checkout for other"]
