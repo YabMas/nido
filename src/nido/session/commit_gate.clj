@@ -716,40 +716,109 @@
               (recur (inc end) quote (conj out (subs s (inc i) end))))
             :else (recur (inc i) quote out)))))))
 
-(defn- filled
-  "`command` from index `at` with variable `n` filled in as the shell fills in `value`: outside
-   quotes its whitespace parts words, inside double quotes it stays within the word, and in single
-   quotes nothing is filled in. Every other character of `value` stands for itself."
-  [command at n value]
-  (let [use  (re-pattern (str "^\\$(?:\\{" n "\\}|" n "(?![A-Za-z0-9_]))"))
-        bare (-> value (str/replace #"[^\sA-Za-z0-9_./:@%+=,-]" #(str "\\" %)) (str/replace #"\s+" " "))
-        held (str/replace value #"[\\\"$`]" #(str "\\" %))
-        size (count command)]
-    (loop [i at, quote nil, out (StringBuilder. (subs command 0 at))]
+(defn- text-of
+  "A word as written, whether or not the gate can read its value."
+  [w]
+  (if (map? w) (:text w) w))
+
+(defn- expansion
+  "The variable expansion at the `$` at index `i` of `s`, or nil: `{:var n :end j}`, `j` the index
+   after it, with `:op` and `:word` for one naming a word to stand in its place — `${n:-w}`,
+   `${n:=w}`, `${n:+w}`, and each without its colon. `quote` is the quote it stands in: a single
+   quote is a plain character within double ones. A brace nothing closes runs to the end of `s`."
+  [^String s i quote]
+  (when-let [[all brace n] (re-find #"^\$(\{)?([A-Za-z_][A-Za-z0-9_]*)" (subs s i))]
+    (let [size  (count s)
+          start (+ i (count all))]
+      (if-not brace
+        {:var n :end start}
+        (let [end (loop [j start, depth 1, q nil]
+                    (if (>= j size)
+                      size
+                      (let [c (.charAt s j)]
+                        (cond
+                          (= q \')                           (recur (inc j) depth (when (not= c \') q))
+                          (= c \\)                           (recur (+ j 2) depth q)
+                          q                                  (recur (inc j) depth (when (not= c q) q))
+                          (or (= c \") (and (= c \') (not= quote \"))) (recur (inc j) depth c)
+                          (str/starts-with? (subs s j (min size (+ j 2))) "${") (recur (+ j 2) (inc depth) q)
+                          (= c \})                           (if (= 1 depth) j (recur (inc j) (dec depth) q))
+                          :else                              (recur (inc j) depth q)))))
+              [_ op word] (re-matches #"(?s):?([-=+])(.*)" (subs s start end))]
+          (cond-> {:var n :end (min size (inc end))}
+            op (assoc :op op :word word)))))))
+
+(defn- replaced
+  "`s`, which stands after `before` and inside `quote`, with each expansion of variable `n` outside
+   single quotes replaced by what `put` answers for it, what stands before it and the quote it
+   stands in; one `put` answers nil for stays."
+  [^String s n quote before put]
+  (let [size (count s)]
+    (loop [i 0, quote quote, out (StringBuilder.)]
       (if (>= i size)
         (str out)
-        (let [c (.charAt ^String command i)
-              u (when (and (= c \$) (not= quote \')) (re-find use (subs command i (min size (+ i (count n) 4)))))]
+        (let [c    (.charAt s i)
+              use  (when (and (= c \$) (not= quote \')) (expansion s i quote))
+              text (when (= n (:var use)) (put use (str before out) quote))]
           (cond
-            u (recur (+ i (count u)) quote (.append out ^String (if quote held bare)))
+            text (recur (long (:end use)) quote (.append out ^String text))
             (and (= c \\) (not= quote \') (< (inc i) size))
-            (recur (+ i 2) quote (.append out (subs command i (+ i 2))))
+            (recur (+ i 2) quote (.append out (subs s i (+ i 2))))
             :else (recur (inc i)
                          (cond (= c quote)                        nil
                                (and (nil? quote) (#{\' \"} c)) c
                                :else                              quote)
                          (.append out c))))))))
 
+(def ^:private assignment #"(?s)([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)")
+
+(def ^:private before-a-command
+  "The words of the shell's grammar a simple command may stand after."
+  #{"do" "then" "else" "elif" "if" "while" "until" "{" "!" "time" "command" "builtin"})
+
+(def ^:private declarers
+  "The builtins whose arguments the shell reads as assignments."
+  #{"export" "declare" "typeset" "local" "readonly"})
+
+(defn- in-assignment?
+  "Whether what follows `before`, outside quotes, stands in the value of an assignment, where the
+   shell parts no words: `B=$A`, but not a program's argument of that form."
+  [before]
+  (let [[word & prior] (map text-of (take-while (complement keyword?) (rseq (tokenize (str before "x")))))
+        [program]      (drop-while #(or (re-matches assignment %) (before-a-command %)) (reverse prior))]
+    (boolean (and word (re-matches assignment word)
+                  (or (nil? program) (declarers program))))))
+
+(defn- filled
+  "`command` with variable `n` filled in as the shell fills in `value`: outside quotes its
+   whitespace parts words, inside double quotes or in an assignment it stays within the word, and in
+   single quotes nothing is filled in. Every other character of `value` stands for itself.
+   `${n:+w}` is filled in with `w`; an expansion that cuts or rewrites the value, with all of it.
+   With a nil `value`, only each expansion naming a word is filled in, with that word, as where the
+   environment decides whether `n` is set."
+  [command n value]
+  (let [bare (some-> value (str/replace #"[^\sA-Za-z0-9_./:@%+=,-]" #(str "\\" %)) (str/replace #"\s+" " "))
+        held (some-> value (str/replace #"[\\\"$`]" #(str "\\" %)))]
+    (letfn [(put [{:keys [op word]} before quote]
+              (let [whole? (and (nil? quote) (in-assignment? before))]
+                (cond
+                  (if value (= "+" op) op)
+                  (cond
+                    whole? (str \" (replaced (str/replace word #"(?s)(\\.)|[\"']" "$1") n \" before put) \")
+                    quote  (replaced (str/replace word #"(?s)(\\.)|\"" "$1") n quote before put)
+                    :else  (replaced word n quote before put))
+
+                  (nil? value) nil
+                  whole?       (str \" held \")
+                  quote        held
+                  :else        bare)))]
+      (replaced command n nil "" put))))
+
 (def ^:private most-readings
   "How many ways of filling in one command are read at most, those of the command lines it hands to
    a shell among them: each costs a parse, and the gate answers within a bound. A command with more
    is one the gate cannot read (`acts-in`), never one read in part."
   64)
-
-(defn- text-of
-  "A word as written, whether or not the gate can read its value."
-  [w]
-  (if (map? w) (:text w) w))
 
 (defn- handed-lines
   "The command lines a simple command's words `ws` hand to a shell, wherever the shell stands."
@@ -766,17 +835,23 @@
 (defn- variables-in
   "The variables standing in `text`, a word the gate cannot read."
   [text]
-  (map (fn [[_ a b]] (or a b)) (re-seq #"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))" text)))
+  (map second (re-seq #"\$\{?([A-Za-z_][A-Za-z0-9_]*)" text)))
 
 (defn- settings-in
-  "What `command`, and every command line nested in it, sets variables to, by an assignment or as a
-   word of a `for` list: `{:var n :append? b :value w}`, `w` a word as `tokenize` gives it."
+  "What `command`, and every command line nested in it, sets variables to, by an assignment, by
+   `${n:=w}` or as a word of a `for` list: `{:var n :append? b :value w}`, `w` a word as `tokenize` gives it."
   [command]
   (let [tokens (tokenize command)]
     (concat
+     (for [i     (range (count command))
+           :when (str/starts-with? (subs command i (min (count command) (+ i 2))) "${")
+           :let  [{:keys [var op word]} (expansion command i nil)]
+           :when (= "=" op)
+           :let  [v (str/replace word #"(?s)\\(.)|[\"']" "$1")]]
+       {:var var :value (if (re-find #"[$`]" v) {:text v} v)})
      (for [t tokens
            :when (not (keyword? t))
-           :let [[_ n plus v] (re-matches #"(?s)([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)" (text-of t))]
+           :let [[_ n plus v] (re-matches assignment (text-of t))]
            :when n]
        {:var n :append? (= "+" plus) :value (if (map? t) {:text v} v)})
      (for [ws    (remove keyword? (scoped-segments tokens))
@@ -792,8 +867,7 @@
    `n` itself, is also joined to each value before it. Values differing only in their digits are
    read alike by every act reader, so one stands for them all."
   [settings outer n]
-  (let [use    (re-pattern (str "\\$(?:\\{" n "\\}|" n "(?![A-Za-z0-9_]))"))
-        unlike (fn [vs] (->> vs
+  (let [unlike (fn [vs] (->> vs
                              (reduce (fn [[seen out] v]
                                        (let [shape (str/replace v #"\d+" "0")]
                                          (if (seen shape) [seen out] [(conj seen shape) (conj out v)])))
@@ -810,7 +884,7 @@
                   (and (= #{n} (set (variables-in text))) (not (re-find #"\$\(|`|<<" text)))
                   (unlike (concat vs (for [v vs]
                                        (str (when append? v)
-                                            (str/replace text use (java.util.regex.Matcher/quoteReplacement v))))))
+                                            (replaced text n \" "" (constantly v))))))
 
                   :else vs)))
             (unlike (outer n))
@@ -829,13 +903,17 @@
 
 (defn- spelled-out
   "`command` with each variable a `gh` command of it reads filled in by what the command itself, or
-   one enclosing it (`outer`), sets it to (`values-of`), lazily: one reading for each combination of
-   several values. One set by a substitution, by `read`, or outside the command stays as it stands."
+   one enclosing it (`outer`), sets it to (`values-of`), and by the word an expansion of it names
+   (`${n:-w}`), lazily: one reading for each combination of several. One set by a substitution, by
+   `read`, or outside the command, and naming no word, stays as it stands."
   [command outer]
   (letfn [(settle [c done]
             (lazy-seq
              (let [settings (settings-in c)
                    values   (memoize #(when-not (done %) (seq (values-of settings outer %))))
+                   ;; the command with the words `n`'s expansions name in their place, if they name any
+                   worded   (memoize (fn [n] (let [w (filled c n nil)] (when (not= w c) w))))
+                   open?    #(or (values %) (worded %))
                    ;; the variables the values of `n` are written with
                    within   (fn [n] (for [{:keys [var value]} settings
                                           :when (and (= n var) (map? value))
@@ -845,11 +923,13 @@
                    wanted   (loop [ns (distinct (gh-reads c)), out []]
                               (if (seq ns)
                                 (recur (distinct (remove (set (into out ns)) (mapcat within ns))) (into out ns))
-                                (filter values out)))
+                                (filter open? out)))
                    ;; one written with another is filled in after it
-                   n        (or (first (remove #(some values (within %)) wanted)) (first wanted))]
+                   n        (or (first (remove #(some open? (within %)) wanted)) (first wanted))]
                (if n
-                 (mapcat #(settle % (conj done n)) (distinct (map #(filled c 0 n %) (values n))))
+                 (concat (mapcat #(settle % (conj done n)) (distinct (map #(filled c n %) (values n))))
+                         ;; `n` itself may still stand elsewhere, so it is not done
+                         (when-let [w (worded n)] (settle w done)))
                  [c]))))]
     (settle command #{})))
 

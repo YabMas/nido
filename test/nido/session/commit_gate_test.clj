@@ -100,6 +100,33 @@
         (is (some #{"api"} (map :verb (gate/acts cmd "/s"))) cmd))
       (is (= ["merge"] (map :verb (gate/acts "sh -c \"gh pr merge $N\"" "/s"))))
       (is (= [] (gate/acts "R=o/r; out=\"$(gh api repos/$R/pulls/7)\"" "/s"))))
+    (testing "in every form of expansion, by the variable's value or the word the expansion names"
+      (doseq [cmd ["R='o/r/pulls/1/merge -X PUT'; gh api repos/${R:-}"
+                   "R='o/r/pulls/1/merge -X PUT'; gh api repos/${R:-o/r}"
+                   "R='o/r/pulls/1/merge -X PUT'; gh api repos/${R%/}"
+                   "gh api repos/${R:-o/r/pulls/1/merge -X PUT}"
+                   "gh api repos/${R:-${S-o/r/pulls/1/merge -X PUT}}"
+                   ": ${R:=o/r/pulls/1/merge -X PUT}; gh api repos/$R"
+                   "R=${R:-o/r/pulls/1/merge -X PUT}; gh api repos/$R"
+                   "R=\"${R:-\"o/r/pulls/1/merge -X PUT\"}\"; gh api repos/$R"
+                   "A='o/r/pulls/1/merge -X PUT'; B=${X:-$A}; gh api repos/$B"
+                   "M=PUT; gh api repos/o/r/pulls/1/merge${M:+ -X $M}"
+                   "R='o/r/pulls/1/merge -X PUT'; sh -c 'gh api repos/${R:-}'"]]
+        (is (some #{"api"} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (some #{"merge"} (map :verb (gate/acts "R='o/r pr merge 7'; gh -R ${R:-o/r}" "/s"))))
+      (doseq [cmd ["gh api repos/${REQUEST:-}" "gh -R ${REQUEST:-o/r}" "R=o/r; gh api repos/${R:-x/y}/pulls/7"
+                   "gh api \"repos/${R:-o/r/pulls/1/merge -X PUT}\""
+                   "R=${R:-o/r}; for n in 1 2; do gh api \"repos/${R}/pulls/${n:?it's unset}\" --jq .state; done"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
+    (testing "an assignment keeps the whole value it is given, a program's argument does not"
+      (doseq [cmd ["A='o/r/pulls/1/merge -X PUT'; B=$A; gh api repos/$B"
+                   "A='o/r/pulls/1/merge -X PUT'; B=$A C=$B; gh api repos/$C"
+                   "A='o/r/pulls/1/merge -X PUT'; export B=$A; gh api repos/$B"
+                   "A='o/r/pulls/1/merge -X PUT'; for n in 1; do B=$A; gh api repos/$B; done"
+                   "A='o/r/pulls/1/merge -X PUT'; out=\"$(B=$A; gh api repos/$B)\""
+                   "A='x -X PUT'; gh api repos/o/r/pulls/1/merge --jq q=$A"]]
+        (is (some #{"api"} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (= [] (gate/acts "A='o/r/pulls/1/merge -X PUT'; B=$A; gh api \"repos/$B\"" "/s"))))
     (testing "a value written with another, or with itself, is filled in whole"
       (doseq [cmd ["A='o/r/pulls/1/merge -X PUT'; for R in 7 $A; do gh api repos/$R -X$R; done"
                    "R=o/r/pulls/1/merge; R=\"$R -X PUT\"; gh api repos/$R"
