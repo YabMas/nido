@@ -18,6 +18,8 @@
                    and no failed start
      :status       the pipeline's status of it
      :standing-of  a function of a design record, how that design stands
+     :claim-landing a function of a :design's seq, how the claim that design holds stands on the
+                   project's main, for a drain whose claim waits on the person
      :open-slice?  whether a slice of it is open, for a drain
      :claim        the claim its running turn holds
      :queued       its change in the landing queue with its place there, nil when it has none there
@@ -349,6 +351,21 @@
   [ledger standing-of]
   (phase/progress (standing-design ledger standing-of) (:entries ledger)))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe ifn?] [:maybe :map]] [:maybe :map]]}
+  place-claim
+  "`position`, with what a claim waiting on the person takes from the project's main: the
+   :claim-landing it has there — what `claim-landing` answers of the :design's seq — and, while main
+   does not state it yet (:missing) or could not be read (:unread), its landing as the next move,
+   since the person has nothing to approve until then. Any other position as it is, and so is a
+   claim's where no `claim-landing` was handed in."
+  [claim-landing position]
+  (if (and claim-landing (= :claim-proposed (:at position)))
+    (let [{:keys [standing] :as landing} (claim-landing (:placed-by position))]
+      (cond-> (assoc position :claim-landing landing)
+        (= :missing standing) (assoc :next {:stage :land-claim :mode :authoring})
+        (= :unread standing)  (assoc :next {:stage :land-claim :mode :mechanical})))
+    position))
+
 (defn ^{:malli/schema [:=> [:cat :map :map :any] :map]}
   with-status
   "A spine row with its band, position and coordination.
@@ -378,7 +395,7 @@
    workstreams sit on a board and nearly all are settled and drawn nowhere, so skipping it is
    what keeps a refresh to the rows a person can see. It is still SHOWN, with status's position,
    when it is dismissed or a pane is open on it (`whole?`)."
-  [{:keys [ledger status standing-of queued] :as in} row whole?]
+  [{:keys [ledger status standing-of queued claim-landing] :as in} row whole?]
   (let [{:keys [core] :as in} (heard in)
         queued  (when (get-in core [:state :queued-landing]) (force queued))
         closed  (standing/closure ledger)
@@ -424,7 +441,7 @@
                                (if (and core-at (#{:triage :ready} b)) :in-progress b)))
             ;; The one position the row is placed at: the observation's owed-by and landing
             ;; are read off it, never off the unplaced status.
-            placed   (cond-> (or core-at pos)
+            placed   (cond-> (or core-at (place-claim claim-landing pos))
                        ;; Past the spine, as a landing is: a :published change's own stage is the
                        ;; review it owes, which the standing Land goes on from.
                        landing? (assoc :at :land-granted :stage nil
@@ -547,10 +564,16 @@
    record (`ask-inputs`). nil when the position owes the person nothing."
   [{:keys [project record ledger]} row]
   (when-let [owed (card/awaiting-human (:position row))]
-    (let [report  (cond-> (try (answered-report ledger (latest-report record ledger) (:position row))
+    (let [{:keys [standing generics commits]} (get-in row [:position :claim-landing])
+          several? (= :several standing)
+          report  (cond-> (try (answered-report ledger (latest-report record ledger) (:position row))
                                (catch Exception _ nil))
                     ;; The refusals in a row, each in its words, which the card quotes.
-                    (= :answer-refusal owed) (assoc :refusal (get-in row [:position :refusal])))
+                    (= :answer-refusal owed) (assoc :refusal (get-in row [:position :refusal]))
+                    ;; The claim in the words approving it takes, or the commits that could be it.
+                    (= :approve-claim owed)  (assoc :claim      generics
+                                                    :candidates (when several? commits)
+                                                    :drain      {:project project :ws-id (:ws-id row)}))
           ;; The actions are the owed move's, never the board band's: a triage verdict is
           ;; accepted as the triage band offers, and a cleared slice lands by its drain.
           actions (card/gate-actions (if (= :accept-triage owed) :triage (:stage row)) false (:origin row)
@@ -558,9 +581,12 @@
                                       :options        (:options report)
                                       :questions      (report/triage-questions report)
                                       :several?       (card/asks-several? report)
-                                      :awaiting       (if (= :slice-cleared (get-in row [:position :at]))
-                                                        :land-slice
-                                                        owed)
+                                      :awaiting       (cond
+                                                        (= :slice-cleared (get-in row [:position :at])) :land-slice
+                                                        ;; Main holds several commits that could be the
+                                                        ;; claim: a button that names none is refused.
+                                                        several? :name-the-commit
+                                                        :else owed)
                                       :gate-criterion (get-in row [:phase :exit :criterion])
                                       :seq            (:seq report)})]
       (assoc (card/card project row owed report nil actions)

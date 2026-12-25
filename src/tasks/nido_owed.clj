@@ -15,10 +15,10 @@
    never disagree about whether a person is holding something up, which is a
    stronger property than either of them checking for itself."
   (:require
-   [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.view.activity :as act]
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
    [nido.review.cwd :as rcwd]
@@ -32,7 +32,7 @@
    owes before activation.
 
    `:refusal` rides along at :landing-refused: the refusal that placed it, its words and how many
-   stand in a row (`pipeline/of`'s).
+   stand in a row (`pipeline/of`'s). The position is the one the board places (`work/position`).
 
    `:person` is a stage rather than a boolean because the two callers want
    different halves of it — a boundary wants to know THAT somebody does, a
@@ -42,7 +42,7 @@
    the same answer: a workstream somebody else is already advancing owes this
    caller nothing, whatever its position says."
   [project ws-id]
-  (let [position (pipeline/of project ws-id)]
+  (let [position (work/position project ws-id)]
     (cond->
      {:at      (:at position)
      :stage   (:stage (:next position))
@@ -64,8 +64,10 @@
   (cond
     held-by      (str "held by " held-by " — something is already advancing this"
                       " workstream; nothing is owed to you until it lets go")
-    ;; A refused landing is owed whether or not the recipe runs: the ledger alone places it.
-    (and (not activated?) (not= :landing-refused at))
+    ;; A refused landing is owed whether or not the recipe runs: the ledger alone places it. So is
+    ;; a decision only the person can make, which the board asks them for all the same.
+    (and (not activated?) (not= :landing-refused at)
+         (not (and person (contains? act/decided-regardless at))))
                  (str "not activated — a plain session: nothing is owed and nothing drives it."
                       " `nido activate` hands it nido's recipe"
                       (when stage (str ", which would start at " (name stage)))

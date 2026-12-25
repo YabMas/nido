@@ -280,3 +280,19 @@
              (:degraded (board/entry->report (-> (ledger/read-by :p "w" [{:seq 1 :kind :no-such :ext "edn"}] (constantly nil))
                                                  (ledger/with-text {1 "{}"}))
                                              {:seq 1 :kind :no-such :ext "edn"})))))))
+
+(deftest a-claim-waiting-on-the-person-is-placed-by-what-main-holds-of-it
+  ;; [unlanded-claim-is-no-ask]
+  (let [position {:at :claim-proposed :placed-by 3 :next {:stage :approve-claim :mode :human}}
+        placed   (fn [standing] (board/place-claim (fn [design] {:standing standing :design design}) position))]
+    (testing "one main does not state yet, or that could not be read, is not the person's to approve"
+      (is (= {:stage :land-claim :mode :authoring} (:next (placed :missing))))
+      (is (= {:stage :land-claim :mode :mechanical} (:next (placed :unread)))))
+    (testing "one main states, once or more than once, or that nido holds, is"
+      (doseq [standing [:landed :several :held]]
+        (is (= (:next position) (:next (placed standing))) (name standing))
+        (is (= {:standing standing :design 3} (:claim-landing (placed standing))) "asked of the design that placed it")))
+    (testing "any other position, and one no answer was handed in for, is as it was"
+      (is (= {:at :draining} (board/place-claim (fn [_] (throw (ex-info "asked" {}))) {:at :draining})))
+      (is (= position (board/place-claim nil position)))
+      (is (nil? (board/place-claim nil nil))))))

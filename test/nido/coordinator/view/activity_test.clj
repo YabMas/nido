@@ -265,9 +265,9 @@
                                            (nil? (:waits-on obs))
                                            (#{:agent :machine} (:owed-by obs))
                                            (or (:movable? obs) (and (:held? obs) (:activated? obs)))))))]
-   ["nothing not activated needs the person but the core — an ask, a failed start or a stall — or an Establish proposal awaiting their decision"
+   ["nothing not activated needs the person but the core — an ask, a failed start or a stall — or a position only they can decide: an Establish proposal, a drain's claim, recipe or close"
     (fn [obs a] (or (:activated? obs) (not (:needs-you a)) (= :asking (:kind (:core obs)))
-                    (= :establish-proposed (:at obs))
+                    (contains? #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted} (:at obs))
                     (= :start-failed (:failure obs)) (:stalled a)))]
    ["settled is settled"
     (fn [obs a] (or (not (:closed? obs)) (and (not (:needs-you a)) (not (:stalled a)) (nil? (:doing a))
@@ -300,3 +300,16 @@
             (let [[obs a] (first bad)]
               (str what " — violated by " (count bad) " observation(s), first " (pr-str obs)
                    " → " (pr-str a))))))))
+
+(deftest a-drain-s-decision-needs-the-person-whether-or-not-the-recipe-runs
+  ;; Each position only the person can decide answers as an Establish proposal does, which the
+  ;; whole product above covers.
+  (is (= #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted} act/decided-regardless))
+  (doseq [at    (disj act/decided-regardless :establish-proposed)
+          act?  [true false]
+          pause [true false]
+          core  [nil {:kind :working :turn "t"}]
+          :let  [obs {:closed? false :activated? act? :paused? pause :held? true :band :drained
+                      :owed-by :person :core core :at at}]]
+    (is (= (act/of (assoc obs :at :establish-proposed)) (act/of obs)) (pr-str obs))
+    (is (= (not pause) (:needs-you (act/of obs))) (pr-str obs))))

@@ -5,7 +5,6 @@
    claim is that it does nothing else."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.record.activity :as activity]
             [canvas.coordinator.work :as work]
             [fukan.common.typing.malli]))
@@ -33,7 +32,7 @@
      the two readers want different halves — a boundary wants to know THAT somebody does, a
      person wants to know WHAT — and nil already answers the first."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
-     :delegates [pipeline/of activity/read-live work/awaiting-human]})
+     :delegates [work/position activity/read-live work/awaiting-human]})
   (Operation owed-line
     "One line saying what is owed, read by a person and by a model alike — which is why it names
      the command as well as the stage. Pure over the answer."

@@ -20,6 +20,11 @@
   "What needing the person can be (`reading.activity/needs-categories`)."
   reading/needs-categories)
 
+(def decided-regardless
+  "The positions that owe the person a decision whether or not the recipe runs
+   (`reading.activity/decided-regardless`)."
+  reading/decided-regardless)
+
 (defn ^{:malli/schema [:=> [:cat :Observation] :Activity]}
   of
   "The workstream's activity, every facet of it from `obs` alone (`reading.activity/of`)."

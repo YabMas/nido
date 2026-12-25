@@ -686,6 +686,27 @@
             (is (= :ask (:needs g)))
             (is (= [act] (map :id (:actions g))) (str at " offers the act that makes its move"))))))))
 
+(deftest a-drain-whose-claim-nobody-lands-reads-stalled
+  ;; [unlanded-claim-is-no-ask]
+  (with-ws
+    (fn [c ws-id]
+      (let [standing (atom :missing)
+            seen     #(let [row (first (work/list-workstreams :brian)) g (first (work/gates :brian))]
+                        [(get-in row [:status :needs]) (boolean (get-in row [:status :stalled])) (mapv :id (:actions g))])]
+        (fake-core/seed! c :brian ws-id
+                         [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+        (with-redefs [pipeline/of (constantly {:at :claim-proposed :placed-by 1 :next {:stage :approve-claim :mode :human}})
+                      nido.coordinator.lane.drain/claim-landing (fn [& _] {:standing @standing})]
+          (doseq [s [:missing :unread]]
+            (reset! standing s)
+            (is (= [:system-error true [:wake]] (seen)) (str s ", with nothing at work on it")))
+          (reset! standing :landed)
+          (is (= [:ask false [:approve-claim]] (seen)) "on main, it is the person's to decide")
+          (reset! standing :missing)
+          (fake-core/seed! c :brian ws-id
+                           [{:command :start-job :job "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
+          (is (= [nil false []] (seen)) "while a turn runs, something is bringing it there"))))))
+
 (defn- as-slice-at
   "Call `f` with the workstream read as a drain slice placed at `at` on the slice recipe — the
    pipeline's own fold, so who owes it is read off the next move the slice recipe names."

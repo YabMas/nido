@@ -57,6 +57,9 @@
    :land-granted      "Landing"
    :release-candidate "Release candidate"
    :shipped           "Merged"
+   :claim-proposed    "Claim to approve"
+   :recipe-proposed   "Recipe to approve"
+   :drain-exhausted   "Nothing left to drain"
    :findings-open     "Findings open"
    :blocked           "Blocked"
    :premise-retracted "Premise retracted"
@@ -90,7 +93,11 @@
    :land                  "your landing"
    :clear-refusal         "clear the refusal and land again"
    :answer-refusal        "try again or send it back"
-   :accept-triage         "your triage call"})
+   :accept-triage         "your triage call"
+   :land-claim            "land the drain's claim on main"
+   :approve-claim         "your approval of the claim"
+   :approve-recipe        "your approval of the recipe"
+   :close-drain           "your close"})
 
 (declare needs-words)
 

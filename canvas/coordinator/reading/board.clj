@@ -74,10 +74,14 @@
     "Where a workstream is in its standing design's phase plan, nil when it has none that stands."
     {:signature [:=> [:catn [:ledger Ledger] [:standing-of ifn?]] [:maybe :map]]
      :delegates [standing/governing-design phase/progress]})
+  (Operation place-claim
+    "A position with how a claim waiting on the person stands on the project's main: its landing is
+     the next move while main does not state it yet, or could not be read."
+    {:signature [:=> [:catn [:claim-landing [:maybe ifn?]] [:position [:maybe :map]]] [:maybe :map]]})
   (Operation with-status "A row with its band, position, phase and coordination."
     {:signature [:=> [:catn [:in :map] [:row :map] [:whole? :any]] :map]
      :delegates [standing/closure finished? row-settled? observation activity/of coordination
-                 pipeline/owed-by phase-progress]})
+                 place-claim pipeline/owed-by phase-progress]})
   (Operation workstream-row
     "What a workstream is and where it came from; where it sits is `with-status`'s."
     {:signature [:=> [:catn [:in :map]] WorkstreamRow]

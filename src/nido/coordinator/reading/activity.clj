@@ -25,9 +25,8 @@
      :owed-by    who the position owes the next move to — :person :agent :machine :nobody.
      :activated? its position owes moves: nido's recipe runs on it (a person activated it), or it
                  stands at a refused landing, which its ledger places whether or not the recipe runs.
-     :at         the position it sits at. :establish-proposed owes the person its confirmation
-                 whether or not the recipe runs on it: an Establish workstream closed by its own
-                 landing is not activated, and still waits on them.
+     :at         the position it sits at. The `decided-regardless` positions owe the person their
+                 decision whether or not the recipe runs on it.
      :landing?   the move the position owes is the :land stage — a release candidate's landing
                  — so a person's need of it is said as a landing, not a
                  question.
@@ -193,6 +192,14 @@
           [:needs-you [:= false]]
           [:needs :nil]]]]])
 
+;; ── Whose move it is ────────────────────────────────────────────────────────
+
+(def decided-regardless
+  "The positions that owe the person a decision whether or not nido's recipe runs on the
+   workstream, since only they can make it: an Establish workstream's proposed outcome — closed by
+   its own landing, it is not activated — and a drain's claim, its recipe and its close."
+  #{:establish-proposed :claim-proposed :recipe-proposed :drain-exhausted})
+
 ;; ── The function ────────────────────────────────────────────────────────────
 
 (def ^:private merge-queued
@@ -243,13 +250,14 @@
       :needs-you  the person owes the next move: the core asks them; a failure only they clear
                   (`:failure`) stands — a failed start only while the core does nothing and no
                   pause stands; the position of an unpaused workstream, activated or at
-                  :establish-proposed, owes them a move; or it is stalled. One answer from every source, so a blocker the ledger
+                  a `decided-regardless` position, owes them a move; or it is stalled. One answer from every source, so a blocker the ledger
                   holds, a landing waiting on Land, a stopped conductor and a stall all put the
                   workstream on Needs you.
       :needs      which of `needs-categories` it is, exactly while :needs-you, else nil: a
                   failure outranks an ask, which outranks a landing; a stall is a :system-error
       :owed-by    :person exactly when it needs you; else the position's, a position's :person
-                  that nothing makes theirs (not activated and not :establish-proposed, or
+                  that nothing makes theirs (not activated and not at a
+                  `decided-regardless` position, or
                   paused) reading :nobody
       :paused     a person's pause stands
       :stalled    the core is its mover and nothing will move it: the core holds it with the
@@ -285,7 +293,7 @@
                          :conductor-stopped asking?
                          :start-failed      (and (nil? core) (not paused))
                          false))
-        persons?  (and (not closed?) (or activated? (= :establish-proposed at)) (not paused)
+        persons?  (and (not closed?) (or activated? (contains? decided-regardless at)) (not paused)
                        (= :person owed-by))
         stalled   (boolean (and (not closed?) (or (and held? activated?) movable?)
                                 (nil? core) (nil? doing) (not paused) (not failed?)

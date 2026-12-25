@@ -6,7 +6,7 @@
    NAMES NO STAGE. Every other way into this pipeline takes one as an argument —
    `bb nido:review:design` says which round it wants before anything has looked
    at the workstream — so a verb is an unchecked assertion about state.
-   Here the caller says which workstream and `pipeline/of` says what is due; a
+   Here the caller says which workstream and `work/position` says what is due; a
    live round is followed, and what is owed is said with who runs it."
   (:require
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -179,7 +179,7 @@
   [project ws-id _cwd]
   (if-let [holder (activity/read-live project ws-id)]
     (follow-holder! project ws-id holder)
-    (let [position (pipeline/of project ws-id)
+    (let [position (work/position project ws-id)
           skip     (owed position)]
       (run! println (skip-lines project ws-id position {:skip skip}))
       skip)))

@@ -11,6 +11,7 @@
             [canvas.coordinator.record.activity :as activity]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.coordinator.work :as work]
             [fukan.common.typing.malli]))
 
 (Module nido-attach
@@ -57,7 +58,7 @@
   (Operation attach!
     "Follow what is live, or say what is owed, for the workstream the caller is standing in."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:cwd Path]] :any]
-     :delegates [activity/read-live follow-holder! skip-lines]})
+     :delegates [activity/read-live work/position follow-holder! skip-lines]})
   (Operation attach-cmd*
     "Resolve the workstream from where the caller is standing, then attach THERE — the resolved
      worktree is what a chosen stage runs against, not merely how the workstream was found.

@@ -268,6 +268,25 @@
   [project ws-id]
   (wcore/held-ws project ws-id))
 
+;; How a drain's waiting claim stands on main, and in what words: the project's own history,
+;; outside the core.
+(replica/outside! ::claim-landing
+  (fn [project ws-id design] (drain-lane/claim-landing project ws-id design)))
+
+(defn- claim-landing
+  "How the claim drain `ws-id` holds at :design seq `design` stands on main, read through the copy
+   (`::claim-landing`), so what is computed from it is computed again once main's answer changes."
+  [project ws-id design]
+  (replica/observed [::claim-landing project ws-id design]))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
+  position
+  "Where workstream `ws-id` stands and whose move is next, as `pipeline/of` places it by its records,
+   with a claim waiting on the person placed by what the project's main holds of it, as its board
+   row is (`board/place-claim`): nobody is asked to approve one main does not state."
+  [project ws-id]
+  (board/place-claim #(claim-landing project ws-id %) (pipeline/of project ws-id)))
+
 ;; What a row says — its band, who owes it, whether anything runs, the card it puts on Needs you — is
 ;; one reading, `nido.coordinator.reading.board`, over what is fetched for it here, because this is the
 ;; band that reaches every source it takes (records and the core).
@@ -339,7 +358,8 @@
          :ledger      (entry/ledger-of project ws-id w)
          :sessions    (delay (cws/sessions project ws-id))
          :status      (delay (pipeline/status project ws-id))
-         :standing-of #(standing/of-design project ws-id %)))
+         :standing-of #(standing/of-design project ws-id %)
+         :claim-landing #(claim-landing project ws-id %)))
 
 (defn- observation
   "Workstream `ws-id`'s `act/Observation` (`reading.board/observation`): the record facts `facts`
@@ -1144,7 +1164,7 @@
            ;; moment, and a heading clamped back to the approval above an arc
            ;; that still called implementation done is exactly the disagreement
            ;; the clamp exists to remove.
-           position (or (:position row) (pipeline/of project ws-id))
+           position (or (:position row) (position project ws-id))
            ;; The QA reading rides on `of`'s answer; a position the core placed carries none, so
            ;; it is asked for — the arc draws the :qa stage by it.
            position (cond-> position
@@ -4592,7 +4612,9 @@
                               closed? (board/row-settled? (entry/ledger-of project id w)
                                                           (some-> w cws/closure)
                                                           (get-in cw [:state :closed?]))
-                              facts   (when-not closed? (pipeline/status project id))]
+                              st      (when-not closed? (pipeline/status project id))
+                              placed  (board/place-claim #(claim-landing project id %) (:position st))
+                              facts   (when st (assoc st :position placed :owed-by (pipeline/owed-by placed)))]
                           (act/of (observation project id cw closed? :drained facts)))
                         (catch Throwable _ nil))]]
           [id (cond-> {:engagement (or (:engagement a) :settled)}

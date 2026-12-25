@@ -101,6 +101,10 @@
           "otherwise it waits on the ledger for whoever takes the workstream up next."))
    (case id
      :assert-gate  "Records what you observed as the gate's evidence and opens the next phase."
+     :approve-claim  (str "Makes the claim part of the project's design. The coordinator then "
+                          "proposes a recipe, which comes to you as well.")
+     :approve-recipe "The coordinator plans the drain's slices by this recipe."
+     :close-drain    "Ends the drain. Its coordinator runs no more."
      :apply        (case answers
                      :proposal  "Accepts the proposal and files it as a ticket."
                      :questions (str "Accepts the triage verdict with the fixes you chose and writes it to "
@@ -289,6 +293,35 @@
                      " refusals in a row — try again, or send it back for rework?"))
     :context  (fn [{:keys [refusal]}]
                 (apply non-blank (map #(str "Refused: " (:words %)) (:row refusal))))}
+
+   ;; A drain's moves: its claim (the :design, with the claim in the words main or the held design
+   ;; states it, `work/ledger-gate`), its recipe proposal, its close (over its census).
+   :approve-claim
+   {:record   (fn [report _ _] report)
+    ;; With several commits on main that could be it, no button can say which: the card asks for it.
+    :question (fn [{:keys [candidates]}]
+                (if (seq candidates)
+                  "Say which commit holds this drain's claim"
+                  "Approve this drain's claim as the project's design?"))
+    :context  (fn [{:keys [claim candidates drain summary] :as record}]
+                (-> (if (seq candidates)
+                      [(str "Main holds " (count candidates) " commits that could be the claim: "
+                            (str/join ", " (map #(subs % 0 (min 12 (count %))) candidates))
+                            ". Nido cannot tell which one is meant, so approve the right one on the command line:")
+                       (str "```\nnido drain:claim :project " (name (:project drain)) " :drain " (:ws-id drain)
+                            " :design " (:seq record) " :commit <commit>\n```")]
+                      (mapv (fn [{:keys [says held-by]}] (str "“" says "” — held by " held-by ".")) claim))
+                    (conj summary)))}
+
+   :approve-recipe
+   {:record   (fn [report _ _] report)
+    :question (fn [_] "Approve the recipe proposed for this drain?")
+    :context  (fn [{:keys [reason]}] (non-blank reason))}
+
+   :close-drain
+   {:record   (fn [report _ _] report)
+    :question (fn [_] "Nothing is left to drain. Close this drain?")
+    :context  (fn [_] [])}
 
    :generic
    {:record   (fn [report _ _] report)

@@ -74,6 +74,11 @@
   (Operation release-candidate?
     "Whether a position is a release candidate: Land offered, the person's move — on Needs you as a landing."
     {:signature [:=> [:catn [:position [:maybe :map]]] :boolean]})
+  (Operation position
+    "Where a workstream stands and whose move is next, placed as its board row is: a claim waiting on
+     the person by what the project's main holds of it."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
+     :delegates [board/place-claim]})
   (Operation awaiting-human
     "The stage a PERSON owes a position, or nil when the next move is nido's own. What makes a
      grant reachable: the round that decides a design runs as a task and parks nobody, so a

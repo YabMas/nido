@@ -5,7 +5,9 @@
    [nido.test.drain-claim]
    [nido.test.fake-core :as fake-core]
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [nido.coordinator.lane.drain :as drain-lane]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.establish :as establish]
@@ -16,7 +18,9 @@
    [nido.coordinator.view.drains :as view]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
-   [nido.platform.project :as project]))
+   [nido.platform.project :as project]
+   [tasks.nido-drain :as nido-drain]
+   [tasks.nido-owed :as owed]))
 
 (def ^:private due-all
   "Every instance these tests plan, read due by their census."
@@ -142,3 +146,55 @@
         (is (= :autonomous (:mode (drain/autonomy (ws/read-ws :brian d)))))
         (is (int? (:ok (work/drain-act! "brian" d :mode "supervised"))))
         (is (:refused (work/drain-act! "brian" d :mode "sideways")))))))
+
+(deftest a-drain-s-decision-is-counted-though-nobody-activated-it
+  (with-tmp
+    (fn []
+      (let [standing (atom :missing)
+            d        (nido.test.drain-claim/claiming! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
+            row      (fn [] (first (filter #(= d (:ws-id %)) (work/list-workstreams :brian))))
+            acts     (fn [] (mapv #(mapv :id (:actions %)) (work/gates :brian)))]
+        (with-redefs [drain-lane/claim-landing (fn [& _] {:standing @standing :generics [{:says "It holds." :held-by "rule"}]
+                                                          :commits ["aaaaaaaaaaaaaaaa" "bbbbbbbbbbbbbbbb"]})]
+          (doseq [s [:missing :unread]]
+            (reset! standing s)
+            (is (not (:needs-you (row))) (str "a claim that reads " s " is nothing to decide"))
+            (is (= :land-claim (get-in (row) [:position :next :stage])) "its landing is the move owed")
+            (is (= [:land-claim nil] ((juxt :stage :person) (owed/owed :brian d))) "nido:owed says the same: no person's")
+            (is (= [] (work/gates :brian))))
+          (doseq [s [:held :landed]]
+            (reset! standing s)
+            (is (= :ask (:needs (row))))
+            (is (= [[:approve-claim]] (acts)))
+            (is (= :approve-claim (:person (owed/owed :brian d))))
+            (is (re-find #"a person owes approve-claim" (owed/owed-line (owed/owed :brian d))) "though nobody activated it")
+            (is (= "“It holds.” — held by rule." (get-in (first (work/gates :brian)) [:ask :questions 0 :context 0]))
+                "the card says the claim in its own words"))
+          (reset! standing :several)
+          (is (= [[]] (acts)) "a button that names no commit would be refused")
+          (let [{:keys [question questions]} (:ask (first (work/gates :brian)))]
+            (is (= "Say which commit holds this drain's claim" question) "the one question the card and its row both draw")
+            (is (re-find #"aaaaaaaaaaaa, bbbbbbbbbbbb.*on the command line" (get-in questions [0 :context 0])) "the card names them")
+            (let [command (second (str/split-lines (get-in questions [0 :context 1])))
+                  took    (atom nil)]
+              (with-redefs [drain-lane/approve-claim! (fn [& args] (reset! took args) 1)]
+                (with-out-str (apply nido-drain/claim-cmd (drop 2 (str/split (str/replace command "<commit>" "bbbbbbbbbbbb") #" ")))))
+              (is (str/starts-with? command "nido drain:claim "))
+              (is (= [:brian d {:design (:placed-by (pipeline/of :brian d)) :commit "bbbbbbbbbbbb"}] @took)
+                  "and gives the command whole, as the verb takes it, with the commit alone to fill in"))))
+        (drain/approve-claim! :brian d {:design (:placed-by (pipeline/of :brian d)) :commit "c1a1m00000"})
+        (is (= [] (work/gates :brian)) "the coordinator owes the recipe")
+        (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe})
+        (is (= [[:approve-recipe]] (acts)))))))
+
+(deftest a-held-row-follows-its-claim-onto-main
+  (with-tmp
+    (fn []
+      (let [standing (atom :missing)
+            d        (nido.test.drain-claim/claiming! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))]
+        (with-redefs [drain-lane/claim-landing (fn [& _] {:standing @standing})]
+          (let [e (#'work/refresh-entry :brian d nil)]
+            (is (nil? (:gate e)))
+            (is (identical? e (#'work/refresh-entry :brian d e)) "nothing moved")
+            (reset! standing :landed)
+            (is (:gate (#'work/refresh-entry :brian d e)) "main states it now, and the card appears")))))))
