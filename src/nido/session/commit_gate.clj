@@ -1418,15 +1418,76 @@
 
           :else (recur more dir false after outer (conj out c)))))))
 
+(def ^:private wrappers
+  "The programs that only run the command that follows their own options, by name: `:flags` and
+   `:valued`, the options that take no value and those that take one, `:operands`, how many words
+   of their own stand before the command, and `:number?`, whether `-10` is an option. An option
+   that is not listed, as `env -S`, may run what it is given."
+  {"!"        {}
+   "builtin"  {}
+   "command"  {:flags #{"p" "v" "V"}}
+   "exec"     {:flags #{"c" "l"} :valued #{"a"}}
+   "nohup"    {}
+   "setsid"   {:flags #{"c" "f" "w" "ctty" "fork" "wait"}}
+   "time"     {:flags #{"p" "l" "h" "v" "a" "portability" "verbose" "append"} :valued #{"o" "f" "output" "format"}}
+   "nice"     {:valued #{"n" "adjustment"} :number? true}
+   "env"      {:flags #{"" "i" "0" "v" "ignore-environment" "null" "debug"} :valued #{"u" "C" "P" "unset" "chdir"}}
+   "timeout"  {:flags #{"v" "f" "p" "foreground" "preserve-status" "verbose"} :valued #{"k" "s" "kill-after" "signal"} :operands 1}
+   "stdbuf"   {:valued #{"i" "o" "e" "input" "output" "error"}}
+   "caffeinate" {:flags #{"d" "i" "m" "s" "u"} :valued #{"t" "w"}}
+   "sudo"     {:flags #{"n" "E" "H" "k" "S" "non-interactive" "set-home"} :valued #{"u" "g" "user" "group"}}
+   "xargs"    {:flags #{"0" "r" "t" "x" "o" "null" "no-run-if-empty" "verbose" "exit"}
+               :valued #{"I" "L" "n" "P" "s" "E" "d" "a" "J" "R" "max-args" "max-procs" "max-lines" "max-chars" "delimiter" "arg-file"}}})
+
+(defn- option-takes
+  "How many words the option `w` of a program of `wrappers` takes, itself included, or nil when it
+   is not one of those listed."
+  [{:keys [flags valued number?]} w]
+  (let [flags (or flags #{}), valued (or valued #{})]
+    (cond
+      (= "-" w)                              (when (flags "") 1)
+      (and number? (re-matches #"-\d+" w))   1
+      (str/starts-with? w "--")              (let [[n v] (str/split (subs w 2) #"=" 2)]
+                                               (cond (valued n) (if v 1 2)
+                                                     (and (flags n) (nil? v)) 1))
+      :else (loop [[c & more] (map str (subs w 1))]
+              (cond (nil? c)   1
+                    (valued c) (if more 1 2)
+                    (flags c)  (recur more))))))
+
+(defn- after-wrapper
+  "The words `ws` after the options and operands of the program of `wrappers` they follow, or nil
+   where the gate cannot tell where those end: an option not listed, or a word of theirs it cannot
+   read, which may stand for several."
+  [{:keys [operands] :as wrapper} ws]
+  (let [skip (fn [n ws] (when (and (<= n (count ws)) (every? string? (take n ws))) (drop n ws)))]
+    (loop [ws ws]
+      (let [w (first ws)]
+        (cond
+          (= "--" w) (skip (or operands 0) (rest ws))
+          (and (string? w) (str/starts-with? w "-"))
+          (when-let [left (some-> (option-takes wrapper w) (skip ws))] (recur left))
+          :else (skip (or operands 0) ws))))))
+
+(defn- wrapped-program
+  "The name of the program the command words `ws` run, past every one of `wrappers` before it, or
+   nil where the gate cannot tell."
+  [ws]
+  (loop [ws ws]
+    (when-let [w (first ws)]
+      (let [program (last (str/split (text-of w) #"/"))]
+        (if (contains? wrappers program)
+          (recur (after-wrapper (wrappers program) (rest ws)))
+          (let [left (from-program ws)]
+            (if (= (count left) (count ws)) program (recur left))))))))
+
 (defn- only-text?
   "Whether the command words `ws` hand what they hold to a program that runs none of it
-   (`text-only-programs`), which hands it on to no other where `piped?`. What a search is told to
+   (`text-only-programs`), by whatever wrapper, which hands it on to no other where `piped?`. What a search is told to
    look for it does not write out, but what it is `fed` it may. zsh runs what follows the `]]` of an
    `if [[ … ]] cmd`, so a test with more after it is none."
   [ws piped? fed?]
-  (let [program (some-> (first (drop-while #(or (#{"!" "command" "builtin" "nice" "nohup" "env"} %) (re-matches assignment (text-of %)))
-                                           (from-program ws)))
-                        text-of (str/split #"/") last)]
+  (let [program (wrapped-program ws)]
     (boolean (or (#{"for" "select" "case"} (text-of (first ws)))
                  (and (text-only-programs program)
                       (not (and (= "[[" program) (some #{"]]"} (butlast ws))))
@@ -1442,7 +1503,7 @@
   (let [after (drop (inc i) parts)]
     (boolean (or (and (= "|" (:op (first after)))
                       (let [{:keys [text]} (first after)
-                            program (some-> (first (from-program (words text))) text-of (str/split #"/") last)]
+                            program (wrapped-program (words text))]
                         (or (not (text-only-programs program))
                             ;; a substitution in its words reads the same pipe
                             (str/includes? text (subs outside-word 1))
@@ -1456,12 +1517,13 @@
 
 (defn- text-may-run?
   "Whether `command` makes what one of `text-only-programs` is handed something that may run, where
-   the simple command it stands in does not show it: a function or an alias takes that program's
-   name, a function's output goes on to another program, or `exec` sends all output to one."
+   the simple command it stands in does not show it: a function or an alias takes the name of that
+   program or of one of `wrappers`, a function's output goes on to another program, or `exec` sends all output to one."
   [command]
-  (let [defined (keys (functions (map :text (all-lines command))))]
-    (boolean (or (some text-only-programs defined)
-                 (some (fn [[_ given]] (some #(text-only-programs (second %)) (re-seq #"(?:^|\s)['\"]?([^\s='\"]+)=" given)))
+  (let [defined (keys (functions (map :text (all-lines command))))
+        named   #(or (text-only-programs %) (contains? wrappers %))]
+    (boolean (or (some named defined)
+                 (some (fn [[_ given]] (some #(named (second %)) (re-seq #"(?:^|\s)['\"]?([^\s='\"]+)=" given)))
                        (re-seq #"\balias\b([^;|&\n]*)" command))
                  (and (seq defined) (re-find #"(?<!\|)\|(?!\|)|\$\((?!\()|`|[<>]\(" command))
                  (re-find #"\bexec\b[^;\n]*>\s*\(" command)))))

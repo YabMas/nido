@@ -178,6 +178,19 @@
                         "it answered with no structured answer"
                         (str "exited " exit)))))))
 
+(defn- stream-env
+  "What tells a launch the Job `job` it runs as and the `stream` that Job is on, by one variable
+   alone: NIDO_CORE_WORK for a UnitOfWork's, NIDO_CORE_WS for any other. The other is removed (nil),
+   whoever set it, and so is a unit that is not of that stream: the unit named is this process's,
+   `env` its environment, and only where `stream` is the one it runs on itself."
+  [stream job env]
+  (let [work? (client/unit-of-work-key? stream)]
+    {"NIDO_CORE_JOB"  job
+     "NIDO_CORE_WORK" (when work? stream)
+     "NIDO_CORE_WS"   (when-not work? stream)
+     "NIDO_CORE_UNIT" (when (and (not work?) (= stream (get env "NIDO_CORE_WS")))
+                        (get env "NIDO_CORE_UNIT"))}))
+
 ;; ── the Job ──────────────────────────────────────────────────────────────────
 
 (defn- opener
@@ -728,10 +741,7 @@
                                                         ;; Job that launched it [an-agent-in-a-scope-of-its-own].
                                                         :env (cond-> (call-env (:env call) adapter-env)
                                                                (not= false (:tell-job? call))
-                                                               (assoc "NIDO_CORE_JOB" job
-                                                                      (if (client/unit-of-work-key? stream)
-                                                                        "NIDO_CORE_WORK" "NIDO_CORE_WS")
-                                                                      stream))
+                                                               (merge (stream-env stream job (System/getenv))))
                                                         :timeouts (cond-> {:start-to-close budget}
                                                                     idle (assoc :heartbeat idle))}
                                                  (string? stdin) (assoc :stdin stdin))

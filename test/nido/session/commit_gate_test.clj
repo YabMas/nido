@@ -248,6 +248,21 @@
                    "E=echo; echo gh pr merge 7" "grep gh pr merge | head" "echo gh pr merge 7 | tee f" "[[ gh == gh ]] && echo gh pr merge 7"
                    "f(){ echo gh pr merge 7; }; f"]]
         (is (= [] (gate/acts cmd "/s")) cmd)))
+    (testing "nor past the options of what wraps it"
+      (doseq [cmd ["nice -n 10 echo 'gh pr merge 7'" "nice -n10 echo 'gh pr merge 7'" "nice -10 echo 'gh pr merge 7'"
+                   "nice --adjustment=10 /bin/echo gh pr merge 7" "/usr/bin/nice -n 10 echo gh pr merge 7"
+                   "env -i -u X A=1 echo 'gh pr merge 7'" "env -iu X echo 'gh pr merge 7'" "command -p echo 'gh pr merge 7'"
+                   "timeout -k 5 30s echo 'gh pr merge 7'" "timeout 30 nice -n 5 grep 'gh pr merge' f" "time -p echo 'gh pr merge 7'"
+                   "nohup -- echo 'bb nido:land'" "stdbuf -oL echo 'gh pr merge 7'" "! nice -n 1 grep 'gh pr merge' f"
+                   "if nice -n 1 grep 'gh pr merge' f; then ls; fi" "echo 'gh pr merge 7' | nice -n 10 cat"
+                   "echo f | xargs -n 1 grep 'gh pr merge'"]]
+        (is (= [] (gate/acts cmd "/s")) cmd))
+      (doseq [cmd ["nice -n 10 python3 -c 'gh pr merge 7'" "nice -n 10 gh pr merge 7" "nice -n 10 sh -c 'gh pr merge 7'"
+                   "nice -n echo python3 -c 'gh pr merge 7'" "env -u echo python3 -c 'gh pr merge 7'"
+                   "timeout echo python3 -c 'gh pr merge 7'" "env -S 'python3 -c' echo 'gh pr merge 7'"
+                   "N='5 python3 -c'; nice -n $N echo 'gh pr merge 7'" "nice -n 10 echo 'gh pr merge 7' | nice -n 10 python3"
+                   "nice(){ python3 -c \"$4\"; }; nice -n 10 echo 'gh pr merge 7'"]]
+        (is (seq (gate/acts cmd "/s")) cmd)))
     (testing "but they are where they may run after all"
       (doseq [cmd ["echo gh pr merge 7 | sh" "echo gh pr merge 7 | python3" "echo gh pr merge 7 > >(sh)" "$(echo gh pr merge 7)"
                    "echo \"$(gh pr merge 7)\"" "echo x; gh pr merge 7" "echo(){ \"$@\"; }; echo gh pr merge 7"

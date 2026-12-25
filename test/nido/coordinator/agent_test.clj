@@ -231,6 +231,22 @@
                                                       :env {"FAKE_CLAUDE_ENV_FILE" env-file})))))
       (is (contains? (set (str/split-lines (slurp env-file))) (str "NIDO_CORE_WS=" (client/operator-key)))))))
 
+(deftest a-launch-is-told-its-own-stream-alone-whatever-its-caller-says
+  ;; the commit gate reads a landing's grant off the stream named: a second one would be another's
+  (with-home [tmp "r1"]
+    (let [out (java.io.StringWriter.)]
+      (binding [*out* out]
+        (agent/launch! {:argv ["sh" "-c" "echo \"ws=$NIDO_CORE_WS work=${NIDO_CORE_WORK-none} unit=${NIDO_CORE_UNIT-none}\""]
+                        :job-type :review :owner owner :budget "1m" :cwd (str tmp)
+                        :env {"NIDO_CORE_WS" "nido/other" "NIDO_CORE_WORK" "work:nido/r" "NIDO_CORE_UNIT" "u"}}))
+      (is (= (str "ws=" stream " work=none unit=none\n") (str out)))))
+  (let [told #(#'agent/stream-env % "j" {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u"})]
+    (is (= {"NIDO_CORE_JOB" "j" "NIDO_CORE_WORK" "work:nido/r" "NIDO_CORE_WS" nil "NIDO_CORE_UNIT" nil} (told "work:nido/r"))
+        "a background run's is told no workstream")
+    (is (= {"NIDO_CORE_JOB" "j" "NIDO_CORE_WORK" nil "NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u"} (told "nido/ws-1"))
+        "one on the stream this process runs on is told its unit")
+    (is (nil? (get (told "nido/ws-2") "NIDO_CORE_UNIT")) "and one on another is not")))
+
 ;; ── a call, run ─────────────────────────────────────────────────────────────
 
 (deftest launch!-returns-the-given-session-id
