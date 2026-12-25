@@ -6,7 +6,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [gate held? hold! read-gates refresh-list! refresh-selected! sweep! workstream]]
+            [canvas.coordinator.work :refer [gate held? hold! live-session-names read-gates refresh-list! refresh-selected! sweep! workstream]]
             [canvas.ui.surface :refer [coalesce-polls derive-screen handle-request start! ui-server]]))
 
 (Claim renders-make-no-refresh
@@ -26,8 +26,8 @@
   {:evidence "round" :owner ui-server :reads [coalesce-polls start!] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness
-  "With dashboard renders making no refresh, a held row shows a core commit to its workstream once the feed delivers it and the feed's selection refresh installs (or, while the feed is not connected, once a sweep run started after the commit installs), and everything else it reads — which finished workstreams the registry's live sessions place in the winding-down band, session event logs and files written with no core commit — once a sweep run started after the change installs [refresh-paths]: within the longer of sweep-period-ms (10 s) and one sweep run, plus one sweep run. A review claim shows as running until the core ends it [review-claim-in-core], which is a core commit like any other: a run that died shows as running until then, not only until its lease has passed."
-  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [sweep! refresh-selected! workstream] :kind "guarantee" :source "judged"})
+  "With dashboard renders making no refresh, what the held rows show is current as of the last refresh that reached it. A change the core feed makes a refresh for, whether of a workstream's row or of which sessions are up, shows once that refresh installs. Every other change to what they show, one the feed missed among them, shows at the latest once a sweep run started after it installs [refresh-paths]: while the sweep's runs can read the project from the core, within the longer of sweep-period-ms (10 s) and one sweep run, plus one sweep run. Which sessions are up, and with it which finished workstreams the winding-down band shows, is live-session-names' answer, and where it reads that is its own to say. A review claim shows as running until the core ends it [review-claim-in-core], which is a core commit like any other: a run that died shows as running until then, not only until its lease has passed."
+  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [sweep! refresh-selected! hold! live-session-names workstream] :kind "guarantee" :source "judged"})
 
 (Claim held-rows-staleness-read-per-call
   "What derive-screen reads on each call is not held and is as fresh as the request: the pane's detail and its question card [pane-gate-from-the-core], read-gates' core asks and stalls, and the machine facts (session ports, memory) beside a pane or a winding-down row."
