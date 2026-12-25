@@ -1635,42 +1635,42 @@
     ;; departure that restarts (`departure-restarts?`).
     ((if restart? #(with-session-lease (val (first others)) %) #(%))
      (fn []
-    ;; First, so a departure refused for a down not committed changes nothing, and the session is
-    ;; on its runtime still, to leave it again.
-    (let [stopped (when restart? (stop-for-others! session instance-id others chat))]
-    (try
-    (unrender-member! project-dir session)
-    ;; Taken off the record as it is now, not `session`: an on-demand front writes the JVM's pid
-    ;; into it meanwhile, from outside this runtime's lock.
-    (state/update-session! instance-id
-                           #(-> (or % session)
-                                (update :member-states dissoc (str project-dir))
-                                (as-> r (assoc r :members (dissoc (state/members r) (str project-dir))))))
-    (state/remove-from-registry! (str project-dir))
-    (sync-checkout! session (code-members (:project-name session) others) nil)
-    (when (and session-name (not chat) (not *start-follows?*))
-      (try (launcher/remove-artifacts! (:project-name session) session-name)
-           (catch Exception e
-             (core/log-step (str "warning: failed to remove launcher artifacts: "
-                                 (ex-message e))))))
-    (catch Throwable e
-      ;; The start below is not reached, to hold for the chats that run on the ports they know.
-      (when-let [chats (and (:keep? stopped) (seq (:chats (:down stopped))))]
-        (proc/keep-ports-for-chat! instance-id chats #{}))
-      (throw e)))
-    (if restart?
-      (let [[dir member] (first others)
-            {:keys [session-edn profile keep? down]} stopped
-            restarted (start-services! dir (:project-name session) instance-id session-edn
-                                       (cond-> {:session-name member
-                                                :profile      profile
-                                                :runtime-key  (:runtime-key session)}
-                                         keep? (merge (kept-chat down)))
-                                       (dissoc others dir) dir)]
-        ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
-        (when (and (:checkout session) (not (:checkout restarted)))
-          (checkout/remove! instance-id dir)))
-      (println "Left session" instance-id "— still running for" (str/join ", " (vals others)))))))))
+       ;; First, so a departure refused for a down not committed changes nothing, and the session is
+       ;; on its runtime still, to leave it again.
+       (let [stopped (when restart? (stop-for-others! session instance-id others chat))]
+         (try
+           (unrender-member! project-dir session)
+           ;; Taken off the record as it is now, not `session`: an on-demand front writes the JVM's pid
+           ;; into it meanwhile, from outside this runtime's lock.
+           (state/update-session! instance-id
+                                  #(-> (or % session)
+                                       (update :member-states dissoc (str project-dir))
+                                       (as-> r (assoc r :members (dissoc (state/members r) (str project-dir))))))
+           (state/remove-from-registry! (str project-dir))
+           (sync-checkout! session (code-members (:project-name session) others) nil)
+           (when (and session-name (not chat) (not *start-follows?*))
+             (try (launcher/remove-artifacts! (:project-name session) session-name)
+                  (catch Exception e
+                    (core/log-step (str "warning: failed to remove launcher artifacts: "
+                                        (ex-message e))))))
+           (catch Throwable e
+             ;; The start below is not reached, to hold for the chats that run on the ports they know.
+             (when-let [chats (and (:keep? stopped) (seq (:chats (:down stopped))))]
+               (proc/keep-ports-for-chat! instance-id chats #{}))
+             (throw e)))
+         (if restart?
+           (let [[dir member] (first others)
+                 {:keys [session-edn profile keep? down]} stopped
+                 restarted (start-services! dir (:project-name session) instance-id session-edn
+                                            (cond-> {:session-name member
+                                                     :profile      profile
+                                                     :runtime-key  (:runtime-key session)}
+                                              keep? (merge (kept-chat down)))
+                                            (dissoc others dir) dir)]
+             ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
+             (when (and (:checkout session) (not (:checkout restarted)))
+               (checkout/remove! instance-id dir)))
+           (println "Left session" instance-id "— still running for" (str/join ", " (vals others)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path [:? :any]] :any]}
   stop-session!
