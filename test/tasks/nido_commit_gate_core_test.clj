@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [nido.coordinator.record.workstream :as ws]
             [nido.coordinator.work.core :as wcore]
+            [nido.core.client :as client]
             [nido.test.fake-core :as fake-core]
             [tasks.nido-commit-gate :as gate]))
 
@@ -213,6 +214,21 @@
                      {"NIDO_CORE_WORK" "work:brian/run-1"}]]
           (is (re-find #"person's to do" (or (gate/refusal (bash cmd *wt*) env) "")) (pr-str cmd env)))
         (is (nil? (gate/refusal (bash cmd *wt*) {})) "outside every turn it is the person's")))))
+
+(deftest an-agent-started-outside-a-workstream-does-no-persons-act
+  ;; the environment `agent/launch!` gives the review's fixer when a person's verb runs in no Job
+  (let [env {"NIDO_CORE_WS" (client/operator-key) "NIDO_CORE_JOB" "review-fixer-1"}]
+    (doseq [cmd ["gh pr merge 12 --squash" "gh api -X PUT repos/o/r/pulls/1/merge" "gh pr \"$V\" 12"
+                 "bb nido:land" "bb nido:land :rev abc" "bb nido:ship" land
+                 "bb nido:workstream:close :ws-id ws-1" "bb nido:recovery:restore"
+                 "bb nido:workstream:entry:add :ws-id ws-1 :kind intent :file g.edn"]]
+      (is (re-find #"person's to do" (str (gate/refusal (bash cmd "/x") env))) cmd))
+    (testing "what a repair needs still runs"
+      (doseq [cmd ["bb nido:test :only x" "bb nido:land:check" "jj diff" "gh pr view 7"]]
+        (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))
+    (testing "the person's own chat names no stream, and acts as the person"
+      (doseq [env [{} {"NIDO_CORE_WS" "" "NIDO_CORE_WORK" ""}] cmd ["gh pr merge 12 --squash" "bb nido:land"]]
+        (is (nil? (gate/refusal (bash cmd "/x") env)) cmd)))))
 
 (deftest a-grant-admits-only-this-workstreams-own-act
   (fake-core/with-fake-core

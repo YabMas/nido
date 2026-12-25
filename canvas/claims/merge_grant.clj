@@ -5,14 +5,18 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.agent :refer [launch!]]
             [canvas.coordinator.lane.landing :refer [land!]]
             [canvas.coordinator.record.workstream :refer [own-pr record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.api :refer [core-api]]
             [canvas.core.domain :refer [core-domain]]
+            [canvas.core.turn :refer [core-turn]]
             [canvas.tasks.nido-commit-gate :refer [nido-commit-gate refusal]]
-            [canvas.tasks.nido-workstream :refer [entry-add* pr-land*]]))
+            [canvas.tasks.nido-workstream :refer [entry-add* pr-land*]]
+            [fukan.fabric.claim :refer [Rely]]
+            [fukan.fabric.justification :refer [Justification]]))
 
 (Claim merge-grant-lands-own-pr
   "In a unit turn the core runs, refusal admits nido:workstream:pr:land when the turn's workstream holds an unspent :merge grant in its core state, read through core-api, run in the unit's own working copy, when the command names no PR or names one own-pr answers for that workstream; refusal reads no landing procedure — whether a landing needs a PR is pr-land*'s to decide [pr-land-lands-only-own]. Without that grant, when the core state cannot be read, in a conductor turn, run in any other directory or one the gate cannot read, or naming a PR own-pr does not answer, refusal refuses it as the person's act; and refusal reads no ledger entry for the grant."
@@ -23,8 +27,32 @@
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim raw-merge-never-granted
-  "No grant admits a :gh-pr act: in a turn the core runs, refusal refuses a gh pr merge, a gh or gh pr verb the gate cannot read, and a gh api write that may merge a pull request whatever grants the workstream's core state holds, and names nido:workstream:pr:land when that state, read through core-api, holds an unspent :merge grant. It judges what the command itself spells out: its words, with each variable a gh command reads, in an option's value as anywhere else, filled in, and split where it stands unquoted, by every literal the command sets it to in an assignment or a for list. What another program's output, a file, the environment or an argument of a script or a function puts into a gh command that otherwise reads as no merge is not seen and is let through, as a merge inside a script file is: refusing every such gh api call alone would refuse about eleven harmless reads a day in one project (99 of 1660 commands in nine days, December 2026), to stop what an agent could as well write into a file."
+  "No grant admits a :gh-pr act: in a turn the core runs, refusal refuses a gh pr merge, a gh or gh pr verb the gate cannot read, and a gh api write that may merge a pull request whatever grants the workstream's core state holds, and names nido:workstream:pr:land when that state, read through core-api, holds an unspent :merge grant. The one exception is a gh command that reads as no merge but for a value it does not spell out: with REQUEST set nowhere in the command, `gh api repos/$REQUEST` and `gh -R $REQUEST` are let through. It judges what the command itself spells out: its words, with each variable a gh command reads, in an option's value as anywhere else, filled in, and split where it stands unquoted, by every literal the command sets it to in an assignment or a for list. What another program's output, a file, the environment or an argument of a script or a function puts into a gh command that otherwise reads as no merge is not seen and is let through, as a merge inside a script file is: refusing every such gh api call alone would refuse about eleven harmless reads a day in one project (99 of 1660 commands in nine days, December 2026), to stop what an agent could as well write into a file."
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
+
+(Claim an-agent-lands-only-under-its-workstreams-grant
+  "An agent nido launches, other than the person's own chat, lands or merges only under an unspent grant of its workstream. refusal reads what the agent runs as from the stream its environment names [agents-are-told-their-stream]: it admits a landing on a grant of the workstream named there and on nothing else, so an agent told a stream that is no workstream, or a background run's, is refused every landing and merge refusal reads. Only an environment that names no stream is read as the person's own. What refusal reads of a command is [raw-merge-never-granted]'s to say."
+  {:evidence "test" :owner refusal :reads [refusal launch! core-turn] :kind "guarantee" :source "judged"})
+
+(Rely agents-are-told-their-stream
+  "Every agent nido launches, in a turn of the core or by a call of launch!, finds in its environment
+   the stream its Job is on: its workstream's or its background run's, or its clutch's operator
+   where it was started outside both."
+  {:owner refusal :reads [launch! core-turn] :source "judged"})
+
+(Claim a-called-agent-is-told-its-stream
+  "launch! names the stream its Job is on in the environment of every agent it starts — NIDO_CORE_WORK for a UnitOfWork's, NIDO_CORE_WS for any other, a workstream's or its clutch's operator's — whatever the caller's :env says; only a call that says :tell-job? false, which a test suite's command does and no agent call, is told none."
+  {:evidence "test" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
+
+(Claim a-turns-agent-is-told-its-stream
+  "Every turn the core starts, whatever its executor, finds in its environment the stream it runs on: NIDO_CORE_WORK for a UnitOfWork's, NIDO_CORE_WS for a workstream's."
+  {:evidence "test" :owner core-turn :reads [core-turn] :kind "guarantee" :source "judged"})
+
+(Justification discharge-agents-are-told-their-stream
+  "An agent nido launches is one launch! starts or one a turn of the core runs, and each is told the
+   stream its Job is on, so every one finds it in its environment."
+  {:owner refusal :form "discharge" :target agents-are-told-their-stream
+   :premises [a-called-agent-is-told-its-stream a-turns-agent-is-told-its-stream]})
 
 (Claim grant-spent-by-its-landing
   "Whether a grant is held, and when it is spent, is core state core-domain decides from core events, never from the report vocabulary and never by reading ledger entries: a :merge grant is spent when the core records a unit of its workstream merged, and any grant is spent by a :spend-grant command naming it, refused where it is not held — which the intent verb sends for the :intent grant [grant-spent-by-its-intent]."

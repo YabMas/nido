@@ -223,6 +223,14 @@
               (agent/launch! {:argv ["sh" "-c" "exit 3"] :owner owner :budget "1m" :cwd (str tmp)}))]
       (is (= {:ended :exited :exit 3} (:outcome r))))))
 
+(deftest an-agent-started-outside-a-workstream-is-told-the-stream-it-runs-on
+  ;; what the commit gate tells it from the person's own chat by, which is told none
+  (with-home [tmp "r1"]
+    (let [env-file (str (fs/path tmp "env"))]
+      (is (= :succeeded (:answer (agent/launch! (call tmp "r1" :owner nil :or-operator? true
+                                                      :env {"FAKE_CLAUDE_ENV_FILE" env-file})))))
+      (is (contains? (set (str/split-lines (slurp env-file))) (str "NIDO_CORE_WS=" (client/operator-key)))))))
+
 ;; ── a call, run ─────────────────────────────────────────────────────────────
 
 (deftest launch!-returns-the-given-session-id

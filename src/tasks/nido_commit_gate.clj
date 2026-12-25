@@ -10,7 +10,9 @@
    A turn the core runs says so in its environment — NIDO_CORE_WS, its workstream's core key, and
    NIDO_CORE_UNIT for a unit's turn — and a grant is read from that workstream's state in the core,
    never from a ledger file. A background run's turn says NIDO_CORE_WORK instead: it has no
-   workstream to hold a grant, and is refused what only a grant could admit (`never-a-runs?`)."
+   workstream to hold a grant, and is refused what only a grant could admit (`never-a-runs?`).
+   An agent nido starts for a verb run outside any workstream names a stream that is none, its
+   clutch's operator: it is refused every person's act. The person's own chat names nothing."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -191,14 +193,15 @@
    command to do, unless an unspent grant in that workstream's core state admits it (`granted?`).
    The goal of the turn's own workstream is its agent's to write (`own-goal?`); another's is not.
    In a background run's turn, which has no workstream, only what `never-a-runs?` names is refused.
-   A turn the core does not run is the person's, and its acts are allowed. `env` is the hook's
+   An agent whose environment names a stream that is no workstream is refused every person's act.
+   A turn whose environment names nothing is the person's, and its acts are allowed. `env` is the hook's
    environment (default the process's). A core that does not answer within `core-wait-ms` admits
    nothing: the person's act waits, and every other command runs, since none asks the core."
   ([input] (refusal input nil))
   ([{:keys [tool_name tool_input cwd]} env]
    (let [env (or env (into {} (System/getenv)))
-         k   (get env "NIDO_CORE_WS")
-         run (get env "NIDO_CORE_WORK")]
+         k   (not-empty (get env "NIDO_CORE_WS"))
+         run (not-empty (get env "NIDO_CORE_WORK"))]
      (when (and (or k run) (= "Bash" tool_name) (string? (:command tool_input)))
        (let [acts  (gate/acts (:command tool_input) cwd)
              ask   (fn [act] (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Ask the "
@@ -250,9 +253,15 @@
                       "missing, and end the turn.")
 
                  :else (ask act))))
-           (when run
-             (some #(when (never-a-runs? %) (when-let [act (persons-act %)]
-                                               (cond-> (ask act) (:unread? %) (str " " readable)))) acts))))))))
+           (some #(when (or k (never-a-runs? %))
+                    (when-let [act (persons-act %)]
+                      (cond-> (if k
+                                (str "Blocked: " act " is the person's to do, and nido started this agent outside "
+                                     "any workstream, so no grant of theirs can reach it. Leave it undone, and say "
+                                     "in your answer what is left for them.")
+                                (ask act))
+                        (:unread? %) (str " " readable))))
+                 acts)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   settings-cmd

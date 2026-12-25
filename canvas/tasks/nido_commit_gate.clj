@@ -27,7 +27,8 @@
      acceptance, a phase gate, an answer, a landing, a PR merge or a close — run in a turn the core
      runs, a unit's or the conductor's, judged over what the commit gate reads the command to do,
      and admitted only as an unspent grant in the turn's workstream's core state, read through
-     core-api, admits it. A turn the core does not run is the person's, and its acts are allowed.
+     core-api, admits it. An agent nido starts outside any workstream is refused every one. A turn
+     whose environment names no stream of the core is the person's, and its acts are allowed.
      Writing down the goal of the turn's own workstream, pushing, whatever the branch, and opening
      or readying a PR are not a person's act."
     {:signature [:=> [:catn [:input :map] [:env [:? [:maybe :map]]]] [:maybe :string]]
