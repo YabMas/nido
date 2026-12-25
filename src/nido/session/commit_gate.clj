@@ -716,6 +716,85 @@
               (recur (inc end) quote (conj out (subs s (inc i) end))))
             :else (recur (inc i) quote out)))))))
 
+(defn- filled
+  "`command` from index `at` with variable `n` filled in as the shell fills in `value`: outside
+   quotes its whitespace parts words, inside double quotes it stays within the word, and in single
+   quotes nothing is filled in. Every other character of `value` stands for itself."
+  [command at n value]
+  (let [use  (re-pattern (str "^\\$(?:\\{" n "\\}|" n "(?![A-Za-z0-9_]))"))
+        bare (-> value (str/replace #"[^\sA-Za-z0-9_./:@%+=,-]" #(str "\\" %)) (str/replace #"\s+" " "))
+        held (str/replace value #"[\\\"$`]" #(str "\\" %))
+        size (count command)]
+    (loop [i at, quote nil, out (StringBuilder. (subs command 0 at))]
+      (if (>= i size)
+        (str out)
+        (let [c (.charAt ^String command i)
+              u (when (and (= c \$) (not= quote \')) (re-find use (subs command i (min size (+ i (count n) 4)))))]
+          (cond
+            u (recur (+ i (count u)) quote (.append out ^String (if quote held bare)))
+            (and (= c \\) (not= quote \') (< (inc i) size))
+            (recur (+ i 2) quote (.append out (subs command i (+ i 2))))
+            :else (recur (inc i)
+                         (cond (= c quote)                        nil
+                               (and (nil? quote) (#{\' \"} c)) c
+                               :else                              quote)
+                         (.append out c))))))))
+
+(defn- set-to
+  "The literals `command` sets variable `n` to, by an assignment or as a word of a `for` list; with
+   what they make together when one is appended by `+=`."
+  [command n]
+  (let [tokens (tokenize command)
+        put    (keep #(when (string? %) (re-matches (re-pattern (str "(?s)" n "(\\+?)=(.*)")) %)) tokens)
+        listed (mapcat (fn [ws] (some->> (partition 3 1 ws) (keep-indexed (fn [i t] (when (= ["for" n "in"] t) i))) first
+                                         (+ 3) (subvec (vec ws)) (filter string?)))
+                       (segments tokens))]
+    (distinct (concat (map peek put) listed (when (some #(= "+" (second %)) put) [(apply str (map peek put))])))))
+
+(def ^:private most-readings
+  "How many ways of filling in one command are read at most: each costs a parse of the command, and
+   the gate answers within a bound."
+  64)
+
+(defn- gh-words
+  "The words of every `gh` command a tokenized line runs, wherever the program stands."
+  [tokens]
+  (for [ws (remove keyword? (scoped-segments tokens))
+        i  (range (count ws))
+        :when (= "gh" (nth ws i))]
+    (subvec ws i)))
+
+(defn- variables-in
+  "The variables standing in `text`, a word the gate cannot read."
+  [text]
+  (map (fn [[_ a b]] (or a b)) (re-seq #"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))" text)))
+
+(defn- gh-variables
+  "The variables `command`'s `gh` commands read, and those their values are written with, each
+   after the ones that read it."
+  [command]
+  (let [tokens (tokenize command)
+        within (fn [n] (mapcat #(when (and (map? %) (re-find (re-pattern (str "^" n "\\+?=")) (:text %))) (variables-in (:text %)))
+                               tokens))]
+    (loop [ns (distinct (mapcat #(variables-in (:text %)) (filter map? (apply concat (gh-words tokens))))), out []]
+      (if (seq ns)
+        (recur (distinct (remove (set (into out ns)) (mapcat within ns))) (into out ns))
+        out))))
+
+(defn- spelled-out
+  "`command` with each variable a `gh` command of it reads filled in by what the command itself
+   sets it to (`set-to`) — one reading for each of several values, at most `most-readings`. One set
+   by a substitution, by `read`, or outside the command stays as it stands."
+  [command]
+  ;; a value may itself be written with a variable, so that one is filled in first
+  (letfn [(settle [c done]
+            (lazy-seq
+             (if-let [[n vs] (some #(when-let [vs (when-not (done %) (seq (set-to c %)))] [% vs])
+                                   (reverse (gh-variables c)))]
+               (mapcat #(settle (filled c 0 n %) (conj done n)) vs)
+               [c])))]
+    (take most-readings (settle command #{}))))
+
 (defn- acts*
   "`acts`, in a directory nil when a `cd` left it unknown — as a command line handed to a shell is
    read, in whatever directory its own line left. A `cd` in a subshell or a substitution moves only
@@ -761,9 +840,16 @@
    runs, `d` the directory it runs in — nil when a `cd` left it unknown; and
    `{:kind :unread :what <why>}` for each of these it cannot read: a later word naming one, unless
    it is a command line handed to a shell that yields one. Each is found wherever its program
-   stands, so a wrapper (`nice`, `env` …) hides none."
+   stands, so a wrapper (`nice`, `env` …) hides none. A `gh` command, an option's value
+   included, is read with each variable the command itself sets filled in as the shell would (`spelled-out`); what a substitution, a file or
+   the environment puts into one is not seen, and is taken as part of the word it stands in."
   [command cwd]
-  (acts* command cwd))
+  (let [found (acts* command cwd)]
+    (into found
+          (comp (mapcat #(acts* % cwd)) (filter #(= :gh-pr (:kind %)))
+                ;; the same call read as written and filled in is one act
+                (remove (comp (into #{} (map :verb) found) :verb)) (distinct))
+          (remove #{command} (spelled-out command)))))
 
 (defn- check-rejection
   "The first rejection `check` meets, as `{:subject s :output o :hook h}`, or nil."

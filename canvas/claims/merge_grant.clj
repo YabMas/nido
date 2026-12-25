@@ -23,7 +23,7 @@
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim raw-merge-never-granted
-  "No grant admits a :gh-pr act: in a turn the core runs, refusal refuses a gh pr merge, a gh or gh pr verb the gate cannot read, and a gh api write that may merge a pull request whatever grants the workstream's core state holds, and names nido:workstream:pr:land when that state, read through core-api, holds an unspent :merge grant."
+  "No grant admits a :gh-pr act: in a turn the core runs, refusal refuses a gh pr merge, a gh or gh pr verb the gate cannot read, and a gh api write that may merge a pull request whatever grants the workstream's core state holds, and names nido:workstream:pr:land when that state, read through core-api, holds an unspent :merge grant. It judges what the command itself spells out: its words, with each variable a gh command reads, in an option's value as anywhere else, filled in, and split where it stands unquoted, by every literal the command sets it to in an assignment or a for list. What another program's output, a file, the environment or an argument of a script or a function puts into a gh command that otherwise reads as no merge is not seen and is let through, as a merge inside a script file is: refusing every such gh api call alone would refuse about eleven harmless reads a day in one project (99 of 1660 commands in nine days, December 2026), to stop what an agent could as well write into a file."
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim grant-spent-by-its-landing

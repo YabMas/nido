@@ -68,6 +68,29 @@
                    "gh api \"repos/o/r/actions/runs/$id/jobs?per_page=100\" --jq '.jobs[]'"
                    "gh api -X PATCH repos/o/r/pulls/7 -F body=@$D/body.md"]]
         (is (= [] (gate/acts cmd "/s")) cmd)))
+    (testing "with a variable the command itself sets, filled in and split as the shell does"
+      (doseq [cmd ["REQUEST='o/r/pulls/1/merge -X PUT'; gh api repos/$REQUEST"
+                   "R=x; R='o/r/pulls/1/merge -X PUT'\ngh api repos/${R}"
+                   "for R in 7 'o/r/pulls/1/merge -X PUT'; do gh api repos/$R; done"
+                   "R=o/r/pulls/1/merge; R+=' -X PUT'; gh api repos/$R"
+                   "A='-X PUT'; B=\"o/r/pulls/1/merge $A\"; gh api repos/$B"
+                   "export M='-X PUT'; nice gh api repos/o/r/pulls/1/merge $M"]]
+        (is (= ["api"] (map :verb (gate/acts cmd "/s"))) cmd))
+      (doseq [cmd ["REQUEST='o/r/pulls/1/merge -X PUT'; gh api \"repos/$REQUEST\""
+                   "REQUEST='o/r/pulls/1/merge -X PUT'; gh api repos/o/r --jq '$REQUEST'"
+                   "R=o/r; for n in 1 2; do gh api repos/$R/pulls/$n --jq .state; done"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
+    (testing "wherever in a gh command the variable stands, an option's value included"
+      (doseq [cmd ["REQUEST='o/r pr merge 7'; gh -R $REQUEST" "R='o/r pr merge 7 --squash'; gh --repo $R"
+                   "V='merge 7'; gh pr $V" "R='o/r merge 7'; gh pr -R $R"]]
+        (is (some #{"merge"} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (= ["api"] (map :verb (gate/acts "H='X-A:b repos/o/r/pulls/1/merge -X PUT'; gh api -H $H" "/s"))))
+      (is (= ["view"] (map :verb (gate/acts "R=o/r; gh pr view 7 -R $R" "/s"))))
+      (is (= [] (gate/acts "gh -R $REQUEST" "/s")) "one set outside the command is not seen"))
+    (testing "what another program or the environment puts into a call is not seen"
+      (doseq [cmd ["J=$(gh api repos/o/r/actions/runs/1/jobs); gh api repos/o/r/actions/jobs/$J/logs"
+                   "gh api repos/$REQUEST" "read id; gh api repos/o/r/actions/jobs/$id/logs"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
     (doseq [cmd ["gh api repos/o/r/pulls/1" "gh api repos/o/r/pulls -f draft=false -f title=t"
                  "gh api -X POST repos/o/r/issues/1/comments -f body=x"
                  "gh api graphql -f query='{ viewer { login } }'"]]
