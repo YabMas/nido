@@ -106,3 +106,51 @@
          (apply r/commit! w k asked)
          (is (= #{p} (moved :gate-tally) (moved :project-gate)))
          (is (= 1 (:n (first (r/rows w :gate-tally {:project p}))))))))))
+
+(deftest an-ask-left-open-on-a-ticket-settled-in-notion-keeps-its-card
+  (r/call-in-world
+   (fn [w]
+     (let [born  (assoc-in (r/born "p" {:qa nil :landing :push-main})
+                           [:identity :external-refs] [{:adapter :notion :id "BR-9" :title "t"}])
+           row   #(get-in (first (r/rows w :board-row {:ws "p/a"})) [:entry :row])
+           cards #(mapv (juxt :about :kind) (r/rows w :project-gate {:project "p"}))
+           tally #(mapv (juxt :kind :n) (r/rows w :gate-tally {:project "p"}))
+           agree #(is (= [] (r/differences w)))]
+       (r/commit! w "p/a" born {:command :open-unit :unit "u" :project "p" :goal "g"})
+       (apply r/commit! w "p/a" asked)
+       (is (= [true [["a" :ask]] [[:ask 1]]] [(:needs-you (row)) (cards) (tally)]))
+       (agree)
+       (r/commit! w "p/a" (r/append {:format :notion-status :page-id "p" :status "Done" :by :poller}))
+       (is (d/asks-the-person? (r/state w "p/a")) "the core still holds the ask")
+       (is (= [:done :parked-at-gate true] ((juxt :stage :engagement :needs-you) (row))))
+       (is (= [[["a" :ask]] [[:ask 1]]] [(cards) (tally)]) "an agent waits for the answer, so the card stands")
+       (agree)
+       (r/commit! w "p/a" (r/append {:format :stage-set :stage :in-progress :by :person}))
+       (is (= [true [["a" :ask]] [[:ask 1]]] [(:needs-you (row)) (cards) (tally)])
+           "and stands when the ticket is chosen back onto a stage")
+       (agree)))))
+
+(deftest an-ask-of-a-workstream-whose-ledger-cannot-be-read-keeps-its-card
+  (r/call-in-world
+   (fn [w]
+     (let [cards #(into #{} (map (juxt :about :kind (comp :core-ask :gate) (comp :stage :gate))) (r/rows w :project-gate {:project "p"}))
+           both  #{["a" :ask "a1" :awaiting-gate] ["b" :ask "a1" :awaiting-gate]}]
+       (doseq [k ["p/a" "p/b"]]
+         (apply r/commit! w k (r/born "p" {:qa nil :landing :push-main})
+                {:command :open-unit :unit "u" :project "p" :goal "g"} asked))
+       (is (= both (cards)))
+       (r/commit! w "p/a" (r/append {:format :findings :not "a round"}))
+       (is (= :unreadable-ledger (get-in (first (r/rows w :board-row {:ws "p/a"})) [:unreadable :reason])))
+       (is (= both (cards)) "its own card and the other workstream's both stand")
+       (is (= [2] (mapv :n (r/rows w :gate-tally {:project "p"}))))
+       (is (= [] (r/differences w)))
+       (testing "answered, it asks nothing"
+         (r/commit! w "p/a" {:command :answer-operator-ask :ask "a1" :answer {:option "Yes"} :by :person})
+         (is (= #{["b" :ask "a1" :awaiting-gate]} (cards)))
+         (is (= [] (r/differences w))))
+       (testing "closed for good, whatever the core still holds"
+         (r/commit! w "p/b" (r/append {:format :findings :not "a round"}))
+         (is (= 1 (count (cards))))
+         (r/commit! w "p/b" (r/append {:format :closed :outcome :done :by :nido}))
+         (is (= #{} (cards)))
+         (is (= [] (r/differences w))))))))

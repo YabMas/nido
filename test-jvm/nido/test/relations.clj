@@ -273,29 +273,39 @@
   (into (set (keys (:project-triggers (state w d/triggers-stream))))
         (concat (map #(first (str/split % #"/")) (workstreams w)) (map :project (runs w)))))
 
-(defn board-row
-  "The board row of `k` with what goes beside it, :unreadable where its ledger cannot say."
+(defn- inputs
+  "What the board's reading takes of workstream `k`, nil where it is no workstream."
   [w k]
   (when-let [l (ledger-of w k)]
     (let [[project id] (split k)
           st     (state w k)
-          claim  (:review-claim st)
-          in     {:project project :record (assoc (:identity st) :id id :entries (vec (:ledger st))) :ledger l
-                  :sessions (sessions w k)
-                  :core (answers/of st) :core-settled (delay (answers/settled st))
-                  :status (delay (let [s (status w k)]
-                                   (if (= :unreadable s) (throw (ex-info "unreadable" {:reason :unreadable-ledger})) s)))
-                  :standing-of #(standing/of-design l %)
-                  :open-slice? (delay (boolean (and (standing/drain? l) (seq (open-slices w k)))))
-                  :claim (when claim
-                           (let [p (progress w project (:loop claim))]
-                             (cond-> (assoc (dissoc claim :loop) :run-id (:loop claim)) p (assoc :progress p))))
-                  :queued (queued w k)
-                  :held-start? (boolean (some->> (:failed-start (answers/of (clutch/resolve-home-refs home st)))
-                                                 answers/unit-session-name (held-start? w (name project))))}]
-      (throws-or #(let [{:keys [settled? finished?] :as e} (board/entry in)]
-                    (assoc (select-keys e [:row :settled? :gate :wind])
-                           :sessions (into #{} (map :name) (:sessions in)) :at-rest? (or settled? finished?)))))))
+          claim  (:review-claim st)]
+      {:project project :record (assoc (:identity st) :id id :entries (vec (:ledger st))) :ledger l
+       :sessions (sessions w k)
+       :core (answers/of st) :core-settled (delay (answers/settled st))
+       :status (delay (let [s (status w k)]
+                        (if (= :unreadable s) (throw (ex-info "unreadable" {:reason :unreadable-ledger})) s)))
+       :standing-of #(standing/of-design l %)
+       :open-slice? (delay (boolean (and (standing/drain? l) (seq (open-slices w k)))))
+       :claim (when claim
+                (let [p (progress w project (:loop claim))]
+                  (cond-> (assoc (dissoc claim :loop) :run-id (:loop claim)) p (assoc :progress p))))
+       :queued (queued w k)
+       :held-start? (boolean (some->> (:failed-start (answers/of (clutch/resolve-home-refs home st)))
+                                      answers/unit-session-name (held-start? w (name project))))})))
+
+(defn board-row
+  "The board row of `k` with what goes beside it, :unreadable where its ledger cannot say."
+  [w k]
+  (when-let [in (inputs w k)]
+    (throws-or #(let [{:keys [settled? finished?] :as e} (board/entry in)]
+                  (assoc (select-keys e [:row :settled? :gate :wind])
+                         :sessions (into #{} (map :name) (:sessions in)) :at-rest? (or settled? finished?))))))
+
+(defn- card-of
+  "The card `k` puts on Needs you: its row's, or its ask's where its ledger cannot be read."
+  [w k]
+  (let [r (board-row w k)] (if (= :unreadable r) (board/unread-gate (inputs w k)) (:gate r))))
 
 (defn winding-down
   "The winding-down row of `k`, or nil."
@@ -309,7 +319,7 @@
   [w]
   (into {} (for [p (into #{} (map #(first (str/split % #"/"))) (workstreams w))
                  :let [ks (filter #(= p (first (str/split % #"/"))) (workstreams w))
-                       gs (concat (for [k ks :let [r (board-row w k) g (when (map? r) (:gate r))] :when g]
+                       gs (concat (for [k ks :let [g (card-of w k)] :when g]
                                     ;; an ask's card stands at the gate, whatever stage its row is at
                                     (cond-> g (:core-ask g) (assoc :stage :awaiting-gate)))
                                   (map card/red-schedule-gate (red w p)))] :when (seq gs)]

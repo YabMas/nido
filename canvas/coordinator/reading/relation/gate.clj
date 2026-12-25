@@ -43,8 +43,8 @@
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [schedule/red-trigger workstream/only]})
   (Operation of-workstream
-    "`:ws-gate`: the card a workstream's row puts on Needs you, one the core's ask makes at the gate whatever
-     stage its row is at."
+    "`:ws-gate`: the card a workstream's row puts on Needs you, or its ask's where its ledger cannot
+     be read; one the core's ask makes at the gate whatever stage its row is at."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [workstream/only workstream/split-key]})
   (Operation of-project
@@ -52,7 +52,7 @@
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [card/red-schedule-gate card/needs-kind]})
   (Claim a-project-s-cards-are-its-rows-and-its-red-triggers
-    "After any commit, reading-relation-gate holds as a project's cards exactly those its workstreams' board rows owe, one the core's ask makes at stage :awaiting-gate, and one of each scheduled trigger reading-schedule's red names, over the trigger set last recorded of it, and counts each card once, under its project and its kind."
+    "After any commit, reading-relation-gate holds as a project's cards exactly those its workstreams' board rows owe and those the asks of workstreams whose ledgers cannot be read keep [unreadable-ledger-keeps-its-ask], one the core's ask makes at stage :awaiting-gate, and one of each scheduled trigger reading-schedule's red names, over the trigger set last recorded of it, and counts each card once, under its project and its kind."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim a-commit-moves-its-own-project-s-tally-alone
     "A commit to a workstream moves the cards and the tally reading-relation-gate holds of no project but the workstream's own, except where it moves another's place in the landing queue."

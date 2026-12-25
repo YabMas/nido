@@ -69,10 +69,10 @@
 ;; ── the cards ────────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} of-workstream
-  "`:ws-gate`: the card a workstream's row puts on Needs you. One the core's ask makes stands at the gate,
-   whatever stage its row is at."
+  "`:ws-gate`: the card a workstream's row puts on Needs you, or the one its ask makes where its ledger
+   cannot be read. One the core's ask makes stands at the gate, whatever stage its row is at."
   [{k :ws} {:keys [row]}]
-  (when-let [gate (get-in (workstream/only row) [:entry :gate])]
+  (when-let [gate (let [r (workstream/only row)] (or (get-in r [:entry :gate]) (:gate r)))]
     [{:ws k :project (name (first (workstream/split-key k)))
       :gate (cond-> gate (:core-ask gate) (assoc :stage :awaiting-gate))}]))
 

@@ -99,6 +99,11 @@
     "The card a row's activity puts on Needs you, or nil when it does not need the person."
     {:signature [:=> [:catn [:in :map] [:row :map]] [:maybe :map]]
      :delegates [core-gate needs-gate]})
+  (Operation unread-gate
+    "The card the core's ask makes of a workstream whose ledger cannot be read, from the core and the
+     record alone."
+    {:signature [:=> [:catn [:in :map]] [:maybe :map]]
+     :delegates [standing/closure observation coordination core-gate naming/ws-source naming/label naming/tag]})
   (Operation settled? "Whether a row is settled with no run of it stuck."
     {:signature [:=> [:catn [:row :map]] :boolean]})
   (Operation wind

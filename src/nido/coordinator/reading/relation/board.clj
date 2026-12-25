@@ -41,7 +41,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} row
   "`:board-row`: the workstream's board row, whole (`board/entry`), as :entry — the row, whether it is
    settled, its card, its winding-down row, its sessions' names, and whether it is at rest — or why its
-   ledger cannot say (:unreadable)."
+   ledger cannot say (:unreadable), with the card the core's ask makes all the same (`board/unread-gate`)
+   as :gate."
   [{k :ws} {:keys [rec sessions core ix pipeline standing progress open-slices held place]}]
   (when-let [{:keys [identity]} (workstream/only rec)]
     (let [[project ws-id] (workstream/split-key k)
@@ -51,30 +52,30 @@
           state    (:state core)
           designs  (standings standing)
           placed   (workstream/only pipeline)
-          {:keys [ok unreadable]}
-          (workstream/answered
-           #(board/entry
-             {:project      project
-              :record       (assoc identity :id ws-id :entries (:entries ledger))
-              :ledger       ledger
-              :sessions     sessions
-              :core         core
-              :core-settled settled
-              :status       (delay (if-let [why (:unreadable placed)]
-                                     (throw (ex-info (:message why) why))
-                                     (:status placed)))
-              ;; a design of an earlier generation has no row, and is weighed over the ledger
-              :standing-of  (fn [design] (or (get designs (:seq design)) (standing/of-design ledger design)))
-              :open-slice?  (boolean (seq open-slices))
-              :claim        (claim-of state (:progress (workstream/only progress)))
-              :queued       (some-> (:queued-landing state)
-                                    (merge (select-keys (workstream/only place) [:position :of])))
-              :held-start?  (boolean (seq held))}))]
+          in       {:project      project
+                    :record       (assoc identity :id ws-id :entries (:entries ledger))
+                    :ledger       ledger
+                    :sessions     sessions
+                    :core         core
+                    :core-settled settled
+                    :status       (delay (if-let [why (:unreadable placed)]
+                                           (throw (ex-info (:message why) why))
+                                           (:status placed)))
+                    ;; a design of an earlier generation has no row, and is weighed over the ledger
+                    :standing-of  (fn [design] (or (get designs (:seq design)) (standing/of-design ledger design)))
+                    :open-slice?  (boolean (seq open-slices))
+                    :claim        (claim-of state (:progress (workstream/only progress)))
+                    :queued       (some-> (:queued-landing state)
+                                          (merge (select-keys (workstream/only place) [:position :of])))
+                    :held-start?  (boolean (seq held))}
+          {:keys [ok unreadable]} (workstream/answered #(board/entry in))
+          gate     (when unreadable (board/unread-gate in))]
       [(cond-> {:ws k}
          ok         (assoc :entry (assoc (select-keys ok [:row :settled? :gate :wind])
                                          :sessions (into #{} (map :name) sessions)
                                          :at-rest? (or (:settled? ok) (:finished? ok))))
-         unreadable (assoc :unreadable unreadable))])))
+         unreadable (assoc :unreadable unreadable)
+         gate       (assoc :gate gate))])))
 
 ;; ── what is read of the rows ─────────────────────────────────────────────────
 

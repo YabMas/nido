@@ -632,6 +632,26 @@
       (some-> (or (core-gate in row) (needs-gate in row))
               (assoc :needs needs)))))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  unread-gate
+  "The card of a workstream whose row cannot be told because its ledger claims an entry that cannot be
+   read: the one the core's ask makes, which needs nothing of that ledger but whether it is closed —
+   its row what the record and its sessions name, its activity what the core alone says. nil when the
+   core asks the person nothing, and for one its ledger closed for good."
+  [{:keys [project record ledger sessions] :as in}]
+  (let [closed (standing/closure ledger)]
+    (when (or (nil? closed) (= :between-phases (:outcome closed)))
+      (let [a (coordination (activity/of (observation in false nil nil)))]
+        (when (:needs-you a)
+          (let [sessions (force sessions)]
+            (core-gate in (merge a {:ws-id   (:id record)
+                                    :project project
+                                    :origin  (naming/ws-source record)
+                                    :stage   :awaiting-gate
+                                    :label   (naming/label record sessions)
+                                    :tag     (naming/tag record sessions)
+                                    :links   (naming/ref-links record)}))))))))
+
 ;; ── the row whole ─────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
