@@ -490,3 +490,27 @@
       (repo! tmp conventional-hook)
       (is (some? (gate/verdict (bash (str tmp) "jj -R repo git push -b b"))))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-program-is-known-by-the-end-of-its-path
+  (doseq [cmd ["/opt/homebrew/bin/gh pr merge 7" "~/bin/gh pr merge 7" "\"$HOME/bin/gh\" pr merge 7" "nice /usr/local/bin/gh pr merge 7"
+               "G=/opt/homebrew/bin/gh; $G pr merge 7" "/bin/bash -c '/opt/homebrew/bin/gh pr merge 7'" "env -C ~/Code/nido gh pr merge 7"]]
+    (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts cmd "/s")) cmd))
+  (is (= [{:kind :gh-pr :verb "api"}] (gate/acts "/opt/homebrew/bin/gh api -X PUT repos/o/r/pulls/7/merge" "/s")))
+  (doseq [cmd ["/usr/local/bin/bb nido:land" "./nido land" "nice ~/bin/bb --config x/bb.edn nido:land"]]
+    (is (= ["nido:land"] (keep :task (gate/acts cmd "/s"))) cmd))
+  (is (= [:unread] (map :verb (gate/acts "X=ghz; /opt/homebrew/bin/${X%z} pr merge 7" "/s"))) "a part of the path it cannot read")
+  (testing "a directory of that name is no program"
+    (doseq [cmd ["cd ~/Code/nido && ls" "grep -rn gh /x/gh" "ls ~/Code/nido" "bb --config ~/Code/nido/bb.edn test"]]
+      (is (= [] (gate/acts cmd "/s")) cmd))))
+
+(deftest a-command-run-by-an-alias-is-unread
+  (doseq [cmd ["alias g=gh; g pr merge 7" "alias g=gh\ng pr merge 7" "alias g=/opt/homebrew/bin/gh\nnice g pr merge 7" "alias h=gh g=h; g pr merge 7"
+               "X=gh; alias g=$X; g pr merge 7" "bash -c 'alias g=gh\ng pr merge 7'" "alias n=nido; n land" "eval 'alias g=gh'; g pr merge 7"]]
+    (is (some #(and (= :unread (:verb %)) (#{"g" "n"} (:part %))) (gate/acts cmd "/s")) cmd))
+  (testing "or by a function that hands on what it is called with, or by gh's own alias"
+    (doseq [cmd ["g(){ gh \"$@\"; }; g pr merge 7" "gh(){ command gh \"$@\"; }; gh pr merge 7" "function g { gh $*; }; g pr merge 7"
+                 "gh alias set m 'pr merge'; gh m 7"]]
+      (is (some :unread? (map #(assoc % :unread? (or (:unread? %) (= :unread (:verb %)))) (gate/acts cmd "/s"))) cmd)))
+  (testing "an alias of another program, one never used, and a listing are none"
+    (doseq [cmd ["alias ll='ls -l'; ll" "alias g=git; g status" "alias g=gh" "gh alias list"]]
+      (is (= [] (gate/acts cmd "/s")) cmd))))

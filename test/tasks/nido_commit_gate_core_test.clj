@@ -306,8 +306,8 @@
                        "python3 -c 'run(\"bb nido:workstream:tell :words go :grants merge\")'"
                        "python3 -c 'run(\"bb nido:workstream:entry:add :kind grant :file f\")'"]]
             (is (re-find #"hands a program a text that names" (str (refused cmd))) cmd)))
-        (testing "a shell's text is read, a here-string's too"
-          (doseq [cmd ["bash <<< 'gh pr merge 7'" "X='gh pr merge 7'; bash <<< \"$X\"" "nido land"]]
+        (testing "a shell's text is read: a here-string's, a program's by its path, one an alias stands for"
+          (doseq [cmd ["bash <<< 'gh pr merge 7'" "/opt/homebrew/bin/gh pr merge 7" "alias g=gh; g pr merge 7" "/usr/local/bin/bb nido:land" "X='gh pr merge 7'; bash <<< \"$X\"" "nido land"]]
             (is (some? (refused cmd)) cmd)))
         (testing "a text that names none, or that nothing runs, is let through"
           (doseq [cmd ["python3 -c 'x = \"gh\"; print(\"merge the lists\")'"
