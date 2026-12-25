@@ -2118,6 +2118,10 @@
               "Ready to land.")
             (gate-actions (:stage row) false nil {:awaiting :land :landable? true})))))
 
+;; The names of the clutch's registered projects: whose recovery journals and runs say what is held.
+(replica/outside! ::registered-projects
+  (fn [] (into (sorted-set) (map name) (keys (project/list-projects)))))
+
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
    defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
@@ -2126,7 +2130,10 @@
   (boolean
    (when session
      ;; the core's records of what was kept, what recoveries did with it and the release that
-     ;; runs, so a row reading it is told when any moves, and no file is read
+     ;; runs, so a row reading it is told when any moves. Which projects' records those are is the
+     ;; registry's, outside the core: noted before they are read, so a project registered or
+     ;; removed moves the row too
+     (replica/observed [::registered-projects])
      (let [recs (start-failures/recoveries-in-core)
            ids  (->> (start-failures/owed-index recs)
                      (filter #(and (= (name project) (:project %)) (= session (:session %))))

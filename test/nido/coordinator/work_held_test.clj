@@ -8,10 +8,12 @@
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as workstream]
+   [nido.coordinator.source.start-failures :as start-failures]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.client :as client]
    [nido.core.local :as local]
+   [nido.core.provision :as provision]
    [nido.core.replica :as replica]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
@@ -353,6 +355,35 @@
             (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
                 "an outside input it read reads otherwise: read again")))))))
 
+
+(deftest a-failed-starts-card-follows-the-project-registry
+  ;; [held-rows-staleness]: what holds a failed start is read from every registered project's
+  ;; recoveries, so removing the project whose recovery held it moves no stream the card read.
+  (let [projects (atom {:p {} :q {}})]
+    (with-store (atom #{})
+      (fn []
+        (let [a       (open-one! "a")
+              session (provision/session-name {:unit "u" :cwd nil})
+              note    #(:note (first (work/gates :p)))]
+          (with-redefs [project/list-projects          (fn [] @projects)
+                        start-failures/owed-index      (constantly [{:id "F1" :project "p" :session session}])
+                        start-failures/running-release (constantly "r1")
+                        start-failures/held            (fn [_ ids _] (if (contains? @projects :q) (set ids) #{}))
+                        ;; the card alone is under test: the row needs the person for its failed start
+                        wcore/failed-start             (constantly {:id "u" :session {:detail "no pg"}})
+                        work/with-status               (fn [_ row & _]
+                                                         (assoc row :needs-you true
+                                                                :status {:needs :system-error}))
+                        provision/unit-session-name    (constantly session)]
+            (work/hold! {:sweep? false})
+            (work/sweep!)
+            (is (= [a] (map :ws-id (work/gates :p))))
+            (is (re-find #"held on a nido defect" (note)))
+            (is (empty? (reads-of work/sweep!)) "nothing moved: kept")
+            (swap! projects dissoc :q)
+            (work/sweep!)
+            (is (not (re-find #"held on a nido defect" (note)))
+                "the next sweep reads the card again")))))))
 
 (deftest a-render-of-the-rows-is-touched-when-a-row-moves-and-no-row-reads-the-rows
   ;; A render reading the held rows notes their version, which every row change moves and
