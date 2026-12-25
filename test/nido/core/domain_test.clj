@@ -3,6 +3,8 @@
             [clojure.test.check.generators :as gen]
             [clojure.string :as str]
             [nido.core.domain :as d]
+            [nido.core.facts :as facts]
+            [nido.core.fold :as fold]
             [nido.core.job :as job]
             [nido.test.sessions :as sessions]))
 
@@ -31,6 +33,25 @@
               (is (nil? refused) (str "refused " (pr-str c) " -> " (pr-str refused)))
               [s (into events es)]))
           [d/empty-state []] (sessions/expand commands)))
+
+(defn- run-through-the-log
+  "The state the core holds after `commands`: each one's events written as the log's rows, and the
+   rows folded back, as the store commits them."
+  [commands]
+  (let [blobs (atom {})
+        put   (fn [v] (let [k (str "blob-" (count @blobs))] (swap! blobs assoc k v) k))]
+    (binding [fold/*fetch* (fn [k] (get @blobs k))]
+      (loop [cs (map-indexed vector (sessions/expand commands)), ctx {:known (constantly true)}, acc nil]
+        (if-let [[tx c] (first cs)]
+          (let [state (or (fold/state acc) d/empty-state)
+                [_ es refused] (d/step state (resolve-command state c))
+                _ (is (nil? refused) (str "refused " (pr-str c) " -> " (pr-str refused)))
+                {:keys [rows ctx]} (facts/translate (assoc-in ctx [:states "p/w"] state) "p/w" tx es put)]
+            (recur (rest cs) ctx
+                   (:acc (fold/finish (reduce fold/apply-row acc
+                                              (map-indexed (fn [i [rel row]] (assoc row :f rel :ws "p/w" :tx tx :i i)) rows))
+                                      "p/w" nil))))
+          (fold/state acc))))))
 
 (defn- steps
   "Apply `commands` to `state` in order, `sessions/expand`ed, asserting each is admitted; the state."
@@ -1472,6 +1493,47 @@
         (let [[s] (run (into before [{:command :start-job :job "t10" :unit "u" :spec spec}
                                      {:command :record-outcome :job "t10" :outcome :failed}]))]
           (is (= (n s) (get-in s [:jobs "t10" :merge-occurrence]))))))
+    (testing "a PR added to the merge queue takes off a removal recorded before it, late as it may be"
+      ;; [submitted-clears-the-failures-before-it] The removal the new landing answered is recorded
+      ;; after that landing was submitted; or the PR was moved within the queue, submitted by nobody.
+      (let [step      #(pr-str (merge {:format :landing :pr "o/r#1"} %))
+            submitted (step {:step :submitted :via :queue})
+            ejected   (step {:step :ejected :event-id "e1" :event-at "t1" :reason "failed_checks"})
+            queued    (step {:step :queued :event-id "e2" :event-at "t2"})
+            landed    (fn [steps]
+                        (let [commands (into (conj base {:command :give-grant :grant :merge :by "person"})
+                                             (map-indexed (fn [i c] {:command :append-entry :after i :row (row* :landing) :content c}))
+                                             steps)
+                              [s]      (run commands)
+                              held     (run-through-the-log commands)]
+                          ;; the log keeps of a landing's content only its step
+                          (is (= (:units s) (:units held)) "the state folded from the log's rows is marked alike")
+                          (is (= (:ledger s) (:ledger held)))
+                          held))
+            failed?   #(= (get-in % [:grants :merge :occurrence]) (get-in % [:units "u" :landing-refused-under]))]
+        (is (failed? (landed [submitted ejected])) "control: removed, and not added again")
+        (is (not (failed? (landed [submitted ejected queued]))))
+        (is (not (failed? (landed [submitted (step {:step :queued :event-id "e0" :event-at "t0"}) ejected queued]))) "moved within the queue")
+        (testing "nor does a removal older than an add recorded before it fail the landing, late as it is"
+          (is (not (failed? (landed [submitted queued ejected]))))
+          (is (= [{:seq 3 :step :ejected :at "t1"}]
+                 (get-in (landed [submitted queued ejected]) [:units "u" :landing-refusals])) "it still happened")
+          (is (not (failed? (landed [submitted queued (step {:step :queued :event-id "e0" :event-at "t0"}) ejected])))
+              "the newest add decides, in whatever order the adds were recorded")
+          (is (failed? (landed [submitted queued (step {:step :ejected :event-id "e4" :event-at "t2"})]))
+              "within one second the ledger's order stands")
+          (is (failed? (landed [submitted (step {:step :queued :pr "o/r#2" :event-id "e2" :event-at "t2"}) ejected]))
+              "the add of another PR says nothing of this one")
+          (is (failed? (landed [submitted queued (step {:step :ejected :event-id "e1"})])) "nor is a removal of an unknown time"))
+        (testing "but an add that happened before the removal, recorded after it, takes off nothing"
+          (is (failed? (landed [submitted ejected (step {:step :queued :event-id "e0" :event-at "t0"})])))
+          (is (failed? (landed [submitted ejected (step {:step :queued :event-id "e0"})])) "nor one of an unknown time")
+          (is (not (failed? (landed [submitted ejected (step {:step :queued :event-id "e2" :event-at "t1"})])))
+              "within one second the ledger's order stands"))
+        (is (= [{:seq 2 :step :ejected :at "t1"}] (get-in (landed [submitted ejected queued]) [:units "u" :landing-refusals]))
+            "that removal still happened")
+        (is (failed? (landed [submitted ejected queued (step {:step :ejected :event-id "e3" :event-at "t3"})]))
+            "a removal after it counts")))
     (testing "a grant spent and given again is a new occurrence the old marks do not name"
       (let [[s] (run (into base [{:command :give-grant :grant :merge :by "person"}
                                  {:command :append-entry :after 0 :row (row* :landing) :content refused}

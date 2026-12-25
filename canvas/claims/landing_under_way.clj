@@ -34,8 +34,12 @@
   "Where the landing names a PR, pr-land* asks on-its-way before it reviews or reaches land!, and answers what on-its-way answers, :undecided included, having reviewed, landed and recorded nothing."
   {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
+(Claim late-removal-fails-no-landing
+  "The fold of a :landing entry whose step is ejected, appended while the :merge grant is held, adds the step to each open unit's :landing-refusals but does not mark the unit :landing-refused-under when a :queued step of the same PR, recorded while the unit was open, has a GitHub time (:event-at) later than the ejection's: a removal that a recorded add followed leaves the landing as it stood, however late the removal is recorded. An ejection with no time, or one of the add's own second, marks it."
+  {:evidence "test" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
+
 (Claim submitted-clears-the-failures-before-it
-  "The fold of a :landing entry whose step is submitted, appended while the :merge grant is held, takes off every mark that names that grant's landing failed — a unit's :landing-refused-under and a turn's :merge-occurrence — and keeps the unit's :landing-refusals and the turn's :ended-under-merge?; a step refused or ejected, or a turn ended other than completed, after it marks the landing failed again."
+  "The fold of a :landing entry whose step is submitted, or queued — its PR added to the merge queue, at a GitHub time (:event-at) no recorded ejection under :landing-refusals is later than, nor lacks —, appended while the :merge grant is held, takes off every mark that names that grant's landing failed — a unit's :landing-refused-under and a turn's :merge-occurrence — and keeps the unit's :landing-refusals and the turn's :ended-under-merge?; a queued step whose add a recorded ejection is later than takes off nothing, as late as it is recorded; a step refused or ejected, or a turn ended other than completed, after it marks the landing failed again, but for the ejection [late-removal-fails-no-landing] names."
   {:evidence "test" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim an-opened-pr-is-pushed-in-the-landing-job

@@ -77,14 +77,17 @@
   "A stream before its first event: a workstream until `:start-unit-of-work` makes it a UnitOfWork."
   {:units         {}    ; unit-id -> {:id :project :goal :status #{:open :merged :retracted :finished}
                         ;             :held? bool :unknowns #{key} :landing? bool :session session
-                        ;             :landing-refused-under n :landing-refusals [{:seq :step}]
+                        ;             :landing-refused-under n :landing-refusals [{:seq :step (:at)}] :landing-added {pr at}
                         ;             :landing-asked-under n}
                         ; :opened: its ordinal among the workstream's units, by opening
                         ; :landing-refused-under: the occurrence of the :merge grant held when a
                         ; :landing step refused or ejected was appended while the unit was open
                         ; (`landing-refused-under`); :landing-refusals: every such step, by its
-                        ; ledger seq, so a reader can hear each once. A :submitted step under that
-                        ; grant takes the first off and keeps the second (`landing-submitted`);
+                        ; ledger seq, so a reader can hear each once, and GitHub's time for it
+                        ; when the entry gives one (:at); :landing-added: {pr at}, GitHub's time of
+                        ; the newest recorded add of each PR to the merge queue
+                        ; (`landing-added`), before which a removal fails nothing. A :submitted or :queued step under
+                        ; that grant takes the first off and keeps the second (`landing-on-its-way`);
                         ; :landing-asked-under: the occurrence held when its landing steps were
                         ; interrupted so often that the person was asked
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
@@ -106,7 +109,7 @@
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`);
                         ; :merge-occurrence beside it names the grant held then, until a :submitted
-                        ; step under that grant takes it off (`landing-submitted`).
+                        ; or :queued step under that grant takes it off (`landing-on-its-way`).
                         ; :machine is the Job as core-job holds it — {:state :opened-at :admissions
                         ; :attempts :requests :timeouts} — moved by core-job's one machine: opened
                         ; :pending, admitted (`:admit-job`), :starved while a Request does not fit
@@ -179,7 +182,8 @@
                         ; registry declared when it opened or was last activated, or when it was
                         ; backfilled (:by :opened | :activated | :backfill). Absent until bound,
                         ; so a state from before bindings reads as it did.
-   :ledger        []})  ; the work records' index rows, in seq order: {:seq :kind :at :ext ...}.
+   :ledger        []})  ; the work records' index rows, in seq order: {:seq :kind :at :ext ...},
+                        ; a :landing's also with its :pr and :event-at, GitHub's time of its step, when it has one.
                         ; An entry's content is in its :entry-appended event, never in the state,
                         ; so every feed message about a workstream stays the size of its index.
                         ; A UnitOfWork's state also carries :unit-of-work, its identity {:id :project
@@ -825,49 +829,87 @@
                  :ended-under-merge? true
                  :merge-occurrence (get-in state [:grants :merge :occurrence])))))
 
-(defn- landing-step
-  "The :step ledger entry `row` with `content` records when it is a :landing entry whose content
-   reads, else nil."
+(defn- recorded-landing
+  "What ledger entry `row` with `content` records when it is a :landing entry whose content reads as
+   a map, else nil."
   [row content]
   (when (and (= :landing (:kind row)) (string? content))
-    (:step (try (edn/read-string content) (catch Exception _ nil)))))
+    (let [c (try (edn/read-string content) (catch Exception _ nil))]
+      (when (map? c) c))))
 
 (defn- failed-landing-step
   "The step ledger entry `row` with `content` records when it is a landing step that failed — a
    :landing entry whose content reads `:step :refused`, or `:step :ejected` (its PR pulled from the
    merge queue without merging) — else nil. Content that does not read is no failure."
   [row content]
-  (#{:refused :ejected} (landing-step row content)))
+  (#{:refused :ejected} (:step (recorded-landing row content))))
 
-(defn- landing-submitted
+(defn- added-before-a-removal?
+  "Whether the PR added to the merge queue at `at`, GitHub's time, was removed from it after that, by
+   an ejection a unit of `state` holds. The steps are recorded in the order they reach the ledger,
+   which can put an add after the removal that ended it; so GitHub's times decide, and the ledger's
+   order only between steps of one second. A time nobody recorded counts as such a removal."
+  [state at]
+  (some (fn [{:keys [step] removed :at}]
+          (and (= :ejected step) (or (nil? at) (nil? removed) (neg? (compare at removed)))))
+        (mapcat :landing-refusals (vals (:units state)))))
+
+(defn- landing-on-its-way
   "`state` with no failure of the held :merge grant's landing standing, when ledger entry `row`
-   records the change handed to GitHub (`:step :submitted`): what failed under the grant before it
-   was cleared by landing again. The refused steps a unit keeps and the turns marked
+   records the change handed to GitHub (`:step :submitted`) or its PR added to the merge queue
+   (`:step :queued`): what failed under the grant before it was cleared by landing again. The queue
+   step counts too, since a removal is read off GitHub some time after it happened — so it can be
+   recorded after the landing that answered it was submitted — and a PR moved within the queue is
+   removed and added without being submitted. But a step telling of an add that a removal ended
+   before it was recorded (`added-before-a-removal?`) clears nothing: the PR is out of the queue.
+   The refused steps a unit keeps and the turns marked
    :ended-under-merge? stay, since each still happened; only what names the grant they failed is
    taken off, so a refusal or an ended turn after this one fails the landing as any does."
   [state row content]
-  (let [held (get-in state [:grants :merge :occurrence])]
-    (if (and held (= :submitted (landing-step row content)))
+  (let [held (get-in state [:grants :merge :occurrence])
+        step (:step (recorded-landing row content))]
+    (if (and held (or (= :submitted step)
+                      (and (= :queued step) (not (added-before-a-removal? state (:event-at row))))))
       (-> state
           (update :units update-vals #(cond-> % (= held (:landing-refused-under %)) (dissoc :landing-refused-under)))
           (update :jobs update-vals #(cond-> % (= held (:merge-occurrence %)) (dissoc :merge-occurrence))))
+      state)))
+
+(defn- landing-added
+  "`state` with GitHub's time of the add ledger entry `row` records (`:step :queued`) kept on every
+   open unit as its PR's :landing-added, unless a later one is held: what a removal recorded after
+   the add, but older than it, is told from one that ended it by (`landing-refused-under`)."
+  [state row content]
+  (let [{at :event-at pr :pr} row]
+    (if (and at pr (= :queued (:step (recorded-landing row content))))
+      (update state :units update-vals
+              #(cond-> %
+                 (and (= :open (:status %))
+                      (not (some-> (get-in % [:landing-added pr]) (compare at) pos?)))
+                 (assoc-in [:landing-added pr] at)))
       state)))
 
 (defn- landing-refused-under
   "`state` with every open unit marked :landing-refused-under the occurrence of the :merge grant
    held, and the step added to its :landing-refusals, when ledger entry `row` records a landing step
    refused or ejected while the grant is held: the other half of a failed landing, marked by the
-   fold that appends it for the reason `under-merge` gives."
+   fold that appends it for the reason `under-merge` gives. An ejection whose PR GitHub added to
+   the queue again after it, by a time the unit holds (:landing-added), is kept among the
+   refusals and marks nothing: the PR is in the queue, however late its removal is recorded."
   [state row content]
   (let [held (get-in state [:grants :merge :occurrence])
-        step (failed-landing-step row content)]
+        step (failed-landing-step row content)
+        at   (:event-at row)
+        added-since? (fn [u] (and (= :ejected step) at
+                                  (some-> (get-in u [:landing-added (:pr row)]) (compare at) pos?)))]
     (if (and held step)
       (reduce (fn [s [id u]]
                 (cond-> s
                   (= :open (:status u))
-                  (-> (assoc-in [:units id :landing-refused-under] held)
-                      (update-in [:units id :landing-refusals] (fnil conj [])
-                                 {:seq (:seq row) :step step}))))
+                  (update-in [:units id :landing-refusals] (fnil conj [])
+                             (cond-> {:seq (:seq row) :step step} at (assoc :at at)))
+                  (and (= :open (:status u)) (not (added-since? u)))
+                  (assoc-in [:units id :landing-refused-under] held)))
               state (:units state))
       state)))
 
@@ -1983,7 +2025,8 @@
   (-> state
       (update :ledger (fnil conj []) row)
       (closed-as row content)
-      (landing-submitted row content)
+      (landing-on-its-way row content)
+      (landing-added row content)
       (landing-refused-under row content)))
 
 ;; A blocker answer's wake is its own event, so an :entry-appended recorded before it existed
@@ -4367,6 +4410,14 @@
 ;; An append names the ledger's newest seq as its author read it. The domain numbers the entry
 ;; past it, and refuses the append once anything else has been appended since: the author's
 ;; checks were made against a ledger that is no longer the one the entry would join.
+(defn- with-landing-time
+  "Index row `row` with GitHub's time of the landing step its entry's `content` records (:event-at),
+   and the :pr it is of, when it records a time: the log keeps the row whole and of a landing's content only its step, so
+   the fold reads both off the row (`landing-on-its-way`, `landing-added`, `landing-refused-under`)."
+  [row content]
+  (let [{at :event-at pr :pr} (recorded-landing row content)]
+    (cond-> row at (assoc :event-at at) (and at pr) (assoc :pr pr))))
+
 (defn- decide-append [state {:keys [after row content holding binding]}]
   (let [latest (latest-seq state)]
     (cond
@@ -4382,7 +4433,7 @@
       :else (let [n (inc latest)]
               (apply accept
                      (cond-> [{:event :entry-appended
-                               :row (assoc (dissoc row :file) :seq n)
+                               :row (with-landing-time (assoc (dissoc row :file) :seq n) content)
                                :content content}]
                        ;; The person answered a blocker: their answer is the conductor's to hear,
                        ;; whichever surface recorded it and whether or not a session is live.

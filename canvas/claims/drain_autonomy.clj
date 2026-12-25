@@ -67,7 +67,7 @@
   {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
 
 (Claim failed-landing-renewed-to-a-cap-failure-read
-  "For a landing that names a PR, landing-grants answers a slice's landing as failed when, since its :merge grant was last given, a unit turn ended under that grant or its ledger recorded a :landing step refused or ejected, and no :landing step submitted was recorded after it."
+  "For a landing that names a PR, landing-grants answers a slice's landing as failed when, since its :merge grant was last given, a unit turn ended under that grant or its ledger recorded a :landing step refused or ejected that marks it [landing-refusal-marked], and no :landing step was recorded after it that clears it [submitted-clears-the-failures-before-it]."
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim queued-landing-failed-once-the-person-is-asked
@@ -75,7 +75,7 @@
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked
-  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant, are each marked in state — the entry on every unit of the workstream still open, a merged, retracted or finished unit landing nothing — by the fold that ends the turn or appends the entry, with the occurrence of the grant held then, a mark a later step submitted under that grant takes off [submitted-clears-the-failures-before-it]."
+  "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant, are each marked in state, but for an ejection the PR was added again after [late-removal-fails-no-landing], — the entry on every unit of the workstream still open, a merged, retracted or finished unit landing nothing — by the fold that ends the turn or appends the entry, with the occurrence of the grant held then, a mark a later step submitted, or queued by an add no recorded ejection followed, takes off under that grant [submitted-clears-the-failures-before-it]."
   {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked-units-read-marks
