@@ -1,6 +1,7 @@
 (ns canvas.core.landing
   "Self-spec: `nido.core.landing` — the landing queue's rules, pure."
-  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
@@ -59,6 +60,16 @@
   (Operation queue
     "Every queued change over the committed states of the workstreams, in Land order."
     {:signature [:=> [:catn [:states [:map-of :string :map]]] [:vector :map]]})
+  (Operation queued
+    "`:queued-change`: a workstream's change in the landing queue, by its place."
+    {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]})
+  (Operation positions
+    "`:landing-order`: each queued change's position in the clutch's one queue, and how many it holds."
+    {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
+     :delegates [queue]}
+    (Claim a-row-s-place-is-the-queue-s
+      "After any commit, positions gives each queued change the place queue gives it among every queued change of the clutch, whichever project each is of, and the number of them."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation owed
     "The landing steps to start now, each a workstream, a unit and :prepare or :land."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:vector :map]]

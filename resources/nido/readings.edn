@@ -19,7 +19,7 @@
 
  :readings
  {:ws-state {:roots [nido.core.fold nido.core.domain nido.core.job nido.core.policy]}
-  :core     {:roots [nido.core.answers nido.core.aspects nido.core.mains]}
+  :core     {:roots [nido.core.answers nido.core.aspects nido.core.mains nido.core.landing]}
   :board    {:roots [nido.coordinator.reading.board]}
   :drain    {:roots [nido.coordinator.reading.drain]}
   :parse    {:roots [nido.coordinator.report nido.coordinator.reading.entry]}

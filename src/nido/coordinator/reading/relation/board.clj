@@ -41,11 +41,8 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} row
   "`:board-row`: the workstream's board row, whole (`board/entry`), as :entry — the row, whether it is
    settled, its card, its winding-down row, its sessions' names, and whether it is at rest — or why its
-   ledger cannot say (:unreadable).
-
-   No relation holds two of the reading's inputs yet, and they are handed as not known: a queued change
-   carries no place in the queue, and no failed start reads as held on a nido defect."
-  [{k :ws} {:keys [rec sessions core ix pipeline standing progress open-slices]}]
+   ledger cannot say (:unreadable)."
+  [{k :ws} {:keys [rec sessions core ix pipeline standing progress open-slices held place]}]
   (when-let [{:keys [identity]} (workstream/only rec)]
     (let [[project ws-id] (workstream/split-key k)
           ledger   (workstream/ledger-of k ix)
@@ -70,8 +67,9 @@
               :standing-of  (fn [design] (or (get designs (:seq design)) (standing/of-design ledger design)))
               :open-slice?  (boolean (seq open-slices))
               :claim        (claim-of state (:progress (workstream/only progress)))
-              :queued       (:queued-landing state)
-              :held-start?  false}))]
+              :queued       (some-> (:queued-landing state)
+                                    (merge (select-keys (workstream/only place) [:position :of])))
+              :held-start?  (boolean (seq held))}))]
       [(cond-> {:ws k}
          ok         (assoc :entry (assoc (select-keys ok [:row :settled? :gate :wind])
                                          :sessions (into #{} (map :name) sessions)

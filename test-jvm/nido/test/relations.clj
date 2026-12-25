@@ -20,6 +20,7 @@
    [nido.core.domain :as d]
    [nido.core.facts :as facts]
    [nido.core.fold :as fold]
+   [nido.core.landing :as landing]
    [nido.core.vocab :as vocab]
    [nido.libraries.murmur.blob :as blob]
    [nido.libraries.murmur.engine :as engine]
@@ -248,6 +249,15 @@
   [w]
   (into #{} (for [[p _ st] (streams-of w "session:") n (d/session-members-up st)] [p n])))
 
+(defn- workstreams [w] (filter #(and (re-matches #"[^:/]+/.*" %) (live w %)) (keys @(:states w))))
+
+(defn- queued
+  "The change `k` has in the landing queue, with its place in the clutch's one queue."
+  [w k]
+  (when-let [q (:queued-landing (state w k))]
+    (let [order (landing/queue (into {} (map (juxt identity #(state w %))) (workstreams w)))]
+      (assoc q :position (inc (.indexOf ^java.util.List (mapv :ws order) k)) :of (count order)))))
+
 (defn board-row
   "The board row of `k` with what goes beside it, :unreadable where its ledger cannot say."
   [w k]
@@ -265,8 +275,9 @@
                   :claim (when claim
                            (let [p (progress w project (:loop claim))]
                              (cond-> (assoc (dissoc claim :loop) :run-id (:loop claim)) p (assoc :progress p))))
-                  :queued (:queued-landing st)
-                  :held-start? false}]
+                  :queued (queued w k)
+                  :held-start? (boolean (some->> (:failed-start (answers/of (clutch/resolve-home-refs home st)))
+                                                 answers/unit-session-name (held-start? w (name project))))}]
       (throws-or #(let [{:keys [settled? finished?] :as e} (board/entry in)]
                     (assoc (select-keys e [:row :settled? :gate :wind])
                            :sessions (into #{} (map :name) (:sessions in)) :at-rest? (or settled? finished?)))))))

@@ -21,11 +21,9 @@
   (Operation row
     "`:board-row`: the workstream's board row, whole (`board/entry`), as :entry — the row, whether it is
      settled, its card, its winding-down row, its sessions' names, and whether it is at rest — or why its
-     ledger cannot say (:unreadable).
-     No relation holds two of the reading's inputs yet, and they are handed as not known: a queued change
-     carries no place in the queue, and no failed start reads as held on a nido defect."
+     ledger cannot say (:unreadable)."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
      :delegates [workstream/only workstream/split-key workstream/ledger-of workstream/answered board/entry standing/of-design]})
   (Claim board-rows-say-what-the-readings-say
-    "After any commit, the relations of reading-relation-board hold of each workstream the status reading-pipeline's status answers and the row, card, settledness and rest reading-board's entry answers over its whole state and ledger, but for two inputs no relation holds: a queued change carries no place in the queue, and no failed start reads as held on a nido defect."
+    "After any commit, the relations of reading-relation-board hold of each workstream the status reading-pipeline's status answers and the row, card, settledness and rest reading-board's entry answers over its whole state and ledger, the place its change has in the landing queue and whether its failed start is held."
     {:evidence "test" :kind "guarantee" :source "judged"}))

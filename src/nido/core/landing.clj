@@ -160,6 +160,19 @@
        (sort-by (juxt :place :ws))
        vec))
 
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} queued
+  "`:queued-change`: a workstream's change in the landing queue, as where it stands is worked out of it."
+  [{k :ws} {:keys [core]}]
+  (when-let [q (get-in (first (vals core)) [:core :state :queued-landing])]
+    [{:ws k :queue :landing :place (:place q)}]))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} positions
+  "`:landing-order`: each queued change's 1-based :position in the clutch's one queue (`queue`), and how
+   many it holds (:of)."
+  [{q :queue} {:keys [changes]}]
+  (let [order (queue (into {} (map (fn [c] [(:ws c) {:queued-landing (select-keys c [:place])}])) (vals changes)))]
+    (map-indexed (fn [i c] {:queue q :ws (:ws c) :position (inc i) :of (count order)}) order)))
+
 (def ^:private over #{:succeeded :failed :aborted :cancelled})
 
 (defn- active?

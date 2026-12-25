@@ -71,3 +71,21 @@
 
 (deftest every-relation-that-reads-an-entry-is-declared-to
   (is (every? derived/relations derived/entry-readers)))
+
+(deftest a-queued-change-has-its-place-among-every-projects
+  (r/call-in-world
+   (fn [w]
+     (doseq [[ws at] [["p/a" 7] ["q/a" 5] ["p/b" 9]]]
+       (r/commit! w ws (r/born (subs ws 0 1) {:qa nil :landing :push-main})
+                  {:command :open-unit :unit "u" :project (subs ws 0 1) :goal "g"}
+                  {:command :give-grant :grant :merge :by "person" :position at})
+       (is (= [] (r/differences w))))
+     (let [places #(into {} (map (juxt :ws (juxt :position :of))) (r/rows w :landing-order))
+           on-row #((juxt :position :of) (get-in (first (r/rows w :board-row {:ws %})) [:entry :row :queued-landing]))]
+       (is (= {"q/a" [1 3] "p/a" [2 3] "p/b" [3 3]} (places)))
+       (is (= [2 3] (on-row "p/a")))
+       (testing "one leaving moves those behind it, whichever project it is of"
+         (r/commit! w "q/a" {:command :close-workstream :by "person" :stop? true})
+         (is (= {"p/a" [1 2] "p/b" [2 2]} (places)))
+         (is (= [1 2] (on-row "p/a")))
+         (is (= [] (r/differences w))))))))

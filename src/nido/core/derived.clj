@@ -7,9 +7,11 @@
 
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
    alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
-   the mains and what is owed onto them; `recovery`, the sessions whose failed start is held; `board`, its status and its board row. A path in any row is as
+   the mains and what is owed onto them; `recovery`, the sessions whose failed start is held; `queue`,
+   the order of the landing queue; `board`, its status and its board row. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]
+            [nido.core.landing :as landing]
             [nido.core.mains :as mains]))
 
 (def ^:private entries-bound
@@ -230,7 +232,17 @@
                                  :bounded {:left 64 :right 1}}
                           :key [:ws :seq :failure]}
      :held-start         {:group [:project :session] :key [:project :session] :fn (f :held-start)
-                          :reads {:held (by [:project :session] :start-held)}}}))
+                          :reads {:held (by [:project :session] :start-held)}}
+     :failed-start       {:group [:ws] :key [:ws] :fn (f :failed-start) :reads {:core {:rel :ws-core :bounded 1}}}
+     :ws-held-start      {:join {:left :failed-start :right :held-start :on [[:project :project] [:session :session]]
+                                 :bounded {:left 64}}
+                          :key [:ws :project :session]}}))
+
+(def ^{:malli/schema :map} queue
+  "The one queue of the changes a clutch lands, whichever project each is of."
+  {:queued-change {:group [:ws] :key [:ws] :fn `landing/queued :reads {:core {:rel :ws-core :bounded 1}}}
+   :landing-order {:group [:queue] :key [:queue :ws] :fn `landing/positions
+                   :reads {:changes {:rel :queued-change :by [:queue] :on [:queue] :bounded 4096}}}})
 
 (def ^{:malli/schema :map} board
   "A workstream's status, and its board row."
@@ -243,11 +255,12 @@
      :board-row {:group [:ws] :key [:ws] :fn (f :row)
                  :reads (merge both {:rec (one :ws-record) :core (one :ws-core) :pipeline (one :pipeline)
                                      :progress (one :claim-progress)
-                                     :open-slices {:rel :open-slice :bounded slices-bound}})}}))
+                                     :open-slices {:rel :open-slice :bounded slices-bound}
+                                     :held (one :ws-held-start) :place {:rel :landing-order :by [:ws] :bounded 1}})}}))
 
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing drain rebases recovery board))
+  (merge state ledger standing drain rebases recovery queue board))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read

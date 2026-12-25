@@ -53,3 +53,27 @@
                      (is (= [] (r/differences w [:held-start])) (str "seed " seed " at " i))))
          (is (= {} (r/undeclared w))))))
     (is (pos? @held) "some start was held at some step")))
+
+(deftest a-held-start-is-said-on-the-workstreams-card
+  (r/call-in-world
+   (fn [w]
+     (let [k "p/ws-a" j "journal:p/recovery"
+           append! (fn [k rec] (apply r/commit! w (record w k rec)))
+           held?   #(seq (r/rows w :ws-held-start {:ws k}))]
+       (r/commit! w k (r/born "p" {:qa nil :landing :push-main})
+                  {:command :open-unit :unit "u" :project "p" :goal "g"}
+                  {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :failed
+                   :session-name "s1" :detail {:message "pg would not start"}})
+       (r/commit! w j {:command :open-journal :journal {:project "p" :name "recovery"}})
+       (append! j {:kind :start-failure :id "f1" :failed-at "t" :project "p" :session "s1"})
+       (is (not (held?)))
+       (apply r/commit! w (run "p" "r1" {:adapter :session-recovery :id "c@f1"}))
+       (append! "work:p/r1" {:kind :session-phoned-home :failures ["f1"] :release (releases 0) :defect {:id "d" :body "b"}})
+       (is (not (held?)) "no release runs yet")
+       (r/commit! w d/release-stream {:command :record-running-release :release (releases 2)})
+       (is (held?) "another release of the same source runs")
+       (is (= [] (r/differences w)))
+       (testing "until other code runs"
+         (r/commit! w d/release-stream {:command :record-running-release :release (releases 1)})
+         (is (not (held?)))
+         (is (= [] (r/differences w))))))))
