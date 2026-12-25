@@ -666,6 +666,15 @@
      board it reads only the gates read-gates answers: what Needs you and the rail badge render."
     {:signature [:=> [:catn [:view-state :any] [:opts [:? :map]]] Screen]
      :delegates [work/screen work/owed-revivals work/read-gates]})
+  (Operation foreign-refusal
+    "Why a request is not the dashboard's to answer, or nil: one under a name that is not its own,
+     or one the browser says another origin's page sent."
+    {:signature [:=> [:catn [:req :map]] [:maybe :string]]})
+  (Operation wrap-own-pages
+    "Wrap a handler so a request foreign-refusal names a reason for is refused with it before the
+     handler sees it, and logged."
+    {:signature [:=> [:catn [:handler :any]] :any]
+     :delegates [foreign-refusal]})
   (Operation wrap-slow-request-log
     "Wrap a handler so a request slower than the threshold leaves one line in the daemon log.
      The dashboard's own latency is otherwise unobservable after the fact."
@@ -697,7 +706,7 @@
     "Start the dashboard server. It calls handle-request, and the wrappers around it, through
      their vars on every request, so a definition evaluated at the REPL answers the next request."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [handle-request wrap-slow-request-log coalesce-polls]})
+     :delegates [handle-request wrap-own-pages wrap-slow-request-log coalesce-polls]})
   (Operation stop! "Stop it."
     {:signature [:=> [:catn] :any]}))
 

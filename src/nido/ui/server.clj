@@ -1494,6 +1494,55 @@
         (work/with-request-read #(handle-get req)))))
 
 ;; ---------------------------------------------------------------------------
+;; Whose requests are answered
+
+(def ^:private own-names
+  "The names a browser reaches the dashboard by: the server listens on the loopback interface alone,
+   and a desk forwards it to the same interface of the person's machine. The port is not asked for,
+   since a desk may forward it to another."
+  #{"localhost" "127.0.0.1" "[::1]"})
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
+  foreign-refusal
+  "Why ring request `req` is not answered, in one line, or nil: any web page can make the browser it
+   is open in send this server a request, and can point a name of its own at it.
+   - Any request under a name that is not one of `own-names`.
+   - One that may act — any method but GET and HEAD — which the browser says another origin's page
+     sent: an Origin that is not the request's own Host, port included, since another port of this
+     machine is another program's page, or a Sec-Fetch-Site other than same-origin and none.
+   - One that only reads, which the browser says another origin's page makes for itself, in a frame,
+     as an image or by a script: some start a helper process, and a framed page can be made to be
+     clicked. A link followed into the dashboard is answered.
+   A request that says nothing of these comes from no browser page, and is answered."
+  [{:keys [request-method headers]}]
+  (let [header  (fn [k] (some-> (get headers k) str/trim not-empty str/lower-case))
+        host    (header "host")
+        origin  (header "origin")
+        site    (header "sec-fetch-site")
+        foreign (and site (not (#{"same-origin" "none"} site)))]
+    (cond
+      (and host (not (own-names (str/replace host #":\d*$" ""))))
+      (str "the dashboard answers to localhost and 127.0.0.1, not to " host)
+
+      (#{:get :head} request-method)
+      (when (and foreign (not= "document" (header "sec-fetch-dest")))
+        "another site's page asked for this, not a person following a link")
+
+      (or foreign (and origin (not= origin (str "http://" host))))
+      (str "only the dashboard's own pages may act; this came from " (or origin "another site's page")))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  wrap-own-pages
+  "Wrap a handler so a request `foreign-refusal` names a reason for is refused with it, 403, before
+   the handler sees it, and leaves one line in the daemon log."
+  [handler]
+  (fn [req]
+    (if-let [why (foreign-refusal req)]
+      (do (println (str "[nido] refused " (name (:request-method req)) " " (pr-str (:uri req)) ": " (pr-str why)))
+          {:status 403 :headers {"Content-Type" "text/plain; charset=utf-8"} :body (str "nido: " why ".\n")})
+      (handler req))))
+
+;; ---------------------------------------------------------------------------
 ;; Slow-request log
 
 (def ^:private slow-request-ms
@@ -1600,8 +1649,8 @@
   "Start the dashboard server on `:port` of the loopback interface only. From
    another machine it is reached through the port a desk forwards over its ssh
    connection, never over the network directly. Every request runs through
-   handle-request and its wrappers — the slow-request log around the poll
-   coalescing — called through their vars, so a definition evaluated at the REPL
+   handle-request and its wrappers — the refusal of other sites' requests, before
+   everything, then the slow-request log around the poll coalescing — called through their vars, so a definition evaluated at the REPL
    answers the next request."
   [{:keys [port] :or {port 8800}}]
   (when-let [old @server-atom]
@@ -1610,7 +1659,7 @@
   (work/hold!)
   ;; Through the vars, on every request: a value captured here would go on answering with the code
   ;; the server started on, whatever the REPL redefines.
-  (let [stop-fn (http/run-server (fn [req] ((#'wrap-slow-request-log (#'coalesce-polls #'handle-request)) req))
+  (let [stop-fn (http/run-server (fn [req] ((#'wrap-own-pages (#'wrap-slow-request-log (#'coalesce-polls #'handle-request))) req))
                                  {:ip "127.0.0.1" :port port})]
     (reset! server-atom stop-fn)
     (println (str "[nido] Dashboard running at http://localhost:" port))
