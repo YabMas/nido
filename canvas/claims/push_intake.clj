@@ -162,7 +162,7 @@
   {:evidence "round" :owner coordinator-record-workstream/record-workstream :reads [coordinator-record-workstream/with-write-key coordinator-record-workstream/command-key coordinator-record-workstream/mint-id coordinator-record-workstream/refused! coordinator-record-workstream/outbound-once!] :kind "guarantee" :source "judged"})
 
 (Claim applied-once-per-identity-keyed-writes-send-back
-  "append-sent-back! issues its one core command, the :send-back, under the key command-key gives the workstream's :send-back, so a dispatch made again under a bound write key never sends the workstream back twice: once the entry stands the ledger has moved and the write is refused before any command, and a command issued again repeats the key the core has answered."
+  "append-sent-back! issues its one core command, the :send-back, under the key command-key gives the workstream's :sent-back entry, so a dispatch made again under a bound write key never sends the workstream back twice: once the entry stands the ledger has moved and the write is refused before any command, and a command issued again repeats the key the core has answered."
   {:evidence "test" :owner coordinator-record-workstream/record-workstream :reads [coordinator-record-workstream/append-sent-back! coordinator-record-workstream/command-key] :kind "guarantee" :source "judged"})
 
 (Claim applied-once-per-identity-settlement-choice
