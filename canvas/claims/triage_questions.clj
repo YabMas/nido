@@ -7,7 +7,7 @@
             [canvas.coordinator.record.tickets :refer [complete!]]
             [canvas.coordinator.report :refer [accepted-answers blocker-parts coordinator-report parse-event triage-questions validate-event]]
             [canvas.coordinator.report.ask :refer [Ask ask report-ask]]
-            [canvas.coordinator.work :refer [coordinator-work apply! gate-actions gates resolve-gate! workstream]]
+            [canvas.coordinator.work :refer [coordinator-work apply! gate-actions read-gates resolve-gate! workstream]]
             [canvas.ui.surface :refer [needs-fragment ui-components-ask ui-server workstream-pane]]))
 
 (Claim questions-write-shape
@@ -51,7 +51,7 @@
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim ask-carries-questions
-  "The accept-triage Ask is read from the newer of a triage report and a Slack proposal. Over a triage report it carries one question per question of the report, in order; a report with no questions is asked as its own acceptance — one question, the headline's, over its determination and summary, with no options. Each has its words ('Which fix should be built?' where a legacy question has none), its context, recommendation and after, and its directions as options with no :action, label, summary and the effort as consequence. :submit is :apply when the report asks a question; a report with none has no :submit, its Apply answering as its own button. The headline asks to accept the triage. Over a Slack proposal it asks to file it as a ticket, as one option-less question over the proposal's sections, answered by Apply with no :submit. An answer-blocker Ask carries one question per question of the blocker (report/blocker-questions): a blocker asking one has options carrying their :option-<letter> actions and no :submit, and one asking several has options with no action and :submit :answer-questions. Every other kind yields one question from its own record."
+  "The accept-triage Ask is read from the newest of a triage report, a Slack proposal and a Slack thread's verdict. Over a triage report it carries one question per question of the report, in order; a report with no questions is asked as its own acceptance — one question, the headline's, over its determination and summary, with no options. Each has its words ('Which fix should be built?' where a legacy question has none), its context, recommendation and after, and its directions as options with no :action, label, summary and the effort as consequence. :submit is :apply when the report asks a question; a report with none has no :submit, its Apply answering as its own button. The headline asks to accept the triage. Over a Slack proposal it asks to file it as a ticket, as one option-less question over the proposal's sections, answered by Apply with no :submit. Over a Slack thread's verdict it asks one option-less question too, with no :submit: to file the tickets the verdict proposes, over their titles, or, where the verdict carries a doubt, whether to override it with a reply or dismiss it, over the doubt. An answer-blocker Ask carries one question per question of the blocker (report/blocker-questions): a blocker asking one has options carrying their :option-<letter> actions and no :submit, and one asking several has options with no action and :submit :answer-questions. Every other kind yields one question from its own record."
   {:evidence "test" :owner report-ask :reads [report-ask] :kind "guarantee" :source "judged"})
 
 (Claim no-letter-actions
@@ -103,8 +103,8 @@
   {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-gate-fresh
-  "The workstream map carries :gate exactly when the workstream owes a card, computed afresh from the row the pane read (fresh-gate, by the rule the held rows use), so the pane never shows a question or offers an answer that gates has already let go of, nor waits on gates to catch up. It asks the same question and offers the same actions as the card gates lists once its held row catches up; the board stage the two name may differ, since a core ask's fresh card is placed at the gate itself."
-  {:evidence "test" :owner coordinator-work :reads [workstream gates] :kind "guarantee" :source "judged"})
+  "The workstream map carries :gate exactly when the workstream has a card for Needs you: what the core's asks or its stall make of it, read from the core on this call as read-gates reads them, else the card its row, computed on this call from its own records, owes by the rule the held rows use. So the pane never shows a question or offers an answer that read-gates has already let go of, nor waits on a held row to catch up, and it asks the same question and offers the same actions as the card read-gates lists once that row has. A question the core still holds open is shown by both, whatever status its ticket was given meanwhile, until the workstream's own ledger closes it other than between phases: an agent waits for the answer."
+  {:evidence "test" :owner coordinator-work :reads [workstream read-gates] :kind "guarantee" :source "judged"})
 
 (Claim skill-splits-defects
   "The triage-bug skill's report template writes :questions. It tells the agent to write one question per independent defect, each with its question, context and after and a recommendation only when it genuinely holds one; to list within a question only alternatives that exclude one another; and that a question may carry a single direction."

@@ -23,7 +23,7 @@
   {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [arc stage-of] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-past-the-arc-as-shown
-  "The arc workstream answers is read over the ledger's entries less the :landing and :merged ones written before its newest :reopened, so its excursions count none of those. What lies past the arc's stages it carries beside them under :past: a person awaited at no stage of the spine as :needs, and a merge underway as :doing, for which no stage reads running."
+  "The arc workstream answers is read over the ledger's entries less the :landing and :merged ones written before its newest :reopened, less every :phase-gate, and less the implementation's trail — its completion, reviews, pull requests, landings and merges — written before the newest :phase-gate, so its excursions count none of those. What lies past the arc's stages it carries beside them under :past: a person awaited at no stage of the spine as :needs, and a merge underway as :doing, for which no stage reads running."
   {:evidence "round" :owner coordinator-work :reads [workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-past-the-arc-land-rung
