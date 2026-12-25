@@ -37,6 +37,31 @@
 
 (defn- core-state [c ws-id] (get @(:states c) (str "brian/" ws-id)))
 
+(deftest a-reviews-claim-shows-only-while-its-turn-works
+  ;; [held-rows-staleness]
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
+                        {:command :start-job :job "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
+      ;; the claim is taken where a row reads it: in the core its record is in
+      (core-client/command! (core-client/ws-key :brian ws-id) "take/r1"
+                            {:command :take-review-claim :loop "r1" :kind :diff-review
+                             :now (System/currentTimeMillis) :lease-ms 60000})
+      (let [row #(first (work/list-workstreams :brian))]
+        (is (= [:claim "r1"] ((juxt :source :run-id) (:doing (row)))))
+        (fake-core/seed! c :brian ws-id [{:command :record-outcome :job "u1" :attempt 1 :outcome :completed}])
+        (is (= "r1" (:run-id (act/observe :brian ws-id))) "the core holds the claim still")
+        (is (not= :claim (:source (:doing (row)))) "and the row no longer shows the review")
+        (testing "nor that anything runs, once the conductor has heard the turn's outcome"
+          (fake-core/seed! c :brian ws-id
+                           [{:command :start-job :job "c1" :unit nil :hears (vec (keys (:inbox (core-state c ws-id))))
+                             :spec {:executor :fake :instructions "i"}}
+                            {:command :record-outcome :job "c1" :attempt 1 :outcome :completed}])
+          (is (= "r1" (:run-id (act/observe :brian ws-id))))
+          (is (nil? (:doing (row))))
+          (is (not (:live (:status (row))))))))))
+
 (deftest an-open-ask-is-the-gate-and-nothing-else-is
   (with-ws
     (fn [c ws-id]
