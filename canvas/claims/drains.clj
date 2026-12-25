@@ -103,7 +103,7 @@
   {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slices-rest-on-slices
-  "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says, and is never landed before every slice it rests on has landed."
+  "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says — asked again as the start is carried out, before the slice is made, so a start whose rested-on slice was given up on or reopened since it was fired is refused, and owed while its plan stands open — and is never landed before every slice it rests on has landed."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
 (Claim residue-is-derived

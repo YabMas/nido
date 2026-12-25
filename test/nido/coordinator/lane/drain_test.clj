@@ -552,6 +552,46 @@
                   (start-slice! d b2))
                 (is (= [] @calls))))))))))
 
+(deftest a-start-asks-again-what-its-plan-rests-on
+  ;; A fire may wait — on a wake the coordinator has not heard — while a person gives a rested-on
+  ;; slice up, or reopens one: the start is asked of the drain as it is when carried out.
+  (with-tmp
+    (fn []
+      (let [[d c]  (coordinated-drain)
+            census (:seq (drain/newest-census (ws/read-ws p d)))
+            plan!  (fn [m] (let [n (in-turn c #(lane/plan! p d (merge {:rests-on [] :census census} m)))]
+                             (deliver-wakes! d)
+                             n))
+            slices #(count (drain/slices (ws/read-ws p d)))
+            fire!  (fn [n] (lane/handle-fire! *core* {:kind "start-slice" :project "brian" :drain d :plan n
+                                                      :id (str d "/start/" n)}))
+            a      (plan! {:instances ["g@a"]})
+            sa     (:slice (start-slice! d a))
+            on     (plan! {:instances ["g@b"] :rests-on [a] :start :on-top})
+            after  (plan! {:instances ["g@c"] :rests-on [a] :start :after-landing})]
+        (testing "after a landing: not while it has not landed, and again once it was reopened"
+          (is (= :rests-unmet (refused #(start-slice! d after))))
+          (landed! sa)
+          (ws/reopen! p sa :implementation)
+          (is (= :rests-unmet (refused #(start-slice! d after))))
+          (is (= 1 (slices)) "nothing was made")
+          (is (= :rests-unmet (refused #(fire! after))) "and the fire stays owed")
+          (is (empty? (drain/refused-plans (ws/read-ws p d))) "its plan still open"))
+        (testing "a slice an earlier try made is opened all the same, holding no slot unworked"
+          (let [made (drain/start-slice! p d after :nido)]
+            (is (= made (:slice (start-slice! d after))))
+            (is (= 2 (slices)))))
+        (testing "on top: not on work given up on"
+          (ws/close! p sa :dropped nil :person)
+          (deliver-wakes! d)
+          (is (= :rests-unmet (refused #(start-slice! d on))))
+          (is (= 2 (slices))))
+        (testing "a withdrawn plan's fire is answered, never owed on what it rested on"
+          (in-turn c #(lane/withdraw! p d on "its base was given up on"))
+          (deliver-wakes! d)
+          (is (nil? (fire! on)))
+          (is (= 2 (slices))))))))
+
 (deftest a-slice-hears-each-move-on-its-batch-and-each-answer-to-its-misfit
   ;; [a-slice-hears-what-its-drain-decided]
   ;; Reported from clutch brian: a slice whose review waited on a move sat idle after the move was
@@ -712,7 +752,8 @@
             b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))
-            sb     (:slice (start-slice! d b))
+            ;; started past the lane, which would not have: what is asked here is the recording
+            sb     (drain/start-slice! p d b :nido)
             sc     (:slice (start-slice! d (in-turn c #(lane/plan! p d {:instances ["g@c"] :rests-on [] :census census}))))
             done   (pr-str {:format :closed :outcome :done :by :person})]
         (is (= :not-ready (refused #(ws/append-entry! p sa {:kind :closed} done))) "no review under its version")

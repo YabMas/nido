@@ -1255,7 +1255,8 @@
   "Start a slice from drain `drain-id`'s plan `plan-seq`: refused first, naming which, when the
    drain is closed, by the core or on its ledger (:drain-closed) — a slice the plan made whose unit
    never opened is closed as dropped with it, since nothing will open it; then when it holds no recipe or no census under it (:not-startable); then while the coordinator
-   has not heard its newest wake (:wake-pending), when an :on-top plan rests on an unlanded slice with no
+   has not heard its newest wake (:wake-pending), when a slice an open plan rests on no longer stands
+   as its :start asks (:rests-unmet), when an :on-top plan rests on an unlanded slice with no
    session (:rests-unseated) or its work cannot be read or merged (:base-failed), and as
    record-drain refuses a start (no recipe, no census under it, the plan not open) — then the slice
    workstream is made and its unit opened, briefed from the recipe. Every refusal of the plan comes
@@ -1291,7 +1292,17 @@
   ;; Read before the slice is made, so a plan that cannot be started on what it rests on is
   ;; refused while it is still open — for the coordinator to withdraw or replace.
   (let [dw    (ws/read-ws project drain-id)
-        bases (rested-on-sessions project dw (first (filter #(= plan-seq (:seq %)) (drain/plans dw))))
+        ;; A withdrawn or replaced plan starts nothing whatever it rests on: record-drain says so.
+        plan  (first (filter #(and (= plan-seq (:seq %)) (#{:open :started} (:state %))) (drain/plans dw)))
+        ;; The source asked this before it fired, and a fire may wait: a slice given up on or
+        ;; reopened since no longer stands as the plan asks. A slice an earlier try made is past
+        ;; this, and is opened: refused, it would hold its slot with nobody working it.
+        _     (when-let [unmet (and (= :open (:state plan))
+                                    (seq (source-drain/unmet-rests project dw plan)))]
+                (refuse! (str "Plan " plan-seq " rests on plans " (str/join ", " unmet)
+                              ", which no longer stand as its start asks")
+                         :rests-unmet {:ws-id drain-id :plan plan-seq :plans (vec unmet)}))
+        bases (rested-on-sessions project dw plan)
         base  (when (seq bases) (rested-base project (str "plan " plan-seq) bases))
         slice (or (some #(when (= plan-seq (:plan %)) (:ws-id %)) (drain/slices dw))
                   (drain/start-slice! project drain-id plan-seq :nido))]
@@ -1319,8 +1330,8 @@
   "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with
    the census failure it reports, or with the instances its census newly reads unbound. Only an answer returns (`definitive?`): a start the drain's own
    records refuse — the plan no longer open, say — is logged, not thrown. Every other failure — the
-   coordinator's wake still pending, a base uncommitted, a rested-on slice unseated, the slice's
-   unit not opened, a write the core refused or gave no answer to — is logged and thrown, so the
+   coordinator's wake still pending, a rested-on slice no longer standing as the plan asks, a base
+   uncommitted, a rested-on slice unseated, the slice's unit not opened, a write the core refused or gave no answer to — is logged and thrown, so the
    envelope is not retired and is dispatched again on a later pass. One refused because its
    plan's rested-on work cannot be merged is recorded refused (:start-refused), which source-drain
    then fires no more, and wakes the coordinator, once per plan, to withdraw or replace it; a

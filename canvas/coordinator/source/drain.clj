@@ -27,6 +27,9 @@
   (Operation landed?
     "Whether slice workstream `slice-ws-id` has landed: its ledger records a :merged, or it was closed done. What the source's scheduling, lane-drain's closing and the drains page read as landed."
     {:signature [:=> [:catn [:project :project/id] [:slice-ws-id :any]] :any]})
+  (Operation unmet-rests
+    "The seqs of the plans of drain `w` that `plan` rests on whose slice does not stand as its :start asks: started and not closed without landing, for :on-top; landed, for :after-landing. What plan-holds holds a plan on, and lane-drain asks again as it carries a start out."
+    {:signature [:=> [:catn [:project :project/id] [:w :any] [:plan :any]] :any]})
   (Operation next-start
     "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without landing is never started — and whose start lane-drain has not refused, while fewer than `cap` of the drain's slices take a slot. What the source starts, and what the drain page reads nido's next move off."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:cap :any]] :any]})

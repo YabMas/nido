@@ -137,17 +137,20 @@
                    (not (awaiting-merge? project w sw))))
            (drain/slices w)))
 
-(defn- unmet-rests
-  "The seqs of the plans `plan` rests on whose slice does not stand as its :start asks: started and
-   not closed without landing, for :on-top; started and landed, for :after-landing. A rested-on
-   plan never started — withdrawn, replaced or still open — is unmet."
-  [project by-seq plan]
-  (filterv (fn [r]
-             (not (when-let [slice (:slice (by-seq r))]
-                    (or (landed? project slice)
-                        (and (= :on-top (:start plan))
-                             (not (ws/shut? project slice)))))))
-           (:rests-on plan)))
+(defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
+  unmet-rests
+  "The seqs of the plans of drain `w` that `plan` rests on whose slice does not stand as its :start
+   asks: started and not closed without landing, for :on-top; started and landed, for
+   :after-landing. A rested-on plan never started — withdrawn, replaced or still open — is unmet.
+   What the source holds a plan on, and lane-drain asks again as it carries the start out."
+  [project w plan]
+  (let [by-seq (into {} (map (juxt :seq identity)) (drain/plans w))]
+    (filterv (fn [r]
+               (not (when-let [slice (:slice (by-seq r))]
+                      (or (landed? project slice)
+                          (and (= :on-top (:start plan))
+                               (not (ws/shut? project slice)))))))
+             (:rests-on plan))))
 
 (defn- drain-states
   "Every drain source instance's last persisted poll, as `start-instance!` wrote it."
@@ -183,8 +186,7 @@
    (`configured-cap`). The one reading `next-start` and the coordinator brief share, so what is
    reported holding a plan is what the scheduler decides on."
   [project w cap]
-  (let [by-seq  (into {} (map (juxt :seq identity)) (drain/plans w))
-        refused (drain/refused-plans w)
+  (let [refused (drain/refused-plans w)
         n       (or cap (configured-cap project (:id w)))
         ;; the core closes a drain on its exit before its ledger does, so both are asked
         shut    (delay (when (ws/shut? project (:id w)) "the drain is closed"))
@@ -195,7 +197,7 @@
                       {:hold :refused}
                       (if-let [why (or @shut (drain/startable w s))]
                         {:hold :unstartable :reason why}
-                        (let [unmet (unmet-rests project by-seq plan)]
+                        (let [unmet (unmet-rests project w plan)]
                           (cond
                             (seq unmet)            {:hold :rests :plans unmet}
                             (>= (count @taken) n)  {:hold :cap :cap n :slices @taken}))))]))
