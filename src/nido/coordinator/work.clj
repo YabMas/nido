@@ -5504,7 +5504,9 @@
       (core-resolve! project ws-id :promote nil)
 
       (= :activated (cws/activation (cws/read-ws project ws-id)))
-      (tell-conductor! project ws-id (str "findings/" (:round r))
+      ;; By the entry, not the round's number, which a new generation counts from 1 again: the core
+      ;; keeps a notice's id once for the workstream's life.
+      (tell-conductor! project ws-id (str "findings/entry-" (:seq r))
                        (str "The person filed findings round " (:round r) " on this workstream.")))
     r))
 

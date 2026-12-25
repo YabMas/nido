@@ -19,7 +19,7 @@
   (vec (map-indexed (fn [i it] (update it :id #(or % (str "f" (inc i))))) items)))
 
 (defn- append-event!
-  "Append the :findings event to the workstream's ledger (the one canonical store).
+  "Append the :findings event to the workstream's ledger (the one canonical store); its seq.
    Validation runs at the ledger boundary (report/entry-payload)."
   [project w round session]
   (let [content (with-out-str (pprint/pprint round))
@@ -38,7 +38,7 @@
    {:items [{:summary :severity (:id) (:area)} …] :staging-ref? :note? :session?}.
    Appends the immutable :findings event, reopens to :in-progress as the person's
    choice, and starts a ticket-backed workstream again (`start/start-ticket!`). Returns
-   {:round n :start <the start's answer, or nil when nothing could be started>}. Throws if
+   {:round n :seq <the seq of the entry that filed it> :start <the start's answer, or nil when nothing could be started>}. Throws if
    the workstream is absent or not settled.
 
    A round filed on a workstream closed :between-phases names the design that close
@@ -58,10 +58,11 @@
                     note        (assoc :note note)
                     (= :between-phases (:outcome closed))
                     (assoc :between-phases (get-in closed [:design :seq])))]
-      (append-event! project w round session)
-      (ws/reopen! project ws-id :in-progress :person)
-      {:round round-n
-       :start (when (startable? w) (start/start-ticket! project {:ws-id ws-id}))})))
+      (let [filed (append-event! project w round session)]
+        (ws/reopen! project ws-id :in-progress :person)
+        {:round round-n
+         :seq   filed
+         :start (when (startable? w) (start/start-ticket! project {:ws-id ws-id}))}))))
 
 (defn- published-since-round?
   "Whether a :pr-opened was appended after the newest :findings — a fix for the

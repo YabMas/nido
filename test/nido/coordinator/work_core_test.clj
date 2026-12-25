@@ -1191,6 +1191,29 @@
             (findings/resolve! :brian ws-id ["f1"] "again"))
           (is (= [:brian ws-id :between-phases 3] @settled) "resolving it again settles the workstream"))))))
 
+(deftest a-round-numbered-again-reaches-the-conductor-too
+  ;; [a-findings-round-reaches-the-conductor]
+  (with-ws
+    (fn [c ws-id]
+      (fake-core/seed! c :brian ws-id
+                       [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
+      (work/activate! :brian ws-id nil)
+      (let [seq-now #(:seq (last (:entries (workstream/read-ws :brian ws-id))))
+            file!   #(do (workstream/close! :brian ws-id :done)
+                         (:round (work/file-findings! :brian ws-id {:items [{:summary "Save fails" :severity :blocker}]})))
+            told    #(count (filter (fn [n] (re-find #"^findings/entry-\d+$" n)) (:notices (core-state c ws-id))))]
+        (is (= 1 (file!)))
+        (is (= 1 (told)))
+        (workstream/append-stamped! :brian ws-id {:format :tension :by {:as :seat :seat "agg" :session "s"} :to :conductor
+                                                  :about ["agg"] :statement "two secrets"})
+        (workstream/append-stamped! :brian ws-id {:format :recut :by {:as :person} :ids ["agg"] :why "split it"
+                                                  :tensions [{:seq (seq-now)}]})
+        (old-records/writes-old-records
+         #(old-records/open-generation! :brian ws-id {:format :generation :recut {:seq (seq-now)} :words "go"
+                                                      :ids ["agg"] :base-rev "abc"}))
+        (is (= 1 (file!)) "a new generation numbers its rounds from 1")
+        (is (= 2 (told)) "and its round 1 is told as well")))))
+
 (deftest a-finding-done-says-when-its-conductor-was-not-told
   ;; [the-person-marks-a-finding-done]
   (doseq [[why failures untold] [["no answer once" 1 nil]
