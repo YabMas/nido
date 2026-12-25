@@ -40,6 +40,7 @@
             [clojure.edn :as edn]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
+            [nido.coordinator.reading.card :as card]
             [nido.coordinator.record.entry]
             [nido.core.aspects :as aspects]
             [nido.core.client :as client]
@@ -55,6 +56,7 @@
             [nido.libraries.murmur.vocab :as mv]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.project :as project]
             [nido.coordinator.record.workstream :as ws]
             [nido.proto.readings.across :as across]
             [nido.libraries.murmur.parse :as blobcache]
@@ -384,7 +386,7 @@
                 :progress (by-ws (rd :claim-progress))
                 :rebases (group-by :ws (vals (rd :rebases-owed)))
                 :held (by-ws (rd :claim-held-live))
-                :gate (by-ws (rd :gate))})
+                })
          ;; every stream any relation read holds a row for, so a dead stream holding only an ask,
          ;; a standing or a board row is counted too
          wss (into (sorted-set) (concat (keys status) (keys asks) (keys owed) (keys owed-ops)
@@ -394,7 +396,7 @@
      (into {} (for [k wss
                     :let [s (get status k)
                           {:keys [standing pipeline board live binding slice-of slice-pos drain-pos
-                                  drain-mode open-slice landed progress rebases held gate]} r23]]
+                                  drain-mode open-slice landed progress rebases held]} r23]]
                 [k (cond-> {:activation (:activation s)
                             :pause-seq (:pause-seq s)
                             :closure (:closure s)
@@ -420,7 +422,7 @@
                             :rebases-owed (->> (get rebases k) (sort-by :unit)
                                                (mapv #(select-keys % [:unit :project :onto :by])) not-empty)
                             :claim-held (some-> (get held k) (select-keys [:loop]))
-                            :gate (get-in gate [k :gate])))])))))
+                            :gate (get-in board [k :entry :gate])))])))))
 
 (def ^:private compared
   "Each engine reading and the oracle reading it is compared with."
@@ -434,9 +436,6 @@
   "Why a disagreement of `reading` on workstream `k` follows from the shape R3 models in place of
    today's, or nil: `ctx` what the oracle read of the store beside the readings, `ectx` what the
    engine holds beside them (the stand-in's lapses, each project's main).
-   - :board-row, :gate, :known-exception — today's row told a queued change's place in the queue, or a
-     held failed start, which no relation holds yet: only when today's row with those two left out is
-     exactly the engine's (`deep/entry-without-exceptions`);
    - :rebases-owed, :cold-closed — a closed workstream's units are cold, today's reading reads them;
    - :rebases-owed, :main-not-noted-here — the broadcast reads the project's newest main, today's the
      one noted on this workstream (intake notes a main only on workstreams with an open unit, so one
@@ -449,8 +448,6 @@
      log both lapse the same lease [ws loop until], at different positions."
   [reading k a b ctx ectx]
   (case reading
-    (:board-row :gate) (when-let [row (:row-without-exceptions ctx)]
-                         (when (= a (cond-> row (= :gate reading) :gate)) {:class :known-exception}))
     :rebases-owed (let [projects (distinct (map :project (concat a b)))]
                     (cond
                       (and (:closed? ctx) (nil? a) (some? b)) {:class :cold-closed}
@@ -598,8 +595,7 @@
    that never agreed on a value that is not nil (`exercised`'s :never-agreed) — a reading neither
    side derived anything for at any position the run looked at is reported as :not-exercised, never
    failed; every reading today's functions threw on at any position the oracle read
-   (:oracle-threw); every read an engine group made that no relation declares, but a known
-   exception (:undeclared); every disagreement at any
+   (:oracle-threw); every read an engine group made that no relation declares (:undeclared); every disagreement at any
    position read that no class explains (:unexplained); every reading the engine derives, through
    the discard rule, for a workstream today's functions read as none (:derived-for-gone); every
    aspect of a stream's state the engine holds otherwise than extracting it again gives (:touches,
@@ -610,7 +606,7 @@
   [{:keys [step-1 step-2]}]
   (let [all-oracles (concat (:oracle step-2) (:extra step-2))]
     (-> (if (and step-1 (empty? (:agreement step-1))) [{:step 1 :compared-nothing true}] [])
-        ;; a read the engine's groups made that no relation declares, but a known exception
+        ;; a read the engine's groups made that no relation declares
         (into (for [{:keys [rel read count]} (:engine-undeclared step-2)]
                 {:undeclared read :rel rel :count count}))
         ;; a stream's state the engine folds otherwise than the store, beyond resolving paths
@@ -632,6 +628,11 @@
                     :let [n (count (filter #(#{:unexplained :oracle-threw} (:class %)) disagree))]
                     :when (pos? n)]
                 {:reading r :at p :unexplained n}))
+        ;; what the engine holds of the whole clutch otherwise than today's functions answer
+        (into (for [[p {:keys [clutch]}] all-oracles
+                    [r {:keys [differ examples]}] clutch
+                    :when (pos? differ)]
+                {:of-the-clutch r :at p :differ differ :examples examples}))
         ;; any reading today's function threw on, wherever the oracle read it
         (into (for [[p {:keys [threw]}] all-oracles
                     :when (seq threw)]
@@ -745,11 +746,11 @@
   "The relation R3 declares in the place of the cross-stream read `read` (`group/generic`) that
    `reading` makes — read by the engine, never asked of the core — or nil when it declares none. A
    loop's read is the claim's progress only where its newest :progress record is what is asked for,
-   and another workstream's a drain's open slice only inside that question (`deep/askers`); a known
-   exception is declared by nothing."
-  [reading {:keys [op ws asked-by exception]}]
+   and another workstream's a drain's open slice only inside that question (`deep/askers`); what the
+   board row asks of the clutch's other streams is a relation's by the question it was made for."
+  [reading {:keys [op ws asked-by question]}]
   (cond
-    exception                                nil
+    question                                 ({:held-start :ws-held-start :in-queue :landing-order} question)
     (and (= [:newest-record :progress] asked-by)
          (= "loop:…" ws))                    :claim-progress
     (and (= :open-slice asked-by)
@@ -1016,11 +1017,45 @@
       {:posts @out :renewals @i :dropped @dropped :claims-without-times @unplaced
        :claims (frequencies (map :end claims))})))
 
+(defn- of-the-clutch
+  "What the engine holds of the whole clutch, by reading, in the shapes `oracle/of-the-clutch` answers."
+  [e]
+  (let [rd     (fn [rel] (vals (read-ok e rel)))
+        by     (fn [k f rows] (into {} (map (fn [[x rs]] [x (f rs)])) (group-by k rows)))
+        gates  (by :project #(set (map :gate %)) (rd :project-gate))]
+    {:live-session     (into #{} (map (juxt :project :name)) (rd :live-session))
+     :winding-down     (into {} (map (juxt :ws :wind)) (rd :winding-down))
+     :board            (into #{} (map :ws) (rd :board))
+     :held-start       (into #{} (map (juxt :project :session)) (rd :held-start))
+     :red-schedule     (by :project #(mapv :red (sort-by :nth %)) (rd :red-schedule))
+     ;; no trigger set is kept of it: not that it has none red
+     :red-unknown      (reduce disj (into #{} (map (comp name key)) (project/list-projects)) (map :project (rd :triggers)))
+     :project-gate     gates
+     :asked-or-stalled (into {} (map (juxt :ws :gate)) (rd :ws-gate))
+     :tally            (into {} (map (juxt (juxt :project :kind) :n)) (rd :gate-tally))}))
+
+(defn compare-clutch
+  "What the engine holds of the clutch, `mine`, against what today's functions answer, `today`, by reading:
+   how many each holds, and what only one says or both say otherwise. Of the cards the core's asks and
+   stalls make, whose engine side is every card, those today's makes are compared. The tally is compared
+   with the count of today's cards by kind."
+  [mine today]
+  (let [today (assoc today :tally (into {} (for [[p gs] (:project-gate today) [k xs] (group-by card/needs-kind gs)]
+                                             [[p k] (count xs)])))
+        as-map (fn [x] (if (set? x) (zipmap x (repeat true)) x))]
+    (into (sorted-map)
+          (for [[r b] today
+                :let [b (as-map b)
+                      a (cond-> (as-map (get mine r)) (= :asked-or-stalled r) (select-keys (keys b)))
+                      differ (vec (for [k (distinct (concat (keys a) (keys b))) :when (not= (get a k) (get b k))]
+                                    {:of k :leaves (vec (take 6 (leaf-diffs (get a k) (get b k) [])))}))]]
+            [r {:engine (count a) :today (count b) :differ (count differ) :examples (vec (take 4 differ))}]))))
+
 (defn- oracle-at
   "Today's readings of every workstream of the copy at `home`, at position `p` (the whole log at
    the head), with its gates, compared with engine readings `er` (only `only` readings, when
-   given): {:open-ms :oracle-ms :workstreams :comparison :undeclared :threw :context-of …}."
-  [home head p er classify* only]
+   given), and of the whole clutch with `clutch` (`of-the-clutch`), where given: {:open-ms :oracle-ms :workstreams :comparison :undeclared :threw :context-of …}."
+  [home head p er clutch classify* only]
   (let [t (System/nanoTime)
         s (oracle/open-at (str home "/core/core.db") (when (not= p head) p))
         opened (/ (- (System/nanoTime) t) 1e6)]
@@ -1039,6 +1074,7 @@
          :gates (count gates)
          :gates-of-no-workstream (count (remove (set live) (keys gates)))
          :comparison cmp
+         :clutch (when clutch (compare-clutch clutch (oracle/of-the-clutch s answer)))
          :undeclared (oracle-undeclared o)
          :threw (into {} (for [[k {:keys [threw]}] o :when (seq threw)] [k threw]))
          :live live})
@@ -1130,7 +1166,7 @@
                                                      :values (into {} (for [k live :let [v (get-in er [k r])] :when (some? v)] [k {r v}]))}))))))
                       (println "step 2: at" p (str "(" (Math/round (/ (- (System/nanoTime) t0) 1e6)) " ms)") (if sample? "sample" "checkpoint"))
                       [acc (cond-> samples
-                             sample? (assoc p {:er er :raw (engine-readings e true)
+                             sample? (assoc p {:er er :clutch (of-the-clutch e) :raw (engine-readings e true)
                                                :touches (touches-sound e)
                                                :ectx (engine-context e @lapses log-lapsed)}))]))
                   [empty-acc {}] stops))
@@ -1146,18 +1182,19 @@
         sizes (frequencies (map :ws (vals (get-in v [:state :base :ledger-entry]))))
         standing-sizes (frequencies (map :ws (vals (read-ok e :standing))))
         printed (into {} (for [r [:standing :pipeline :board-row :binding :slice-position :drain-position
-                                            :claim-progress :rebases-owed :claim-held :gate]]
+                                            :claim-progress :rebases-owed :claim-held :ws-gate :project-gate :winding-down]]
                            [r (printed-chars e r)]))
         _ (println "step 2: stepped in" (Math/round wall) "ms; heap" heap "MB, without the parse cache" heap-no-cache
                    "MB, without today's entry caches too" heap-no-entry-caches "MB")
         rehome (clutch/rehomer)
         oracles (into (sorted-map)
                       (for [p targets]
-                        (let [{:keys [er raw ectx]} (get samples p)
+                        (let [{:keys [er clutch raw ectx]} (get samples p)
                               classify* #(classify home rehome ectx %1 %2 %3 %4 %5)
-                              o (oracle-at home head p er classify* nil)]
+                              o (oracle-at home head p er clutch classify* nil)]
                           (println "oracle at" p ":" (:workstreams o) "workstreams," (:gates o)
                                    "gates; [agree agree-non-nil disagree classes]" (summary-line (:comparison o)))
+                          (println "of the clutch at" p (pr-str (:clutch o)))
                           [p (-> o
                                  (assoc :discarded (discarded-with-readings er raw (:live o)))
                                  (dissoc :live))])))
@@ -1170,7 +1207,7 @@
                       (let [er (apply merge-with merge (map #(get-in @seen [% :values]) rs))
                             ectx (get-in @seen [(first rs) :ectx])
                             classify* #(classify home rehome ectx %1 %2 %3 %4 %5)
-                            o (oracle-at home head p er classify* (set rs))]
+                            o (oracle-at home head p er nil classify* (set rs))]
                         (println "extra oracle at" p "for" rs ":" (summary-line (:comparison o)))
                         [p (dissoc o :live)])))
         groups (into {} (map (fn [[r gs]] [r (count gs)])) (get-in v [:state :rels]))

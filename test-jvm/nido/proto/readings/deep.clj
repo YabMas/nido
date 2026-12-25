@@ -37,14 +37,6 @@
   [project ws-id]
   (some-> (#'work/compute-entry project ws-id) (dissoc :reads)))
 
-(defn entry-without-exceptions
-  "`entry-of` with the two reads no relation declares yet answered as the core's relation answers them
-   (`group/known-exception`): a queued change told no place in the queue, and no failed start held."
-  [project ws-id]
-  (with-redefs-fn {#'work/held-start? (constantly false)
-                   #'work/in-queue    (fn [_ _ q] q)}
-    #(entry-of project ws-id)))
-
 (defn askers
   "Today's functions whose reads their requests alone do not tell apart, each recorded as its own
    (`group/asking-as`): whether a failed start is held, where a queued change stands, whether a

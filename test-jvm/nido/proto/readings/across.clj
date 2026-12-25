@@ -7,11 +7,8 @@
      :review-claim facts and the renewals control keeps (`:lease-renewal`, posted by the bench at the
      head: renewal history is not in the log) — and `:claim-held`, the claims no lapse the control
      stand-in posted (`:lapse-posted`) names. The stand-in is the bench: once the log's clock passes
-     a due-at, it posts the lapse into the next transaction, as control posts `:lapse-review-claim`.
-   - PROJECT GATES. Each workstream's card (`:gate`, read off its board row): a project's gates are the
-     relation read with :where on :project."
-  (:require [clojure.string :as str]
-            [nido.core.derived :as derived]
+     a due-at, it posts the lapse into the next transaction, as control posts `:lapse-review-claim`."
+  (:require [nido.core.derived :as derived]
             [nido.core.policy :as policy]
             [nido.proto.readings.vocab :as rv]))
 
@@ -41,14 +38,6 @@
   (when (and acc (int? (:until acc)))
     {:ws ws :loop (:loop acc) :until (:until acc) :due-at (+ (:until acc) grace-ms)}))
 
-;; ── project gates ────────────────────────────────────────────────────────────
-
-(defn gate
-  "`:gate`: the workstream's Needs you card, as its board row holds it."
-  [{k :ws} {:keys [board]}]
-  (when-let [g (get-in (first (vals board)) [:entry :gate])]
-    [{:ws k :project (first (str/split k #"/" 2)) :gate g}]))
-
 ;; ── the declaration ──────────────────────────────────────────────────────────
 
 (def base
@@ -70,10 +59,7 @@
                             :on [[:ws :ws] [:loop :loop] [:until :until]] :bounded {:left 1}}
                 :key [:ws :loop :until]}
    :claim-held-live {:join {:left :claim-held :right :ws-live :on [[:ws :ws]] :bounded {:left 1 :right 1}}
-                     :key [:ws :loop :until]}
-
-   ;; project gates
-   :gate {:group [:ws] :key [:ws] :fn `gate :reads {:board {:rel :board-row :bounded 1}}}})
+                     :key [:ws :loop :until]}})
 
 (def declaration
   "The core's vocabulary with the bench's own relations and base relations beside it."
@@ -90,8 +76,10 @@
              :drain (vec (keys derived/drain))
              :rebases (vec (keys derived/rebases))
              :board (vec (keys derived/board))
+             :recovery (vec (keys derived/recovery))
+             :queue (vec (keys derived/queue))
+             :gates (vec (keys derived/gates))
              :lease [:lease-facts :claim-due :claim-held :claim-held-live]
-             :gates [:gate]
              :ledger-cells (conj rv/relations :binding-live)))
 
 (def relations

@@ -50,11 +50,11 @@
     (:stamps :project-states) (boolean (and project (re-matches #"[^:/]+" project)))
     false))
 
-(defn- known-exception
-  "The read no relation declares yet, by name, when `read`, made by relation or reading `by`, is
-   one; else nil. :held-start: the board row asks whether a failed start is held on a nido defect.
-   :in-queue: it asks where its queued change stands among every project's. L3's layer 12 derives
-   both. Only a read made inside that question, and only one of the requests it makes, is it."
+(defn- cards-question
+  "The question of the board row about the clutch's other streams that `read`, made by relation or
+   reading `by`, was made for, by name, else nil. :held-start: whether a failed start is held on a nido
+   defect. :in-queue: where its queued change stands among every project's. Only a read made inside that
+   question, and only one of the requests it makes, is it."
   [by read]
   (when (= :board-row by)
     (cond (and (= :held-start (:asked-by read)) (held-start-read? read)) :held-start
@@ -62,10 +62,10 @@
 
 (defn named
   "Read `what` — a core request or an outside input — as it is recorded when made by relation or
-   reading `by`: what names it, the function asking (:asked-by, `asking-as`) and the known exception
-   it is (:exception), where it is one."
+   reading `by`: what names it, the function asking (:asked-by, `asking-as`) and the question of
+   the board row it was made for (:question), where it was one."
   [by what]
   (let [read (cond-> (select-keys what [:op :ws :prefix :project :what])
                *asking* (assoc :asked-by *asking*))
-        exception (known-exception by read)]
-    (cond-> read exception (assoc :exception exception))))
+        question (cards-question by read)]
+    (cond-> read question (assoc :question question))))

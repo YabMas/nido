@@ -17,9 +17,12 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.coordinator.lane.pipeline :as pl]
+            [nido.coordinator.reading.card :as card]
             [nido.coordinator.record.activity :as claims]
             [nido.coordinator.record.drain :as dr]
+            [nido.coordinator.source.start-failures :as start-failures]
             [nido.coordinator.view.activity :as act]
+            [nido.coordinator.view.schedules :as schedules]
             [nido.coordinator.work :as work]
             [nido.core.api :as api]
             [nido.core.feed :as feed]
@@ -32,6 +35,8 @@
             [nido.libraries.murmur.log :as mlog]
             [nido.coordinator.record.entry]
             [nido.platform.clutch :as clutch]
+            [nido.platform.process :as proc]
+            [nido.platform.project :as project]
             [nido.proto.readings.deep :as deep]
             [nido.proto.readings.group :as group]))
 
@@ -182,12 +187,8 @@
           :claim-held (try* :claim-held #(some-> (:review-claim st) (select-keys [:loop])))}
          :context {:mains (:mains st) :units (:units st) :queued-landing (:queued-landing st)
                    :closed? (boolean (:closed? st))
-                   :review-claim (:review-claim st)
-                   ;; the board row as the engine can say it, where today's read what no relation holds
-                   :row-without-exceptions (when (some :exception @reads)
-                                             (try* :row-without-exceptions
-                                                   #(deep/entry-without-exceptions project ws-id)))}
-         :undeclared (vec (distinct (remove #(= :row-without-exceptions (:reading %)) @reads)))
+                   :review-claim (:review-claim st)}
+         :undeclared (vec (distinct @reads))
          :threw @threw})))))
 
 (defn project-gates
@@ -203,6 +204,55 @@
       (into {} (for [p projects
                      g (#'work/gates* (keyword p))]
                  [(str p "/" (:ws-id g)) g])))))
+
+(defn of-the-clutch
+  "What today's functions answer of the whole clutch, by reading, over store `s`:
+
+   - :live-session — the sessions that are up, as [project name] (`work/live-session-names`), the ports of
+     a Session that never opened a Job never probed: a copy's are nobody's;
+   - :winding-down — each finished workstream's row of the winding-down band, by its key;
+   - :board — the workstreams the board shows, by key;
+   - :held-start — each [project session] of a kept start failure `work/held-start?` answers for;
+   - :red-schedule — each registered project's red scheduled triggers;
+   - :red-unknown — the registered projects of which those are not known, whose other cards stand;
+   - :project-gate — each registered project's cards, as a set, as Needs you lists them where every row is
+     held: those of the core's asks and stalls (`work/project-gates`), then those of the rows neither makes
+     (`work/gates*`), and one of each red trigger;
+   - :asked-or-stalled — the cards `work/project-gates` makes of the core's asks and stalls, holding no
+     row, by key.
+
+   Read with every core request answered by `answer`."
+  [s answer]
+  (empty-entry-caches!)
+  (reset-local!)
+  (with-redefs [local/answer answer
+                proc/tcp-open? (constantly false)]
+    (let [ks       (keys (:states @(:db s)))
+          of       (fn [re] (into (sorted-set) (keep #(second (re-matches re %))) ks))
+          projects (into (sorted-set) (map #(first (str/split % #"/" 2))) (workstream-keys s))
+          live     (into {} (for [p (of #"session:([^/]+)/.*")] [p (work/live-session-names (keyword p))]))
+          rows     (into {} (for [p projects] [p (work/list-workstreams (keyword p))]))
+          by-ws    (fn [p xs] (into {} (map (fn [x] [(str p "/" (:ws-id x)) x])) xs))
+          asked    (into {} (for [p projects] (by-ws p (#'work/project-gates (keyword p)))))
+          redness  (into {} (for [[p] (project/list-projects) :let [p (name p)]]
+                              ;; one that throws is as unknown as one not recorded (`work/read-gates`)
+                              [p (try (schedules/red (keyword p)) (catch Throwable t {:unknown (or (ex-message t) (str t))}))]))
+          red      (update-vals redness :red)]
+      {:live-session     (into #{} (for [[p ns] live n ns] [p n]))
+       :winding-down     (into {} (for [p projects] (by-ws p (#'work/winding-down* (keyword p) (get live p) (get rows p)))))
+       :board            (into #{} (for [[p rs] rows r rs :when (not= :done (:stage r))] (str p "/" (:ws-id r))))
+       :held-start       (into #{} (for [{:keys [project session]} (start-failures/kept-index)
+                                         :when (and session (#'work/held-start? (keyword project) session))]
+                                     [(name project) session]))
+       :red-schedule     (into {} (filter (comp seq val)) red)
+       :red-unknown      (into #{} (keep (fn [[p r]] (when (:unknown r) p))) redness)
+       :project-gate     (into {} (for [p (into projects (keys red))
+                                        :let [gs (-> (when (projects p) (merge (by-ws p (#'work/gates* (keyword p)))
+                                                                                    (into {} (filter #(str/starts-with? (key %) (str p "/"))) asked)))
+                                                     vals set (into (map card/red-schedule-gate) (get red p)))]
+                                        :when (seq gs)]
+                                    [p gs]))
+       :asked-or-stalled asked})))
 
 (defn all
   "Every workstream's readings on store `s`, by key."

@@ -371,7 +371,7 @@
         cold (rebuild 2 true)
         warm (rebuild 3 false)
         residency? (get-in (engine/value e) [:vocab :residency])
-        gates [:gate-ops :gate-needs-left :gate :gate-ask :gate-needs]
+        gates [:ws-gate :project-gate :gate-tally :board :finished-worker :live-worker :winding-down]
         decl2 (-> (bump decl :pipeline 3) (bump :board-row 2) (update :derived #(apply dissoc % gates)))
         vocab2 (checked decl2)
         policies {:board-row {:policy :lazy}}

@@ -202,11 +202,12 @@
       {:load [begun (load-now)] :whole whole :compared same}
       (let [again! (fn [] (let [[x f] (go!)] (derivation/stop! x) f))
             kept (again!)
-            _ (drop-readings! home "parses")
-            cold (again!)
-            ;; the log folded again over the parses a start kept, as after a landing that moves relations
+            ;; the log folded again over the parses a start kept, as after a landing that moves relations:
+            ;; before they are dropped, as a restart without them parses again only what it steps
             _ (drop-readings! home "groups")
             refolded (again!)
+            _ (drop-readings! home "parses")
+            cold (again!)
             _ (drop-readings! home)
             x (start! home nil)
             part (await-until #(let [p (:flushed @(:status x) 0)] (when (< (quot (:position whole) 2) p) p)))
