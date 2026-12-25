@@ -995,7 +995,7 @@
    are quoted verbatim, and the workstream is never called a release candidate nor owed nothing.
    With the grant held and the pipeline owing :clear-refusal (fewer than three in a row) a unit is
    directed to rebase, resolve, re-check and land again, asking the person only when it can name
-   what clearing the refusal would break. With no grant held and the implementation review not
+   what clearing the refusal would break, or for the acceptance of an assumption the refusal names. With no grant held and the implementation review not
    passed, the review is owed before Land is offered, and a unit is directed to it. Otherwise the
    move is the person's, and no unit is directed. `pr-owed?` says the landing owes a pull request
    first (`landing-owes-pr?`), `left` names the units directed nothing now (`left-alone`), and
@@ -1021,7 +1021,11 @@
                   "the project's own checks); then run `" nido-verb " nido:workstream:pr:land` again in that working copy, in the same job, "
                   "and report what it printed. The unit asks the person through the core instead of landing only when it "
                   "can name, by id, the intent's done-when condition or the design claim that clearing the refusal would "
-                  "break — naming it in the ask; anything else it clears itself."
+                  "break — naming it in the ask — or when the refusal names an assumption the person has not accepted: "
+                  "it puts that assumption to them in an ask that quotes what the assumption says, not its id alone, with an "
+                  "option to accept it, saying the landing is then made again, and one to reject it, saying the design is "
+                  "then changed so it no longer rests on it and is reviewed again. It records an acceptance only on their word. "
+                  "Anything else it clears itself."
                   (when pr-owed? pr-first)
                   (except-core-rebased core)
                   (except-left-alone left))))

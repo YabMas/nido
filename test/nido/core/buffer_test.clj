@@ -740,6 +740,21 @@
         (is (re-find #"push it, never while the PR is in the merge queue" t))
         (is (re-find #"pr:land` again in that working copy, in the same job" t))))))
 
+(deftest a-refused-landing-that-waits-on-an-acceptance-goes-to-the-person
+  (let [t (b/brief "nido/ws" {:units {} :grants {:merge {:by "person" :occurrence 1}}
+                              :binding {:qa :none :landing :push-main :by "nido"}
+                              :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k})
+                                                        [:activated :intent :design :design-cleared :review :landing]))}
+                   [] {:at :landing-refused :stage :clear-refusal :mode :working-copy
+                       :refusal {:seq 6 :words "assumed  — One writer runs at a time." :in-a-row 1
+                                 :row [{:seq 6 :words "assumed  — One writer runs at a time."}]}})]
+    (is (str/includes? t "or when the refusal names an assumption the person has not accepted"))
+    (is (str/includes? t "quotes what the assumption says, not its id alone"))
+    (is (str/includes? t "an option to accept it, saying the landing is then made again"))
+    (is (str/includes? t "one to reject it, saying the design is then changed so it no longer rests on it and is reviewed again"))
+    (is (str/includes? t "records an acceptance only on their word"))
+    (is (str/includes? t "One writer runs at a time."))))
+
 (deftest a-slice-s-landing-under-way-directs-the-pull-request-it-owes-first
   ;; The slice's own landing position, which no direction for a release candidate covers.
   (let [said   (fn [landing & kinds]

@@ -978,11 +978,56 @@
                                        (:premises j))))
                   justs)))))
 
+;; The one question the two helpers below answer: which assumptions does the clearance wait on the
+;; person to accept?
+
+(defn- acceptance-open?
+  "Whether the reading's `row` is an assumption the person's acceptance would settle: nobody accepted
+   it, or a finding stands against it, and nothing else but a premise of an argument for it keeps it
+   from being met. A compound or a broken one is not: accepting it as it stands meets nothing."
+  [row]
+  (let [b (becauses row)]
+    (boolean (and (:assumption row) (= :due (:status row))
+                  (some b [:unaccepted :rebutted])
+                  (every? #{:unaccepted :rebutted :premise-not-met} b)))))
+
+(defn- awaited-by
+  "The assumptions the obligations `obs` are argued only through and the person has not accepted
+   (`acceptance-open?`), read over the rows `by-id`. An argument already refuted argues for nothing;
+   one still unjudged does, since the judge may yet let it stand.
+
+   What can be met with no acceptance is worked out first: a claim that is live, a guarantee whose own
+   truth or form is what is in question — the judge's or the agent's to settle — and whatever an
+   argument reaches from such claims alone. An obligation among them waits on nobody's acceptance.
+   From each of the others, every argument is followed down through what is not among them."
+  [by-id obs]
+  (let [args    (group-by :target (filter #(and (= :justification (:kind %)) (not (:failed %))) (vals by-id)))
+        claims  (filter #(= :claim (:kind %)) (vals by-id))
+        settles (into #{} (comp (filter #(or (not= :due (:status %))
+                                             (and (not (:assumption %)) (not ((becauses %) :premise-not-met)))))
+                                (map :node))
+                      claims)
+        unmet   (into #{} (comp (map :node) (remove settles)) claims)
+        ;; shrunk until no argument for a member rests wholly on what is met, so claims argued only
+        ;; through each other stay in it
+        unmet   (loop [unmet (into unmet obs)]
+                  (let [met (filter (fn [id] (and (not (acceptance-open? (by-id id)))
+                                                  (some #(not-any? unmet (:premises %)) (args id))))
+                                    unmet)]
+                    (if (seq met) (recur (reduce disj unmet met)) unmet)))]
+    (loop [[id & more] (filter unmet obs), seen #{}]
+      (cond
+        (nil? id)  (filter #(acceptance-open? (by-id %)) seen)
+        (seen id)  (recur more seen)
+        :else      (recur (into (vec more) (comp (mapcat :premises) (filter unmet)) (args id)) (conj seen id))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :map [:maybe :map]] :map]}
   route
   "Who must act on the workstream, read off `reading` alone: `{:judge-truth :judge-form :judge-just
-   :designer :person :waiting :cleared? :obligations}` — each a vector of node ids, `:designer`
-   rows `{:id :why}`. `intent` and `design` are the workstream's records, read for the parts no
+   :designer :person :awaited :waiting :cleared? :obligations}` — each a vector of node ids, `:designer`
+   rows `{:id :why}`. `:awaited` is the assumptions that hold the clearance back until the person
+   accepts them: those a part that does not clear is argued only through (`awaited-by`), and any a
+   finding stands against, which refuses the clearance whatever else carries the part. `intent` and `design` are the workstream's records, read for the parts no
    element serves yet and for the scope whose unaccounted code the designer answers for.
 
    What the reading says of main's design (`read!`) decides two things:
@@ -1060,6 +1105,9 @@
                      {:id f :why :unaccounted})
                    (for [x (get-in reading [:flags :unresolved]) :when (not (unowed x))] {:id x :why :unresolved}))
         person    (for [r assum :when (= :person (actor r))] (:node r))
+        held-back (set (for [[o s] ws-obs :when (not (obligation-clears? by-id own justs o s))] o))
+        awaited   (concat (awaited-by by-id held-back)
+                          (for [r assum :when (and (acceptance-open? r) ((becauses r) :rebutted))] (:node r)))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))
         sorted    #(vec (sort (distinct %)))]
@@ -1069,13 +1117,14 @@
       :judge-just  (sorted judge-just)
       :designer    (vec (sort-by :id (distinct designer)))
       :person      (sorted person)
+      :awaited     (sorted awaited)
       :waiting     (sorted waiting)
       :obligations ws-obs
       :serving     (sorted (map :node claims))
       :stated      (sorted (seq stated))
       :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
                                  (empty? designer) (or (seq ws-obs) (seq est))
-                                 (every? (fn [[o s]] (obligation-clears? by-id own justs o s)) ws-obs)
+                                 (empty? held-back)
                                  (not-any? #((becauses %) :rebutted) assum)))}
       (:base-error reading) (assoc :base-error (:base-error reading)))))
 

@@ -799,7 +799,8 @@
   "Run the check over a tip that reads as `rows`, and as `after` once the judge was asked. `answered`
    is what the judge records; `at-base` what main's tree says of what fails, by whether a judge was
    handed to it. `stage`, when given, is the rows the workstream's envisioned design reads as beside
-   those. Returns {:code :out :asked :base-judged :left}, `:left` what a passed check leaves."
+   those. Returns {:code :out :asked :base-judged :left :claims}, `:left` what a passed check leaves
+   and `:claims` what the report says of the claims question."
   [{:keys [rows after answered at-base agenda standing structure outcome stage]}]
   (let [asked (atom []) judged (atom [])
         f     (str (fs/path (fs/create-temp-dir) "elsewhere.edn"))
@@ -818,9 +819,11 @@
             [code said] (run {:session? true :design (cond-> a-design stage (assoc :envisioned true))
                               :standing (or standing stands)
                               :structure (or structure {:status :satisfied})
-                              :outcome outcome :read read-change :based based :args [":report" f]})]
+                              :outcome outcome :read read-change :based based :args [":report" f]})
+            report      (edn/read-string (slurp f))]
         {:code code :out said :asked @asked :base-judged @judged
-         :left (:left (edn/read-string (slurp f)))}))))
+         :left   (:left report)
+         :claims (first (filter #(= :claims (:check %)) (:checks report)))}))))
 
 (deftest a-claim-only-a-finding-holds-back-is-asked-again-and-lands-when-it-holds
   (let [{:keys [code out asked left base-judged]}
@@ -1014,6 +1017,72 @@
       (let [{:keys [code asked]} (ask (assumed :unaccepted :rebutted))]
         (is (= 1 code))
         (is (empty? asked))))))
+
+(deftest a-design-resting-on-an-assumption-nobody-accepted-waits-for-the-person
+  (let [ob      "ws-1:realizes:board:1⊗ws-1:done-when-1"
+        ob-row  (fn [status] {:node ob :kind :obligation :status status})
+        why     (fn [premises] {:node "j" :kind :justification :target ob :status :holds :premises premises})
+        assumed (fn [& whys] {:node "assumed" :kind :claim :status :due :assumption true :serves [ob]
+                              :species :rely :doc "One writer runs at a time." :why (mapv #(hash-map :because %) whys)})
+        live    {:node "c" :kind :claim :status :live :serves [ob]}
+        check   (fn [& stage] (ask-run {:rows [live] :after [live] :stage stage}))
+        command "bb nido:design:accept :claim <claim id>"]
+    (testing "all that is owed is the acceptance"
+      (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed"]) (assumed :unaccepted))]
+        (is (= 1 code) out)
+        (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
+        (is (str/includes? out command))
+        (is (not (str/includes? out "no longer clears")))))
+    (testing "a rely whose argument rests on it is met with it, however many arguments lie between"
+      (let [relies  (fn [id on & [m]]
+                      [(merge {:node id :kind :claim :species :rely :status :due :assumption true :serves [ob]
+                               :why [{:because :premise-not-met :justification (str "for-" id) :premises [on]}]}
+                              m)
+                       {:node (str "for-" id) :kind :justification :target id :status :holds :premises [on]}])
+            through (fn [& [m]] (apply check (ob-row :due) (why ["c" "r1"]) (assumed :unaccepted)
+                                       (concat (relies "r1" "r2") (relies "r2" "assumed" m))))]
+        (let [{:keys [code out]} (through)]
+          (is (= 1 code) out)
+          (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
+          (is (not (str/includes? out "no longer clears"))))
+        (testing "one a finding stands against is named with it, since only the person settles that"
+          (let [{:keys [code out]} (through {:doc "Its caller holds the lock."
+                                             :why [{:because :rebutted :by ["rb"]}
+                                                   {:because :premise-not-met :justification "for-r2" :premises ["assumed"]}]})]
+            (is (= 1 code) out)
+            (is (str/includes? out "rests on assumptions the person has not accepted\n  assumed  — One writer runs at a time.\n  r2  — Its caller holds the lock."))))
+        (testing "but not one an argument cannot meet"
+          (let [{:keys [code out]} (through {:species :assumption})]
+            (is (= 1 code) out)
+            (is (str/includes? out "no longer clears on this tree"))))))
+    (testing "one a finding stands against is named, with what it says and how it is accepted"
+      (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed"]) (assumed :rebutted))]
+        (is (= 1 code) out)
+        (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
+        (is (str/includes? out command))))
+    (testing "an argument waiting only on the judge carries the part: the person is asked nothing"
+      (let [{:keys [code out claims]} (check (ob-row :due) (why ["assumed"]) (assoc (why ["d"]) :node "j2")
+                                             (assumed :unaccepted)
+                                             {:node "d" :kind :claim :status :due :root-cause true :serves [ob]
+                                              :why [{:because :no-valid-evidence}]})]
+        (is (= 1 code) out)
+        (is (not (str/includes? out "by the person")))
+        (is (= {:unjudged ["d"] :owed []} (select-keys claims [:unjudged :owed]))
+            "so the change is judged again rather than refused")))
+    (testing "what else is owed is named as it was, the assumption beside it"
+      (let [{:keys [code out]} (check (ob-row :due) (why ["c" "assumed" "d"]) (assumed :unaccepted)
+                                      {:node "d" :kind :claim :status :due :root-cause true :serves [ob]
+                                       :why [{:because :no-valid-evidence}]})]
+        (is (= 1 code) out)
+        (is (str/includes? out "no longer clears on this tree\n  d\nand by the person — accept (" ))
+        (is (str/includes? out "\n  assumed  — One writer runs at a time."))))
+    (testing "accepted, or needed by no part, it holds nothing back"
+      (doseq [stage [;; a second argument carries the part, which waits only on the build
+                     [(ob-row :due) (why ["assumed"]) (assoc (why ["c"]) :node "j2") (assumed :unaccepted)]
+                     [(ob-row :live) (why ["c" "assumed"]) (dissoc (assoc (assumed) :status :live) :why)]
+                     [(ob-row :live) (why ["c"]) (assumed :unaccepted)]]]
+        (let [{:keys [code out]} (apply check stage)]
+          (is (zero? code) out))))))
 
 (deftest a-judge-is-asked-only-where-the-envisioned-design-would-clear-without-the-findings
   (let [ob       "ws-1:realizes:board:1⊗ws-1:done-when-1"

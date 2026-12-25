@@ -150,6 +150,7 @@
           r (ev/route (apply reading rows) ws intent
                       (assoc all-served :argue (conj (:argue design) {:element "board" :part 2 :premises []})))]
       (is (= ["design:board-lists"] (:person r)))
+      (is (empty? (:awaited r)) "no part waits on it")
       (is (empty? (:designer r)))
       (is (true? (:cleared? r)))))
   (testing "an obligation nobody argued is the designer's"
@@ -598,6 +599,7 @@
                              :own ["design:board-lists" "design:assumed"])
                       ws one-part design)]
       (is (= ["design:assumed"] (:person r)))
+      (is (= ["design:assumed"] (:awaited r)))
       (is (false? (:cleared? r)))))
   (testing "a claim main holds that waits only on the change's own premise waits with it"
     (let [own-premise (assoc claim :node "design:new" :why [{:because :no-valid-evidence}])
@@ -609,6 +611,36 @@
       (let [held-back (ev/route (assoc (reading waits own-premise (held-argument) (obligation :due)) :own [])
                                 ws one-part design)]
         (is (false? (:cleared? held-back)) "the premise is main's, and unjudged: the judge's first")))))
+
+(deftest the-clearance-awaits-only-the-assumptions-a-part-is-argued-only-through
+  (let [assumed (fn [id & whys] {:node id :kind :claim :status :due :assumption true :serves [ob]
+                                 :why (mapv #(hash-map :because %) whys)})
+        arg     (fn [id target premises & [m]]
+                  (merge {:node id :kind :justification :target target :status :holds :premises premises} m))
+        truth   (assoc claim :node "d")
+        a       (assumed "a" :unaccepted)
+        awaited (fn [& rows] (:awaited (ev/route (apply reading (obligation :due) rows) ws one-part design)))]
+    (is (= ["a"] (awaited a (arg "j1" ob ["a"]))))
+    (testing "an argument waiting only on the judge carries the part without it"
+      (is (= [] (awaited a truth (arg "j1" ob ["a"]) (arg "j2" ob ["d"]))))
+      (is (= [] (awaited a (assoc truth :status :live) (arg "j1" ob ["a"]) (arg "j2" ob ["d"] {:status :unjudged})))))
+    (testing "a refuted argument carries nothing"
+      (is (= ["a"] (awaited a truth (arg "j1" ob ["a"]) (arg "j2" ob ["d"] {:status :rebutted :failed true})))))
+    (testing "two arguments, each through an assumption of its own, await both"
+      (is (= ["a" "b"] (awaited a (assumed "b" :unaccepted) (arg "j1" ob ["a"]) (arg "j2" ob ["b"])))))
+    (testing "it is found through the claims between, and those argued in a circle carry nothing"
+      (let [r (fn [id] (assumed id :premise-not-met))]
+        (is (= ["a"] (awaited a (r "r") (arg "j1" ob ["r"]) (arg "j2" "r" ["a"]))))
+        (is (= [] (awaited a truth (r "r") (arg "j1" ob ["r"]) (arg "j2" "r" ["a"]) (arg "j3" "r" ["d"]))))
+        (is (= ["a"] (awaited a (r "r") (r "s") (arg "j1" ob ["r"]) (arg "j2" "r" ["a"])
+                              (arg "j3" "r" ["s"]) (arg "j4" "s" ["r"]))))))
+    (testing "one a finding stands against is awaited, with what its own argument rests on"
+      (is (= ["a"] (awaited (assumed "a" :rebutted) (arg "j1" ob ["a"]))))
+      (is (= ["a" "r"] (awaited a (assumed "r" :rebutted :premise-not-met)
+                                (arg "j1" ob ["r"]) (arg "j2" "r" ["a"])))))
+    (testing "accepting a compound or a broken one would settle nothing"
+      (is (= [] (awaited (assumed "a" :compound) (arg "j1" ob ["a"]))))
+      (is (= [] (awaited (assumed "a" :broken) (arg "j1" ob ["a"])))))))
 
 (deftest the-designer-owes-only-what-the-change-made-unaccounted
   (let [r (ev/route (-> (reading claim)

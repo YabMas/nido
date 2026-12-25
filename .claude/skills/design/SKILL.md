@@ -123,9 +123,11 @@ functions your change leaves unaccounted for — not those main already did.
 
 **No person approves a design.** It clears when nothing is left for the judge or
 for you, every part is met — or waits only on your own claims being built — and
-no assumption it rests on is refuted. An
-assumption the person has not yet accepted does not hold clearance back — it
-stays visible until they answer.
+no assumption it rests on is refuted. The one thing it waits on a person for is
+an assumption: a part argued only through one they have not accepted is not met,
+so it holds back the clearance, and the landing after it, until they accept it.
+An unaccepted assumption no part needs holds nothing back — it stays visible
+until they answer.
 
 ## 3. Claims — at the grain of the design
 

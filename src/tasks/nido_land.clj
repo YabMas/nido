@@ -477,9 +477,32 @@
                     (re-matches #"[^/⊗\s]+/[^/⊗\s]+" (str about))
                     (not (contains? known about))))))
 
+(defn- as-live
+  "`reading` with the nodes `ids` live, and no reason left against them."
+  [reading ids]
+  (update reading :nodes (partial mapv #(if (contains? (set ids) (:node %)) (-> % (assoc :status :live) (dissoc :why)) %))))
+
+(defn- as-accepted
+  "`reading` as it would read were the assumptions `ids` accepted: those live, and with them every due
+   claim they were all that kept from being met. A claim is met through an argument for it that holds
+   and whose every premise is live, unless a finding stands against it or it is compound — and never
+   a world assumption (`:species` `:assumption`), which acceptance alone meets. Followed until nothing
+   more is met, since an argument can rest on a claim another argument meets."
+  [reading ids]
+  (let [args (group-by :target (filter #(and (= :justification (:kind %)) (= :holds (:status %))) (:nodes reading)))]
+    (loop [reading (as-live reading ids)]
+      (let [live (into #{} (comp (filter #(= :live (:status %))) (map :node)) (:nodes reading))
+            met  (for [r (:nodes reading)
+                       :when (and (= :claim (:kind r)) (= :due (:status r)) (not= :assumption (:species r))
+                                  (not-any? #{:rebutted :compound :broken} (map :because (:why r)))
+                                  (some #(every? live (:premises %)) (args (:node r))))]
+                   (:node r))]
+        (if (seq met) (recur (as-live reading met)) reading)))))
+
 (defn- envisioned-reading
   "What the fabric, read on the tree being landed, says of the workstream's envisioned design:
-   `{:reading :intent :routed :owed}`, or `{:error}`. The clearance was read on the tree the design
+   `{:reading :intent :routed :owed :acceptance?}`, or `{:error}`, `:acceptance?` that the design
+   would clear were the assumptions it awaits the person on (`:awaited`) accepted. The clearance was read on the tree the design
    converged on; code moved since can leave a claim it judged unjudged at what it reads now, and
    this is where that is seen — the same reading the stage made, in either home."
   [project ws-id worktree design]
@@ -489,6 +512,8 @@
       {:error (:error reading)}
       (let [r (envision/route reading ws-id intent design)]
         {:reading reading :intent intent :routed r
+         :acceptance? (boolean (and (seq (:awaited r))
+                                    (:cleared? (envision/route (as-accepted reading (:awaited r)) ws-id intent design))))
          :owed    (concat (:judge-truth r) (:judge-form r) (:judge-just r) (map :id (:designer r)))}))))
 
 (defn- clears-but-for?
@@ -499,16 +524,17 @@
    than a finding is left as it reads."
   [{:keys [reading intent error]} ws-id design held]
   (let [alone?  #(and (contains? (set held) (:node %)) (not (:unruled %))
-                      (= #{:rebutted} (set (map :because (:why %)))))
-        as-live #(if (alone? %) (-> % (assoc :status :live) (dissoc :why)) %)]
+                      (= #{:rebutted} (set (map :because (:why %)))))]
     (and (not error)
-         (:cleared? (envision/route (update reading :nodes (partial mapv as-live)) ws-id intent design)))))
+         (:cleared? (envision/route (as-live reading (map :node (filter alone? (:nodes reading)))) ws-id intent design)))))
 
 (defn- envisioned-verdict
   "Refuse unless the envisioned design still clears (`envisioned-reading`): nothing routed to the
    judge or to the workstream's agent, every part's obligation live, and no assumption it rests on
-   refuted."
-  [design {:keys [error reading routed owed]}]
+   refuted. A part argued only through an assumption the person has not accepted refuses too: each
+   such assumption is named with what it says, and where nothing else is owed, how it is accepted is
+   the way out."
+  [design {:keys [error reading routed owed acceptance?]}]
   (if error
     (unreadable-fabric error)
     (do (note-elsewhere! reading (concat (:serving routed) (keys (:obligations routed)) owed
@@ -518,14 +544,32 @@
                             " on this tree"))
               0)
           (do (found! {:unjudged (concat (:judge-truth routed) (:judge-form routed) (:judge-just routed))
-                       :owed     (map :id (:designer routed))})
-              (println (str "land:check REFUSED · the design at entry " (:seq design)
-                            " no longer clears on this tree"))
-              (doseq [id owed] (println (str "  " id)))
-              (println "\nHow to clear it:")
-              (println (str "  The code moved what a judgement read, or the design moved under it.\n"
-                            "  Run bb nido:review:design — it asks again only what moved — and land\n"
-                            "  once it clears."))
+                       :owed     (concat (map :id (:designer routed)) (:awaited routed))})
+              (let [awaited (:awaited routed)
+                    said    (into {} (keep (fn [{:keys [node doc]}] (when-not (str/blank? doc) [node (str/trim doc)])))
+                                  (:nodes reading))
+                    name!   #(doseq [id awaited] (println (str "  " id (some->> (said id) (str "  — ")))))
+                    accept  "bb nido:design:accept :claim <claim id>"]
+                (if acceptance?
+                  (do (println (str "land:check REFUSED · the design at entry " (:seq design) " rests on "
+                                    (if (next awaited) "assumptions" "an assumption")
+                                    " the person has not accepted"))
+                      (name!)
+                      (println "\nHow to clear it:")
+                      (println (str "  Nothing checks an assumption, so only the person can accept it. Put it to them.\n"
+                                    "  If they accept: " accept ", then land again.\n"
+                                    "  If they reject it: change the design so it no longer rests on it, and run\n"
+                                    "  bb nido:review:design.")))
+                  (do (println (str "land:check REFUSED · the design at entry " (:seq design)
+                                    " no longer clears on this tree"))
+                      (doseq [id owed] (println (str "  " id)))
+                      (when (seq awaited)
+                        (println (str "and by the person — accept (" accept ") or reject each assumption:"))
+                        (name!))
+                      (println "\nHow to clear it:")
+                      (println (str "  The code moved what a judgement read, or the design moved under it.\n"
+                                    "  Run bb nido:review:design — it asks again only what moved — and land\n"
+                                    "  once it clears.")))))
               1)))))
 
 (defn- law-notes
