@@ -22,6 +22,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
+   [nido.coordinator.record.history :as history]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.source.state]
@@ -999,6 +1000,26 @@
           (workstream/advance-stage! :brian id :in-progress :person)
           (is (= [true [[id :ask]]] [(:needs-you (row)) (cards)])
               "chosen back onto a stage, its ask is the person's again"))))))
+
+(deftest an-ask-on-a-ledger-that-cannot-be-read-is-still-shown
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (let [open! #(:id (workstream/create! :brian {:external-refs [{:adapter :notion :id % :title "t"}]}))
+              [broken whole] [(open! "BR-9") (open! "BR-10")]
+              read  #(update (work/read-gates) :gates (partial into #{} (map (juxt :ws-id :needs))))]
+          (raise-person-ask! broken "ask-1" "Carry on with the rebase?")
+          (raise-person-ask! whole "ask-2" "Carry on with the rebase?")
+          (let [both {:gates #{[broken :ask] [whole :ask]} :unavailable {}}
+                seq  (workstream/append-entry!
+                      :brian broken {:kind :findings}
+                      (pr-str {:format :findings :round 1
+                               :items [{:id "f1" :summary "a" :severity :tweak}]}))]
+            (is (= both (read)))
+            (history/rewrite! :brian broken seq "{:format :findings :this-will-not")
+            (is (= both (read)) "neither its own ask nor another workstream's goes missing")
+            (is (= :ask (:needs (work/gate :brian broken))) "and its pane asks it")))))))
 
 (deftest a-close-only-its-ledger-holds-is-carried-to-the-core-once-nothing-runs
   (with-tmp

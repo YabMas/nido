@@ -1357,16 +1357,21 @@
    its activity as its board row reads it (`with-status`). nil for one whose activity does not
    need the person, whatever the core still holds open: a settled workstream asks nothing and has
    nothing to wake, a ticket settled in Notion with no close on its ledger included. Of one its
-   ledger closed with any outcome but :between-phases nothing is read past the close that says so."
+   ledger closed with any outcome but :between-phases nothing is read past the close that says so.
+   One whose ledger holds an entry its status needs and cannot read is read off the core alone:
+   what the core still asks is asked, and no other workstream of its project loses a card to it."
   [project ws-id held]
   (let [w      (cws/record-of-state ws-id (:state held))
         closed (when w (cws/closure w))]
     (when (or (nil? closed) (= :between-phases (:outcome closed)))
       (let [;; The one classification its board row takes; a workstream the core holds no record
             ;; of has no row, and is read off the core alone.
+            of-core #(board/coordination (act/of (observation project ws-id held false nil nil)))
             a (if w
-                (with-status project {:ws-id ws-id :source (classify-origin w)} false held)
-                (board/coordination (act/of (observation project ws-id held false nil nil))))]
+                (try (with-status project {:ws-id ws-id :source (classify-origin w)} false held)
+                     (catch clojure.lang.ExceptionInfo e
+                       (if (= :unreadable-ledger (:reason (ex-data e))) (of-core) (throw e))))
+                (of-core))]
         (when (:needs-you a)
           (let [sessions (when w (cws/sessions project ws-id))
                 row      {:ws-id  ws-id

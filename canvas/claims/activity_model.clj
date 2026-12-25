@@ -22,6 +22,10 @@
   "Needs you is one classification followed by card construction: reading-activity's `of` classifies each row, and gates and read-gates card exactly the rows whose activity answers :needs-you, one card per row, each its own workstream's (a slice's as any other's, never folded into its drain's), and each the card [needs-you-list-is-the-activity-card] says its row makes. core-resolve! sends a Retry on one to the core as its :retry-provision of the failed unit. Beside those, read-gates answers one card per red scheduled trigger, which is no workstream's and no row's [red-schedule-asks-the-person]. read-gates cards every stall without depending on the rows its process holds. No other list holds release candidates."
   {:evidence "test" :owner coordinator-work :reads [gates read-gates canvas.coordinator.work/all-gates core-resolve!] :kind "guarantee" :source "judged"})
 
+(Claim unreadable-ledger-keeps-its-ask
+  "An ask the core holds on a workstream no close settled is carded by read-gates and by gate though an entry of that workstream's ledger cannot be read, and every other workstream of its project keeps its card: the project is not among :unavailable for it."
+  {:evidence "test" :owner coordinator-work :reads [read-gates canvas.coordinator.work/gate] :kind "guarantee" :source "judged"})
+
 (Claim withdrawn-ask-is-not-shown
   "On a workstream its ledger closed for good while an Establish proposal awaits the person, neither the row entry answers nor its card says anything of an ask the core still holds, which that close withdraws, and the card is the proposal's."
   {:evidence "test" :owner board/entry :reads [board/entry] :kind "guarantee" :source "judged"})
