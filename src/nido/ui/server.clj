@@ -312,12 +312,16 @@
     (str (views/needs-fragment screen)
          (rail-status (:scope screen) (:tally screen))))))
 
-(defn- workstreams-fragment-response [screen]
-  (work/with-request-read
-   #(sse-response
-     (sse-fragment
-      (str (views/workstreams-fragment screen)
-           (rail-status (:scope screen) (:tally screen)))))))
+(defn- workstreams-fragment-response
+  "SSE patching the board to `screen`, and with `toast` its pane to that #ws-pane."
+  ([screen] (workstreams-fragment-response screen nil))
+  ([screen toast]
+   (work/with-request-read
+    #(sse-response
+      (sse-fragment
+       (str (views/workstreams-fragment screen)
+            (rail-status (:scope screen) (:tally screen))
+            toast))))))
 
 (def ^:private live-bound-ms
   "How long a renewal of a live reading — the host, the sessions, the queues, the release — may take
@@ -766,24 +770,20 @@
    (project,ws-id) so the inbox/pane reflect 'working…' until it settles.
    Returns true if it actually started a resolve, false if the guard dropped it.
 
-   A key already mid-flight is dropped rather than resolved again, so a double click acts once.
-   Note the honest limit — set-app-state! is a plain atom write, not a lock, so this closes the
-   human-double-click window (tens of ms), not a genuine concurrent race.
+   While an act on the workstream runs, a wind-down included, another is dropped rather than run
+   beside it (`dev/begin-act!`), so a double click acts once and no act clears another's mark.
 
-   The guard is keyed per WORKSTREAM, not per action — deliberately, since the
-   key space is shared with bring-down! (session.dev/pending-winddown-keys reads
-   the same \"<project>/<ws-id>\" shape). A caller that returns false must not
+   The guard is keyed per WORKSTREAM, not per action. A caller that returns false must not
    render the per-action success toast: the click landed while a DIFFERENT
    action was in flight and this one never ran (see resolve-failure-msg's
    :already-in-flight case)."
   [project ws-id action-id input]
   (let [k (str project "/" ws-id)]
-    (if (contains? (dev/pending-resolve-keys) k)
+    (if-not (dev/begin-act! k (if (or (= :reply action-id) (work/option-action? action-id))
+                                :resuming :resolving))
       false
       (do
         (dev/clear-app-state! (finding-key project ws-id))
-        (dev/set-app-state! k (if (or (= :reply action-id) (work/option-action? action-id))
-                                :resuming :resolving))
         (*run-resolve*
          (fn []
            (let [msg (try (resolve-failure-msg (work/resolve-gate! project ws-id action-id input))
@@ -957,20 +957,26 @@
 
       ;; POST /workstreams/:project/:ws-id/winddown — bring a closed workstream's
       ;; leftover sessions down. Optimistic :stopping keyed "project/ws-id" (same
-      ;; key-space as gate-resolve!) marks the row pending until down! settles.
+      ;; key-space as gate-resolve!) marks the row pending until down! settles. While another act on
+      ;; the workstream runs, nothing is started and the pane says so, as it does for a dropped gate
+      ;; click; a second click on this one needs no word, since its row reads 'stopping…'.
       (and (= 4 (count segs)) (= "workstreams" (first segs)) (= "winddown" (nth segs 3)))
-      (let [project (nth segs 1) ws-id (nth segs 2) k (str project "/" ws-id)]
-        (dev/clear-app-state! (finding-key project ws-id))
-        (dev/set-app-state! k :stopping)
-        (future
-          (let [err (try (doseq [session (:downed (work/bring-down! project ws-id))]
-                           (dev/note-stopped! project session))
-                         (catch Exception e (ex-message e)))]
-            (refresh-acted! project ws-id)
-            (if err
-              (dev/set-app-state! k :failed err)
-              (dev/clear-app-state! k))))
-        (workstreams-fragment-response (derive-screen (view-state req))))
+      (let [project (nth segs 1) ws-id (nth segs 2) k (str project "/" ws-id)
+            begun?  (dev/begin-act! k :stopping)]
+        (when begun?
+          (dev/clear-app-state! (finding-key project ws-id))
+          (future
+            (let [err (try (doseq [session (:downed (work/bring-down! project ws-id))]
+                             (dev/note-stopped! project session))
+                           (catch Exception e (ex-message e)))]
+              (refresh-acted! project ws-id)
+              (if err
+                (dev/set-app-state! k :failed err)
+                (dev/clear-app-state! k)))))
+        (workstreams-fragment-response
+         (derive-screen (view-state req))
+         (when-not (or begun? (contains? (dev/pending-winddown-keys) k))
+           (gate-action-response-fragment false nil project ws-id "ws-pane" false))))
 
       ;; POST /workstreams/:project/:ws-id/findings — file a staging findings round
       (and (= 4 (count segs)) (= "workstreams" (first segs)) (= "findings" (nth segs 3)))

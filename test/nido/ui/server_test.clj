@@ -719,16 +719,64 @@
 
 
 (deftest gate-resolve-drops-a-key-already-in-flight
-  ;; The double-click guard: a second click while the first is in flight resolves nothing.
+  ;; [acting-post-refreshes] A second click while an act on the workstream runs, a wind-down
+  ;; included, resolves nothing and leaves the running act its mark.
+  (doseq [state [:resolving :resuming :stopping]]
+    (testing state
+      (let [calls (atom 0)]
+        (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :dismissed})]
+          (dev/set-app-state! "brian/ws-1" state)
+          (try
+            (let [resp (server/handle-request
+                        {:request-method :post
+                         :uri "/workstreams/brian/ws-1/gate/dismiss"})]
+              (settled!)
+              (is (= 200 (:status resp)) "still answers the POST")
+              (is (zero? @calls) "but does not resolve a second time while one is in flight")
+              (is (= {:state state} (dev/current-app-state "brian/ws-1")) "the running act keeps its mark"))
+            (finally (dev/clear-app-state! "brian/ws-1"))))))))
+
+(deftest winddown-leaves-a-running-act-its-mark
+  ;; [acting-post-refreshes] [a-dropped-bring-down-says-so]
+  (doseq [state [:resolving :resuming :stopping]]
+    (testing state
+      (let [calls (atom 0)]
+        (with-redefs [nido.coordinator.work/bring-down! (fn [& _] (swap! calls inc) {:downed []})
+                      nido.coordinator.work/all-grouped (fn [] [])
+                      nido.coordinator.work/read-gates (fn [] {:gates [] :unavailable {}})
+                      server/read-rail-daemon (fn [] {:state :up})]
+          (dev/set-app-state! "p/w-busy" state)
+          (try
+            (let [{:keys [status body]} (server/handle-request {:request-method :post :uri "/workstreams/p/w-busy/winddown"})]
+              (is (= 200 status))
+              (is (= (not= :stopping state) (str/includes? (str body) "Skipped — "))
+                  "a click dropped for another act says so; one on its own wind-down reads 'stopping…'"))
+            (Thread/sleep 50)
+            (is (zero? @calls))
+            (is (= {:state state} (dev/current-app-state "p/w-busy")))
+            (finally (dev/clear-app-state! "p/w-busy"))))))))
+
+(deftest a-gate-click-during-a-winddown-says-it-was-skipped
+  ;; [a-dropped-bring-down-says-so] the other way round
   (let [calls (atom 0)]
-    (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/ws-1"})
-                  nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :dismissed})]
-      (let [resp (server/handle-request
-                  {:request-method :post
-                   :uri "/workstreams/brian/ws-1/gate/dismiss"})]
-        (settled!)
-        (is (= 200 (:status resp)) "still answers the POST")
-        (is (zero? @calls) "but does not resolve a second time while one is in flight")))))
+    (with-redefs [nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :dismissed})]
+      (dev/set-app-state! "brian/ws-1" :stopping)
+      (try
+        (let [resp (server/handle-request {:request-method :post :uri "/workstreams/brian/ws-1/gate/dismiss"})]
+          (is (str/includes? (str (:body resp)) "Skipped — "))
+          (is (zero? @calls))
+          (is (= {:state :stopping} (dev/current-app-state "brian/ws-1")) "the wind-down keeps its mark"))
+        (finally (dev/clear-app-state! "brian/ws-1"))))))
+
+(deftest of-acts-begun-at-once-one-runs
+  (try
+    (let [go    (promise)
+          tries (doall (for [_ (range 16)] (future @go (dev/begin-act! "p/w-race" :resolving))))]
+      (deliver go true)
+      (is (= 1 (count (filter true? (map deref tries))))))
+    (dev/set-app-state! "p/w-race" :failed "http 400")
+    (is (true? (dev/begin-act! "p/w-race" :stopping)) "a failed act is tried again")
+    (finally (dev/clear-app-state! "p/w-race"))))
 
 (deftest gate-resolve-runs-when-no-key-is-in-flight
   ;; The guard must not deadlock the normal path.
@@ -746,7 +794,7 @@
 ;; regardless of whether gate-resolve! actually started anything, so the click
 ;; looked like it worked when it did nothing at all.
 (deftest post-gate-action-while-another-is-in-flight-shows-skip-not-success
-  (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/ws-1"})
+  (with-redefs [nido.ui.dev/begin-act! (fn [& _] false)
                 nido.coordinator.work/resolve-gate! (fn [& _] {:decision :dismissed})]
     (let [resp (server/handle-request
                 {:request-method :post

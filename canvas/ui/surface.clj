@@ -756,6 +756,8 @@
    answer questions about processes."
   (Operation set-app-state! "Record what a session's app is doing."
     {:signature [:=> [:catn [:instance-id :any] [:state :any] [:error-msg [:? :any]]] :any]})
+  (Operation begin-act! "Mark an act on a workstream as running, unless one already is."
+    {:signature [:=> [:catn [:k :any] [:state [:enum :resolving :resuming :stopping]]] :boolean]})
   (Operation clear-app-state! "Forget it."
     {:signature [:=> [:catn [:instance-id :any]] :any]})
   (Operation current-app-state "What a session's app was last reported doing."

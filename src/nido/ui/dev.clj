@@ -62,6 +62,17 @@
     ;; Subtracted, not compared: nanoTime may wrap.
     (boolean (and ended (<= (- began ended) 0)))))
 
+(defn ^{:malli/schema [:=> [:cat :any [:enum :resolving :resuming :stopping]] :boolean]}
+  begin-act!
+  "Mark an act on the workstream `k` names, \"<project>/<ws-id>\", as running in `state`, unless one
+   already runs there. Answers whether it was marked: false says another act holds the mark, so the
+   caller runs nothing, and the mark stands until the act that set it ends. A finished or failed
+   act's state is replaced. Decided and written in one step, so of two clicks at once one runs."
+  [k state]
+  (let [running? #(contains? #{:resolving :resuming :stopping} (get-in % [k :state]))
+        [before _] (swap-vals! app-states #(if (running? %) % (assoc % k {:state state})))]
+    (not (running? before))))
+
 (defn ^{:malli/schema [:=> [:cat] :any]}
   pending-resolve-keys
   "The set of gate-resolve keys currently mid-flight — keys shaped
