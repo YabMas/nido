@@ -20,10 +20,15 @@
         base (set (:base a))]
     {:base (set/intersection ms base) :derived (set/difference ms base)}))
 
+(def ^:private named
+  "The namespaces of the functions the vocabulary's derived relations name, which it requires nowhere."
+  (into #{} (comp (filter qualified-symbol?) (map (comp symbol namespace)))
+        (tree-seq coll? seq (:derived vocab/declaration))))
+
 (deftest an-edit-of-the-domain-moves-no-base-relation
-  (let [sources (select-keys (code-key/sources root "libraries" "resources" "src")
-                             (code-key/closure (code-key/graph (code-key/sources root "libraries" "resources" "src"))
-                                               'nido.core.vocab))
+  (let [all     (code-key/sources root "libraries" "resources" "src")
+        graph   (code-key/graph all)
+        sources (select-keys all (mapcat #(code-key/closure graph %) (conj named 'nido.core.vocab)))
         now (checked sources)
         edited (fn [n] (moved now (checked (update sources n str "\n(def edited 1)\n"))))]
     (testing "nothing edited, nothing moved"
@@ -35,7 +40,9 @@
     (testing "an edit of any namespace the vocabulary reaches, but how a path is read, leaves every base relation"
       (doseq [n (sort (keys (dissoc sources 'nido.core.path)))]
         (is (= #{} (:base (edited n))) n)))
-    (testing "an edit of the domain rebuilds the stream states and what is read of them"
-      (is (= #{:ws-state :ws-view :ws-aspect :ws-live :ws-record :ws-sessions :ws-units :ws-core} (:derived (edited 'nido.core.domain)))))
+    (testing "an edit of the domain rebuilds the stream states and what is read of them, and nothing read of a ledger alone"
+      (let [kept (set/difference (set (keys (:derived vocab/declaration))) (:derived (edited 'nido.core.domain)))]
+        (is (set/subset? #{:fact :ledger-index :binding :loop-progress} kept))
+        (is (empty? (set/intersection #{:ws-state :ws-core :ws-live} kept)))))
     (testing "an edit of how a path is read moves the relations holding one"
       (is (contains? (:base (edited 'nido.core.path)) :job)))))

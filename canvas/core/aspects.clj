@@ -31,6 +31,9 @@
   (Operation view?
     "Whether a row of the stream fold is a workstream's view."
     {:signature [:=> [:catn [:row :map]] :boolean]})
+  (Operation closed-head?
+    "Whether a row of the stream fold is the head of a stream the core holds closed."
+    {:signature [:=> [:catn [:row :map]] :boolean]})
   (Operation aspects
     "A workstream's view cut into its aspects: that it is one, its identity, its units' sessions, its units
      as what is granted on them, and what the core answers of it, as it stands and once its close reached

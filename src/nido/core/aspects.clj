@@ -127,6 +127,11 @@
   [row]
   (= :view (:part row)))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} closed-head?
+  "Whether `row`, a row of the stream fold, is the head of a stream the core holds closed."
+  [row]
+  (boolean (and (= :head (:part row)) (:closed row))))
+
 ;; ── its aspects ──────────────────────────────────────────────────────────────
 
 (defn- marked

@@ -6,6 +6,7 @@
             [nido.core.answers :as answers]
             [nido.core.code-key :as code-key]
             [nido.core.derivation :as derivation]
+            [nido.core.derived :as derived]
             [nido.core.fold :as fold]
             [nido.core.policy :as policy]
             [nido.core.release :as release]
@@ -330,6 +331,17 @@
             (is (eventually #(= 7 (:lag (derivation/status home)))))
             (is (= 1 (get-in (derivation/status home) [:failure :in-a-row])))))))))
 
+(deftest a-relation-reading-an-entry-undeclared-is-told
+  (with-redefs [derived/entry-readers []]
+    (with-core {}
+      (fn [{:keys [home submit! start!] :as c}]
+        (submit! "nido/ws-a" {:command :create-workstream :identity {:project :nido :created-at "2026-01-01T00:00:00Z"}})
+        (submit! "nido/ws-a" {:command :append-entry :after 0 :row {:kind :closed :at "2026-01-01T00:00:00Z" :ext "edn"}
+                              :content (pr-str {:format :closed :outcome :done :by :nido})})
+        (start!)
+        (is (eventually #(caught-up? c)))
+        (is (eventually #(pos? (get-in (derivation/status home) [:undeclared :ws-closure] 0)))
+            "a relation that read an entry without being declared to is named where the core's status is read")))))
 (deftest an-idle-derivation-does-nothing
   (with-core {:flush-ms 50 :guard-ms 20}
     (fn [{:keys [home submit! start!] :as c}]
@@ -341,6 +353,7 @@
         (is (= 0 (:lag said)))
         (is (every? #(number? (get-in said %)) [[:pid] [:step-ms :p99-ms] [:cpu-ms] [:store-bytes] [:caught-up-s]]))
         (is (= 7 (get-in said [:commit-ms :n])) "every commit of the writer is counted")
+        (is (nil? (:undeclared said)) "no relation read an entry it is not declared to")
         (let [looks (atom 0) tick! guard/tick!]
           (with-redefs [guard/tick! (fn [g] (swap! looks inc) (tick! g))]
             (Thread/sleep 500)
@@ -378,7 +391,7 @@
     (fn [{:keys [home submit!] :as c}]
       (let [parsed (atom 0) parse-event report/parse-event says (str home "/runs/r1")]
         (with-redefs [vocab/declaration with-answers
-                      vocab/entry-readers [:answered]
+                      derived/entry-readers (conj derived/entry-readers :answered)
                       report/parse-event (fn [kind r] (swap! parsed inc) (parse-event kind r))]
           (doseq [command [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-01T00:00:00Z"}}
                            {:command :append-entry :after 0 :row {:kind :blocker-answered :at "t" :ext "edn"}

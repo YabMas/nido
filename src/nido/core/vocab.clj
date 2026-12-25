@@ -28,6 +28,7 @@
    {:home-relative …} form the old store wrote (`nido.platform.clutch/home-refs`)."
   (:require [clojure.edn :as edn]
             [nido.core.aspects :as aspects]
+            [nido.core.derived :as derived]
             [nido.core.fold :as fold]
             [nido.core.path :as path]
             [nido.core.streams :as streams]))
@@ -119,24 +120,17 @@
                                               :src-pos [:maybe :int]}
                           :append-only true})
    :derived
-   {;; every fact of every stream, as one relation keyed as each family is
-    :fact     {:union (vec (sort (keys families))) :key [:ws :tx :i]}
-    ;; a stream's state: its facts folded in order (`nido.core.fold`); decide reads the
-    ;; accumulator, a subscriber the head, and the readings the view (`nido.core.aspects`), whose
-    ;; paths, as everywhere in it, are as the log keeps them
-    :ws-state {:group [:ws] :key [:ws :part] :reads {:facts {:rel :fact}}
-               :fold {:init nil :add `fold/add :extract `aspects/extract :order `fold/order
-                      :touches `aspects/touches}}
-
-    ;; what the readings read of a workstream's state, each part a relation: from here on, every
-    ;; path in a row is as it is under this home
-    :ws-view     {:select {:from :ws-state :where `aspects/view?}}
-    :ws-aspect   {:group [:ws] :key [:ws :aspect] :fn `aspects/aspects :reads {:view {:rel :ws-view :bounded 1}}}
-    :ws-live     {:select {:from :ws-aspect :where `aspects/live-aspect?}}
-    :ws-record   {:select {:from :ws-aspect :where `aspects/record-aspect?}}
-    :ws-sessions {:select {:from :ws-aspect :where `aspects/sessions-aspect?}}
-    :ws-units    {:select {:from :ws-aspect :where `aspects/units-aspect?}}
-    :ws-core     {:select {:from :ws-aspect :where `aspects/core-aspect?}}}
+   (merge
+    {;; every fact of every stream, as one relation keyed as each family is
+     :fact     {:union (vec (sort (keys families))) :key [:ws :tx :i]}
+     ;; a stream's state: its facts folded in order (`nido.core.fold`); decide reads the
+     ;; accumulator, a subscriber the head, and the readings the view (`nido.core.aspects`), whose
+     ;; paths, as everywhere in it, are as the log keeps them
+     :ws-state {:group [:ws] :key [:ws :part] :reads {:facts {:rel :fact}}
+                :fold {:init nil :add `fold/add :extract `aspects/extract :order `fold/order
+                       :touches `aspects/touches}}}
+    ;; and what is read of them (`nido.core.derived`), where every path is as it is under this home
+    derived/relations)
    ;; which streams an engine over the log derives, and when one leaves its memory; the log itself
    ;; holds every stream whatever they say
    :admission {:attr :ws :admits `streams/read?}
@@ -148,11 +142,6 @@
    relations to bind; its namespace holds the parser, so that namespace's code key names what was
    parsed. The core names it, as it names every reading, and requires it nowhere."
   'nido.coordinator.reading.entry/*read*)
-
-(def entry-readers
-  "The derived relations whose functions read a ledger entry's parse. A read by any other is counted
-   as undeclared."
-  [])
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]} kept-path
   "A path as a :path attribute keeps it, from the value the old store wrote: {:home-relative r}

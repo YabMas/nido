@@ -24,6 +24,7 @@
   :drain    {:roots [nido.coordinator.reading.drain]}
   :parse    {:roots [nido.coordinator.report nido.coordinator.reading.entry]}
   :recovery {:roots [nido.coordinator.reading.recovery]}
+  :relation {:roots [nido.coordinator.reading.relation.workstream]}
   :schedule {:roots [nido.coordinator.reading.schedule]}
   :standing {:roots [nido.coordinator.reading.standing]}
   :pipeline {:roots [nido.coordinator.reading.pipeline]}}}

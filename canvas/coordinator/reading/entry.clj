@@ -16,4 +16,10 @@
      :delegates [report/parse-event]}
     (Claim an-unfetched-entry-is-not-an-empty-one
       "parsed answers nil only for an entry with no content or one the read contract does not parse: a content that cannot be fetched, or one read with no reader bound, throws, so no reading takes it for an entry that says nothing."
-      {:evidence "test" :kind "guarantee" :source "judged"})))
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation text
+    "The content kept under a digest as it was written, its paths resolved; nil where there is none."
+    {:signature [:=> [:catn [:digest [:maybe :string]]] [:maybe :string]]})
+  (Operation progress
+    "The progress of the loop's record whose body is kept under a digest, as it was appended, or nil."
+    {:signature [:=> [:catn [:digest [:maybe :string]]] :any]}))

@@ -63,7 +63,7 @@
     "Whenever core-derivation has stepped and the core's heap after a collection is over its soft budget, it lets its coldest streams leave memory, and once the heap is over the hard one, idle or not, it drops everything it holds and derives nothing until a collection leaves less than the soft budget: memory over budget stops the derivation, never the core."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-says-where-it-is
-    "core-derivation tells, in a file under the clutch's home it writes only once something happened and at most at a bounded rate but for a failure, its state, its position and how far that is behind the log's end, why it last failed, and how long its steps and the writer's commits took; bb nido:core:status prints it."
+    "core-derivation tells, in a file under the clutch's home it writes only once something happened and at most at a bounded rate but for a failure, its state, its position and how far that is behind the log's end, why it last failed, and how long its steps and the writer's commits took, and which relations read an entry without being declared to; bb nido:core:status prints it."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim domain-edits-keep-the-cut
     "An edit of the core's domain, its fold or its policy moves the definition of no base relation of nido's vocabulary, so core-derivation rebuilds the streams' states over the cut it holds and does not fold the log again."

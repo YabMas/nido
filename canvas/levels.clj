@@ -47,6 +47,7 @@
             [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
             [canvas.coordinator.reading.recovery :as coordinator-reading-recovery]
             [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
+            [canvas.coordinator.reading.relation.workstream :as coordinator-reading-relation-workstream]
             [canvas.coordinator.reading.schedule :as coordinator-reading-schedule]
             [canvas.coordinator.reading.standing :as coordinator-reading-standing]
             [canvas.coordinator.record.accounting :as coordinator-record-accounting]
@@ -101,6 +102,7 @@
             [canvas.core.buffer :as core-buffer]
             [canvas.core.client :as core-client]
             [canvas.core.derivation :as core-derivation]
+            [canvas.core.derived :as core-derived]
             [canvas.core.domain :as core-domain]
             [canvas.core.executor-claude :as core-executor-claude]
             [canvas.core.executor-codex :as core-executor-codex]
@@ -253,6 +255,7 @@
             coordinator-reading-pipeline/reading-pipeline
             coordinator-reading-recovery/reading-recovery
             coordinator-reading-reentry/reading-reentry
+            coordinator-reading-relation-workstream/reading-relation-workstream
             coordinator-reading-schedule/reading-schedule
             coordinator-reading-standing/reading-standing
             coordinator-record-accounting/record-accounting
@@ -309,6 +312,7 @@
             core-code-key/core-code-key
             core-readings/core-readings
             core-derivation/core-derivation
+            core-derived/core-derived
             core-domain/core-domain
             core-executor-claude/executor-claude
             core-executor-codex/executor-codex

@@ -28,6 +28,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.aspects :as aspects]
+            [nido.core.derived :as derived]
             [nido.core.fold :as fold]
             [nido.core.latency :as latency]
             [nido.core.policy :as policy]
@@ -199,7 +200,7 @@
             (log! "its parses cannot be read, and are made again:" (ex-message t))
             (drop-stores! home (of-store? "parses"))
             (open)))
-     vocab/entry-readers)))
+     derived/entry-readers)))
 
 (defn- given
   "The bindings a relation is computed under: `fetch`, how the fold reads a blob; how what a reading is
@@ -240,7 +241,7 @@
 (defn- write-status!
   "Write what the derivation is doing to its file, whole or not at all. A status that cannot be
    written stops nothing."
-  [{:keys [home status steps commits turned-at] :as d}]
+  [{:keys [home status steps commits life turned-at] :as d}]
   ;; what is told is taken before the writing: what changes meanwhile is still to be told
   (let [s @status behind (lag d)]
     (try
@@ -254,7 +255,9 @@
                                   :heap-after-collection-mb (guard/after-collection-mb)
                                   :store-bytes (reduce + (map #(.length ^java.io.File %) (store-files home)))
                                   :step-ms (latency/summary steps)
-                                  :commit-ms (some-> commits latency/summary)}
+                                  :commit-ms (some-> commits latency/summary)
+                                  ;; the relations that read an entry and are not declared to: none should
+                                  :undeclared (some-> @life :parses parse/metrics :undeclared not-empty)}
                                  (thread-figures (Thread/currentThread)))))
         (Files/move (.toPath tmp) (.toPath f)
                     (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
@@ -374,7 +377,7 @@
                            (drop-stores! home (of-store? "groups"))
                            (restored (file :groups) lg vocab)))]
                 (try
-                  (reset! life {:engine e :given given})
+                  (reset! life {:engine e :given given :parses svc})
                   (tell! d {:state :catching-up :position (position e) :from from})
                   (let [g (guard/guard {:engine e :soft-mb (policy/of [:derivation :soft-mb])
                                         :hard-mb (policy/of [:derivation :hard-mb])
@@ -419,7 +422,8 @@
   [{:keys [home code commits]}]
   (let [d {:home home :code code :commits commits
            :committed (AtomicLong. 0) :stopping (atom false)
-           ;; {:engine :given} while one runs: the engine, and what its relations are computed under
+           ;; {:engine :given :parses} while one runs: the engine, what its relations are computed under,
+           ;; and the parse service
            :life (atom nil) :parses-broken (atom false)
            :status (atom {:state :starting}) :told (atom nil) :written-at (atom 0)
            :thread (atom nil) :failures (atom nil) :read-back (atom nil) :steps (latency/window) :started-at (now-ms) :turned-at (atom (now-ms))}

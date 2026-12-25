@@ -938,7 +938,7 @@
   [home pid]
   (let [f (fs/path home "core" "derivation.edn")
         {:keys [at state position lag caught-up-s step-ms commit-ms heap-after-collection-mb resident evicted
-                store-bytes halts failure] :as s}
+                store-bytes halts failure undeclared] :as s}
         (try (when (fs/exists? f) (edn/read-string (slurp (str f)))) (catch Exception _ nil))
         times (fn [{:keys [p50-ms p99-ms]}] (if p99-ms (str p50-ms "/" p99-ms " ms") "none"))]
     (cond
@@ -951,6 +951,7 @@
            " · heap " (or heap-after-collection-mb "?") " MB · " (or resident 0) " streams in memory, "
            (or evicted 0) " away · store " (gib (or store-bytes 0))
            (when halts (str " · halted " halts "x for memory"))
+           (when undeclared (str " · entries read by relations not declared to: " (pr-str undeclared)))
            (when failure (str " · last failure " (:in-a-row failure) " in a row: " (:why failure)))
            " · said " (quot (- (System/currentTimeMillis) at) 1000) " s ago"))))
 
