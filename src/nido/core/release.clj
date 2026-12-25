@@ -843,6 +843,14 @@
   [open-ws? all-wss]
   (filter #(or (open-ws? %) (seq (:unpaid-landings (:state %)))) all-wss))
 
+(defn- committed
+  "Workstream `ws` as store `s` holds it, {:state :pos}, or nil where no commit made it: what the
+   conductor's rules read of one a start did not hand them (`rules-seed`), so a watch naming a closed
+   workstream is decided over it all the same [every-watch-lapses]."
+  [s ws]
+  (when-let [pos ((requiring-resolve 'nido.core.store/stamp) s ws)]
+    {:state ((requiring-resolve 'nido.core.store/state) s ws) :pos pos}))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -916,6 +924,7 @@
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
                    :machine machine
+                   :read-ws #(committed s %)
                    ;; the release's own verb, so what rebases a working copy is never that copy's code
                    :rebase-argv (fn [ws unit onto]
                                   (let [[project ws-id] ((req 'nido.core.client/split-key) ws)]

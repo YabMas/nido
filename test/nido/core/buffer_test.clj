@@ -923,6 +923,75 @@
       (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 d/default-lapse-ms))]
         (is (= :lapsed (get-in f [:command :how])))))))
 
+(deftest a-watch-on-a-workstream-the-rules-were-not-handed-is-decided-over-its-committed-state
+  ;; [every-watch-lapses] a start hands the rules no closed workstream nothing is owed for, so a watch
+  ;; naming one would lapse there although what it waits for holds
+  (let [now    (System/currentTimeMillis)
+        on     {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/closed"}
+        watched (step unit-ws {:command :set-watch :on on :why "the other design clears" :by :conductor :now now :lapse-ms 1})
+        closed {:state (assoc d/empty-state :closed? true :ledger [{:seq 3 :kind :design-cleared}]) :pos 77}
+        run    (fn [read-ws batches done?]
+                 (let [sent (atom []) reads (atom [])
+                       buf  (b/start (assoc opts :submit #(swap! sent conj %)
+                                            :read-ws (fn [ws] (swap! reads conj ws) (read-ws ws))))
+                       fires (fn [] (filterv #(= :fire-watch (get-in % [:command :command])) @sent))]
+                   (try
+                     (doseq [batch batches] (b/changed! buf batch))
+                     (let [end (+ (System/currentTimeMillis) 5000)]
+                       (while (and (not (done? (fires))) (< (System/currentTimeMillis) end)) (Thread/sleep 20)))
+                     {:fires (fires) :reads @reads}
+                     (finally (b/stop! buf)))))]
+    (Thread/sleep 5)
+    (testing "past its lapse too, it ends as fired, saying what was read and where"
+      (let [{:keys [fires reads]} (run {"p/closed" closed} [[{:ws "p/ws" :state watched :pos 4}]] seq)]
+        (is (= {:command :fire-watch :watch "w1" :how :fired :observer :core
+                :observed {:ws "p/closed" :pos 77 :saw {:entry 3 :entry-kind :design-cleared}}}
+               (:command (first fires))))
+        (is (= ["p/closed"] (distinct reads)))))
+    (testing "what a commit says of it since stands over what was read"
+      (let [{:keys [fires]} (run {"p/closed" {:state d/empty-state :pos 70}}
+                                 [[{:ws "p/ws" :state (assoc-in watched [:watches "w1" :lapses-at] (+ now 60000)) :pos 4}]
+                                  [{:ws "p/closed" :state (:state closed) :pos 77}]]
+                                 seq)]
+        (is (= [[:fired 77]] (map (juxt #(get-in % [:command :how]) #(get-in % [:command :observed :pos])) fires)))))
+    (testing "one no store holds is waited for until the lapse"
+      (is (= [:lapsed] (distinct (map #(get-in % [:command :how])
+                                      (:fires (run {} [[{:ws "p/ws" :state watched :pos 4}]] seq)))))))))
+
+(deftest a-workstream-is-read-only-for-an-open-watch-that-names-it-and-once
+  (let [now     (System/currentTimeMillis)
+        set-on  (fn [on] (step unit-ws {:command :set-watch :on on :why "w" :by :conductor :now now}))
+        naming  (set-on {:kind :entry :entry-kind :design-cleared :after 2 :ws "p/closed"})
+        own     (set-on {:kind :entry :entry-kind :design-cleared :after 2})
+        stands  {:state (assoc d/empty-state :closed? true) :pos 77}
+        ;; each batch is a pass of its own: the next is handed over once the last one's was made
+        reads   (fn [read-ws batches]
+                  (let [reads (atom []) passes (atom 0)
+                        buf   (b/start (assoc opts :submit (constantly nil)
+                                              :read-ws (fn [ws] (swap! reads conj ws) (read-ws ws))
+                                              :machine {:hold! (constantly true)
+                                                        :sync! (fn [_] (swap! passes inc))}))]
+                    (try
+                      (doseq [[n batch] (map-indexed vector batches)]
+                        (b/changed! buf batch)
+                        (let [end (+ (System/currentTimeMillis) 5000)]
+                          (while (and (<= @passes n) (< (System/currentTimeMillis) end)) (Thread/sleep 5))))
+                      (is (<= (count batches) @passes) "every batch had its pass")
+                      @reads
+                      (finally (b/stop! buf)))))
+        passes  (fn [state] (mapv (fn [pos] [{:ws "p/ws" :state state :pos pos}]) [4 5 6]))]
+    (testing "no watch, or one on its own workstream, reads nothing"
+      (is (= [] (reads {"p/closed" stands} (passes unit-ws))))
+      (is (= [] (reads {"p/closed" stands} (passes own)))))
+    (testing "one naming a workstream the rules hold reads nothing"
+      (is (= [] (reads {} (into [[(assoc stands :ws "p/closed") {:ws "p/ws" :state naming :pos 4}]] (passes naming))))))
+    (testing "one a closed workstream left reads nothing"
+      (is (= [] (reads {"p/closed" stands} (passes (assoc naming :closed? true))))))
+    (testing "one naming a workstream they were not handed reads it once, however many passes follow"
+      (is (= ["p/closed"] (reads {"p/closed" stands} (passes naming)))))
+    (testing "and once too where no commit made it"
+      (is (= ["p/closed"] (reads {} (passes naming)))))))
+
 ;; ── the owed rebase onto a moved main [conductor-directs-the-rebase] [rebase-turn-contract] ──
 
 (defn- rebasing-ws

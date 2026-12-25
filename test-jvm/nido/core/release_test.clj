@@ -94,6 +94,37 @@
         (is (= 1 (count @calls)))
         (finally (writer/stop! w) (store/close s))))))
 
+(deftest a-watch-on-a-workstream-closed-before-the-start-is-decided-over-it
+  ;; [every-watch-lapses] the start seeds the rules with no closed workstream nothing is owed for;
+  ;; a watch naming one is decided over what the store holds of it
+  (let [dir (tmp) db (str dir "/core.db")
+        created {:command :create-workstream :identity {:project :p :created-at "2026-12-25"}}]
+    (let [s (store/open db) w (writer/start s {:publish (fn [_])})
+          submit (fn [k ws c] (let [o @(writer/submit! w {:key k :ws ws :command c})] (is (nil? (:refused o)) (pr-str o))))]
+      (submit "k1" "p/over" created)
+      (submit "k2" "p/over" {:command :close-workstream})
+      (submit "k3" "p/waits" created)
+      (writer/stop! w) (store/close s))
+    (let [s (store/open db) b (atom nil)
+          w (writer/start s {:publish (fn [_]) :committed (fn [cs] (buffer/changed! @b cs))})
+          submit #(writer/submit! w %)]
+      (reset! b (buffer/start {:submit submit :spec-fn (fn [& _] {:executor :fake :instructions "c"})
+                               :read-ws #(#'release/committed s %)}))
+      (try
+        (let [seed (#'release/rules-seed (comp not :closed? :state) (store/changed-since s 0))]
+          (is (not-any? #{"p/over"} (map :ws seed)))
+          (buffer/changed! @b seed))
+        @(submit {:key "k5" :ws "p/waits" :command {:command :set-watch :on {:kind :review-claim-free :ws "p/over"}
+                                                    :why "its review lets go" :by :person}})
+        ;; in the inbox, or already with the conductor's job it woke
+        (let [heard #(let [st (store/state s "p/waits")]
+                       (first (filter (comp #{:watch-fired} :kind)
+                                      (mapcat vals (cons (:inbox st) (map :hears (vals (:jobs st))))))))]
+          (is (await-until heard 20000))
+          (is (= [:fired "p/over"] ((juxt :how (comp :ws :observed)) (heard))) (pr-str (store/state s "p/waits"))))
+        (is (nil? (#'release/committed s "p/unknown")) "one no commit made is read as none")
+        (finally (buffer/stop! @b) (writer/stop! w) (store/close s))))))
+
 (deftest a-start-holds-the-lane-for-an-upgrade-a-closed-workstream-s-landing-is-owed
   (let [now    (System/currentTimeMillis)
         ready  {:units {"u" {:status :open :session {:status :ready}}}

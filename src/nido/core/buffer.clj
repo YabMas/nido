@@ -723,6 +723,21 @@
         :when (and f (nil? (nth (d/step state (assoc (:command f) :now now)) 2)))]
     f))
 
+(defn- watched-elsewhere
+  "{ws {:state :pos}} for every workstream an open watch among `states` names that `states` does not
+   hold — a start hands the rules no closed workstream nothing is owed for — as `read-ws` ((fn [ws])
+   -> {:state :pos}, or nil for one no commit made) reads it, nil kept as its answer too. One already
+   in `known`, what the last pass answered, is not read again: a commit since would have put it in
+   `states`."
+  [read-ws known states]
+  (into {} (for [ws (distinct (for [{:keys [state]} (vals states)
+                                    :when (not (:closed? state))
+                                    w (vals (:watches state))
+                                    :let [ws (get-in w [:on :ws])]
+                                    :when (and ws (not (contains? states ws)))]
+                                ws))]
+             [ws (if (contains? known ws) (get known ws) (read-ws ws))])))
+
 (defn- next-watch-in
   "Milliseconds from `now` until the earliest moment a watch among `states` ({ws {:state :pos}})
    can come to fire with no commit to announce it (`d/watch-next-due`), or nil when none can."
@@ -1713,6 +1728,9 @@
      :landing-argv  (fn [ws unit step]) -> the argv of a landing step's Job (`landings`)
      :rebase-argv   (fn [ws unit onto]) -> the command line of nido's rebase step, which brings `unit`
                     onto commit `onto` (`rebases`); absent, the core makes no rebase
+     :read-ws       (fn [ws]) -> {:state :pos}, workstream `ws` as committed, or nil where no commit made
+                    it: how a watch naming a workstream these rules were never handed is decided;
+                    absent, none is read
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
                     {:kind :type :class :cpu :declared? :parent}]) -> whether the machine's gate
                     leased that start at once, in its admission class, nested in the :parent's
@@ -1727,13 +1745,15 @@
    leaves. A start hands it, in
    one message, every workstream not closed, and every closed one whose sessions are still to be destroyed
    or whose landings no upgrade has paid."
-  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv rebase-argv]
-    :or {max-failures      (policy/of [:conductor :max-failures])
+  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv rebase-argv read-ws]
+    :or {read-ws           (constantly nil)
+         max-failures      (policy/of [:conductor :max-failures])
          wake-cap          (policy/of [:conductor :wake-cap])
          withheld-retry-ms (policy/of [:conductor :withheld-retry-ms])}}]
   (let [q (java.util.concurrent.LinkedBlockingQueue.)
         opts {:spec-fn spec-fn :max-failures max-failures :wake-cap wake-cap}
         states (atom {})          ; ws -> {:state :pos}, as last committed
+        elsewhere (atom {})       ; the same, of those a watch names that no commit handed over
         owed-order (atom [])      ; workstreams owing a wake, in the order they became owed
         log! (fn [ws e] (binding [*out* *err*] (println "nido.core.buffer:" ws (.getMessage ^Throwable e))))
         ;; Every landing step owed now; one a later commit of the backlog ends is refused by the writer.
@@ -1804,7 +1824,9 @@
                                    ;; condition still holds at the batch's end fires at once, one
                                    ;; whose condition a later batch ends still fires, and what
                                    ;; came and went within one batch fires nothing.
-                                   (doseq [envelope (try (fires-due @states now)
+                                   (doseq [envelope (try (fires-due (merge (swap! elsewhere (fn [known] (watched-elsewhere read-ws known @states)))
+                                                                           @states)
+                                                                    now)
                                                          (catch Throwable e (log! "watches" e) nil))]
                                      (submit envelope))
                                    ;; Before the dispatcher, which passes over a unit's Job its
