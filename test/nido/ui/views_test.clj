@@ -1838,6 +1838,11 @@
                    ".arc-past > span" ".error-block h3" ".error-block p" ".error-failures" ".action-err" ".md"]]
       (is (contains? bounded block)))))
 
+(deftest the-ask-cards-own-rules-hold-its-answers-to-the-reading-measure
+  ;; [prose-keeps-the-reading-measure-ask]
+  (is (re-find #"\.qc-opts \{[^}]*max-width:var\(--measure\)" (registry/assembled-stylesheet))
+      "an answer's summary and consequence are bounded by the card, whatever draws the choice"))
+
 (deftest the-panes-gate-form-carries-the-owed-criterion
   (let [html (str (h/html (#'views/pane-action-bar "nido" "ws-1" :notion :awaiting-gate [] nil
                                                    {:at :awaiting-gate :next {:stage :assert-gate :mode :human}}

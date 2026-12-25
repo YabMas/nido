@@ -434,7 +434,8 @@
    .qc-rec, .qc-after { font-size:var(--fs-md); color:var(--text); margin:0 0 var(--space-8);
                        max-width:var(--measure); }
    .qc-k { font-weight:600; color:var(--text-muted); margin:0 0 var(--space-2); }
-   .qc-opts { display:grid; gap:var(--space-8); margin:var(--space-12) 0 var(--space-6); }
+   .qc-opts { display:grid; gap:var(--space-8); margin:var(--space-12) 0 var(--space-6);
+              max-width:var(--measure); }
    .qc-opt-label { display:block; color:var(--text-strong); }
    .qc-opt-sum { display:block; }
    .qc-opt-cons { display:block; color:var(--text-muted); font-size:var(--fs-sm); }
