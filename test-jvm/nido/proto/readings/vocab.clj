@@ -190,7 +190,7 @@
   "What the R2 readings read of a workstream's state besides its identity, ledger and Jobs, as the
    code they call reads it (`ws/units`, `ws/sessions`, `d/activity`, its `first-jobs-owed` and its
    `asks-the-person?`, which reads what a closed workstream was closed for (:closed-as),
-   `wcore/failure`, `with-status`'s watches and grants, `act/observe`'s claim), and what the landing
+   `answers/failure`, `with-status`'s watches and grants, `act/observe`'s claim), and what the landing
    queue is moving (:queued-landing), which `d/rebases-owed` and so `d/first-jobs-owed` read, as do the
    row and `landing/moves-on?` — read
    off the code, and checked only by the bench's agreement with today's functions over the whole
@@ -199,7 +199,7 @@
    :queued-landing])
 
 (defn- job-view
-  "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `wcore/position` and
+  "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `answers/position` and
    `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase, whether the core
    makes it (`d/core-rebase?`, which its executor and JobType say), and whether it runs a command
    (`landing/moves-on?`, which tells a unit's turn waiting for its landing by it)."
@@ -237,7 +237,7 @@
    ask of); every Job that ended under the merge grant held now (`ws/units`'s :landing-failed?);
    the conductor turns that failed or were cancelled since one last did not, with how each ended,
    and that one (`stopped-turns`, `work/conductor-failures`); and, of each unit, its newest Job, its
-   newest that is not the core's rebase (whether a unit has run at all, `wcore/position`) and its
+   newest that is not the core's rebase (whether a unit has run at all, `answers/position`) and its
    newest that is no rebase, the core's or an agent's (whether its first Job is owed,
    `d/first-jobs-owed`)."
   [st]

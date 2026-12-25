@@ -44,7 +44,9 @@
             [canvas.coordinator.reading.naming :as coordinator-reading-naming]
             [canvas.coordinator.reading.phase :as coordinator-reading-phase]
             [canvas.coordinator.reading.pipeline :as coordinator-reading-pipeline]
+            [canvas.coordinator.reading.recovery :as coordinator-reading-recovery]
             [canvas.coordinator.reading.reentry :as coordinator-reading-reentry]
+            [canvas.coordinator.reading.schedule :as coordinator-reading-schedule]
             [canvas.coordinator.reading.standing :as coordinator-reading-standing]
             [canvas.coordinator.record.accounting :as coordinator-record-accounting]
             [canvas.coordinator.record.drain :as coordinator-record-drain]
@@ -91,6 +93,7 @@
             [canvas.coordinator.view.spend :as coordinator-view-spend]
             [canvas.coordinator.view.workstreams :as coordinator-view-workstreams]
             [canvas.coordinator.work :as coordinator-work]
+            [canvas.core.answers :as core-answers]
             [canvas.core.api :as core-api]
             [canvas.core.ask-tool :as core-ask-tool]
             [canvas.core.buffer :as core-buffer]
@@ -245,7 +248,9 @@
             coordinator-reading-naming/reading-naming
             coordinator-reading-phase/reading-phase
             coordinator-reading-pipeline/reading-pipeline
+            coordinator-reading-recovery/reading-recovery
             coordinator-reading-reentry/reading-reentry
+            coordinator-reading-schedule/reading-schedule
             coordinator-reading-standing/reading-standing
             coordinator-record-accounting/record-accounting
             coordinator-record-drain/record-drain
@@ -292,6 +297,7 @@
             coordinator-view-spend/view-spend
             coordinator-view-workstreams/view-workstreams
             coordinator-work/coordinator-work
+            core-answers/core-answers
             core-api/core-api
             core-ask-tool/core-ask-tool
             core-buffer/core-buffer

@@ -5,6 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.restore :refer [lane-restore]]
+            [canvas.coordinator.reading.recovery :refer [reading-recovery]]
             [canvas.coordinator.source.start-failures :refer [source-start-failures]]
             [canvas.session.failure :refer [session-failure]]
             [canvas.session.lifecycle :refer [session-lifecycle]]))
@@ -23,7 +24,7 @@
 
 (Claim owed-is-derived
   "Whether a kept failure is owed a recovery is derived on every read and stored on nothing: it is owed until a recovery run settles it — a :session-restored record on the run naming it restored or withdrawn, or the run ending closed or dismissed by a person in the recovery journal having named it — and a failure kept for a start the recovery source itself fired is never owed."
-  {:evidence "round" :owner source-start-failures :reads [source-start-failures] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-recovery :reads [reading-recovery] :kind "guarantee" :source "judged"})
 
 (Claim diagnosis-before-action
   "Restoring does not proceed for a recovery run that has recorded no :session-diagnosis."

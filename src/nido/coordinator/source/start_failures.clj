@@ -47,6 +47,7 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.reading.recovery :as recovery]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.source.registry :as sources]
@@ -55,8 +56,8 @@
    [nido.session.failure :as failure]))
 
 (def adapter
-  "The `:adapter` a recovery fire's payload carries, which is what makes a run a recovery."
-  :session-recovery)
+  "The `:adapter` a recovery fire's payload carries (`reading.recovery/adapter`)."
+  recovery/adapter)
 
 (def ^{:doc "The name of a project's recovery journal: the start failures the clutch kept for it
              (:start-failure), and what people decided about recovery runs that are over."}
@@ -125,17 +126,6 @@
                  (filter #(= :recovery-kept (:kind %))))
         (clutch-projects)))
 
-(defn- kept-settled
-  "The failures a split kept settled in this clutch."
-  [kept]
-  (into #{} (mapcat :settled) kept))
-
-(defn- kept-held
-  "The :session-phoned-home records a split kept in this clutch for the failures it holds whose
-   recovery is in another."
-  [kept]
-  (into [] (comp (mapcat :held) (distinct)) kept))
-
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :int]]}
   duration-ms
   "\"90s\" \"2m\" \"1h\" \"1d\" as milliseconds, or nil."
@@ -154,41 +144,6 @@
   [source-config]
   {:poll-ms    (or (duration-ms (:poll source-config)) (:poll-ms default-pacing))
    :ceiling-ms (or (duration-ms (:ceiling source-config)) (:ceiling-ms default-pacing))})
-
-(defn- cause-of-ref [ref-id]
-  (first (str/split (str ref-id) #"@" 2)))
-
-(defn- split-ids [s]
-  (->> (str/split (str s) #",") (map str/trim) (remove str/blank?)))
-
-(defn- outcomes-of [records]
-  (mapcat :outcomes (filter #(= :session-restored (:kind %)) records)))
-
-(defn- settled-by [records]
-  (set (keep #(when (#{:restored :withdrawn} (:outcome %)) (:failure %)) (outcomes-of records))))
-
-(defn- run-state
-  "A recovery run's state as pacing and the page decide on it. A run that ended having settled
-   everything it named is :done; one that ended leaving any of it owed is :awaiting-review when it
-   recorded a blocker — it stopped for a person — and :failed otherwise, as one that died is."
-  [{:keys [status records]} settled-all?]
-  (case status
-    :starting :queued
-    :running  :running
-    :done     (cond settled-all?                              :done
-                    (some #(= :blocker (:kind %)) records)    :awaiting-review
-                    :else                                     :failed)
-    :failed))
-
-(defn- first-named
-  "The earliest failure a recovery's fire id `cause@failure[#n]` names, or nil."
-  [ref-id]
-  (some-> (second (str/split (str ref-id) #"@" 2)) (str/split #"#" 2) first))
-
-(defn- closed?
-  "Whether `records` end closed: their latest close or reopen is a close."
-  [records]
-  (= :closed (:kind (last (filter #(#{:closed :reopened} (:kind %)) records)))))
 
 (declare recoveries*)
 
@@ -218,83 +173,26 @@
 (defn- recoveries*
   "`recoveries`, with each recovery's :cause when `causes?`."
   [causes?]
-  (let [rs      (->> (clutch-projects)
-                     (mapcat (fn [p] (map #(assoc % :project p) (records/holders p))))
-                     (filter #(= adapter (keyword (-> % :run :payload :adapter))))
-                     (sort-by #(str (-> % :run :fired-at))))
-        settled (into #{} (mapcat (comp settled-by :records)) rs)
-        gone    (dismissals)
-        k-recs  (kept-records)
-        kept    (kept-settled k-recs)
-        holds   (kept-held k-recs)
-        ;; Read only when a recovery names its cause by a key an earlier release gave it.
+  (let [;; Read only when a recovery names its cause by a key an earlier release gave it.
         kept-fs (delay (failure/failures))]
-    (cond->
-     (vec
-      (for [{:keys [id records] :as r} rs
-            :let [payload (-> r :run :payload)
-                  named   (-> (set (split-ids (:failures payload)))
-                              (into (some-> (first-named (:id payload)) vector))
-                              (into (map :failure) (outcomes-of records)))
-                  dropped (contains? gone id)
-                  closed  (or dropped (closed? records))
-                  mine    (if closed named (settled-by records))
-                  state   (run-state r (every? (into settled mine) named))
-                  fired   (-> r :run :fired-at)
-                  last-at (or (some :at (reverse records)) fired)]]
-        {:ws-id    id
-         :project  (:project r)
-         :cause    (when causes?
-                     (let [c (str (or (:cause payload) (cause-of-ref (:id payload))))]
-                       (if (str/starts-with? c "cause-") c (failure/current-cause c @kept-fs))))
-         :closed   (when-not (#{:queued :running} state)
-                     ;; Dismissed, it closed when the person said so, not when its run stopped.
-                     {:at (or (:at (gone id)) last-at)
-                      :outcome (or (when dropped :dismissed)
-                                   (when closed (some #(when (= :closed (:kind %)) (:outcome %)) (rseq records)))
-                                   (if (= :done state) :done :dropped))})
-         :dismissed (gone id)
-         :named    named
-         :settled  mine
-         :runs     [{:id id :state state :event-payload payload :error (:detail r)
-                     :state-history [{:at fired :state :queued} {:at last-at :state state}]}]
-         :entries  (group-by :kind records)}))
-      (or (seq kept) (seq holds))
-      (conj {:ws-id "kept-settled" :cause "" :closed {:at nil :outcome :kept-settled}
-             :named kept :settled kept :runs []
-             :entries (if (seq holds) {:session-phoned-home holds} {})}))))
+    (recovery/recoveries
+     (cond-> {:runs      (mapcat (fn [p] (map #(assoc % :project p) (records/holders p))) (clutch-projects))
+              :dismissed (dismissals)
+              :kept      (kept-records)}
+       causes? (assoc :cause-of #(if (str/starts-with? % "cause-") % (failure/current-cause % @kept-fs)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   release-source
-  "The source a release named `release` was built from: the commit its name ends in
-   (`<yyyyMMdd>-<HHmmss>-<commit>`, nido:core's release-name), or the whole name when it carries
-   none. A hold is kept under this, not the release's name, so reinstalling the same code — an
-   upgrade that changed nothing, or a split's new clutch installing what the source ran — keeps a
-   failure held, and only a release built from other code lifts it."
+  "The source a release named `release` was built from (`reading.recovery/release-source`)."
   [release]
-  (when release
-    (or (second (re-find #"^\d{8}-\d{6}-(.+)$" release)) release)))
-
-(defn- phoned-home
-  "The failures recoveries recorded phoned home as a nido-source defect, as [failure source]
-   pairs: one for each failure a :session-phoned-home names, under its :release's source
-   (`release-source`) — every source any record names a failure under, not one per failure.
-   Nothing else — a :nido-defect diagnosis included — says a defect was handed off."
-  [recoveries]
-  (into #{} (for [r recoveries
-                  p (get-in r [:entries :session-phoned-home])
-                  f (:failures p)]
-              [f (release-source (:release p))])))
+  (recovery/release-source release))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:sequential :string] [:maybe :string]] [:set :string]]}
   held
-  "Which of failures `ids` are held under `release`, the release the clutch runs now: those any
-   recovery's :session-phoned-home names under a release built from the same source
-   (`release-source`), whatever other records name them under others; none when no release runs. A held failure is not restored, whatever else its
-   cause owes, until the clutch runs another release."
+  "Which of failures `ids` are held under `release`, the release the clutch runs now
+   (`reading.recovery/held`)."
   [recoveries ids release]
-  (let [phoned (phoned-home recoveries)]
-    (if release (into #{} (filter #(contains? phoned [% (release-source release)])) ids) #{})))
+  (recovery/held recoveries ids release))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:sequential :string] [:maybe :string]] :boolean]}
   held?
@@ -474,25 +372,18 @@
         (catch Exception e
           (if (client-unavailable? e) nil (throw e)))))))
 
-(defn- fired-by-this-source? [f]
-  (= :session-failure (-> f :origin :source-type)))
-
 (defn ^{:malli/schema [:=> [:cat [:vector :map]] [:set :string]]}
   discharged-ids
-  "The ids of every failure settled, and never owed again: recorded :restored or :withdrawn by a
-   recovery, or named by one that closed. Known from the recoveries alone, which is what lets a
-   reader skip those records without opening them."
+  "The ids of every failure settled, and never owed again (`reading.recovery/discharged-ids`). Known
+   from the recoveries alone, which is what lets a reader skip those records without opening them."
   [recoveries]
-  (into #{} (mapcat :settled) recoveries))
+  (recovery/discharged-ids recoveries))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] [:vector :map]] [:vector :map]]}
   owed
-  "The failures still owed a recovery: not settled (`discharged-ids`), and not the start of a
-   recovery Run from before runs — a recovery whose own session cannot start is nothing another
-   recovery could fix."
+  "The failures still owed a recovery (`reading.recovery/owed`)."
   [failures recoveries]
-  (let [discharged (discharged-ids recoveries)]
-    (vec (remove #(or (discharged (:id %)) (fired-by-this-source? %)) failures))))
+  (recovery/owed failures recoveries))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map]] [:vector :map]]}
   undischarged-failures
@@ -509,8 +400,7 @@
    `owed` keeps, read from the core alone: a surface reading it is told when one is kept or
    settled."
   [recoveries]
-  (let [discharged (discharged-ids recoveries)]
-    (vec (remove #(or (discharged (:id %)) (fired-by-this-source? %)) (kept-index)))))
+  (owed (kept-index) recoveries))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] :string] :boolean]}
   in-flight?

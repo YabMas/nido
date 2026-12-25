@@ -30,6 +30,7 @@
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.reading.board :as board]
    [nido.coordinator.reading.card :as card]
+   [nido.coordinator.reading.recovery :as recovery]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.review-queue :as review-queue]
@@ -51,6 +52,7 @@
    [nido.coordinator.view.workstreams :as wsv]
    [nido.coordinator.view.schedules :as schedules]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.answers :as answers]
    [nido.core.provision :as provision]
    [nido.core.client :as core-client]
    [nido.core.replica :as replica]
@@ -291,22 +293,6 @@
 ;; one reading, `nido.coordinator.reading.board`, over what is fetched for it here, because this is the
 ;; band that reaches every source it takes (records and the core).
 
-(defn- core-answers
-  "What the board's reading is handed of the core's entry `cw` of a workstream, nil when the core
-   holds none: its :state, and what the core's own functions answer over that one state — so nothing a
-   row says of the core is read at another moment than the rest."
-  [cw]
-  (when cw
-    {:state        (:state cw)
-     :activity     (wcore/activity cw)
-     :failure      (wcore/failure cw)
-     :held-units?  (wcore/held-units? cw)
-     :position     (wcore/position cw)
-     :failed-start (wcore/failed-start (:state cw))
-     :moves-on?    (landing/moves-on? (:state cw))
-     :failures     (filter domain/machine-ask? (:awaiting cw))
-     :questions    (remove domain/machine-ask? (:awaiting cw))}))
-
 (defn- open-slice?
   "Whether workstream `ws-id` is a drain and a slice of it is open. A slice is closed as its row
    reads it: by its ledger's closure, or by the core's, which Done and Drop record without one."
@@ -320,18 +306,6 @@
                          (not (get-in (some->> sid (core-of project)) [:state :closed?])))))
                 (rdrain/slices w))))))
 
-(defn- settled-answers
-  "`core-answers` of the core's entry `cw` as it stands once its workstream's close has reached the
-   core (`carry-closes!`), which withdraws what is asked there, and with no failed start on it. A
-   person's hold on its units stands."
-  [cw]
-  (core-answers
-   (wcore/of-state
-    (-> (:state cw)
-        (assoc :closed? true :conductor-stopped? false :operator-asks {})
-        (update :units update-vals
-                #(cond-> % (= :failed (get-in % [:session :status])) (dissoc :session)))))))
-
 (declare held-start? in-queue)
 
 (defn- core-inputs
@@ -339,10 +313,10 @@
    answers of it, off the entry `cw` its caller read, what it would answer once settled, and the
    four facts that cost a read of their own, each of these a delay (`reading.board`)."
   [project ws-id cw]
-  (let [core (core-answers cw)]
+  (let [core (some-> cw :state answers/of)]
     {:project      project
      :core         core
-     :core-settled (when cw (delay (settled-answers cw)))
+     :core-settled (when cw (delay (answers/settled (:state cw))))
      :open-slice?  (delay (open-slice? project ws-id))
      :claim        (delay (act/observe project ws-id))
      :queued       (delay (some->> (get-in cw [:state :queued-landing]) (in-queue project ws-id)))
@@ -1305,7 +1279,7 @@
 
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
-   defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
+   defect phoned home under the release the clutch runs (`reading.recovery/held-start?`): its sessions stay
    failed until other code runs, unless a person retries one."
   [project session]
   (boolean
@@ -1315,11 +1289,10 @@
      ;; registry's, outside the core: noted before they are read, so a project registered or
      ;; removed moves the row too
      (replica/observed [::registered-projects])
-     (let [recs (start-failures/recoveries-in-core)
-           ids  (->> (start-failures/owed-index recs)
-                     (filter #(and (= (name project) (:project %)) (= session (:session %))))
-                     (map :id))]
-       (seq (start-failures/held recs ids (start-failures/running-release)))))))
+     (recovery/held-start? {:recoveries (start-failures/recoveries-in-core)
+                            :failures   (start-failures/kept-index)
+                            :release    (start-failures/running-release)}
+                           (name project) session))))
 
 (defn- row-gate
   "The card `row`'s activity puts on Needs you (`reading.board/row-gate`), over what its workstream's
@@ -1535,41 +1508,6 @@
         (into stalled)
         (into (held-ledger-gates project (into asked-ids (map :ws-id) stalled))))))
 
-(defn- red-schedule-gate
-  "The :system-error card of red scheduled trigger `r` (`schedules/red`), which is no workstream's:
-   it names the trigger, the subject its failed run reported and the subject of its newest run that
-   completed before it — the range a person reads from — and links to the schedules page. A run
-   that failed before it reported a subject reached none, so its card says that and names no range."
-  [{:keys [project trigger run-id subject summary green-subject]}]
-  {:ws-id        (str "schedule/" trigger)
-   :project      project
-   :schedule     {:trigger trigger :run-id run-id :subject subject :green-subject green-subject}
-   :href         "/operations/schedules"
-   :needs        :system-error
-   :origin       :schedule
-   :stage        :scheduled
-   :label        (str trigger " failed")
-   :tag          nil
-   :links        []
-   :doing        nil
-   :status       nil
-   :owes         nil
-   :note         (str "The scheduled " trigger " failed "
-                      (if (str/blank? subject) "before it reported a subject" (str "at " subject))
-                      (if green-subject
-                        (str "; it last passed at " green-subject
-                             (when-not (str/blank? subject)
-                               (str " — the cause is in " green-subject ".." subject)))
-                        "; it has not passed before")
-                      (when summary (str " — " summary)) ".")
-   :report       nil
-   :actions      []
-   :ask          nil
-   :core-ask     nil
-   :session      nil
-   :resume-error nil
-   :working?     false})
-
 (defn ^{:malli/schema [:=> [:cat] GateReading]}
   read-gates
   "Every registered project's gates, in list-projects order: first the core's asks, in key order
@@ -1582,7 +1520,7 @@
    holds. A process that holds no rows has only the core's asks and its stalls. The boundary where each project's core
    reply becomes its outcome: its gates, or its key in :unavailable with the reason it could not
    be read. Last of each project's, one :system-error card per red scheduled trigger
-   (`red-schedule-gate`), derived from `schedules/red` on every read and kept nowhere between
+   (`reading.card/red-schedule-gate`), derived from `schedules/red` on every read and kept nowhere between
    reads — so once a later run of it completes, its card is gone. While those are not known, the
    project's other gates stand and :red-unknown names it with why."
   []
@@ -1593,7 +1531,7 @@
                        {:keys [red unknown]} (try (schedules/red (keyword pname))
                                                   (catch Throwable t
                                                     {:unknown (or (ex-message t) (str t))}))]
-                   (cond-> (update acc :gates into (concat gates (map red-schedule-gate red)))
+                   (cond-> (update acc :gates into (concat gates (map card/red-schedule-gate red)))
                      unknown (assoc-in [:red-unknown (name pname)] unknown)))
                  (catch Throwable t
                    (assoc-in acc [:unavailable (name pname)] (or (ex-message t) (str t))))))
@@ -3729,7 +3667,7 @@
       ;; A session that failed to start, which nothing in the core retries, is the person's to hand
       ;; back to the core: its bring-up starts again.
       (= :retry-start action-id)
-      (if-let [[u] (seq (cws/chosen-targets ws-id :retry-provision #(some-> (wcore/failed-start w) :id vector)))]
+      (if-let [[u] (seq (cws/chosen-targets ws-id :retry-provision #(some-> (answers/failed-start w) :id vector)))]
         (core-decision (act! {:command :retry-provision :unit u}) :retried)
         {:decision :core-refused :because "no session failed to start"})
 

@@ -6,6 +6,7 @@
    and a module pairing two namespaces is ambiguous."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.recovery :as recovery]
             [canvas.coordinator.record.records :as records]
             [canvas.coordinator.source.core :as source]
             [canvas.vocab.claim :refer [Claim]]
@@ -65,7 +66,8 @@
      its records by kind; and, as one closed recovery with no runs, naming and settling them, the
      failures a split kept settled in this clutch, holding as its :session-phoned-home records
      those it kept held here."
-    {:signature [:=> [:catn] [:vector :map]]})
+    {:signature [:=> [:catn] [:vector :map]]
+     :delegates [recovery/recoveries]})
   (Operation keep-settled!
     "Keep the failures given settled in the current clutch's home, whatever becomes of the
      recoveries that settled them: what nido:clutch:split calls for the kept failures it leaves
@@ -81,11 +83,13 @@
   (Operation owed
     "The failures still owed a recovery: not settled, and not the start of a recovery Run from
      before runs."
-    {:signature [:=> [:catn [:failures [:vector :map]] [:recoveries [:vector :map]]] [:vector :map]]})
+    {:signature [:=> [:catn [:failures [:vector :map]] [:recoveries [:vector :map]]] [:vector :map]]
+     :delegates [recovery/owed]})
   (Operation discharged-ids
     "The ids of every failure settled — recorded restored or withdrawn by a recovery run, or named
      by a recovery that closed — known without opening a record."
-    {:signature [:=> [:catn [:recoveries [:vector :map]]] [:set :string]]})
+    {:signature [:=> [:catn [:recoveries [:vector :map]]] [:set :string]]
+     :delegates [recovery/discharged-ids]})
   (Operation kept-index
     "Every start failure the core holds for the clutch's projects, oldest first: the index a reader
      that must be told when one is kept reads, instead of the kept failures' files."
@@ -105,7 +109,7 @@
     "The core's records of the failures still owed a recovery — what `owed` keeps, read from the
      core alone, so a surface reading it is told when one is kept or settled."
     {:signature [:=> [:catn [:recoveries [:vector :map]]] [:vector :map]]
-     :delegates [discharged-ids kept-index]})
+     :delegates [owed kept-index]})
   (Operation owed-failures "The failures the current clutch's recoveries still owe, read now."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [recoveries undischarged-failures owed]})
@@ -120,7 +124,8 @@
   (Operation release-source
     "The source a release name was built from: the commit its name ends in, a release being named
      <yyyyMMdd>-<HHmmss>-<commit>. Two releases of one source answer the same."
-    {:signature [:=> [:catn [:release [:maybe :string]]] [:maybe :string]]})
+    {:signature [:=> [:catn [:release [:maybe :string]]] [:maybe :string]]
+     :delegates [recovery/release-source]})
   (Operation held
     "Which failures are held under the release the clutch runs: those a recovery's
      :session-phoned-home names under a release whose release-source is that release's. A held
@@ -128,7 +133,7 @@
      from other source."
     {:signature [:=> [:catn [:recoveries [:vector :map]] [:ids [:sequential :string]] [:release [:maybe :string]]]
                  [:set :string]]
-     :delegates [release-source]})
+     :delegates [recovery/held]})
   (Operation held?
     "Whether failures are all held under the release the clutch runs, and there are some: a cause
      whose owed failures all are is not recovered."
@@ -143,7 +148,8 @@
   (Operation recoveries-in-core
     "Every recovery as recoveries answers it, without its cause, read from the core alone: what the
      failure gate reads, so that it opens no kept failure."
-    {:signature [:=> [:catn] [:vector :map]]})
+    {:signature [:=> [:catn] [:vector :map]]
+     :delegates [recovery/recoveries]})
   (Operation waiting-on
     "What a poll must wait for before it can tell what is owed and held, or nothing: the kept
      import while a split's hand-off files are not yet recorded in the core, and the running

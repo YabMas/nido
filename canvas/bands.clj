@@ -194,9 +194,12 @@
    It reaches `Session` because a session start that failed is an arrival too. The substrate
    keeps the failure — it is the only place every start passes through — and cannot reach the
    queue itself, so the source that turns kept failures into recovery fires has to read them.
-   It reads; it starts, stops and repairs nothing, which stays the lifecycle's."
+   It reads; it starts, stops and repairs nothing, which stays the lifecycle's.
+
+   It reaches Reading because which of those failures are settled, owed and held is derived there: the
+   source fetches the recovery runs and what was kept, and answers with what the reading makes of them."
   {:prefix ["nido.coordinator.source."]
-   :may-depend [Platform Integration Session Record Report]})
+   :may-depend [Platform Integration Session Record Report Reading]})
 
 (Band Daemon
   "The running coordinator: its scheduler, agent launcher, pid and heartbeat files, the

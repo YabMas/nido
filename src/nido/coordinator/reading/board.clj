@@ -9,7 +9,7 @@
      :record       its record — identity, refs, intake and index rows
      :ledger       its ledger, each entry parsed, and its text for one that does not parse
      :sessions     its units' sessions, in unit order
-     :core         what the core answers of it, nil when the core holds none: its :state, its
+     :core         what the core answers of it (`nido.core.answers/of`), nil when the core holds none: its :state, its
                    :activity, its :failure, whether a person holds every open unit (:held-units?), its
                    :position, the unit whose start failed (:failed-start), whether the landing queue
                    moves its change on by itself (:moves-on?), and the asks awaiting the person, the

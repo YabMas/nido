@@ -19,7 +19,7 @@
    [nido.coordinator.view.activity :as act]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
-   [nido.core.domain :as d]
+   [nido.core.answers :as answers]
    [nido.core.landing :as landing]
    [nido.core.replica :as replica]
    [nido.platform.core :as core]
@@ -110,16 +110,7 @@
      :ledger      (ledger/with-text (ledger/read-by :brian id (vec (:entries w)) (read-by-text w))
                     #(ws/entry-text w %))
      :sessions    (ws/sessions :brian id)
-     :core        (when cw
-                    {:state        (:state cw)
-                     :activity     (d/activity (:state cw))
-                     :failure      (wcore/failure cw)
-                     :held-units?  (wcore/held-units? cw)
-                     :position     (wcore/position cw)
-                     :failed-start (wcore/failed-start (:state cw))
-                     :moves-on?    (landing/moves-on? (:state cw))
-                     :failures     (filterv d/machine-ask? (:awaiting cw))
-                     :questions    (into [] (remove d/machine-ask?) (:awaiting cw))})
+     :core        (some-> cw :state answers/of)
      :status      (pipeline/status :brian id)
      :standing-of #(standing/of-design :brian id %)
      :open-slice? false

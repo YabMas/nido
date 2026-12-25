@@ -8,7 +8,7 @@
 
    - `:start-failure {failure project session own-recovery}` — the clutch kept a failed start
      (journal :start-failure records); a failure of a recovery's own session (`own-recovery`,
-     `fired-by-this-source?`) is never owed, so `:owable-failure` selects the others;
+     `reading.recovery/own-start?`) is never owed, so `:owable-failure` selects the others;
    - `:failure-settled {failure}` — a recovery restored or withdrew it, or one naming it closed or
      was dismissed (`discharged-ids`);
    - `:failure-phoned {failure source}` — a recovery's :session-phoned-home names it, under the
@@ -36,6 +36,7 @@
      name derived from its cwd where it records none (`provision/unit-session-name`, what
      `work/held-start?` keys by), `:unit-held-start` against today's `work/held-start?` per unit."
   (:require [clojure.string :as str]
+            [nido.coordinator.reading.recovery :as recovery]
             [nido.coordinator.source.start-failures :as sf]
             [nido.coordinator.work :as work]
             [nido.core.provision :as provision]
@@ -63,7 +64,7 @@
           :running-release {:key [:clutch] :attrs {:clutch :string :source :string}}
           :unit-session {:key [:ws :unit] :attrs {:ws :string :unit :string :project :string :session :string}}}
    :derived
-   {;; a failure of a recovery's own session is never owed (`start-failures/fired-by-this-source?`)
+   {;; a failure of a recovery's own session is never owed (`reading.recovery/own-start?`)
     :owable-failure {:select {:from :start-failure :where `owable?}}
     :phoned-under-running {:join {:left :failure-phoned :right :running-release :on [[:source :source]]
                                   :bounded {:left 4096 :right 1}}
@@ -107,7 +108,7 @@
    `work/held-start?` asks it, under the running release `release`."
   [kept recoveries release]
   (let [discharged (sf/discharged-ids recoveries)
-        kept (remove #'sf/fired-by-this-source? kept)]
+        kept (remove recovery/own-start? kept)]
     (into #{} (for [[[p s] fs] (group-by (juxt :project :session) kept)
                     :let [ids (map :id (remove #(discharged (:id %)) fs))]
                     :when (and s (seq (sf/held recoveries (vec ids) release)))]
@@ -184,10 +185,10 @@
     (try
       (with-redefs [local/answer (oracle/whole-answer s)]
         (let [recs (sf/recoveries-in-core)
-              kept (#'sf/kept-index)
+              kept (sf/kept-index)
               release (sf/running-release)
               owed (sf/owed-index recs)
-              phoned (#'sf/phoned-home recs)
+              phoned (recovery/phoned (mapcat #(get-in % [:entries :session-phoned-home]) recs))
               settled (sf/discharged-ids recs)
               v (vocab)
               en (engine-over v)
@@ -195,7 +196,7 @@
                        (for [f kept :when (and (:id f) (:project f))]
                          {:op :assert :rel :start-failure :key [(:id f)]
                           :row {:failure (:id f) :project (str (:project f)) :session (some-> (:session f) str)
-                                :own-recovery (boolean (#'sf/fired-by-this-source? f))}})
+                                :own-recovery (recovery/own-start? f)}})
                        (for [id settled] {:op :assert :rel :failure-settled :key [id] :row {:failure id}})
                        (for [[f src] phoned :when src] {:op :assert :rel :failure-phoned :key [f src] :row {:failure f :source src}})
                        (when release

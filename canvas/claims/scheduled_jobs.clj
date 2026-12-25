@@ -12,6 +12,7 @@
             [canvas.coordinator.record.triggers :as triggers]
             [canvas.coordinator.source.core :as coordinator-source-core]
             [canvas.coordinator.source.schedule :as schedule]
+            [canvas.coordinator.reading.schedule :as reading-schedule]
             [canvas.coordinator.view.schedules :as schedules]
             [canvas.coordinator.work :as work]
             [canvas.core.buffer :as buffer]
@@ -299,15 +300,15 @@
 
 (Claim red-is-newest-failed
   "red answers a scheduled trigger exactly when its newest finished run failed."
-  {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-schedule/red :reads [reading-schedule/red] :kind "guarantee" :source "judged"})
 
 (Claim red-names-the-failed-subject
   "red names, for each trigger it answers, the subject of its failed run."
-  {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-schedule/red :reads [reading-schedule/red] :kind "guarantee" :source "judged"})
 
 (Claim red-names-the-range
   "red names, for each trigger it answers, the subject of the newest run of the trigger that completed before its failed run, if any."
-  {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-schedule/red :reads [reading-schedule/red] :kind "guarantee" :source "judged"})
 
 (Claim red-schedule-asks-the-person
   "read-gates answers one :system-error card for each scheduled trigger red answers, carrying what red names for it."

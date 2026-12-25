@@ -3,6 +3,7 @@
    what it last did, read-only."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.schedule :as reading]
             [canvas.coordinator.record.records :as records]
             [canvas.coordinator.source.schedule :as schedule]
             [canvas.vocab.claim :refer [Claim]]
@@ -25,13 +26,13 @@
      run, and whether it is red. A project the core cannot answer for is named as not read,
      never shown as having nothing scheduled."
     {:signature [:=> [:catn] [:map [:schedules [:vector :map]] [:unavailable [:map-of :string :string]]]]
-     :delegates [schedule/next-instant records/runs]})
+     :delegates [schedule/next-instant records/runs reading/trigger-runs reading/redness]})
   (Operation red
     "The scheduled triggers of a project that are red, each with the failed run, its subject and
      summary, and the subject of the newest completed run before it; or that they are not known,
      with why."
     {:signature [:=> [:catn [:project :project/id]] [:or [:map [:red [:vector :map]]] [:map [:unknown :string]]]]
-     :delegates [records/runs records/project-triggers]}
+     :delegates [records/runs records/project-triggers reading/red]}
     (Claim red-reads-the-recorded-triggers
       "red reads a project's scheduled triggers from the set the core recorded, never from its triggers file, and until a set is recorded answers that it does not know, with why, never that none is red."
       {:evidence "test" :kind "guarantee" :source "judged"})))

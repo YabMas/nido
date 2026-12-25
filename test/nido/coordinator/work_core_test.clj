@@ -899,11 +899,11 @@
           (is (re-find #"pg would not start" (:note g)))
           (is (not (re-find #"held on a nido defect" (:note g))) "nothing holds it")
           (let [sname (nido.core.provision/session-name {:unit "u" :cwd nil})]
-            (with-redefs [nido.coordinator.source.start-failures/owed-index
+            (with-redefs [nido.coordinator.source.start-failures/kept-index
                           (constantly [{:kind :start-failure :id "F1" :project "brian" :session sname}])
-                          nido.coordinator.source.start-failures/recoveries (constantly [])
-                          nido.coordinator.source.start-failures/running-release (constantly "r1")
-                          nido.coordinator.source.start-failures/held (fn [_ ids _] (set ids))]
+                          nido.coordinator.source.start-failures/recoveries-in-core
+                          (constantly [{:entries {:session-phoned-home [{:failures ["F1"] :release "r1"}]}}])
+                          nido.coordinator.source.start-failures/running-release (constantly "r1")]
               (let [g (first (work/gates :brian))]
                 (is (re-find #"held on a nido defect" (:note g))
                     "a failure held on a phoned-home defect is said on the card")

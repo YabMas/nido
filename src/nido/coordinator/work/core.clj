@@ -180,51 +180,6 @@
 
 ;; ── what a surface shows ─────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} activity
-  "What the core is doing on held workstream `w` (`nido.core.domain/activity`), or nil."
-  [{:keys [state]}]
-  (some-> state d/activity))
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]} held-units?
-  "Whether a person holds every open unit of held workstream `w`, and it has one."
-  [{:keys [state]}]
-  (let [open (filter #(= :open (:status %)) (vals (:units state)))]
-    (boolean (and (seq open) (every? :held? open)))))
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}
-  failed-start
-  "The open unit of core state `state` nobody holds whose session failed to start — the first by
-   id — or nil: the one failed start a card describes and its Retry hands back to the core."
-  [state]
-  (first (filter #(and (= :open (:status %)) (not (:held? %)) (= :failed (get-in % [:session :status])))
-                 (sort-by :id (vals (:units state))))))
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe [:enum :conductor-stopped :start-failed]]]}
-  failure
-  "The failure in held workstream `w` only the person clears, or nil: :conductor-stopped while
-   the core holds the conductor stopped — it failed until the core asked the person — else
-   :start-failed while an open unit nobody holds has a session that failed to start. Whether a
-   failed start is the person's yet — the conductor still deciding on it is not — is the
-   activity's to say."
-  [{:keys [state]}]
-  (cond
-    (:conductor-stopped? state) :conductor-stopped
-    (failed-start state) :start-failed))
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} position
-  "Where held workstream `w` stands by its coordination, for a workstream whose ledger records none
-   of the work: {:at :core-asking} — the next move the person's — while an ask awaits them,
-   {:at :core-under-way} once a unit's turn has run, else nil. A unit turn records its outcome in
-   the core and writes no record of the arc, so the ledger alone reads such a workstream as never
-   started."
-  [{:keys [state] :as w}]
-  (let [a (activity w)]
-    (cond
-      (:closed? state)          nil
-      (= :asking (:kind a))     {:at :core-asking :next {:stage :answer-ask :mode :human}}
-      (or (and a (not (:rebase? a)))
-          (some #(and (:unit %) (not (d/core-rebase? %))) (vals (:jobs state)))) {:at :core-under-way})))
-
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]} open-asks
   "Every ask awaiting the person across held map `h`: [{:project :ws-id :ask}], oldest workstream
    key first."

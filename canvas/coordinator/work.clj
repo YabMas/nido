@@ -3,12 +3,14 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.answers :as answers]
             [canvas.core.domain :as domain]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
             [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.reading.card :as card]
+            [canvas.coordinator.reading.recovery :as recovery]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.source.start-failures :as start-failures]
@@ -241,8 +243,9 @@
      trigger, the subject its failed run reported and the subject of its newest completed run
      before it, and links to the schedules page."
     {:signature [:=> [:catn] GateReading]
-     :delegates [classify-origin workstream/record-of-state board/entry board/core-gate start-failures/recoveries
-                 start-failures/running-release start-failures/held schedules/red]}
+     :delegates [classify-origin workstream/record-of-state board/entry board/core-gate start-failures/recoveries-in-core
+                 start-failures/kept-index start-failures/running-release recovery/held-start? answers/of
+                 answers/settled schedules/red card/red-schedule-gate]}
     (Claim unknown-red-is-said-beside-the-gates
       "While whether a project's scheduled triggers are red is not known, read-gates names it in :red-unknown, with why, and not in :unavailable, and still answers every other gate it read of that project."
       {:evidence "test" :kind "guarantee" :source "judged"}))

@@ -12,6 +12,7 @@
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.answers :as answers]
    [nido.core.client :as client]
    [nido.core.local :as local]
    [nido.core.provision :as provision]
@@ -366,11 +367,14 @@
               session (provision/session-name {:unit "u" :cwd nil})
               note    #(:note (first (work/gates :p)))]
           (with-redefs [project/list-projects          (fn [] @projects)
-                        start-failures/owed-index      (constantly [{:id "F1" :project "p" :session session}])
+                        start-failures/kept-index      (constantly [{:id "F1" :project "p" :session session}])
                         start-failures/running-release (constantly "r1")
-                        start-failures/held            (fn [_ ids _] (if (contains? @projects :q) (set ids) #{}))
+                        start-failures/recoveries-in-core
+                        #(if (contains? @projects :q)
+                           [{:entries {:session-phoned-home [{:failures ["F1"] :release "r1"}]}}]
+                           [])
                         ;; the card alone is under test: the row needs the person for its failed start
-                        wcore/failed-start             (constantly {:id "u" :session {:detail "no pg"}})
+                        answers/failed-start           (constantly {:id "u" :session {:detail "no pg"}})
                         work/with-status               (fn [_ row & _]
                                                          (assoc row :needs-you true
                                                                 :status {:needs :system-error}))

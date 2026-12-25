@@ -667,6 +667,42 @@
           [{:id :wake :label "Wake" :kind :mutation :style :primary
             :title "Its conductor hears that you woke it, and directs the next move."}])))
 
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  red-schedule-gate
+  "The :system-error card of red scheduled trigger `r` (`reading.schedule/red`), which is no workstream's:
+   it names the trigger, the subject its failed run reported and the subject of its newest run that
+   completed before it — the range a person reads from — and links to the schedules page. A run
+   that failed before it reported a subject reached none, so its card says that and names no range."
+  [{:keys [project trigger run-id subject summary green-subject]}]
+  {:ws-id        (str "schedule/" trigger)
+   :project      project
+   :schedule     {:trigger trigger :run-id run-id :subject subject :green-subject green-subject}
+   :href         "/operations/schedules"
+   :needs        :system-error
+   :origin       :schedule
+   :stage        :scheduled
+   :label        (str trigger " failed")
+   :tag          nil
+   :links        []
+   :doing        nil
+   :status       nil
+   :owes         nil
+   :note         (str "The scheduled " trigger " failed "
+                      (if (str/blank? subject) "before it reported a subject" (str "at " subject))
+                      (if green-subject
+                        (str "; it last passed at " green-subject
+                             (when-not (str/blank? subject)
+                               (str " — the cause is in " green-subject ".." subject)))
+                        "; it has not passed before")
+                      (when summary (str " — " summary)) ".")
+   :report       nil
+   :actions      []
+   :ask          nil
+   :core-ask     nil
+   :session      nil
+   :resume-error nil
+   :working?     false})
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :boolean]}
   owes-card?
   "Whether spine row `row`, `settled?` as its engagement reads it, gets a Needs you card — the

@@ -81,6 +81,11 @@
     "The :system-error card of a spine row its activity reads stalled, offering Wake."
     {:signature [:=> [:catn [:project :project/id] [:row :map]] [:maybe :map]]
      :delegates [card]})
+  (Operation red-schedule-gate
+    "The :system-error card of a red scheduled trigger, which is no workstream's: the trigger, the subject
+     its failed run reported and that of its newest completed run before it, linking to the schedules
+     page."
+    {:signature [:=> [:catn [:red :map]] :map]})
   (Operation owes-card?
     "Whether a spine row gets a Needs you card: not dismissed, needing the person, and not settled
      unless it awaits a gate."
