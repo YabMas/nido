@@ -54,7 +54,7 @@
    :landing         {:op :keyword :unit [:maybe :string] :pairs :any}
    :session-outcome {:unit :string :want :keyword :outcome :keyword :cwd [:maybe :path]
                      :writable [:vector :path] :session [:maybe :string] :detail :any
-                     :attempt [:maybe :string] :ready [:maybe :boolean]}
+                     :why-kept [:maybe :string] :attempt [:maybe :string] :ready [:maybe :boolean]}
    :session-mark    {:unit :string :op :keyword :session [:maybe :string]}
    :main-noted      {:project :string :commit :string :observed-at :int :holding [:vector :string]}
    :job             {:job :string :origin :keyword :unit [:maybe :string] :spec [:maybe :blob]

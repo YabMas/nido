@@ -117,7 +117,7 @@
       :session-outcome
       [(ev :provision-recorded {:unit (:unit r) :want (:want r) :attempt (:attempt r) :outcome (:outcome r)
                                 :cwd (:cwd r) :writable (:writable r) :session (:session r)
-                                :detail (:detail r) :unit-ready? (:ready r)})]
+                                :detail (:detail r) :why-kept (:why-kept r) :unit-ready? (:ready r)})]
       :session-mark [(case (:op r)
                        :runtime (ev :session-runtime-recorded {:unit (:unit r) :session (:session r)})
                        :lost    (ev :session-lost {:unit (:unit r)})

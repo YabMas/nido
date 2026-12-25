@@ -101,6 +101,8 @@
                 (and ok? (= :up want) (seq (:writable res))) (assoc :writable (vec (:writable res)))
                 ;; The Session it came up on, as the verb names it.
                 (and ok? (= :up want) (string? (:session res))) (assoc :session (:session res))
+                ;; Why a refused destroy kept the path, as the verb words it for a page to show.
+                (and refused? (string? (:why-kept res))) (assoc :why-kept (:why-kept res))
                 (not ok?) (assoc :detail (str/trim (str (or (:error res)
                                                             (if exit (str "exit " exit) "timed out"))
                                                         (when-not (:error res)

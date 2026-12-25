@@ -1231,11 +1231,13 @@
             _    (is (= [{:unit "u" :want :destroyed :project "p" :cwd "/src/p"}] (d/sessions-owed s0)))
             [s]  (run (into (into (vec begin) ends)
                             [{:command :record-provision-outcome :unit "u" :attempt "d1" :want :destroyed
-                              :outcome :refused :detail refusal-detail}]))
+                              :outcome :refused :detail refusal-detail :why-kept "not its own"}]))
             sess (get-in s [:units "u" :session])]
         (is (= :refused (:status sess)) "never :destroyed, never :failed")
         (is (= "/src/p" (:cwd sess)) "the path kept stays on the session")
         (is (= refusal-detail (:detail sess)) "with the refusal's detail")
+        (is (= "not its own" (:why-kept sess)) "and the reason a page shows")
+        (is (= [{:unit "u" :cwd "/src/p" :detail refusal-detail :why-kept "not its own"}] (d/refused-sessions s)))
         (is (empty? (d/sessions-owed s)) "and nothing is owed for it again, so no second attempt is made")
         (is (= :session-not-failed (refusal s {:command :retry-provision :unit "u"}))
             "nor a retry")

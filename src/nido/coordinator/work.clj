@@ -3065,7 +3065,7 @@
   refused-sessions
   "Every unit session whose destroy session-lifecycle refused, because its working copy is not the
    session's own to remove, on any workstream or run of any project — closed and discarded ones
-   above all, which no other read shows: [{:project :ws :run? :unit :path :detail :closed? :discarded?}],
+   above all, which no other read shows: [{:project :ws :run? :unit :path :detail :why-kept :closed? :discarded?}],
    by project and workstream. A refusal is terminal, so one is listed for as long as it reads
    refused; a run's lists its run id as :ws and carries :run? true. Read off the core's own
    records, never the project registry, so a project removed from it keeps its refusals listed:
@@ -3084,13 +3084,14 @@
                              [(or (second (core-client/split-key k)) k) false sm])
                            (for [{:keys [id] :as sm} (sort-by :id (records/runs pname))]
                              [id true sm]))
-             {:keys [unit cwd detail]} (:refused-sessions sm)]
+             {:keys [unit cwd detail why-kept]} (:refused-sessions sm)]
          {:project    (name pname)
           :ws         ws
           :run?       run?
           :unit       unit
           :path       cwd
           :detail     detail
+          :why-kept   why-kept
           :closed?    (boolean (:closed? sm))
           :discarded? (boolean (:discarded? sm))})))
 

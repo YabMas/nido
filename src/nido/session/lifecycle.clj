@@ -639,7 +639,8 @@
   "Before the worktree of session `name` is removed: what a jj workspace holds uncommitted is set
    aside in the repository as a commit (`set-aside!`), which is logged with how to get it back; a git worktree has no such
    place, so one with uncommitted work is refused, as is any directory git cannot read. Throws {:reason :uncommitted-work :path …} for
-   that, and for a workspace jj could not take whole, unless `force?`."
+   that, and for a workspace jj could not take whole, unless `force?`. The refusal's message names
+   both ways on; its :why-kept says the same without the one that loses the work."
   [name {:keys [project-dir wt-path workstream]} force?]
   ;; nido's own guidance files are no work of the session's; a stop that died leaves them there
   (when (fs/exists? wt-path) (agent-guidance/remove! wt-path))
@@ -656,9 +657,11 @@
     (when problem
       (if force?
         (core/log-step (str "warning: removing " wt-path " although " problem))
-        (throw (ex-info (str "Refusing to destroy session " name ": " wt-path " would take work with it — "
-                             problem ". Commit or discard it, or destroy with :force true.")
-                        {:reason :uncommitted-work :path (str wt-path) :session name :why problem}))))))
+        (let [why-kept (str "Refusing to destroy session " name ": " wt-path " would take work with it — "
+                            problem ". Commit or discard it")]
+          (throw (ex-info (str why-kept ", or destroy with :force true.")
+                          {:reason :uncommitted-work :path (str wt-path) :session name :why problem
+                           :why-kept (str why-kept ".")})))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Public lifecycle
@@ -723,10 +726,11 @@
    before the verb stops, detaches or removes anything."
   [verb ctx]
   (when-let [why (not-owned-why ctx)]
-    (throw (ex-info (str "Refusing to " (clojure.core/name verb) " session " (:name ctx) ": "
-                         (:wt-path ctx) " is not its own to remove — " why)
-                    {:reason :not-owned :path (str (:wt-path ctx)) :session (:name ctx)
-                     :verb verb :why why}))))
+    (let [why-kept (str "Refusing to " (clojure.core/name verb) " session " (:name ctx) ": "
+                        (:wt-path ctx) " is not its own to remove — " why)]
+      (throw (ex-info why-kept
+                      {:reason :not-owned :path (str (:wt-path ctx)) :session (:name ctx)
+                       :verb verb :why why :why-kept why-kept})))))
 
 (defn- refuse-unnameable!
   "Throw when `name`, or the bookmark it starts on, cannot name a session. A

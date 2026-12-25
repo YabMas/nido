@@ -31,14 +31,17 @@
            {:command :record-provision-outcome :unit unit :attempt "up" :want :up :outcome :done :cwd cwd}]
           ends
           [{:command :record-provision-outcome :unit unit :attempt "d" :want :destroyed :outcome :refused
-            :detail (str "Refusing to destroy session " unit ": " cwd " is not its own to remove")}]))
+            :detail   (str "Refusing to destroy session " unit ": " cwd " holds work. Commit it, or destroy with :force true.")
+            :why-kept (str "Refusing to destroy session " unit ": " cwd " holds work. Commit it.")}]))
 
 (deftest a-summary-carries-refused-sessions-only-when-there-is-one
   (is (not (contains? (d/summary d/empty-state) :refused-sessions))
       "so a summary stored before the key existed still reads equal to its state's")
   (let [s (reduce (fn [s c] (first (d/step s c))) d/empty-state
                   (refused-unit "u" "/src/nido" [{:command :record-merge :unit "u"} {:command :close-workstream}]))]
-    (is (= [{:unit "u" :cwd "/src/nido" :detail "Refusing to destroy session u: /src/nido is not its own to remove"}]
+    (is (= [{:unit "u" :cwd "/src/nido" 
+             :detail   "Refusing to destroy session u: /src/nido holds work. Commit it, or destroy with :force true."
+             :why-kept "Refusing to destroy session u: /src/nido holds work. Commit it."}]
            (:refused-sessions (d/summary s))))))
 
 (deftest refused-sessions-are-read-on-every-workstream-of-every-project
@@ -64,8 +67,15 @@
                              (views/operations-home-cards nil [] {:casualties [] :refused rs} host nil no-schedules)))]
               (is (str/includes? html "Refused destroys"))
               (is (str/includes? html "2 sessions kept"))
-              (doseq [s ["nido/ws-closed" "unit a" "/src/nido" "nido/ws-discarded" "(discarded)" "/home/me/Code/nido"]]
-                (is (str/includes? html s) s))))))
+              (doseq [s ["nido/ws-closed" "unit a" "/src/nido" "nido/ws-discarded" "(discarded)" "/home/me/Code/nido"
+                         "Refusing to destroy session a: /src/nido holds work. Commit it."]]
+                (is (str/includes? html s) s))
+              (is (not (str/includes? html ":force")) "the card names no way to lose the work")
+              (let [html (str (views/operations-home-fragment
+                               (views/operations-home-cards nil [] {:casualties [] :refused (map #(dissoc % :why-kept) rs)}
+                                                            host nil no-schedules)))]
+                (is (str/includes? html "/home/me/Code/nido"))
+                (is (not (str/includes? html ":force")) "nor for a refusal recorded with no reason of its own"))))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest the-notice-says-when-it-could-not-read-and-is-absent-when-nothing-was-refused

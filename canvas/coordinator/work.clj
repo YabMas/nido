@@ -151,7 +151,7 @@
   (Operation refused-sessions
     "Every unit session whose destroy was refused as not the session's own to remove, on any
      workstream or run of any project the core holds records of — closed and discarded ones, and
-     projects no longer registered, included — with its workstream, unit and kept path: what the
+     projects no longer registered, included — with its workstream, unit, kept path and why it was kept: what the
      Operations page lists for as long as it reads refused."
     {:signature [:=> [:catn] [:vector :map]]})
   (Operation flaky-tests

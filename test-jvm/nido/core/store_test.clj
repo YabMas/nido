@@ -256,6 +256,19 @@
       (try (is (= (store/state s "p/w") (store/state r "p/w")) "and a replay folds the same")
            (finally (store/close r))))))
 
+(deftest why-a-refused-destroy-kept-its-path-is-read-back-from-the-log
+  (with-store [s home]
+    (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+    (commit! s "p/w" "k2" {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :done :cwd "/w"})
+    (commit! s "p/w" "k3" {:command :retract-unit-goal :unit "u"})
+    (commit! s "p/w" "k4" {:command :record-provision-outcome :unit "u" :attempt "a2" :want :destroyed :outcome :refused
+                           :detail "kept. Commit it, or force it." :why-kept "kept. Commit it."})
+    (let [kept [{:unit "u" :cwd "/w" :detail "kept. Commit it, or force it." :why-kept "kept. Commit it."}]
+          r    (store/open-reader (db-of home))]
+      (is (= kept (d/refused-sessions (store/state s "p/w"))))
+      (try (is (= kept (d/refused-sessions (store/state r "p/w"))) "and a replay folds the same")
+           (finally (store/close r))))))
+
 (deftest control-keeps-a-units-failed-provision-attempts-until-they-are-forgotten
   ;; Kept by a command the writer decides, which writes control alone: the log holds nothing of it.
   (let [home (temp-home)

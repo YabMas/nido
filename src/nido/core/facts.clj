@@ -161,7 +161,8 @@
       [[:session-outcome {:unit (:unit e) :want (outcome-want s e)
                           :outcome (:outcome e) :cwd (kept (:cwd e))
                           :writable (some->> (:writable e) (mapv kept))
-                          :session (:session e) :detail (:detail e) :attempt (:attempt e)
+                          :session (:session e) :detail (:detail e) :why-kept (:why-kept e)
+                          :attempt (:attempt e)
                           ;; decided when it was committed, so an outcome from before the rule
                           ;; folds as it did
                           :ready (when (:unit-ready? e) true)}]]

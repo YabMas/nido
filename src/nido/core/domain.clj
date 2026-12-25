@@ -89,11 +89,13 @@
                         ; :landing-asked-under: the occurrence held when its landing steps were
                         ; interrupted so often that the person was asked
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
-                        ;           :cwd str|nil :attempt {:id :want}|nil :detail :name?}
+                        ;           :cwd str|nil :attempt {:id :want}|nil :detail :why-kept? :name?}
                         ; :name: the session the provisioner last ran an :up under — what a start
                         ; that failed is kept under; absent on a unit no :up named one for
                         ; :refused: its destroy was refused because its working copy is not the
                         ; session's own to remove; terminal, never attempted again
+                        ; :why-kept: a refused destroy's reason as a page says it, beside the whole
+                        ; message in :detail; absent on one recorded before it was carried
    :jobs         {}    ; job-id -> {:id :unit (nil = conductor) :status :spec :attempt
                         ;             :call :resolution :resolved-call :ended-by :detail :stuck :exited
                         ;             :asked-before :ended-under-merge?}
@@ -1104,7 +1106,7 @@
       (assoc-in [:units unit :status] :finished)
       (update :inbox #(into {} (remove (fn [[_ item]] (= unit (:unit item)))) %))))
 
-(defmethod evolve :provision-recorded [state {:keys [unit want outcome cwd writable session detail unit-ready?]}]
+(defmethod evolve :provision-recorded [state {:keys [unit want outcome cwd writable session detail why-kept unit-ready?]}]
   (let [status (case outcome :failed :failed :refused :refused (reached want))]
     (cond-> (update-in state [:units unit :session]
                        #(cond-> (-> % (dissoc :detail :gave-up) (assoc :status status))
@@ -1122,7 +1124,8 @@
                           (and (= :done outcome) (= :up want)) (as-> s (if session
                                                                          (assoc s :runtime session)
                                                                          (dissoc s :runtime)))
-                          detail (assoc :detail detail)))
+                          detail (assoc :detail detail)
+                          why-kept (assoc :why-kept why-kept)))
       ;; A UnitOfWork has no conductor to hear a failure; one whose session never came up is over.
       (and (:unit-of-work state) (= :failed outcome) (= :up want)) (assoc-in [:units unit :status] :finished)
       (and (not (:unit-of-work state)) (= :failed outcome)) (hear-once {:kind :session-failed :unit unit :want want :detail detail})
@@ -2979,7 +2982,7 @@
     (= release (:running-release state))                     (refuse :release-unchanged)
     :else (accept {:event :running-release-recorded :release release})))
 
-(defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail gave-up? session-name]}]
+(defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail why-kept gave-up? session-name]}]
   (let [a {:want want}]
     (cond
       (nil? (get-in state [:units unit]))       (refuse :no-such-unit :unit unit)
@@ -3019,6 +3022,7 @@
                       session (assoc :session session)
                       (seq writable) (assoc :writable (vec writable))
                       detail (assoc :detail detail)
+                      (and why-kept (= :refused outcome)) (assoc :why-kept why-kept)
                       ;; A unit that comes up with no first job and none run yet has nothing to
                       ;; start it but the conductor, which wakes only on its inbox. Decided here and
                       ;; carried on the event, so a ledger recorded before the rule folds as it did.
@@ -4222,13 +4226,15 @@
   #{:drain :slice :scratch})
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} refused-sessions
-  "Every unit of `state` whose session's destroy was refused, as [{:unit :cwd :detail}] by unit id:
-   the working copy kept, and why. Read whatever the stream's standing — a refusal is terminal, so
+  "Every unit of `state` whose session's destroy was refused, as [{:unit :cwd :detail :why-kept?}]
+   by unit id: the working copy kept, the refusal's whole message, and the reason a page shows. Read whatever the stream's standing — a refusal is terminal, so
    it is found on closed and discarded workstreams above all."
   [state]
   (vec (for [u (sort-by :id (vals (:units state)))
              :when (= :refused (get-in u [:session :status]))]
-         {:unit (:id u) :cwd (get-in u [:session :cwd]) :detail (get-in u [:session :detail])})))
+         (let [{:keys [cwd detail why-kept]} (:session u)]
+           (cond-> {:unit (:id u) :cwd cwd :detail detail}
+             why-kept (assoc :why-kept why-kept))))))
 
 (defn- workstream-summary
   [state]

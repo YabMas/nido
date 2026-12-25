@@ -581,6 +581,9 @@
         .ops-card-num { font-size:var(--fs-lg); margin:var(--space-6) 0 var(--space-4); color:var(--text); }
         .ops-card-num.ops-you { color:var(--needs); }
         .ops-card-num.ops-busy { color:var(--working); }
+        /* A refused destroy: what was kept, then why, set apart from the next one. */
+        .ops-refused { margin-top:var(--space-8); }
+        .ops-refused-why { color:var(--text); margin-top:var(--space-4); }
         .ops-crumb { font-size:var(--fs-xs); color:var(--text-faint); margin-bottom:var(--space-10); }
         /* Review queue — a ticket is a card, its proposed writes rows in it. */
         .rq-item { border-top:1px solid var(--border-subtle); padding:var(--space-8) 0; }

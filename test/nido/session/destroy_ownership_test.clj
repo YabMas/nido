@@ -327,7 +327,10 @@
               (reset! touched [])
               (let [res (destroy-through-verb! "g" wt)]
                 (is (= [:uncommitted-work (str wt) 1] ((juxt :refused :path ::exit) res)) (pr-str res))
-                (is (re-find (re-pattern file) (:error res)) "it says what is uncommitted"))
+                (is (re-find (re-pattern file) (:error res)) "it says what is uncommitted")
+                (is (str/ends-with? (:error res) "Commit or discard it, or destroy with :force true."))
+                (is (= (str/replace (:error res) ", or destroy with :force true." ".") (:why-kept res))
+                    "the reason it gives apart names no forced removal [refusal-reason-names-no-forced-removal]"))
               (is (seq @touched) "the session is stopped all the same")
               (is (= "work" (slurp (str (fs/path wt file)))))
               (testing "and removed when forced"

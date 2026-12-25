@@ -2764,17 +2764,20 @@
 
 (defn- refused-notice
   "The unit sessions whose destroy was refused, because their working copy is not the session's own
-   to remove or holds work no commit does: each names its workstream, its unit and the path kept. Nothing retries them, so this
-   is where a person learns of one. `refused` is nil when it could not be read, which is said."
+   to remove or holds work no commit does: each names its workstream, its unit, the path kept and why it was. The refusal's whole
+   message also names the way to remove the work all the same; the card leaves that out, so one
+   recorded with no reason of its own shows none. Nothing retries them, so this is where a person learns of one. `refused` is nil when it could not be read, which is said."
   [refused]
   (notice-card
    {:title    "Refused destroys"
     :headline (if (nil? refused)
                 "could not be read"
                 (str (count refused) (if (= 1 (count refused)) " session" " sessions") " kept"))
-    :lines    (for [{:keys [project ws run? unit path closed? discarded?]} refused]
-                (list (str project "/" ws) (cond run? " (run)" discarded? " (discarded)" closed? " (closed)")
-                      " · unit " unit " — kept " [:code (str path)]))}))
+    :lines    (for [{:keys [project ws run? unit path why-kept closed? discarded?]} refused]
+                [:div.ops-refused
+                 (str project "/" ws) (cond run? " (run)" discarded? " (discarded)" closed? " (closed)")
+                 " · unit " unit " — kept " [:code (str path)]
+                 (when-not (str/blank? why-kept) [:div.ops-refused-why why-kept])])}))
 
 (defn- flaky-notice
   "The tests that failed on a landing and passed when run again: the change landed, so this is the

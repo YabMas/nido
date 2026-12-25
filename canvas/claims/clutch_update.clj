@@ -64,8 +64,8 @@
   {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/latest-output] :kind "guarantee" :source "judged"})
 
 (Claim release-reached-through-control
-  "The release's standing and its update reach the dashboard only through control-release's standing, update! and last-update."
-  {:evidence "round" :owner control-release/control-release :reads [control-release/control-release control-release/standing control-release/update! control-release/last-update] :kind "guarantee" :source "judged"})
+  "The release's standing and its update reach the dashboard only through control-release's standing, standing-at, update! and last-update."
+  {:evidence "round" :owner control-release/control-release :reads [control-release/control-release control-release/standing control-release/standing-at control-release/update! control-release/last-update] :kind "guarantee" :source "judged"})
 
 (Claim release-records-source-not-base
   "A release a nido verb installs records the checkout it was copied from (the .nido-source mark) and, where that checkout is a jj repository knowing main@origin, the newest main commit its tree contains as its base [release-knows-its-base]; the two are read back apart, so neither stands in for the other."

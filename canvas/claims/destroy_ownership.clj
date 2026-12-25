@@ -41,12 +41,16 @@
   {:evidence "test" :owner core-provision :reads [session-name core-provision] :kind "guarantee" :source "judged"})
 
 (Claim refusal-is-a-typed-outcome
-  "core-provision reads a :not-owned or an :uncommitted-work refusal the provision verb reports from any of its calls, as {:error … :refused <which>}, and records it as outcome :refused for a :destroyed attempt and as an ordinary :failed outcome with its detail for any other attempt."
+  "core-provision reads a :not-owned or an :uncommitted-work refusal the provision verb reports from any of its calls, as {:error … :refused <which>}, and records it as outcome :refused for a :destroyed attempt, with the reason the verb gave for keeping the path (:why-kept) beside the whole message, and as an ordinary :failed outcome with its detail for any other attempt."
   {:evidence "test" :owner core-provision :reads [canvas.core.provision/parse-result outcome-command] :kind "guarantee" :source "judged"})
 
 (Claim refusal-is-a-typed-outcome-folded
-  "decide accepts outcome :refused only for a :destroyed attempt, and evolve folds it to session :status :refused keeping :cwd and the reason in :detail — never :destroyed."
+  "decide accepts outcome :refused only for a :destroyed attempt, and evolve folds it to session :status :refused keeping :cwd, the refusal's message in :detail and, where the outcome carried it, the reason the path was kept in :why-kept — never :destroyed."
   {:evidence "test" :owner core-domain :reads [decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
+
+(Claim refusal-reason-names-no-forced-removal
+  "The :why-kept of a refusal destroy! throws for work no commit holds says what would be lost and that it can be committed or discarded, and does not name :force, which its message does."
+  {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})
 
 (Claim refused-is-terminal
   "sessions-owed never offers a want for a unit whose session is :refused."
@@ -57,7 +61,7 @@
   {:evidence "test" :owner core-domain :reads [sessions-owed core-domain] :kind "guarantee" :source "judged"})
 
 (Claim refused-is-shown
-  "Every unit whose session is :refused, on any workstream including closed and discarded ones, is listed on the Operations page with its workstream, unit and kept path, for as long as it reads :refused."
+  "Every unit whose session is :refused, on any workstream including closed and discarded ones, is listed on the Operations page with its workstream, unit, kept path and, where the refusal carried it, the reason the path was kept, for as long as it reads :refused."
   {:evidence "test" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim no-adopted-session

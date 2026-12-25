@@ -125,5 +125,5 @@
       (catch Throwable t
         (result! (cond-> {:error (or (ex-message t) (str t))}
                    (#{:not-owned :uncommitted-work} (:reason (ex-data t)))
-                   (assoc :refused (:reason (ex-data t)) :path (:path (ex-data t))))
+                   (merge {:refused (:reason (ex-data t))} (select-keys (ex-data t) [:path :why-kept])))
                  1)))))

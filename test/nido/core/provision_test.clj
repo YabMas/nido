@@ -27,13 +27,14 @@
 (def ^:private refusal-out
   (str "Refusing to destroy session nido: /src/nido is not its own to remove\n"
        (pr-str {:error "Refusing to destroy session nido: /src/nido is not its own to remove"
-                :refused :not-owned :path "/src/nido"})))
+                :refused :not-owned :path "/src/nido" :why-kept "/src/nido is not its own"})))
 
 (deftest a-destroy-the-verb-refused-is-recorded-refused
   (let [a {:ws "nido/ws-1" :unit "u" :attempt "a1"}
         cmd #(:command (provision/outcome-command (assoc a :want %) {:exit 1 :out refusal-out}))]
     (is (= :refused (:outcome (cmd :destroyed))))
     (is (re-find #"/src/nido is not its own" (:detail (cmd :destroyed))) "carrying the refusal's detail")
+    (is (= "/src/nido is not its own" (:why-kept (cmd :destroyed))) "and the reason a page shows, apart")
     (testing "one refused for the uncommitted work it would take is recorded the same"
       (is (= :refused (:outcome (:command (provision/outcome-command
                                            (assoc a :want :destroyed)
@@ -41,7 +42,8 @@
     (testing "any other attempt that meets the refusal is an ordinary failure, with its detail"
       (doseq [w [:up :stopped]]
         (is (= :failed (:outcome (cmd w))))
-        (is (re-find #"not its own" (:detail (cmd w))))))
+        (is (re-find #"not its own" (:detail (cmd w))))
+        (is (not (contains? (cmd w) :why-kept)))))
     (testing "an untyped failure of a destroy stays :failed"
       (is (= :failed (:outcome (:command (provision/outcome-command (assoc a :want :destroyed)
                                                                     {:exit 1 :out "{:error \"jj lock\"}"}))))))))
