@@ -44,9 +44,13 @@ again.
   context, recommendation and options are that question's own and optional. The card asks them
   one at a time and records an answer to each — a branch, the person's words, or left open. An
   option there cannot approve a design: that is a whole answer, so ask it alone.
-  - On a ledger record: `:questions` instead of `:needs` — never both —
+  - On a blocker or an escalation: `:questions` instead of `:needs` — never both —
     `[{:id "q1" :question "…?" :context "…" :recommendation "…" :options […]} {:id "q2" …}]`, ids
     q1, q2… in order. `:summary` is the context they share, and `:after` follows all the answers.
+  - On a triage verdict: always `:questions`, even for one, one entry per independent defect:
+    `{:question "…?" :context "…" :recommendation "…" :after "…" :directions […]}`. An entry has no
+    `:id` and carries its own `:after`. A direction is `{:label :shape :effort :confidence}`: `:shape`
+    says what taking it means, `:effort` what it costs, and `:recommendation` names the one you support.
   - On a core ask: `questions`, each entry `{question, context, recommendation, options}`, with
     `question` as one headline sentence over them and no `options` of its own. `explored` is the
     context they share, and `after` follows all the answers.
