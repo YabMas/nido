@@ -1577,6 +1577,29 @@
   (let [session (some-> (resolve-instance-id project-dir) state/read-session)]
     (boolean (and session (restarts-for-others? project-dir session)))))
 
+(defn- stop-for-others!
+  "Stop runtime `session`'s services for the sessions `others` a departure leaves on it, who ask
+   for none, saying what became of its chats where they do not outlive the restart. Answers what
+   the start that follows needs: {:session-edn :profile :keep? :down}. Throws, with nothing
+   stopped, where the down is not committed."
+  [session instance-id others chat]
+  (let [[dir member] (first others)
+        session-edn  (load-session-edn (:project-name session))
+        _            (core/log-step (str "Stopping " instance-id "'s services: "
+                                         (str/join ", " (vals others)) " ask for none"))
+        profile      (read-profile-for-session (:project-name session) member)
+        defs         (runtime-service-defs (:project-name session) session-edn instance-id profile
+                                           (dissoc others dir))
+        keep?        (or (= :kept chat)
+                         (outlives? (runtime-database session)
+                                    (database-of instance-id defs (shared-defs? defs))))
+        down         (binding [*start-follows?* true]
+                       (stop-services! session instance-id (when keep? :kept)))]
+    ;; the leaver's own among them, unless it runs on where the leaver goes
+    (when-not keep?
+      (say-what-became! (chat-dirs (cond-> session chat (assoc :members others))) down))
+    {:session-edn session-edn :profile profile :keep? keep? :down down}))
+
 (defn- leave!
   "Take the session in `project-dir` off runtime `session`, which other sessions are still on:
    drop its membership, its registry entry and its session home, restore the config files
@@ -1597,6 +1620,9 @@
     ;; departure that restarts (`departure-restarts?`).
     ((if restart? #(with-session-lease (val (first others)) %) #(%))
      (fn []
+    ;; First, so a departure refused for a down not committed changes nothing, and the session is
+    ;; on its runtime still, to leave it again.
+    (let [stopped (when restart? (stop-for-others! session instance-id others chat))]
     (unrender-member! project-dir session)
     ;; Taken off the record as it is now, not `session`: an on-demand front writes the JVM's pid
     ;; into it meanwhile, from outside this runtime's lock.
@@ -1613,30 +1639,17 @@
                                  (ex-message e))))))
     (if restart?
       (let [[dir member] (first others)
-            session-edn  (load-session-edn (:project-name session))]
-        (core/log-step (str "Stopping " instance-id "'s services: "
-                            (str/join ", " (vals others)) " ask for none"))
-        (let [profile   (read-profile-for-session (:project-name session) member)
-              defs      (runtime-service-defs (:project-name session) session-edn instance-id profile
-                                              (dissoc others dir))
-              keep?     (or (= :kept chat)
-                            (outlives? (runtime-database session)
-                                       (database-of instance-id defs (shared-defs? defs))))
-              down      (binding [*start-follows?* true]
-                          (stop-services! session instance-id (when keep? :kept)))
-              ;; the leaver's own among them, unless it runs on where the leaver goes
-              _         (when-not keep?
-                          (say-what-became! (chat-dirs (cond-> session chat (assoc :members others))) down))
-              restarted (start-services! dir (:project-name session) instance-id session-edn
-                                         (cond-> {:session-name member
-                                                  :profile      profile
-                                                  :runtime-key  (:runtime-key session)}
-                                           keep? (merge (kept-chat down)))
-                                         (dissoc others dir) dir)]
-          ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
-          (when (and (:checkout session) (not (:checkout restarted)))
-            (checkout/remove! instance-id dir))))
-      (println "Left session" instance-id "— still running for" (str/join ", " (vals others))))))))
+            {:keys [session-edn profile keep? down]} stopped
+            restarted (start-services! dir (:project-name session) instance-id session-edn
+                                       (cond-> {:session-name member
+                                                :profile      profile
+                                                :runtime-key  (:runtime-key session)}
+                                         keep? (merge (kept-chat down)))
+                                       (dissoc others dir) dir)]
+        ;; Serving no member's code, it runs out of no checkout; nothing else would remove it.
+        (when (and (:checkout session) (not (:checkout restarted)))
+          (checkout/remove! instance-id dir)))
+      (println "Left session" instance-id "— still running for" (str/join ", " (vals others)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path [:? :any]] :any]}
   stop-session!
@@ -1678,9 +1691,10 @@
       :else
       (do
         (core/log-step (str "Stopping session " instance-id))
+        (let [down (stop-services! session instance-id chat)]
+        ;; Only now: a stop refused for a down not committed leaves the services running on them.
         (doseq [dir (keys (:member-states session))]
           (unrender-member! dir session))
-        (let [down (stop-services! session instance-id chat)]
         ;; A chat no down ended runs on, with nothing else left to find it by: the next stop ends it.
         (cond (and down (uncommitted? down))
               (state/note-chat-runtime! project-dir instance-id

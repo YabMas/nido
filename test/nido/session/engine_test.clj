@@ -1016,7 +1016,8 @@
 (deftest a-departure-that-restarts-the-runtime-is-admitted-before-it-starts-leaving
   ;; The last session that wanted services leaves a runtime the others still use: the restart for
   ;; them is a start. Its verb sees that before its locks (`departure-restarts?`) and takes the
-  ;; lease there, so the departure runs once, under it, and nothing waits under the locks.
+  ;; lease there, so the departure runs once, under it, and nothing waits under the locks. Nothing
+  ;; stops before it is admitted, and it leaves only once the stop was not refused.
   (with-runtime-home
     (fn [wt-a wt-b]
       (let [events (atom [])]
@@ -1037,5 +1038,5 @@
             (is (engine/departure-restarts? wt-a) "the departure is seen to restart before any lock")
             (admission/with-lease :session-start {}
               (fn [] (admission/under-lock #(with-out-str (engine/stop-session! wt-a)))))))
-        (is (= [:admit :depart :stop :start] @events)
+        (is (= [:admit :stop :depart :start] @events)
             "admitted before anything leaves, then the whole departure once")))))

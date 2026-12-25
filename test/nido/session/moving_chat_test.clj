@@ -350,6 +350,43 @@
             (is (= "p--ws-1" (proc/port-holder port)))
             (is (empty? (reap!)) "and the chat runs on")))))))
 
+(deftest a-stop-the-core-does-not-answer-leaves-the-worktrees-config-files
+  (run-in :shared
+    (fn [{:keys [wt-a chat! stopped]}]
+      (chat! "p--ws-1")
+      (state/update-session! "p--ws-1" #(-> %
+                                            (update :service-defs conj {:type :config-file :name :local-edn})
+                                            (assoc :member-states {(str wt-a) {:local-edn {:path "local.edn"}}})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"down was not committed" (no-core #(restart! wt-a "ws-1"))))
+      (is (empty? @stopped) "the services that run on keep the files they run by")
+      (is (some? (get-in (state/read-session "p--ws-1") [:member-states (str wt-a) :local-edn])))
+      (with-out-str (engine/stop-session! wt-a))
+      (is (= :local-edn (last @stopped)) "a stop that goes through restores them, after the services"))))
+
+(deftest a-departure-that-restarts-the-runtime-for-others-changes-nothing-while-the-core-does-not-answer
+  (run-in :shared
+    (fn [{:keys [wt-a wt-b chat! stopped removed]}]
+      (chat! "p--ws-1")
+      (with-out-str
+        (engine/start-session! wt-b {:runtime-key "ws-1" :session-name "b"
+                                     :profile {:services [] :worktree {:strategy :git-worktree}}}))
+      ;; run out of b's worktree, so a may move away
+      (state/update-session! "p--ws-1" #(assoc % :project-dir (str wt-b)))
+      (reset! stopped [])
+      (let [before (state/read-session "p--ws-1")]
+        (is (engine/departure-restarts? wt-a))
+        ;; a move beside others is refused sooner, for its chat not recorded where it goes
+        (doseq [[why go!] [[#"down was not committed" #(engine/stop-session! wt-a)]
+                           [#"chat was not recorded" #(move! wt-a)]]]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo why (no-core #(with-out-str (go!)))))
+          (is (empty? @stopped))
+          (is (empty? @removed))
+          (is (= before (state/read-session "p--ws-1")) "a is on it still, its files on record")
+          (is (= "p--ws-1" (engine/resolve-instance-id wt-a)))))
+      (with-out-str (engine/stop-session! wt-a))
+      (is (seq @stopped))
+      (is (= {wt-b "b"} (:members (state/read-session "p--ws-1"))) "and leaves once it answers"))))
+
 (deftest a-restart-the-core-does-not-answer-has-what-it-changed-undone
   (run-in :shared
     (fn [{:keys [wt-a chat!]}]
