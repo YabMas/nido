@@ -20,7 +20,7 @@
   {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim blocking-up-is-the-default-person-facing-callers
-  "Only the person-facing starts — the session:up task, the TUI's up and add (work/start! and work/new!) — pass up! :wait false."
+  "Only the person-facing starts — the session:up task, the TUI's up and add (both work/start!) — pass up! :wait false."
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim the-boot-is-an-ordinary-up

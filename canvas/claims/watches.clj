@@ -64,7 +64,7 @@
   {:evidence "round" :owner core-domain :reads [core-domain] :kind "guarantee" :source "judged"})
 
 (Claim watched-is-not-stalled
-  "An unsettled workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch — unless it is a slice whose own landing is under way or whose drain's pass moves it, which is then the wait it names — and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
+  "An unsettled workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch — unless its landing is under way, a slice's or a change the landing queue moves on, or nido's drain pass moves it, a slice or a drain that is closing, which is then the wait it names — and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
   {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch

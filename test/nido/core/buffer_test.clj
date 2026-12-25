@@ -138,6 +138,27 @@
         (is (= 1001 (b/next-retry-in states (- retry 1000))))
         (is (nil? (b/next-retry-in states retry)))))))
 
+(deftest an-answer-given-while-the-conductor-backs-off-is-heard-by-the-turn-after-the-retried-one
+  ;; [blocker-answer-wakes] the retried turn's instructions were fixed when it was first started
+  (let [row   (fn [k] {:kind k :at "t" :ext "edn"})
+        [s0]  (exhausted-conductor-turns 1 1000000)
+        s     (state-after-from s0 [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-25T00:00:00Z"}}
+                                    {:command :append-entry :after 0 :row (row :blocker) :content "b"}
+                                    {:command :append-entry :after 1 :row (row :blocker-answered) :content "a"}])
+        retry (:conductor-retry-at s)
+        answers (fn [items] (filter #(= :blocker-answered (:kind %)) items))
+        wakes (fn [s now] (b/wakes (assoc opts :now now) {"ws" {:state s :pos 9}} ["ws"]))
+        again (state-after-from s [{:command :admit-job :job "k" :now retry}])
+        ended (state-after-from again [{:command :record-outcome :job "k" :outcome :completed :now retry}])]
+    (is (empty? (wakes s retry)) "its retry wakes no second turn")
+    (is (empty? (answers (vals (get-in again [:jobs "k" :hears])))) "the retried turn does not hold the answer")
+    (is (= [2] (map :seq (answers (vals (:inbox again))))) "which stays in the inbox while it runs")
+    (is (= [2] (map :seq (answers (vals (:inbox ended))))) "and once it has ended")
+    (let [[w & more] (wakes ended retry)
+          next-turn  (state-after-from ended [(:command w)])]
+      (is (and w (nil? more)) "then the conductor is woken")
+      (is (= [2] (map :seq (answers (mapcat (comp vals :hears) (vals (:jobs next-turn)))))) "and hears it"))))
+
 (deftest a-backoff-that-ends-while-the-wakes-are-decided-still-admits
   ;; The retry time passes after `wakes` read the clock and before the loop computes its wait: the
   ;; loop must still look again, not block on an empty queue until an unrelated commit.
