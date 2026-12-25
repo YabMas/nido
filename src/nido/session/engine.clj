@@ -796,9 +796,15 @@
 (def ^:private ^:dynamic *restart-stop*
   "What the stop a restart was handed does with the chat, while `restart-session!` runs it:
    {:project-dir :chat :down}, `:chat` what `stop-session!` takes for the session there and `:down`
-   an atom given what it answered. The stop is the caller's and names no chat, so without this its
+   an atom given the down it committed once the runtime's services are stopped, so a stop that
+   throws later still says which chat it kept. The stop is the caller's and names no chat, so without this its
    down would end one that runs on."
   nil)
+
+(defn- restart-stop-of
+  "`*restart-stop*`, where it is a restart of the session in `project-dir`; else nil."
+  [project-dir]
+  (when (= (str project-dir) (:project-dir *restart-stop*)) *restart-stop*))
 
 (def ^:private chat-ended-note
   "What a verb that ended a running chat for its database says."
@@ -1466,33 +1472,40 @@
   "Run `stop!`, a restart's stop of the session in `project-dir`, on runtime `on` and coming up on
    `instance-id`, with its down saying what becomes of the chat: that it runs on where `keep?`, on
    the runtime it moves to where that is another. Answers what the start is handed of a chat that
-   runs on through a restart of its own runtime (`kept-chat`), whose ports it keeps for it."
+   runs on through a restart of its own runtime (`kept-chat`), whose ports it keeps for it. Where
+   this throws once the runtime is stopped, no start follows to come up on those ports, so they are
+   held for that chat (`proc/keep-ports-for-chat!`)."
   [project-dir project-name on instance-id session-name keep? stop!]
-  (let [stop (fn [chat]
-               (let [down (atom nil)]
-                 (binding [*start-follows?* true
-                           *restart-stop* {:project-dir (str project-dir) :chat chat :down down}]
-                   (stop!))
-                 @down))]
+  (let [committed (atom nil)
+        stop (fn [chat]
+               (binding [*start-follows?* true
+                         *restart-stop* {:project-dir (str project-dir) :chat chat :down committed}]
+                 (stop!))
+               @committed)]
     (cond
       (nil? on) (do (stop nil) nil)
       (not= on instance-id)
       (do (leave-for! project-dir project-name on instance-id session-name keep? stop) nil)
       :else
-      (let [data     (state/pg-data-dir instance-id)
-            own?     (and (= instance-id (some-> (state/read-session on) runtime-database))
-                          (fs/exists? data))
-            ;; As a move's: what a later down ends the chat by, should the start fail.
-            _        (when keep? (state/note-chat-runtime! project-dir instance-id session-name))
-            down     (stop (when keep? :kept))
-            chats    (:chats down)
-            dropped? (and keep? own? (not (fs/exists? data)))
-            ;; ending the chat also lets go of the ports held for it
-            held     (:held (if dropped? (end-moved-chat! project-dir) down))]
-        (when (or dropped? (not keep?))
-          (say-what-became! (session-chat-dirs project-name project-dir session-name)
-                            {:chats chats :held held}))
-        (when (and keep? (not dropped?)) (kept-chat down))))))
+      (try
+        (let [data     (state/pg-data-dir instance-id)
+              own?     (and (= instance-id (some-> (state/read-session on) runtime-database))
+                            (fs/exists? data))
+              ;; As a move's: what a later down ends the chat by, should the start fail.
+              _        (when keep? (state/note-chat-runtime! project-dir instance-id session-name))
+              down     (stop (when keep? :kept))
+              chats    (:chats down)
+              dropped? (and keep? own? (not (fs/exists? data)))
+              ;; ending the chat also lets go of the ports held for it
+              held     (:held (if dropped? (end-moved-chat! project-dir) down))]
+          (when (or dropped? (not keep?))
+            (say-what-became! (session-chat-dirs project-name project-dir session-name)
+                              {:chats chats :held held}))
+          (when (and keep? (not dropped?)) (kept-chat down)))
+        (catch Throwable e
+          (when-let [chats (and keep? (seq (:chats @committed)))]
+            (proc/keep-ports-for-chat! instance-id chats #{}))
+          (throw e))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path :map :any [:maybe :any]] :any]}
   restart-session!
@@ -1540,7 +1553,9 @@
                  ;; refused before anything stopped: what the caller changed before asking is undone
                  (when (and refused! (= :down-not-committed (:reason (ex-data e))) (state/read-session on))
                    (refused!))
-                 (throw e)))]
+                 (throw e)))
+          ;; none, unless the stop failed to clear it
+          left  (state/read-session instance-id)]
       (try
         (start-session! project-dir (cond-> opts
                                       candidate (assoc :candidate candidate :main main)
@@ -1548,7 +1563,7 @@
         (catch Throwable e
           ;; A start that failed before it reached its services left the ports the chat knows held
           ;; for a runtime that is not up.
-          (when (and (seq chats) (not (state/read-session instance-id)))
+          (when (and (seq chats) (= left (state/read-session instance-id)))
             (proc/keep-ports-for-chat! instance-id chats #{}))
           (throw e))))))
 
@@ -1623,6 +1638,7 @@
     ;; First, so a departure refused for a down not committed changes nothing, and the session is
     ;; on its runtime still, to leave it again.
     (let [stopped (when restart? (stop-for-others! session instance-id others chat))]
+    (try
     (unrender-member! project-dir session)
     ;; Taken off the record as it is now, not `session`: an on-demand front writes the JVM's pid
     ;; into it meanwhile, from outside this runtime's lock.
@@ -1637,6 +1653,11 @@
            (catch Exception e
              (core/log-step (str "warning: failed to remove launcher artifacts: "
                                  (ex-message e))))))
+    (catch Throwable e
+      ;; The start below is not reached, to hold for the chats that run on the ports they know.
+      (when-let [chats (and (:keep? stopped) (seq (:chats (:down stopped))))]
+        (proc/keep-ports-for-chat! instance-id chats #{}))
+      (throw e)))
     (if restart?
       (let [[dir member] (first others)
             {:keys [session-edn profile keep? down]} stopped
@@ -1661,10 +1682,7 @@
    (`*restart-stop*`) and any other ends it. Answers the down it committed, if it stopped the
    runtime."
   ([project-dir]
-   (let [{:keys [chat down] :as restart} *restart-stop*]
-     (if (and restart (= (str project-dir) (:project-dir restart)))
-       (reset! down (stop-session! project-dir chat))
-       (stop-session! project-dir nil))))
+   (stop-session! project-dir (:chat (restart-stop-of project-dir))))
   ([project-dir chat]
   (let [instance-id (resolve-instance-id project-dir)
         session (or (some-> instance-id state/read-session)
@@ -1692,6 +1710,7 @@
       (do
         (core/log-step (str "Stopping session " instance-id))
         (let [down (stop-services! session instance-id chat)]
+        (some-> (restart-stop-of project-dir) :down (reset! down))
         ;; Only now: a stop refused for a down not committed leaves the services running on them.
         (doseq [dir (keys (:member-states session))]
           (unrender-member! dir session))

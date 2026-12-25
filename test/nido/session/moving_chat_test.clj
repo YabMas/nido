@@ -326,6 +326,34 @@
             (with-out-str (engine/stop-session! wt-a))
             (is (= [chat] (reap!)) "until the session goes down")))))))
 
+(deftest the-ports-of-a-chat-kept-by-a-restart-that-throws-once-stopped-are-held-for-that-chat
+  (let [fail! #(throw (ex-info "cannot delete" {}))]
+    (doseq [[where go!]
+            {"what the restart does between its stop and its start" #(restart! % "ws-1" fail!)
+             "the stop itself, past its down"
+             #(with-redefs [state/delete-session! (fn [_] (fail!))] (restart! % "ws-1"))
+             "the start, after a stop that failed past its down and was gone on from"
+             (fn [wt]
+               (with-out-str
+                 (engine/restart-session!
+                  wt {:runtime-key "ws-1" :session-name "a"}
+                  (fn [] (try (with-redefs [state/remove-from-registry! (fn [_] (fail!))]
+                                (engine/stop-session! wt))
+                              (catch Exception _ nil)))
+                  nil)))}]
+      (testing where
+        (run-in :shared
+          (fn [{:keys [wt-a chat! reap! exit!]}]
+            (let [chat (chat! "p--ws-1")
+                  port (hold-port! "p--ws-1" 4100)]
+              (with-redefs [service/start-service! (fn [& _] (fail!))]
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot delete" (go! wt-a))))
+              (is (empty? (reap!)) "the chat runs on")
+              (is (= [{:owner (str "chat:" chat) :chats [chat]}] (proc/chat-ports)))
+              (exit! chat)
+              (reap!)
+              (is (nil? (proc/port-holder port)) "and are free once it has ended"))))))))
+
 (defn- no-core [f] (with-redefs [client/state (fn [_] {:unavailable {:message "no core"}})] (f)))
 
 (deftest a-restart-or-move-whose-down-the-core-does-not-answer-stops-nothing
@@ -386,6 +414,20 @@
       (with-out-str (engine/stop-session! wt-a))
       (is (seq @stopped))
       (is (= {wt-b "b"} (:members (state/read-session "p--ws-1"))) "and leaves once it answers"))))
+
+(deftest the-ports-of-chats-a-departures-restart-keeps-are-held-for-them-where-it-throws-before-its-start
+  (run-in :shared
+    (fn [{:keys [wt-a wt-b chat!]}]
+      (let [chat (chat! "p--ws-1")]
+        (hold-port! "p--ws-1" 4100)
+        (with-out-str
+          (engine/start-session! wt-b {:runtime-key "ws-1" :session-name "b"
+                                       :profile {:services [] :worktree {:strategy :git-worktree}}}))
+        (state/update-session! "p--ws-1" #(assoc % :project-dir (str wt-b)))
+        (with-redefs [state/remove-from-registry! (fn [_] (throw (ex-info "cannot write" {})))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot write"
+                                (with-out-str (engine/stop-session! wt-a)))))
+        (is (= [{:owner (str "chat:" chat) :chats [chat]}] (proc/chat-ports)))))))
 
 (deftest a-restart-the-core-does-not-answer-has-what-it-changed-undone
   (run-in :shared
