@@ -38,7 +38,12 @@
    :ws-units    {:select {:from :ws-aspect :where `aspects/units-aspect?}}
    :ws-core     {:select {:from :ws-aspect :where `aspects/core-aspect?}}
    ;; the core's own close, which a discarded stream keeps too
-   :core-closed {:select {:from :ws-state :where `aspects/closed-head?}}})
+   :core-closed {:select {:from :ws-state :where `aspects/closed-head?}}
+   ;; a session of a project is up while a Session of the project holds it as an up member
+   :sessions-up  {:select {:from :ws-state :where `aspects/up?}}
+   :session-up   {:group [:ws] :key [:ws :name] :fn `aspects/members-up :reads {:session {:rel :sessions-up :bounded 1}}}
+   :live-session {:group [:project :name] :key [:project :name] :fn `aspects/live-session
+                  :reads {:up {:rel :session-up :bounded 64}}}})
 
 (def ^{:malli/schema :map} ledger
   "The ledger's index, and what one workstream's own facts say of it."

@@ -5,16 +5,17 @@
    HIDES which facts can move what a reading reads, what of a state any reading reads, and where in it
    a path is kept.
 
-   The stream fold (`nido.core.fold`) gives a stream two rows (`extract`): its :head, which every fact
-   moves, and its :view — all that any reading reads of its state, each path as the log keeps it — which
-   a stream has only while it is a workstream (`live?`). `aspects` makes the parts of the view, its paths
+   The stream fold (`nido.core.fold`) gives a stream its rows (`extract`): its :head, which every fact
+   moves; a workstream (`live?`) its :view — all that any reading reads of its state, each path as the
+   log keeps it; a Session its :up, the members of it that are up; a run that finished its :run. `aspects` makes the parts of the view, its paths
    resolved through `*resolve*`: the one place a path of a stream's state is resolved for a reading.
 
    Pure over what is bound to `*resolve*`."
   (:require [clojure.string :as str]
             [nido.core.answers :as answers]
             [nido.core.domain :as d]
-            [nido.core.fold :as fold]))
+            [nido.core.fold :as fold]
+            [nido.core.streams :as streams]))
 
 (def ^:dynamic *resolve*
   "A value the log keeps, every path in it as it is under this home. Bound by whoever steps or reads
@@ -37,11 +38,24 @@
    closed for."
   #{:rebased :rebase-failed :landing :closed :reopened :phase-gate})
 
+(def ^:private up-families
+  "The families whose facts move which members of a Session are up: who is one, its services' Jobs and
+   its downs."
+  #{:session-member :session-down :job :job-step :attempt})
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :any]]} touches
-  "The stream fold's :touches: the rows of its stream the fact `r` can move, by its family (`:f`)."
+  "The stream fold's :touches: the rows of its stream the fact `r` can move, by its stream's kind and
+   its family (`:f`)."
   [{:keys [ws f kind]}]
   (cond-> [[ws :head]]
-    (or (not (unread-families f)) (and (= :ledger-entry f) (read-entry-kinds kind))) (conj [ws :view])))
+    (case (streams/kind ws)
+      :workstream (or (not (unread-families f)) (and (= :ledger-entry f) (read-entry-kinds kind)))
+      false)
+    (conj [ws :view])
+    (and (= :session (streams/kind ws)) (up-families f))
+    (conj [ws :up])
+    (and (= :unit-of-work (streams/kind ws)) (not= :record f))
+    (conj [ws :run])))
 
 ;; ── the view ─────────────────────────────────────────────────────────────────
 
@@ -115,12 +129,40 @@
       (:operator-asks st) (assoc :operator-asks (into {} (map (juxt :id identity)) (d/awaiting-person st)))
       (seq (:jobs st))    (assoc :jobs (viewed-jobs st)))))
 
+(defn- project-of
+  "The project of stream `k`, of a kind whose names start `<kind>:<project>/`."
+  [k]
+  (subs k (inc (str/index-of k ":")) (str/index-of k "/")))
+
+(defn- finished-run
+  "The run whose stream `k` is at `st`, once it finished: its status, what fired it and when, and of what
+   it was started with and what it reported, its subject, its instant and its summary."
+  [k st]
+  (let [{:keys [status output] uow :unit-of-work} (d/summary st)]
+    (when (#{:done :failed :cancelled} status)
+      {:ws k :part :run :project (project-of k)
+       :run (cond-> {:id (subs k (inc (str/index-of k "/"))) :status status
+                     :run (assoc (select-keys uow [:trigger :fired-at])
+                                 :payload (select-keys (:payload uow) [:subject :instant]))}
+              (map? output) (assoc :output (select-keys output [:subject :summary])))})))
+
+(defn- up
+  "The names of the members of the Session whose stream `k` is at `st` that are up
+   (`d/session-members-up`), with its project; nil while none is. One that never opened a Job, brought up
+   before its services ran as Jobs, cannot say, and its serving members read as down."
+  [k st]
+  (when-let [names (seq (sort (d/session-members-up st)))]
+    {:ws k :part :up :project (project-of k) :up (vec names)}))
+
 (defn ^{:malli/schema [:=> [:cat :any :any] [:maybe :map]]} extract
-  "The stream fold's :extract: the row of a stream at `part`, :head (`fold/head`) or :view."
+  "The stream fold's :extract: the row of a stream at `part`, :head (`fold/head`), :view, :up or
+   :run."
   [acc [ws part :as k]]
   (case part
     :head (assoc (fold/head acc k) :part :head)
-    :view (when-let [v (view (fold/state acc))] {:ws ws :part :view :view v})))
+    :view (when-let [v (view (fold/state acc))] {:ws ws :part :view :view v})
+    :up   (up ws (fold/state acc))
+    :run  (let [st (fold/state acc)] (when (:unit-of-work st) (finished-run ws st)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} view?
   "Whether `row`, a row of the stream fold, is a workstream's view."
@@ -131,6 +173,30 @@
   "Whether `row`, a row of the stream fold, is the head of a stream the core holds closed."
   [row]
   (boolean (and (= :head (:part row)) (:closed row))))
+
+;; ── the sessions up ──────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} up?
+  "Whether `row`, a row of the stream fold, is a Session's members up."
+  [row]
+  (= :up (:part row)))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} members-up
+  "`:session-up`: each member of a Session that is up, by its project and its name."
+  [{:keys [ws]} {:keys [session]}]
+  (for [{:keys [project up]} (vals session), n up] {:ws ws :project project :name n}))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} live-session
+  "`:live-session`: that a session of a project is up, whichever of its Sessions holds it."
+  [{:keys [project name]} {:keys [up]}]
+  (when (seq up) [{:project project :name name}]))
+
+;; ── the runs that finished ───────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} run?
+  "Whether `row`, a row of the stream fold, is a run that finished."
+  [row]
+  (= :run (:part row)))
 
 ;; ── its aspects ──────────────────────────────────────────────────────────────
 
@@ -160,7 +226,7 @@
      :sessions  its units' :sessions (`answers/unit-sessions`)
      :units     its :units as what is granted on them (`answers/units`)
      :core      what the core answers of it as it stands (:core, `answers/of`) and as it stands once its
-                close reached the core (:settled)"
+                close reached the core (:settled), and the session whose failed start its card is about"
   [{:keys [ws]} {:keys [view]}]
   (when-let [v (some-> (first (vals view)) :view readable)]
     (let [st (dissoc v :identity)]
@@ -169,7 +235,9 @@
             {:aspect :record :identity (:identity v)}
             {:aspect :sessions :sessions (answers/unit-sessions st)}
             {:aspect :units :units (answers/units st)}
-            {:aspect :core :core (answers/of st) :settled (answers/settled st)}]))))
+            (let [core (answers/of st)]
+              {:aspect :core :core core :settled (answers/settled st)
+               :failed-session (some-> (:failed-start core) answers/unit-session-name)})]))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} live-aspect? "Whether `row` is the :live aspect." [row] (= :live (:aspect row)))
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} record-aspect? "Whether `row` is the :record aspect." [row] (= :record (:aspect row)))

@@ -61,7 +61,7 @@
               entry/*read* (fn [kind digest read-as] (parse/parsed svc kind digest #(read-as (paths (fetch digest)))))]
       (try
         (in-store lg #(f {:log lg :blobs blobs :parses svc :engine %
-                          :states (atom {}) :contents (atom {}) :ctx (atom {}) :n (atom 0)}))
+                          :states (atom {}) :contents (atom {}) :records (atom {}) :told (atom nil) :ctx (atom {}) :n (atom 0)}))
         (finally (log/close! lg))))))
 
 (defn let-go!
@@ -88,7 +88,7 @@
 (defn commit?
   "Decide `command` for stream `k`, commit what it wrote and step the engine over it. Answers whether it
    was admitted."
-  [{:keys [log blobs states contents ctx n] e :engine} k command]
+  [{:keys [log blobs states contents records told ctx n] e :engine} k command]
   (let [before (get @states k d/empty-state)
         tx     (inc @n)
         c      (as-sent before command)
@@ -104,11 +104,13 @@
                                      rows))
                   (engine/step! e))]
         (when (:failed r) (throw (ex-info (str "a step failed: " (:failed r)) r)))
-        (reset! ctx ctx') (reset! n tx)
+        (reset! ctx ctx') (reset! n tx) (reset! told (:ok r))
         (swap! states assoc k state)
         ;; one command may write more than one entry, so each is kept at its own seq
         (doseq [{:keys [event row content]} events :when (= :entry-appended event)]
-          (swap! contents assoc [k (:seq row)] content))))
+          (swap! contents assoc [k (:seq row)] content))
+        (doseq [{:keys [event record seq]} events :when (= :record-appended event)]
+          (swap! records update k (fnil conj []) (assoc record :seq seq)))))
     (not refused)))
 
 (defn commit!
@@ -125,6 +127,11 @@
   "The rows the engine holds of relation `rel` whose attributes equal `where`."
   ([w rel] (rows w rel {}))
   ([w rel where] (vals (:ok (engine/read-rel (:engine w) rel where)))))
+
+(defn told
+  "What a subscriber of relation `rel` was told by the last commit: its delta, nil when nothing of it moved."
+  [w rel]
+  (some-> (get-in (last @(:told w)) [:deltas rel]) not-empty))
 
 (defn state "The state of stream `k`." [w k] (get @(:states w) k))
 (defn undeclared "The reads of an entry by a relation not declared to read one." [w] (:undeclared (parse/metrics (:parses w))))
@@ -200,7 +207,21 @@
       s)))
 
 (defn- progress [w project loop-id]
-  (->> (:records (state w (str "loop:" (name project) "/" loop-id))) (filter #(= :progress (:kind %))) last :progress))
+  (->> (get @(:records w) (str "loop:" (name project) "/" loop-id)) (filter #(= :progress (:kind %))) last :progress))
+
+;; what the clutch's other streams say
+
+(defn- streams-of
+  "Each stream whose key starts with `prefix`, as [project the-rest state]."
+  [w prefix]
+  (for [[k st] @(:states w) :when (str/starts-with? k prefix)
+        :let [[p id] (str/split (subs k (count prefix)) #"/" 2)]]
+    [p id st]))
+
+(defn live-sessions
+  "Every session that is up, as [project name]."
+  [w]
+  (into #{} (for [[p _ st] (streams-of w "session:") n (d/session-members-up st)] [p n])))
 
 (defn board-row
   "The board row of `k` with what goes beside it, :unreadable where its ledger cannot say."
@@ -219,7 +240,8 @@
                   :claim (when claim
                            (let [p (progress w project (:loop claim))]
                              (cond-> (assoc (dissoc claim :loop) :run-id (:loop claim)) p (assoc :progress p))))
-                  :queued (:queued-landing st) :held-start? false}]
+                  :queued (:queued-landing st)
+                  :held-start? false}]
       (throws-or #(let [{:keys [settled? finished?] :as e} (board/entry in)]
                     (assoc (select-keys e [:row :settled? :gate :wind])
                            :sessions (into #{} (map :name) (:sessions in)) :at-rest? (or settled? finished?)))))))
@@ -253,20 +275,24 @@
    :pipeline      [#(or-unreadable (one %1 :pipeline %2) :status) status]
    :board-row     [#(or-unreadable (one %1 :board-row %2) :entry) board-row]})
 
+(def ^:private of-all
+  "Of the whole clutch, by relation: what the engine holds, and what the states say."
+  {:rebases-owed  [#(set (rows % :rebases-owed)) rebases-owed]
+   :live-session  [#(into #{} (map (juxt :project :name)) (rows % :live-session)) live-sessions]})
+
 (defn differences
-  "Every relation that says of some workstream another thing than its state does, those of `rels` where
-   given."
-  ([w] (differences w (conj (keys of-each) :rebases-owed)))
+  "Every relation that says of some workstream, or of the clutch, another thing than the states do, those
+   of `rels` where given."
+  ([w] (differences w (concat (keys of-each) (keys of-all))))
   ([w rels]
    (vec (concat
          (for [[rel [held said]] (select-keys of-each rels)
-               :when (contains? derived/relations rel)
                k (filter #(re-matches #"[^:/]+/.*" %) (keys @(:states w)))
                :let [a (held w k) b (said w k)] :when (not= a b)]
            {:rel rel :ws k :held a :said b})
-         (when (some #{:rebases-owed} rels)
-           (let [a (set (rows w :rebases-owed)) b (rebases-owed w)]
-             (when (not= a b) [{:rel :rebases-owed :held a :said b}])))))))
+         (for [[rel [held said]] (select-keys of-all rels)
+               :let [a (held w) b (said w)] :when (not= a b)]
+           {:rel rel :held a :said b})))))
 
 ;; ── histories ────────────────────────────────────────────────────────────────
 

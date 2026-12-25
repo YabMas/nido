@@ -25,9 +25,10 @@
     "Whether a state reads as a workstream: it holds an identity and was not discarded."
     {:signature [:=> [:catn [:st [:maybe :map]]] :boolean]})
   (Operation extract
-    "The engine's extract: a stream's head, or its view, which only a workstream has."
+    "The engine's extract: a stream's head, and by its kind a workstream's view, a Session's members up or
+     a run that finished."
     {:signature [:=> [:catn [:acc :any] [:key :any]] [:maybe :map]]
-     :delegates [fold/head fold/state live? domain/attempt-awaited? domain/core-rebase?]})
+     :delegates [fold/head fold/state live? domain/attempt-awaited? domain/core-rebase? domain/session-members-up domain/summary]})
   (Operation view?
     "Whether a row of the stream fold is a workstream's view."
     {:signature [:=> [:catn [:row :map]] :boolean]})
@@ -39,7 +40,7 @@
      as what is granted on them, and what the core answers of it, as it stands and once its close reached
      the core."
     {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]
-     :delegates [answers/of answers/settled answers/unit-sessions answers/units]}
+     :delegates [answers/of answers/settled answers/unit-sessions answers/units answers/unit-session-name]}
     (Claim aspects-read-as-the-state
       "What the core answers of a workstream (as it stands and settled), its units, their sessions, the rebases it owes, its review claim and the turns that stopped its conductor are the same read from its aspects as from its state whole, a change in the landing queue included; and a stream that holds no identity, or was discarded, has no aspect."
       {:evidence "test" :kind "guarantee" :source "judged"})
@@ -60,4 +61,19 @@
     {:signature [:=> [:catn [:row :map]] :boolean]})
   (Operation core-aspect?
     "Whether an aspect is what the core answers of it."
+    {:signature [:=> [:catn [:row :map]] :boolean]})
+  (Operation up?
+    "Whether a row of the stream fold is a Session's members up."
+    {:signature [:=> [:catn [:row :map]] :boolean]})
+  (Operation members-up
+    "`:session-up`: each member of a Session that is up, by its project and its name."
+    {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]})
+  (Operation live-session
+    "`:live-session`: that a session of a project is up."
+    {:signature [:=> [:catn [:gkey :map] [:reads :map]] [:sequential :map]]}
+    (Claim live-sessions-are-the-members-up
+      "After any commit, live-session holds a session of a project exactly while core-domain's session-members-up names it on some Session of the project; one of a Session that never opened a Job, which the core cannot say runs, reads as down unless it runs no service."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation run?
+    "Whether a row of the stream fold is a run that finished."
     {:signature [:=> [:catn [:row :map]] :boolean]}))
