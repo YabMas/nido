@@ -63,6 +63,7 @@
         defaultTabComponent: 'dock-tab',
         createTabComponent: ({ id }) => this.tab(id),
         createRightHeaderActionComponent: (group) => this.maximiser(group),
+        createGroupDragGhostComponent: (group) => this.ghost(group),
       });
 
       this.restore(this.stored() || this.defaults());
@@ -264,6 +265,25 @@
       return {
         element: el,
         init: (params) => { el.textContent = params.title || kind; },
+      };
+    }
+
+    // What follows the pointer while a whole group is dragged. dockview's own states a font size of
+    // its own; this one takes the tabs' size and colours, read off the group because the browser
+    // draws it from the body, outside the theme.
+    ghost(group) {
+      const el = document.createElement('div');
+      el.className = 'dock-ghost';
+      return {
+        element: el,
+        init: () => {
+          const theme = getComputedStyle(group.element);
+          const read = (name) => theme.getPropertyValue(name);
+          el.style.fontSize = read('--dv-tabs-and-actions-container-font-size');
+          el.style.color = read('--dv-activegroup-visiblepanel-tab-color');
+          el.style.backgroundColor = read('--dv-activegroup-visiblepanel-tab-background-color');
+          el.textContent = `Multiple Panels (${group.size})`;
+        },
       };
     }
 

@@ -176,6 +176,8 @@
           --dv-icon-hover-background-color:var(--surface-hover);
           --dv-drag-over-background-color:var(--accent-bg);
           --dv-active-sash-color:var(--accent-border);
+          --dv-scrollbar-background-color:var(--border-strong);
+          --dv-tabs-container-scrollbar-color:var(--border-strong);
           --dv-tabs-and-actions-container-font-size:var(--fs-sm);
           color:var(--text);
         }

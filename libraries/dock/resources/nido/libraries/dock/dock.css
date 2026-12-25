@@ -7,6 +7,8 @@ dock-frame > [data-dock-panel] { display: none; }
 .dock-content { height: 100%; overflow: auto; }
 
 .dock-tab { padding: 0 4px; white-space: nowrap; user-select: none; }
+.dock-ghost { display: inline-block; box-sizing: border-box; height: 24px; padding: 2px 8px;
+              line-height: 20px; border-radius: 12px; white-space: nowrap; }
 .dock-absent { display: none !important; }
 .dock-maximise { border: 0; background: none; cursor: pointer; padding: 0 8px; font: inherit; color: inherit; }
 
