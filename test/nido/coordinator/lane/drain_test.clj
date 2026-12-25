@@ -1333,6 +1333,7 @@
           (is (str/includes? b "is landed by nido"))
           (is (str/includes? b "closes itself"))
           (is (str/includes? b "names no instance UNBOUND") "the exit is stated as exit-holds? reads it")
+          (is (str/includes? b "the graduation is no part of the exit but what else the close waits for"))
           (is (not (str/includes? b "residue item")))
           (is (not (str/includes? b "Landing a slice and closing the drain are the person's"))))
         (let [census (:seq (drain/newest-census (ws/read-ws p d)))

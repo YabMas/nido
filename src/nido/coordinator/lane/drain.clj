@@ -277,8 +277,9 @@
          (str "autonomous on its claim (#" claim "), running recipe version " version
               " — a recipe change the person signs off keeps it so. A slice you clear that passes its checks "
               "is landed by nido — never ask the person to land it — and the drain closes itself "
-              "once its exit holds: its newest census under the current recipe reads zero and names "
-              "no instance UNBOUND, and the graduation of any computed generic is recorded. A slice "
+              "once its exit holds and the graduation of any computed generic is recorded. The exit holds "
+              "when its newest census under the current recipe reads zero and names no instance UNBOUND; "
+              "the graduation is no part of the exit but what else the close waits for. A slice "
               "whose landing nido requested three times without it landing is the person's to land.")
          (str "supervised" (when lapsed-from (str " — its autonomy on claim #" lapsed-from
                                                   " lapsed when the drain's claim changed"))
