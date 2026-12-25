@@ -168,9 +168,10 @@
 (defn- goal-leave!
   "By whose leave the :intent `body` joins workstream `ws-id`: nil outside every turn the core runs,
    where it is the person's; {:by :granted} under the person's :intent grant, held by a unit whose
-   turn this is; else {:by :agent :said n} — a workstream's first goal, or one replacing a goal that
-   is the agent's own (`agents-goal?`), in a turn of that workstream — with how often the person had
-   a say by then, left out when the core does not answer. Any other is refused: the work is judged
+   turn this is, a workstream's first goal included; else {:by :agent :said n} — a workstream's first
+   goal, or one replacing a goal that is the agent's own (`agents-goal?`), in a turn of that
+   workstream — with how often the person had a say by then, left out when the core does not answer.
+   Any other is refused: the work is judged
    against its goal, so moving one the person wrote or approved, or adding a second a design may
    serve instead, is theirs. A core that cannot say what they granted or answered admits no change."
   [project ws-id body env]
@@ -180,15 +181,15 @@
           agents (fn [] (cond-> {:by :agent}
                           (not= ::unanswered state) (assoc :said (says-on-the-goal project ws-id state))))]
       (cond
-        (not (past-the-first? body)) (agents)
+        (and own? (get env "NIDO_CORE_UNIT") (contains? (:grants state) :intent)) {:by :granted}
+        (not (past-the-first? body))                                              (agents)
 
         (and own? (= ::unanswered state))
         (throw (ex-info (str "This workstream states a goal already, and nido's core did not answer whether the "
                              "person approved it or granted another. Run it again in a minute.")
                         {:reason :core-unanswered}))
 
-        (and own? (get env "NIDO_CORE_UNIT") (contains? (:grants state) :intent)) {:by :granted}
-        (and own? (agents-goal? project ws-id body state))                        (agents)
+        (and own? (agents-goal? project ws-id body state)) (agents)
 
         :else
         (throw (ex-info (str "This workstream states a goal already, and it is the person's to change: they wrote or "
@@ -207,7 +208,7 @@
 
 (defn- spend-intent-grant!
   "Spend the person's :intent grant on workstream `ws-id` once a unit's turn has appended the
-   change of goal it admitted, at ledger seq `n`: one grant admits one change. `env` is the environment of
+   goal it wrote under it, the workstream's first included, at ledger seq `n`: one grant, one goal. `env` is the environment of
    the process appending. Outside a unit's turn on this workstream there is no grant to spend, and
    the core refuses where none is held. A core that does not answer leaves the grant held, and that
    is said."
@@ -228,8 +229,9 @@
    is EDN, which does not survive a shell argument intact at any useful size.
 
    In a turn the core runs an agent writes the workstream's first :intent, and replaces one that is
-   an agent's own, with no approval, and nido marks it so on its index row (`goal-stamp`); any other change of goal needs
-   the person's :intent grant, and spends it (`goal-leave!`). One that
+   an agent's own, with no approval, and nido marks it so on its index row (`goal-stamp`); any other
+   change of goal needs the person's :intent grant. One a unit writes while it holds that grant,
+   the first included, carries no mark and spends it (`goal-leave!`). One that
    amends a goal something was already built on is followed by
    what the amendment still owes, so its author reads the whole chain at the
    append that started it rather than one refusal at a time."

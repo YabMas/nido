@@ -874,6 +874,22 @@
               (is (nil? (add (unit id) id (assoc goal :independent true))) "or one is added beside it")
               (is (nil? (add {} id (assoc goal :goal "p" :supersedes {:seq (:seq (last (goals id))) :why "w"})))
                   "outside every turn the person changes it as before")))
+          (testing "a first goal written under their grant is the person's, and spends it"
+            (reset! spent [])
+            (reset! state {:grants {:intent {:by "person"}} :grant-seq 1})
+            (let [id (fresh)]
+              (is (nil? (add (unit id) id goal)))
+              (is (= [nil] (map :by (goals id))))
+              (is (= [(:seq (last (goals id)))] @spent))
+              (is (= :goal-change-not-granted (add (unit id) id (change id))) "once spent, it takes their word again"))
+            (reset! spent [])
+            (reset! state {:grants {:intent {:by "person"}} :grant-seq 1})
+            (doseq [env [seat (fn [_] (unit "ws-other"))]]
+              (let [id (fresh)]
+                (is (nil? (add (env id) id goal)))
+                (is (= [:agent] (map :by (goals id))) "the grant is held by a unit of that workstream alone")))
+            (is (= [] @spent))
+            (reset! state {}))
           (testing "nobody says for nido who wrote it"
             (let [id (fresh)]
               (doseq [env [{} (unit id)]]
