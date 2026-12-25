@@ -8,9 +8,10 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.drain :as reading-drain]
             [canvas.coordinator.reading.pipeline :as position]
             [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode! wakes!]]
-            [canvas.coordinator.record.drain :refer [approve-claim! autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
+            [canvas.coordinator.record.drain :refer [approve-claim! grant-landing! landing-grants propose-recipe! record-drain]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable units]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
             [canvas.core.buffer :refer [brief]]
@@ -19,8 +20,8 @@
             [canvas.ui.surface :refer [drain-page]]))
 
 (Claim drain-mode-is-the-persons
-  "record-drain's autonomy reads a drain's mode off its own ledger: autonomous on claim c while the newest of its :autonomy-granted and :autonomy-revoked entries is an :autonomy-granted citing c, c is the drain's current claim approval and the drain has a recipe version, supervised otherwise — so a drain with neither entry is supervised, and every drain starts supervised."
-  {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
+  "reading-drain's autonomy reads a drain's mode off its own ledger: autonomous on claim c while the newest of its :autonomy-granted and :autonomy-revoked entries is an :autonomy-granted citing c, c is the drain's current claim approval and the drain has a recipe version, supervised otherwise — so a drain with neither entry is supervised, and every drain starts supervised."
+  {:evidence "round" :owner reading-drain/autonomy :reads [reading-drain/autonomy] :kind "guarantee" :source "judged"})
 
 (Claim drain-mode-is-the-persons-set-mode
   "set-mode! appends an :autonomy-granted citing the drain's claim approval and its current version, refused on a drain whose claim is not approved, on one with no recipe version, on a closed drain and on one already autonomous, or an :autonomy-revoked, refused unless the newest of the two is a grant; each entry is written :by :person, both kinds are the person's, and the verb that sets the mode is a person task."
@@ -32,7 +33,7 @@
 
 (Claim trust-is-of-the-claim
   "Autonomy lapses only on a claim change: approving a new claim makes an autonomous drain supervised with no entry written, because its grant cites the older claim, and autonomy then reads as lapsed from it. Approving a new recipe version — every one the person signs off — and a pending proposal leave the mode as it was. A grant from before claims, citing only a recipe version, reads as lapsed from that version."
-  {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-drain/autonomy :reads [reading-drain/autonomy] :kind "guarantee" :source "judged"})
 
 (Claim the-claim-comes-first
   "A drain's claim comes before its recipe: propose-recipe! refuses a drain whose claim is not approved, and each :recipe-proposed cites the claim approval it is a method for."
@@ -48,7 +49,7 @@
 
 (Claim the-claim-places-the-drain
   "drain-standing reads a drain whose envisioned claim waits on the person as :claim-proposed, and one no claim was ever approved for as :claim-owed, before any recipe standing; drain-position answers either whatever recipe proposal is pending."
-  {:evidence "round" :owner drain-standing :reads [drain-standing] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-drain/drain-standing :reads [reading-drain/drain-standing] :kind "guarantee" :source "judged"})
 
 (Claim autonomous-pass-grants-cleared-landings
   "advance!, run by the intake host's drain pass after wakes!, acts only on autonomous drains and withdraws no grant given before one turned supervised. nido may grant a slice of an autonomous drain that the coordinator cleared, that record-workstream's slice-unlandable admits, that has neither landed nor closed and that has fewer than three :landing-granted on the drain. advance! first gives again, under its key, each :landing-granted of an autonomous drain the core holds no outcome for whose slice is still cleared, admitted, unlanded and unclosed; one the core answered, granted or refused, is done. It then grants each slice nido may grant holding no :merge grant: a :landing-granted naming it, then nido's :merge grant keyed by it, whose directive names nido as giver."

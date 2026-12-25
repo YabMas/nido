@@ -12,10 +12,11 @@
      birth), `:cleared` and `:landing-request` (keyed by the slice they name), `:drain-mode` (per
      drain), `:roster` and `:slice-plan` (the drain's starts and plans), `:batch-move` (the instances
      it moved between plans), `:landed` (per workstream);
-     then `:slice-position` is today's `drain/slice-position` over the slice's own cells and those
-     relations joined on slice id, and `:drain-position` today's `drain/drain-position` over the
-     drain's own ledger and its landed slices (`:roster-landed`). Neither reads another
-     workstream's group. `:open-slice` is the slices a drain started that none of `:slice-shut`
+     then `:slice-position` is the pure `reading.drain/slice-position` over the slice's own ledger and
+     units and those relations joined on slice id — the drain's own only while the slice's ledger
+     holds it open (`:slice-in-play`) — and `:drain-position` the pure
+     `reading.drain/drain-placement` over the drain's own ledger. Neither reads another workstream's
+     group. `:open-slice` is the slices a drain started that none of `:slice-shut`
      says are closed: today's `work/open-slice?`, one row per open one.
    - LOOP PROGRESS. `:loop-progress`, the newest :progress record of each loop stream, joined on the
      loop a workstream's review claim names (`:claim-loop`) as `:claim-progress`.
@@ -34,7 +35,8 @@
 
    Every group function that runs today's code runs it inside its group (`nido.proto.readings.group`)."
   (:require [clojure.string :as str]
-            [nido.coordinator.record.drain :as dr]
+            [nido.coordinator.reading.drain :as reading]
+            [nido.coordinator.reading.standing :as standing]
             [nido.coordinator.record.workstream :as ws]
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
@@ -43,8 +45,6 @@
             [nido.proto.readings.vocab :as rv]))
 
 (defn- key-of [project id] (str (name project) "/" id))
-
-(defn- id-of [k] (second (deep/split-key k)))
 
 (defn- live? [live] (boolean (seq live)))
 
@@ -137,13 +137,12 @@
   (drain-rows k live e (fn [k c] {:ws k :seq (:seq c) :instance (:instance c) :from (:from c) :to (:to c)})))
 
 (defn drain-mode
-  "`:drain-mode`: today's `drain/autonomy` of the workstream, over its autonomy, claim approval and
+  "`:drain-mode`: the pure `reading.drain/autonomy` of the workstream, over its autonomy, claim approval and
    recipe entries, while it reads as a workstream — one row for every workstream, so a slice's
    drain reads as one exactly when its row is there."
   [{k :ws} {:keys [live rec e]}]
   (when-let [g (deep/workstream-of k live rec nil e)]
-    (group/run :drain-mode k (:state g) (:digests g) {}
-               #(vector (merge {:ws k} (dr/autonomy (ws/read-ws (:project g) (:id g))))))))
+    [(assoc (reading/autonomy (deep/ledger-of g)) :ws k)]))
 
 (defn landed
   "`:landed`: the workstream stands landed — its ledger holds a :merged, or it is closed done
@@ -165,78 +164,52 @@
     (when (or (seq closed) (and closure (not= :between-phases (:outcome closure))))
       [{:ws k}])))
 
-(defn- batch-here
-  "`ws/slice-batch-here` over the relations about the slice: the instances its plan holds (`rests`)
-   less those whose newest move touching that plan (`moves`, its drain's) took them off it; nil
-   while its drain holds no such plan."
-  [rests moves]
-  (when-let [{n :plan :keys [instances]} (first (vals rests))]
-    (let [off? (reduce (fn [m {:keys [instance from to]}]
-                         (cond (= {:plan n} to) (assoc m instance false)
-                               (= n from)       (assoc m instance true)
-                               :else            m))
-                       {} (sort-by :seq (vals moves)))]
-      (vec (remove off? instances)))))
-
-(defn- slice-unlandable
-  "`ws/slice-unlandable` of slice `w` over the relations about it: the plans its plan rests on
-   (`rests`, from its drain's plan) that no slice standing landed was started from (`siblings`, its
-   drain's landed slices), else whether its newest review of its batch passed — today's reading of
-   its own ledger, against the batch `batch-here` answers it."
-  [w rests siblings]
-  (let [landed-plans (into #{} (map :roster-plan) (vals siblings))
-        unlanded (vec (remove landed-plans (:rests-on (first (vals rests)))))]
-    (cond
-      (seq unlanded)
-      {:reason :rests-unlanded :rests-on unlanded
-       :message (str (:id w) " rests on plans not yet landed: " (str/join ", " unlanded))}
-      (not (ws/slice-review-passed? w))
-      {:reason :not-ready :message (str (:id w) " has not passed its newest review")})))
+(defn slice-closed
+  "`:slice-closed`: the workstream's own ledger closed it for good, as `reading.drain/slice-closed?`
+   reads it — a slice nothing on its drain moves any more. No row for one the core alone closed, one
+   closed :between-phases or one opened again."
+  [{k :ws} {:keys [live status]}]
+  (when (live? live)
+    (when-let [closure (:closure (first (vals status)))]
+      (when (not= :between-phases (:outcome closure))
+        [{:ws k}]))))
 
 (defn slice-position
-  "`:slice-position`: today's `drain/slice-position` of the slice, over its own ledger and core (its
-   units, which its landing grants are read off) and the relations about it — its drain's mode
-   (`:slice-drain-mode`, there exactly when the drain reads as a workstream), the clearances and
-   landing requests naming it that its own drain wrote (another drain's say nothing of where it
-   stands), the plans its plan rests on, the batch that plan holds after its drain's moves and its
-   drain's landed slices. The drain it reads is a stand-in naming the drain: every reading of it is
-   answered from those relations."
+  "`:slice-position`: the pure `reading.drain/slice-position` of the slice, over its own ledger, its
+   units and what its drain says of it as the relations about it hold that (`reading.drain/said-of`'s
+   facts) — its drain's mode (`:slice-drain-mode`, there exactly when the drain reads as a
+   workstream), the clearances and landing requests naming it that its own drain wrote (another
+   drain's say nothing of where it stands), the batch its plan holds after its drain's moves, and
+   the plans that one rests on that none of its drain's landed slices was started from. The four
+   joined from the drain hold no row for a slice its own ledger closed (`:slice-in-play`), whose
+   position asks none of them."
   [{k :ws} {:keys [live rec core ix of mode cleared requests rests moves siblings]}]
   (when-let [s (first (vals of))]
     (when-let [g (deep/workstream-of k live rec core ix)]
-      (let [drain-id (id-of (:drain s))
-            m (first (vals mode))
-            ;; the two relations are keyed by the slice their row names, whichever drain wrote it
+      (let [;; the two relations are keyed by the slice their row names, whichever drain wrote it
             by-its-drain (fn [rows] (filter #(= (:drain s) (:ws %)) (vals rows)))
-            read-ws @#'ws/read-ws
-            mine? (fn [sid] (= sid (:id g)))]
-        (group/run :slice-position k (:state g) (:digests g)
-                   {#'ws/read-ws (fn [p id] (if (= id drain-id)
-                                              (when m {:project p :id id :entries []})
-                                              (read-ws p id)))
-                    #'dr/cleared? (fn [_ sid] (and (mine? sid) (boolean (seq (by-its-drain cleared)))))
-                    #'dr/autonomous? (fn [_] (= :autonomous (:mode m)))
-                    #'dr/landing-requests (fn [_ sid] (if (mine? sid) (vec (sort-by :seq (by-its-drain requests))) []))
-                    #'ws/slice-batch-here (fn [_ _] (batch-here rests moves))
-                    #'ws/slice-unlandable (fn [_ w] (slice-unlandable w rests siblings))}
-                   #(vector {:ws k :position (dr/slice-position (:project g)
-                                                                 (ws/read-ws (:project g) (:id g)))}))))))
+            m    (first (vals mode))
+            plan (when-let [r (first (vals rests))] (assoc r :seq (:plan r)))
+            landed-plans (into #{} (map :roster-plan) (vals siblings))]
+        (group/run :slice-position k (:state g) (:digests g) {}
+                   #(vector {:ws k
+                             :position (reading/slice-position
+                                        (deep/ledger-of g)
+                                        {:units (delay (ws/units (:project g) (:id g)))
+                                         :drain (when m
+                                                  {:cleared?    (boolean (seq (by-its-drain cleared)))
+                                                   :autonomous? (= :autonomous (:mode m))
+                                                   :requests    (count (by-its-drain requests))
+                                                   :batch       (some-> plan (reading/batch-held (sort-by :seq (vals moves))))
+                                                   :unlanded    (reading/rests-unlanded plan landed-plans)})})}))))))
 
 (defn drain-position
-  "`:drain-position`: today's `drain/drain-position` of a drain, over its own ledger and its slices
-   that stand landed (`:roster-landed`), which answer `ws/stands-landed?`."
-  [{k :ws} {:keys [live rec ix landed]}]
+  "`:drain-position`: the pure `reading.drain/drain-placement` of a drain, over its own ledger."
+  [{k :ws} {:keys [live rec ix]}]
   (when-let [g (deep/workstream-of k live rec nil ix)]
-    (when (some #(= :drain (:kind %)) (get-in g [:whole :entries]))
-      (let [landed-ids (into #{} (map (comp id-of :roster-slice)) (vals landed))]
-        (group/run :drain-position k (:state g) (:digests g)
-                   {#'ws/stands-landed? (fn [_ id] (contains? landed-ids id))}
-                   #(let [w (ws/read-ws (:project g) (:id g))]
-                      [{:ws k :position (dr/drain-position (:project g) w)
-                        ;; the records a person may owe a move over, which `placed-by` names
-                        :proposal (:seq (last (dr/pending-proposals w)))
-                        :claim    (:seq (dr/pending-claim w))
-                        :census   (:seq (dr/newest-census w))}]))))))
+    (let [ledger (deep/ledger-of g)]
+      (when (standing/drain? ledger)
+        [(assoc (reading/drain-placement ledger) :ws k)]))))
 
 ;; ── loop progress ────────────────────────────────────────────────────────────
 
@@ -408,15 +381,19 @@
    ;; a slice no row shuts is open, one the core never heard of included
    :open-slice {:anti-join {:left :roster :right :slice-shut :on [[:roster-slice :ws]] :bounded {:left 64}}
                 :key [:ws :seq :roster-slice]}
-   :slice-drain-mode {:join {:left :slice-of :right :drain-mode :on [[:drain :ws]] :bounded {:left 4096}}
+   ;; a slice its own ledger closed follows its drain no more, so what joins the two leaves it out
+   :slice-closed {:group [:ws] :key [:ws] :fn `slice-closed
+                  :reads {:live {:rel :ws-live :bounded 1} :status {:rel :ws-status}}}
+   :slice-in-play {:anti-join {:left :slice-of :right :slice-closed :on [[:ws :ws]]}}
+   :slice-drain-mode {:join {:left :slice-in-play :right :drain-mode :on [[:drain :ws]] :bounded {:left 4096}}
                       :key [:ws :drain]}
-   :slice-rests {:join {:left :slice-of :right :slice-plan :on [[:drain :ws] [:plan :planned]]
+   :slice-rests {:join {:left :slice-in-play :right :slice-plan :on [[:drain :ws] [:plan :planned]]
                         :bounded {:left 4096}}
                  :key [:ws :drain :plan]}
-   :slice-moves {:join {:left :slice-of :right :batch-move :on [[:drain :ws]]
+   :slice-moves {:join {:left :slice-in-play :right :batch-move :on [[:drain :ws]]
                         :bounded {:left 4096 :right 4096}}
                  :key [:ws :seq :drain]}
-   :slice-siblings-landed {:join {:left :slice-of :right :roster-landed :on [[:drain :ws]]
+   :slice-siblings-landed {:join {:left :slice-in-play :right :roster-landed :on [[:drain :ws]]
                                   :bounded {:left 4096 :right 4096}}
                            :key [:ws :seq :drain]}
    :slice-position {:group [:ws] :key [:ws] :fn `slice-position
@@ -430,8 +407,7 @@
                             :siblings {:rel :slice-siblings-landed :bounded 4096}}}
    :drain-position {:group [:ws] :key [:ws] :fn `drain-position
                     :reads {:live {:rel :ws-live :bounded 1} :rec {:rel :ws-record :bounded 1}
-                            :ix {:rel :ledger-index :bounded ix-bound}
-                            :landed {:rel :roster-landed :bounded 4096}}}
+                            :ix {:rel :ledger-index :bounded ix-bound}}}
 
    ;; loop progress
    :loop-progress {:group [:ws] :key [:ws] :reads {:r {:rel :record}}

@@ -41,8 +41,8 @@
    (`nido.proto.readings.bounded-props`). `standing-props` checks standing's relations, stepped
    over generated ledgers, against `of-design` over each whole ledger
    (`nido.proto.readings.standing-props`). `close-props` checks what a workstream was closed for
-   against the core's own state, `clear-props` a slice's clearance and return against
-   `drain/slice-position`, and `slice-props` a drain's open slices against `work/open-slice?`, each
+   against the core's own state, `clear-props` where a slice and its drain stand against
+   `drain/slice-position` and `drain/drain-position`, and `slice-props` a drain's open slices against `work/open-slice?`, each
    over small stores of its own (`nido.proto.readings.close-props`, `nido.proto.readings.clear-props`,
    `nido.proto.readings.slice-props`). `serving :home <copy>` compares, after every fact of the copy,
    which of a Session's Jobs its state says serve with a scan of them (`nido.proto.readings.serving`).

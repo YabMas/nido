@@ -8,13 +8,13 @@
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [slice-brief! wakes!]]
-            [canvas.coordinator.record.drain :refer [batch-held census-of exit-holds?]]
-            [canvas.coordinator.record.workstream :refer [slice-review-passed?]]
+            [canvas.coordinator.reading.drain :as reading-drain]
+            [canvas.coordinator.record.drain :refer [census-of]]
             [canvas.tasks.nido-envision :refer [review-cmd]]))
 
 (Claim moves-take-instances-off-a-batch
   "batch-held answers a plan's instances, in its order, less exactly those whose newest :moved entry touching that plan took them off it — to another batch, the closing batch or out of every batch, wherever the move sends them; a later move back onto the plan holds the instance again, and a move off another plan, or naming another instance, takes nothing off."
-  {:evidence "test" :owner batch-held :reads [batch-held] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/batch-held :reads [reading-drain/batch-held] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-is-judged-on-its-batch
   "The implementation review of a drain slice holds it to exactly what batch-held answers for its plan, passed as :must-hold, so each must hold at the slice's tip, or have left its role as a-stale-instance-is-reported describes, and none is excused as failing on main too; its :review cites that plan and those instances."
@@ -22,7 +22,7 @@
 
 (Claim a-slice-is-ready-when-its-batch-held
   "slice-review-passed? reads a slice ready only on its newest :review citing a batch, clean or converged, whose instances cover every instance its batch holds now: a move off the batch leaves the pass standing, a move onto it does not, and a newer recipe version moves nothing."
-  {:evidence "test" :owner slice-review-passed? :reads [slice-review-passed?] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/slice-review-passed? :reads [reading-drain/slice-review-passed?] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-is-briefed-on-its-batch
   "slice-brief! lists exactly what batch-held answers for the slice's plan — each instance with its element and its generic's statement — beside the recipe verbatim, and names the instances moved off it as not the slice's."
@@ -34,7 +34,7 @@
 
 (Claim an-unbatched-instance-keeps-the-drain-open
   "A due instance in no started batch — unbatched, a new match among them, or one moved out of every batch — stays due in the drain's reading, so exit-holds? does not hold while one exists."
-  {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/exit-holds? :reads [reading-drain/exit-holds?] :kind "guarantee" :source "judged"})
 
 (Claim a-stale-instance-is-reported
   "A slice's must-hold claim the tip reading no longer produces is routed to the slice's agent as :stale, never dropped, so the review is not clear while one is — unless it is an instance whose generic the tip reading still states: that one left its role, because the slice took its player out of what the generic is about, and route answers it as :left-role, owed by nobody, for the drain to read on main once the slice lands."
@@ -42,7 +42,7 @@
 
 (Claim an-unbound-instance-keeps-the-drain-open
   "exit-holds? does not hold while the newest census names an instance unbound — one that left its role while holding, and that census-of does not name absent — so a drain whose role's description lost a player because it was fixed cannot exit until the role is restated or the instance disputed."
-  {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/exit-holds? :reads [reading-drain/exit-holds?] :kind "guarantee" :source "judged"})
 
 (Claim an-absent-instance-holds-no-drain-open
   "census-of names an instance that left its role while holding under :absent, and not under :unbound, exactly when the reading says both that its element is absent from the model and that it was taken over the project's whole code; an instance whose element is present or unread, or of which the reading says neither, stays :unbound."

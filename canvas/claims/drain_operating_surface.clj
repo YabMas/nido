@@ -9,7 +9,8 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [claim-landing land! lane-drain reject!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
-            [canvas.coordinator.record.drain :refer [drain-position drain-standing misfits proposals recipes record-census! reject-proposal! slice-position]]
+            [canvas.coordinator.reading.drain :as reading-drain]
+            [canvas.coordinator.record.drain :refer [misfits proposals recipes record-census! reject-proposal!]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.source.drain :refer [source-drain Reading last-poll next-start take-census!]]
@@ -21,7 +22,7 @@
 
 (Claim one-reading-of-drain-and-slice-positions
   "drain-position, drain-standing and slice-position are the one reading of where a drain and a slice stand on their recipes, by which lane-pipeline places a drain and a slice and which view-drains shows."
-  {:evidence "round" :owner canvas.coordinator.record.drain/record-drain :reads [drain-position drain-standing slice-position] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reading-drain/reading-drain :reads [reading-drain/drain-position reading-drain/drain-standing reading-drain/slice-position] :kind "guarantee" :source "judged"})
 
 (Claim slice-column-follows-its-position
   "Each slice in view-drains' value sits in exactly one board column, read from its slice-position, whether the core holds a landing on it, and whether it stands landed: :landed once landed; else :closed once its workstream is closed (a slice closed without landing, given up on); else :landing while its landing is under way (record-drain's landing-grants: a :merge grant held whose landing has not failed) or at :slice-landing; else :awaiting-land at :slice-cleared or :slice-autonomous; :ready-to-clear at :slice-reviewed; :in-review at :slice-implemented; :building at :slice-started or :implementing. An open plan is a :planned card. A slice is in flight while its column is neither :landed nor :closed. A slice at :slice-implemented never reads as started or building, and a closed slice never sits under a working column."

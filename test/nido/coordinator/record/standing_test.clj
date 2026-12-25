@@ -688,7 +688,7 @@
 (deftest proceeding-is-the-newest-decision-naming-the-design
   (let [decisions (atom [])]
     (with-redefs [ws/read-ws   (fn [_ id] {:id id :entries (vec (map-indexed (fn [i _] {:seq (inc i) :kind :design-decision}) @decisions))})
-                  entry/parsed (fn [_ n] (some-> (get @decisions (dec n)) (assoc :seq n)))]
+                  entry/parsed-row (fn [_ {n :seq}] (some-> (get @decisions (dec n)) (assoc :seq n)))]
       (is (false? (standing/proceeding? :brian "ws-1" 5)) "no round named it")
       (reset! decisions [{:design-seq 5 :recommend :proceed}])
       (is (true? (standing/proceeding? :brian "ws-1" 5)))

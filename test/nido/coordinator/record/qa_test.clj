@@ -342,8 +342,8 @@
             d     (designed! add!)
             r     #(qa-reading id true)
             lose  (fn [lost f]
-                    (let [orig entry/parsed]
-                      (with-redefs [entry/parsed (fn [w n] (when-not (contains? lost n) (orig w n)))]
+                    (let [orig @#'entry/parsed-row]
+                      (with-redefs [entry/parsed-row (fn [w row] (when-not (contains? lost (:seq row)) (orig w row)))]
                         (f))))]
         (build! add! d)
         (let [p1 (add! :qa-plan (product-plan d))

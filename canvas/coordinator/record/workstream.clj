@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.reading.drain :as reading-drain]
             [canvas.coordinator.reading.goals :as goals]
             [canvas.coordinator.reading.ledger :as reading-ledger]
             [canvas.coordinator.reading.standing :as standing-reading]
@@ -348,17 +349,22 @@
     "Whether a workstream stands landed: its ledger holds a :merged, or it is closed done. The one landed reading of a slice."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :any]] :any]
      :delegates [read-ws]})
+  (Operation said-by-drain
+    "What a slice's drain says of it, each worked out when asked, or nil when it is no slice or its
+     drain cannot be read."
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] [:maybe :map]]
+     :delegates [read-ws stands-landed? reading-drain/slice-birth reading-drain/said-of]})
   (Operation slice-review-passed?
-    "Whether a slice's newest review citing the recipe version it runs under passed — :clean or
-     :converged. A newer unresolved review withdraws an older pass. The one reading of a slice's
-     readiness."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    "Whether a slice's newest review of its batch passed, against the batch as it holds it now. A
+     newer unresolved review withdraws an older pass. The one reading of a slice's readiness."
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [said-by-drain reading-drain/slice-review-passed?]})
   (Operation slice-unlandable
     "Why a slice may not land yet — a plan its plan rests on not started as a landed slice
      (:rests-unlanded), else its review not passed (:not-ready) — or nil. The one predicate of a
      slice being landable: its landing's append, lane-drain's ask and the pre-push gate read it."
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]
-     :delegates [read-ws slice-review-passed?]})
+     :delegates [said-by-drain reading-drain/slice-unlandable]})
   (Operation holding-ledger
     "Answer a function of the workstream read under its append lock — the lock every append holds — so what it decides from that read stays true while it runs."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat Workstream] :any]]] :any]

@@ -7,6 +7,7 @@
   (:require [fukan.common.vocab.code.stratum :refer [Stratum]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.report.model :refer [report-model]]
+            [canvas.coordinator.reading.drain :refer [reading-drain]]
             [canvas.coordinator.reading.establish :refer [reading-establish]]
             [canvas.coordinator.reading.goals :refer [reading-goals]]
             [canvas.coordinator.reading.ledger :refer [reading-ledger]]
@@ -65,9 +66,10 @@
 (Stratum record-readings
   "What a workstream's ledger says, derived from the ledger handed over and from nothing else: its
    cut into generations, whether the records in it still hold, which goal each serves, where
-   the work it records is and which phase of its plan it is in. No reading here fetches."
+   the work it records is, which phase of its plan it is in and where a drain and its slices stand on
+   their recipes. No reading here fetches."
   {:provided-by [reading-ledger reading-standing reading-goals reading-establish reading-reentry
-                 reading-pipeline reading-phase]
+                 reading-pipeline reading-phase reading-drain]
    :rests-on    [record-model record-vocabulary]})
 
 (declare core-commit core-rules job-launch job-client)
@@ -85,13 +87,12 @@
    premises it rests on are confirmed — a baseline verified, a goal live — and what stops it, with
    the seqs that decide it. The one reading of what a retraction unseats. And what a drain's
    records say now — every reading record-drain's interface offers of a drain — and a slice's
-   drain and recipe version, and whether its landing is under way, joined from its units, and a
-   drain's position, joined from whether its slices stand landed. And
+   drain and recipe version, and whether its landing is under way, joined from its units. And
    what an Establish workstream's records say — every reading record-establish's interface offers
    of an Establish workstream."
   {:provided-by [record-standing record-drain record-establish]
-   ;; record-readings directly: standing is derived there, and answered here over the ledger it
-   ;; fetches.
+   ;; record-readings directly: standing, and where a drain and a slice stand, are derived there and
+   ;; answered here over the ledgers it fetches.
    :rests-on    [ledger record-readings record-vocabulary]})
 
 (Stratum workstream-position

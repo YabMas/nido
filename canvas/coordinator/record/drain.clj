@@ -3,19 +3,19 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.drain :as reading]
             [canvas.coordinator.reading.standing :as standing-reading]
+            [canvas.coordinator.record.workstream :as workstream]
             [fukan.common.typing.malli]))
 
 (Module record-drain
   "A drain's records: its charter, recipe versions, census readings, slice plans, slice roster, misfits and
    their answers, clearances and returns, residue items and their dispositions, open escalations, its mode and
    nido's landing grants under it, and exit observation, all on the drain's ledger, and each
-   slice's birth and rebase entries naming its drain and recipe version. Two positions join more
-   than these records: drain-position joins the drain's mode with whether its slices stand landed,
-   as record-workstream's stands-landed? reads it; slice-position joins the mode with whether the
-   slice's landing is under way, read off the slice's units as record-workstream gives them, which
-   is the core's grant and whether its landing failed. They are joined here, not composed by a
-   caller, because each position is the one reading lane-pipeline places by, view-drains shows and
+   slice's birth and rebase entries naming its drain and recipe version. Where a drain and
+   a slice stand is reading-drain's to say, handed the ledgers here: a slice's joins its own records
+   with what its drain says of it and its units as record-workstream gives them, the core's grant and
+   whether its landing failed. They are joined here, not composed by a caller, because each position is the one reading lane-pipeline places by, view-drains shows and
    coordinator-work's waits key on; a caller composing it would be a second derivation of it.
 
    READ, NEVER STORED. A workstream is a drain because its ledger holds a :drain birth entry, a
@@ -32,7 +32,8 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:approval :any]] :any]})
   (Operation pending-claim
     "The drain's claim waiting on the person: its newest :design entry stating :establishes written after its newest claim approval (or with none), stamped with :seq, or nil."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/pending-claim]})
   (Operation stated-generics
     "The generics a :design entry's own delta states, or nil when it states none: what approving a claim a held design takes needs."
     {:signature [:=> [:catn [:d [:maybe :map]]] [:maybe [:sequential :any]]]})
@@ -51,7 +52,8 @@
                  [:=> [:catn [:reading :map] [:holders [:sequential :string]] [:approved-at [:maybe :int]]] :map]]})
   (Operation claim-approval
     "The drain's newest :claim-approved, stamped with :seq, or nil while none is."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/claim-approval]})
   (Operation censuses
     "Every census reading, oldest first."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -63,13 +65,15 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:slice-ws-id :any]] :any]})
   (Operation cleared?
     "Whether the slice `slice-ws-id` stands cleared."
-    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]}
+    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]
+     :delegates [reading/cleared?]}
     (Claim a-return-withdraws-the-clearance
       "cleared? answers a slice cleared exactly when its drain's ledger holds a :slice-cleared of it and no :slice-returned of it newer than the newest of those: a return withdraws every clearance given before it, and a clearance given after it stands."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation standing-returns
     "The :slice-returned entries of a slice newer than its newest clearance, oldest first."
-    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]})
+    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]
+     :delegates [reading/standing-returns]})
   (Operation unreturnable
     "Why a slice of drain `w` may not be returned to its conductor now, or nil when it may."
     {:signature [:=> [:catn [:project :project/id] [:w :any] [:slice-ws-id :any]] [:maybe :string]]}
@@ -94,7 +98,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation newest-census
     "The newest census reading citing the current recipe, or nil."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/newest-census]})
   (Operation observe-exit!
     "The exit observed against the newest census under the current recipe, which must read zero — every instance of the claim live on main, or exempt (exit-holds?) — `by` the person, or by nido closing a drain that is autonomous, refused on a supervised one. A drain owing a graduation (graduation-owed) is refused unless `graduated` names the commit that made it, and one owing none is refused a `graduated`; the observation names the graduation commit, given or recorded. A given commit settles only the generics `checked` says the lane checked it replaces. Answers the :exit-observed seq."
     {:signature [:function
@@ -109,7 +114,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation graduation-owed
     "The computed generics the drain's exit owes a graduation to a law for (D9), sorted: every generic a census since its newest claim approval read computed. Only a canvas drain — its claim approved by the canvas commit that landed it — owes one; none once a :graduated since that approval records it."
-    {:signature [:=> [:catn [:w :any]] [:vector :string]]})
+    {:signature [:=> [:catn [:w :any]] [:vector :string]]
+     :delegates [reading/graduation-owed]})
   (Operation record-graduation!
     "The coordinator's :graduated: the canvas-only commit on main naming the drain that replaced each computed generic it owes a graduation for with a law, which the lane has checked, and those generics — only those `checked` names, when given, since the ledger may move between the lane's reading and this one. Refuses a closed drain and one owing none. Answers its seq."
     {:signature [:function
@@ -129,7 +135,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation pending-proposals
     "The proposals no approval has taken — newer than the current recipe, none approved since."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/pending-proposals]})
   (Operation plan-slice!
     "The coordinator's :slice-planned: a batch of the drain's due instances — or the drain's graduation, whose batch is the graduation claim of each generic it owes one for, refused when it owes none. Refuses one planned from any census but the newest citing the current recipe, naming an instance that census does not read due, resting on anything but a plan of this drain, or replacing a plan that is not open. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
@@ -144,7 +151,8 @@
     {:signature [:=> [:catn [:project :project/id] [:slice-ws-id :any]] :any]})
   (Operation recipe
     "The drain's current recipe — its newest :recipe entry, stamped with :seq — or nil."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/recipe]})
   (Operation record-census!
     "nido's census reading (census-of) under the recipe it cites, which must be the current one. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
@@ -162,7 +170,8 @@
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation batch-held
     "The instances plan `plan`'s batch still holds: its instances, in its order, less exactly those a move took off it, wherever the move sent them. The one reading of a slice's scope: its brief, its review's must-hold and its readiness read it."
-    {:signature [:=> [:catn [:w :any] [:plan :any]] [:vector :string]]})
+    {:signature [:=> [:catn [:w :any] [:plan :any]] [:vector :string]]
+     :delegates [reading/batch-held]})
   (Operation moved-to
     "Each moved instance's newest destination — a plan, :closing or :out."
     {:signature [:=> [:catn [:w :any]] [:map-of :string :any]]})
@@ -180,10 +189,12 @@
     {:signature [:function [:=> [:catn [:w :any]] [:vector :string]] [:=> [:catn [:w :any] [:since :int]] [:vector :string]]]})
   (Operation exit-holds?
     "Whether the drain's exit holds: its newest census under the current recipe reads zero — every instance of its claim live on main, or exempt — and names no instance unbound. The one reading of a drain's exit."
-    {:signature [:=> [:catn [:w :any]] :boolean]})
+    {:signature [:=> [:catn [:w :any]] :boolean]
+     :delegates [reading/exit-holds?]})
   (Operation slice-birth
     "The slice's :slice birth entry — its drain, starting recipe version and plan — or nil."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/slice-birth]})
   (Operation slice-version
     "The recipe version a slice runs under: the newest of its birth's and its :slice-rebased entries' recipe seqs. nil for a workstream that is no slice."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -205,28 +216,37 @@
     {:signature [:=> [:catn [:w :any] [:plan-seq :any]] :any]})
   (Operation version
     "The drain's recipe version: the seq of its newest :recipe entry, or nil while it has none."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/version]})
   (Operation landing-outcome
     "How a slice landing Run ended, read from its slice's own records — never the merge lane's ticket ledger: :done once the slice stands landed, or once /drive-home reported its phase :complete; :awaiting-review, a failed landing, otherwise and for a turn that could not start or ran past its budget. The one reading of a landing Run's outcome."
     {:signature [:=> [:catn [:run :any] [:result :any]] :keyword]})
   (Operation withdraw-plan!
     "The coordinator withdrawing an open plan. Answers the entry's seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:plan-seq :any] [:why :any]] :any]})
+  (Operation drain-placement
+    "What places drain `w` on its recipe: its position, with the seqs of the records a person may owe a move over."
+    {:signature [:=> [:catn [:w :any]] :map]
+     :delegates [reading/drain-placement]})
   (Operation drain-position
     "Where drain `w` stands on the drain recipe — its drain-standing while that is :claim-proposed or :claim-owed, whatever proposal is pending; else :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous, its exit holds (exit-holds?) and it owes no graduation (graduation-owed); otherwise its drain-standing. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
-    {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]})
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]
+     :delegates [reading/drain-position]})
   (Operation drain-standing
     "Where drain `w` stands beneath its pending proposals — :claim-proposed while pending-claim answers a claim, else :claim-owed while no claim-approval is, else :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."
-    {:signature [:=> [:catn [:w :any]] :keyword]})
+    {:signature [:=> [:catn [:w :any]] :keyword]
+     :delegates [reading/drain-standing]})
   (Operation slice-position
-    "Where slice `w` stands on the slice recipe, the first case that holds deciding: :slice-landing while its landing is under way, as landing-grants reads it from the slice's units; else :slice-autonomous when its drain cleared it, is autonomous, holds fewer than three :landing-granted for it and record-workstream's slice-unlandable admits it; else :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started, off its records and its drain's. It joins those records and the drain's mode with the slice's units. The one reading of it: lane-pipeline places a slice by it, view-drains shows it and coordinator-work's :landing-under-way and :drain-pass waits key on it."
-    {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]})
+    "Where slice `w` stands on the slice recipe, the first case that holds deciding: :slice-closed once its own ledger closed it for good, whatever its drain does; else :slice-landing while its landing is under way, as landing-grants reads it from the slice's units; else :slice-autonomous when its drain cleared it, is autonomous, holds fewer than three :landing-granted for it and record-workstream's slice-unlandable admits it; else :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started, off its records and its drain's. It joins those records and the drain's mode with the slice's units. The one reading of it: lane-pipeline places a slice by it, view-drains shows it and coordinator-work's :landing-under-way and :drain-pass waits key on it."
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]
+     :delegates [reading/slice-position workstream/said-by-drain workstream/units]})
   (Operation recipes
     "Every :recipe entry, oldest first — each version of the drain's recipe, with the proposal it approved."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation proposals
     "Every recipe proposal, oldest first, each marked with how it stands: :approved (a :recipe cites it), :rejected (a :recipe-rejected cites it, with its reason), :pending, or :passed-over (older than the current recipe and neither)."
-    {:signature [:=> [:catn [:w :any]] :any]})
+    {:signature [:=> [:catn [:w :any]] :any]
+     :delegates [reading/proposals]})
   (Operation misfits
     "Every misfit, oldest first, each with the answer that answered it, or none."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -235,7 +255,8 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq :any] [:reason :any]] :any]})
   (Operation autonomy
     "Drain `w`'s mode, read off its ledger alone: autonomous — on claim c, running its current recipe version — while the newest of its :autonomy-granted and :autonomy-revoked entries is a grant citing claim c, c is its claim-approval and it has a recipe version; otherwise supervised — lapsed from the claim a grant cites when a newer claim was approved since, or from the recipe version a grant from before claims cites. A drain with neither entry is supervised."
-    {:signature [:=> [:catn [:w :any]] :map]})
+    {:signature [:=> [:catn [:w :any]] :map]
+     :delegates [reading/autonomy]})
   (Operation grant-autonomy!
     "The person's grant of autonomy: an :autonomy-granted citing the drain's claim approval as :claim and the recipe version it runs as :recipe. Refuses a drain whose claim is not approved, one with no version, a closed drain, and one already autonomous. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})

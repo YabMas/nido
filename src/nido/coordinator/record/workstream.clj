@@ -17,6 +17,7 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [malli.core :as m]
+   [nido.coordinator.reading.drain :as reading-drain]
    [nido.coordinator.reading.goals :as goals]
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.pipeline :as pipeline-reading]
@@ -1760,67 +1761,31 @@
   (boolean (or (:closed? (core-state project ws-id))
                (some-> (read-ws project ws-id) closure))))
 
-(defn- slice-batch-here
-  "The instances slice `w`'s batch holds now: its plan's instances on its drain's ledger, less those
-   whose newest :moved entry touching that plan took them off it — read here, off the drain's ledger, because this stratum sits
-   below the drain's own readings (record-drain's `batch-held` is the same reading). nil when its
-   drain or plan cannot be read."
-  [project birth]
-  (when-let [d (some->> (:drain birth) (read-ws project))]
-    (let [n    (:plan birth)
-          plan (some->> (:entries d) (filter #(= n (:seq %))) first :seq (read-entry-at d))
-          last (reduce (fn [m e]
-                         (let [mv (read-entry-at d (:seq e))]
-                           (cond
-                             (= {:plan n} (:to mv)) (assoc m (:instance mv) :on)
-                             (= n (:from mv))       (assoc m (:instance mv) :off)
-                             :else                  m)))
-                       {} (filter #(= :moved (:kind %)) (:entries d)))]
-      (when plan (vec (remove #(= :off (last %)) (:instances plan)))))))
+(defn ^{:malli/schema [:=> [:cat :project/id :any] [:maybe :map]]}
+  said-by-drain
+  "What the drain of slice `w` of `project` says of it, each a delay (`reading.drain/said-of`), or nil
+   when `w` is no slice or its drain cannot be read. Read here, because this stratum sits below the
+   drain's own records."
+  [project w]
+  (let [{:keys [drain plan]} (reading-drain/slice-birth (entry/ledger-of (:project w) (:id w) w))]
+    (when-let [d (some->> drain (read-ws project))]
+      (reading-drain/said-of (entry/ledger-of project (:id d) d) (:id w) plan #(stands-landed? project %)))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slice-review-passed?
-  "Whether slice `w`'s NEWEST :review of its batch (`{:batch {:plan p :instances [...]}}`) passed:
-   its status :clean or :converged, and the instances it held the slice to cover every instance
-   the batch holds now (`slice-batch-here`). A move off the batch leaves a pass standing; a move
-   onto it adds an instance no review held the slice to, so it is reviewed again; a newer recipe
-   version is method under the same claim, and moves nothing. A newer review that ended unresolved
-   withdraws an older pass; one that cites no batch judged the slice against nothing. The one
-   reading of a slice's readiness: the pipeline's position, lane-drain's landing and every
-   landing's record read it."
+  "Whether slice `w`'s NEWEST :review of its batch passed, against the batch as it holds it now
+   (`reading.drain/slice-review-passed?`). The one reading of a slice's readiness: the pipeline's
+   position, lane-drain's landing and every landing's record read it."
   [w]
-  (when-let [birth (some->> (first (filter #(= :slice (:kind %)) (:entries w))) :seq (read-entry-at w))]
-    (let [r    (last (filter :batch (keep #(read-entry-at w (:seq %))
-                                          (filter #(= :review (:kind %)) (:entries w)))))
-          held (slice-batch-here (:project w) birth)]
-      (boolean (and r held
-                    (#{:clean :converged} (:status r))
-                    (every? (set (get-in r [:batch :instances])) held))))))
+  (reading-drain/slice-review-passed? (entry/ledger-of (:project w) (:id w) w) (some-> (:batch (said-by-drain (:project w) w)) deref)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   slice-unlandable
-  "Why slice `w` of `project` may not land yet, or nil when it may (nil for a workstream that is no
-   slice): {:reason :rests-unlanded :rests-on [plan …]} while a plan its plan rests on (`:rests-on`,
-   on its drain) was not started as a slice that stands landed, else {:reason :not-ready} until
-   `slice-review-passed?` — each with :message. The one predicate of a slice being landable: the
-   append of its landing, lane-drain's ask for one and the pre-push landing gate all read it."
+  "Why slice `w` of `project` may not land yet, with :message, or nil when it may
+   (`reading.drain/slice-unlandable`). The one predicate of a slice being landable: the append of its
+   landing, lane-drain's ask for one and the pre-push landing gate all read it."
   [project w]
-  (when-let [birth (some->> (first (filter #(= :slice (:kind %)) (:entries w))) :seq (read-entry-at w))]
-    (let [d        (some->> (:drain birth) (read-ws project))
-          plan     (some->> (:plan birth) (read-entry-at d))
-          started  (into {} (keep #(when (= :slice-started (:kind %))
-                                     (let [e (read-entry-at d (:seq %))] [(:plan e) (:ws-id e)])))
-                         (:entries d))
-          unlanded (vec (remove #(some->> (started %) (stands-landed? project)) (:rests-on plan)))]
-      (cond
-        (seq unlanded)
-        {:reason :rests-unlanded :rests-on unlanded
-         :message (str (:id w) " rests on plans not yet landed: " (str/join ", " unlanded))}
-        (not (slice-review-passed? w))
-        {:reason :not-ready
-         :message (str (:id w) " has not passed a review of its batch as it holds it now"
-                       (when-let [held (slice-batch-here project birth)]
-                         (str " (" (str/join ", " held) ")")))}))))
+  (reading-drain/slice-unlandable (entry/ledger-of (:project w) (:id w) w) (said-by-drain project w)))
 
 (defn- check-slice-landing!
   "A drain's slice is landed only when `slice-unlandable` answers nil: a :merged, or a :closed

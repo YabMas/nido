@@ -20,6 +20,7 @@
  :readings
  {:ws-state {:roots [nido.core.fold nido.core.domain nido.core.job nido.core.policy]}
   :board    {:roots [nido.coordinator.reading.board]}
+  :drain    {:roots [nido.coordinator.reading.drain]}
   :parse    {:roots [nido.coordinator.report]}
   :standing {:roots [nido.coordinator.reading.standing]}
   :pipeline {:roots [nido.coordinator.reading.pipeline]}}}

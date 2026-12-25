@@ -10,7 +10,7 @@
             [canvas.coordinator.reading.board :as board]
             [canvas.coordinator.lane.drain :refer [land!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline status]]
-            [canvas.coordinator.record.drain :refer [slice-position]]
+            [canvas.coordinator.reading.drain :as reading-drain]
             [canvas.coordinator.reading.activity :refer [of]]
             [canvas.coordinator.work :refer [coordinator-work core-resolve! read-gates]]))
 
@@ -20,7 +20,7 @@
 
 (Claim reviewed-slice-owes-the-persons-land-placement
   "slice-position places a slice at :slice-reviewed or :slice-cleared only while its landing is not under way and, once cleared, only while its drain is supervised, nido's three landing requests on it are spent, or slice-unlandable refuses it — as [positions-owed-by-mode] (canvas.claims.drain-autonomy) says; a slice whose held :merge grant's landing failed is placed there again on those same terms, by the order [granted-slice-is-the-seats] states."
-  {:evidence "test" :owner canvas.coordinator.record.drain/record-drain :reads [slice-position canvas.coordinator.record.drain/record-drain] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/slice-position :reads [reading-drain/slice-position] :kind "guarantee" :source "judged"})
 
 (Claim a-slice-runs-a-recipe
   "status reads a slice :activated? true unless its own ledger's newer :activated/:deactivated entry is :deactivated: the slice recipe runs on it from its start. Any other workstream reads :activated? exactly as its own ledger's newer :activated/:deactivated entry says."
@@ -48,7 +48,7 @@
 
 (Claim granted-slice-is-the-seats
   "slice-position places a slice neither landed nor closed by one order, the first case that holds deciding: while its landing is under way — the person's grant or nido's, its landing not failed — at :slice-landing, the seat's move on its conductor's direction, owed by the agent and no landing; else, a cleared slice on an autonomous drain with fewer than three of nido's landing requests that slice-unlandable admits, at :slice-autonomous, nido's drain pass's move; else at the slice's other positions."
-  {:evidence "test" :owner slice-position :reads [slice-position] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner reading-drain/slice-position :reads [reading-drain/slice-position] :kind "guarantee" :source "judged"})
 
 (Claim granted-slice-is-the-seats-placed-by-work
   "A slice's held :merge grant never re-places it: with-status places a slice where slice-position does, never at :land-granted, and its observation carries a deliberate wait — :landing-under-way at :slice-landing, :drain-pass at :slice-autonomous — so neither reads stalled and neither is carded for the position it is at: what still brings one to Needs you is a question the core holds open, or a failure only the person clears."

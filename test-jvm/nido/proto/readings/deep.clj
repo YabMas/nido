@@ -20,7 +20,7 @@
    - the cross-workstream readings R3 declares (`nido.proto.readings.across`): a drain's or a
      slice's position (`:drain-position`, `:slice-position`), a drain's open slices
      (`:open-slice`) and the claim's loop progress (`:claim-progress`), which answer
-     `drain/drain-position`, `drain/slice-position`, `work/open-slice?` and the activity reading's
+     `drain/drain-placement`, `drain/slice-position`, `work/open-slice?` and the activity reading's
      progress;
    - the discard rule (`:ws-live`): a stream that does not read as a workstream answers nothing,
      as `ws/read-ws` answers nil for it.
@@ -102,8 +102,8 @@
              ;; a drain's and a slice's positions, from the relations R3 declares across groups
              #'dr/slice-position (let [orig @#'dr/slice-position]
                                    (fn [p w] (if (= (:id w) (:id g)) (:position (first (vals slice-pos))) (orig p w))))
-             #'dr/drain-position (let [orig @#'dr/drain-position]
-                                   (fn [p w] (if (= (:id w) (:id g)) (:position (first (vals drain-pos))) (orig p w))))}
+             #'dr/drain-placement (let [orig @#'dr/drain-placement]
+                                    (fn [w] (if (= (:id w) (:id g)) (dissoc (first (vals drain-pos)) :ws) (orig w))))}
       standing (assoc #'st/of-design
                       (fn [p id d] (if (and (mine? p id) (contains? designs (:seq d)))
                                      (get designs (:seq d))
@@ -189,7 +189,7 @@
 
 ;; ── pipeline/of and pipeline/status ──────────────────────────────────────────
 
-(defn- ledger-of
+(defn ledger-of
   "The ledger of group workstream `g` as a pure reading is handed it, each entry the parse of the
    content its digest names."
   [g]

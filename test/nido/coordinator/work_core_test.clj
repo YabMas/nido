@@ -785,7 +785,7 @@
   (doseq [[at place] [[:slice-landing #(as-slice-at :slice-landing %)]
                       [:slice-autonomous #(as-slice-at :slice-autonomous %)]
                       [:drain-closing #(with-redefs [nido.coordinator.record.drain/drain?          (constantly true)
-                                                     nido.coordinator.record.drain/drain-position (constantly :drain-closing)
+                                                     nido.coordinator.record.drain/drain-placement (constantly {:position :drain-closing})
                                                      nido.coordinator.record.drain/slices         (constantly [])]
                                          (%))]]]
     (with-ws

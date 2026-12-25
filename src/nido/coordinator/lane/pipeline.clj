@@ -672,16 +672,11 @@
 
 (defn- recipe-position
   "Where drain or slice `w` stands on its own recipe, as `reading/of` is handed it, or nil for every
-   other workstream, which the standard arc places — read by record-drain's `drain-position` and
-   `slice-position`, the one reading of each, with the seqs of the drain records a person may owe a
-   move over: the proposal pending approval, the claim awaiting it, the newest census under the
-   current recipe."
+   other workstream, which the standard arc places: a drain's `drain/drain-placement`, a
+   slice's `drain/slice-position`."
   [project w]
   (cond
-    (drain/drain? w) {:position (drain/drain-position project w)
-                      :proposal (:seq (last (drain/pending-proposals w)))
-                      :claim    (:seq (drain/pending-claim w))
-                      :census   (:seq (drain/newest-census w))}
+    (drain/drain? w) (drain/drain-placement w)
     (drain/slice? w) {:position (drain/slice-position project w)}))
 
 (defn- held

@@ -87,7 +87,7 @@
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]})
   (Operation of "Where a workstream stands and what should happen to it next."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
-     :delegates [reading/of ledger/read-by reading-standing/governing-design standing/of-design drain/drain-position drain/slice-position
+     :delegates [reading/of ledger/read-by reading-standing/governing-design standing/of-design drain/drain-placement drain/slice-position
                  workstream/read-ws workstream/recipe-binding workstream/sessions]})
   (Operation owed-by
     "Who owes a position's next move, by its mode: what a row reads off the one position it is

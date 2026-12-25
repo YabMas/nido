@@ -37,6 +37,7 @@
             [canvas.coordinator.reading.activity :as coordinator-reading-activity]
             [canvas.coordinator.reading.board :as coordinator-reading-board]
             [canvas.coordinator.reading.card :as coordinator-reading-card]
+            [canvas.coordinator.reading.drain :as coordinator-reading-drain]
             [canvas.coordinator.reading.establish :as coordinator-reading-establish]
             [canvas.coordinator.reading.goals :as coordinator-reading-goals]
             [canvas.coordinator.reading.ledger :as coordinator-reading-ledger]
@@ -237,6 +238,7 @@
             coordinator-reading-activity/reading-activity
             coordinator-reading-board/reading-board
             coordinator-reading-card/reading-card
+            coordinator-reading-drain/reading-drain
             coordinator-reading-establish/reading-establish
             coordinator-reading-goals/reading-goals
             coordinator-reading-ledger/reading-ledger

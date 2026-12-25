@@ -8,6 +8,7 @@
    [nido.coordinator.lane.drain :as lane]
    [nido.platform.core :as core]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
@@ -556,7 +557,7 @@
                 (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))))
                 (is (refused? #(drain/revoke-autonomy! p d)) "revoked already"))))
           (testing "a grant from before claims, citing only a recipe, has lapsed"
-            (with-redefs [ws/entry-at-seq (fn [_ _ _] {:format :autonomy-granted :recipe 3 :by :person})]
+            (with-redefs [entry/parsed-row (fn [_ row] {:format :autonomy-granted :recipe 3 :by :person :seq (:seq row)})]
               (is (= {:mode :supervised :lapsed-from 3}
                      (drain/autonomy {:project p :id "ws-old" :entries [{:seq 1 :kind :autonomy-granted}]})))))
           (testing "a closed drain is granted nothing"

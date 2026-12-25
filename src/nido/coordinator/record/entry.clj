@@ -86,5 +86,7 @@
    workstream), as a pure reading is handed it: each entry `parsed`, and its `text`, as the reading
    asks for it."
   [project ws-id w]
-  (-> (ledger/read-by project ws-id (when w (vec (:entries w))) #(parsed w %))
-      (ledger/with-text #(text w %))))
+  ;; by seq, so a reading folding a long ledger looks no entry's row up along it
+  (let [rows (delay (into {} (map (juxt :seq identity)) (:entries w)))]
+    (-> (ledger/read-by project ws-id (when w (vec (:entries w))) #(some->> (get @rows %) (parsed-row w)))
+        (ledger/with-text #(text w %)))))

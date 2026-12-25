@@ -5,7 +5,8 @@
    and its exit observation — all on the drain's ledger — and each slice's birth and
    rebase entries naming its drain and recipe version. One reading joins more than the drain's
    ledger: whether a slice's landing is under way (`landing-grants`), read off the slice's units as
-   record-workstream gives them from the core.
+   record-workstream gives them from the core. Where a drain and a slice stand is reading-drain's to
+   say; what is here hands it the ledgers.
 
    READ, NEVER STORED. A workstream is a drain because its ledger holds a :drain birth entry, a
    slice because its ledger holds a :slice one. The recipe version is the seq of the :recipe entry.
@@ -17,11 +18,11 @@
    for an append — the coordinator, a slice, the person — is the lane's to check, not this one's."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.reading.drain :as reading-drain]
    [nido.coordinator.reading.standing :as reading]
    [nido.coordinator.report :as report]
    [nido.coordinator.record.entry :as entry]
    [nido.coordinator.record.fabric :as rf]
-   [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.status-file :as status-file]
    [nido.coordinator.record.workstream :as ws]))
 
@@ -36,6 +37,11 @@
    again for every entry took it past the time the core gives a brief."
   [w kind]
   (entry/parsed-of w kind))
+
+(defn- ledger-of
+  "The ledger of record `w` as a pure reading is handed it."
+  [w]
+  (entry/ledger-of (:project w) (:id w) w))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   drain?
@@ -57,9 +63,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slice-birth
-  "The slice's :slice birth entry — its drain, starting recipe version and plan — or nil."
+  "The slice's :slice birth entry — its drain, starting recipe version and plan — or nil
+   (`reading.drain/slice-birth`)."
   [w]
-  (first (entries-in w :slice)))
+  (reading-drain/slice-birth (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   drain-of
@@ -77,15 +84,16 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   recipe
-  "The drain's current recipe — its newest :recipe entry, stamped with :seq — or nil."
+  "The drain's current recipe — its newest :recipe entry, stamped with :seq — or nil
+   (`reading.drain/recipe`)."
   [w]
-  (last (entries-in w :recipe)))
+  (reading-drain/recipe (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   version
   "The drain's recipe version: the seq of its newest :recipe entry, or nil while it has none."
   [w]
-  (:seq (recipe w)))
+  (reading-drain/version (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   recipes
@@ -96,29 +104,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   proposals
-  "Every recipe proposal, oldest first, each marked with how it stands in `:standing`: :approved (a
-   :recipe cites it), :rejected (a :recipe-rejected cites it — its `:rejection` the person's
-   reason), :pending (newer than the current recipe and neither), or :passed-over (older than the
-   current recipe and neither). `:approved?` says whether a :recipe cites it."
+  "Every recipe proposal, oldest first, each marked with how it stands in `:standing`
+   (`reading.drain/proposals`)."
   [w]
-  (let [approved (into #{} (map :proposal) (entries-in w :recipe))
-        rejected (into {} (map (juxt :proposal :reason)) (entries-in w :recipe-rejected))
-        v        (or (version w) 0)]
-    (mapv (fn [p]
-            (let [n (:seq p)]
-              (cond
-                (contains? approved n) (assoc p :approved? true :standing :approved)
-                (contains? rejected n) (assoc p :approved? false :standing :rejected :rejection (rejected n))
-                (> n v)                (assoc p :approved? false :standing :pending)
-                :else                  (assoc p :approved? false :standing :passed-over))))
-          (entries-in w :recipe-proposed))))
+  (reading-drain/proposals (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   pending-proposals
   "The proposals no approval or rejection has taken — newer than the current recipe, none approved
    since."
   [w]
-  (filterv #(= :pending (:standing %)) (proposals w)))
+  (reading-drain/pending-proposals (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   censuses
@@ -130,8 +126,7 @@
   newest-census
   "The newest census reading citing the current recipe, or nil."
   [w]
-  (when-let [v (version w)]
-    (last (filter #(= v (:recipe %)) (censuses w)))))
+  (reading-drain/newest-census (ledger-of w)))
 
 (defn- starts
   "Every :slice-started on the drain, oldest first."
@@ -223,27 +218,19 @@
                       (if-let [instance (instance-of misfit)] (assoc m instance answer) m))
                     {} (entries-in w :misfit-answered))))))
 
-(defn- clearances
-  "Every :slice-cleared on the drain, oldest first."
-  [w]
-  (entries-in w :slice-cleared))
-
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
   standing-returns
-  "The coordinator's returns of slice `slice-ws-id` that still stand — each :slice-returned of it
-   newer than its newest clearance — oldest first."
+  "The coordinator's returns of slice `slice-ws-id` that still stand, oldest first
+   (`reading.drain/standing-returns`)."
   [w slice-ws-id]
-  (let [mine    (fn [es] (filter #(= slice-ws-id (:slice %)) es))
-        cleared (or (:seq (last (mine (clearances w)))) 0)]
-    (filterv #(> (:seq %) cleared) (mine (entries-in w :slice-returned)))))
+  (reading-drain/standing-returns (ledger-of w) slice-ws-id))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :any]}
   cleared?
   "Whether the slice `slice-ws-id` stands cleared: the coordinator cleared it, and has not returned
-   it since."
+   it since (`reading.drain/cleared?`)."
   [w slice-ws-id]
-  (boolean (and (some #(= slice-ws-id (:slice %)) (clearances w))
-                (empty? (standing-returns w slice-ws-id)))))
+  (reading-drain/cleared? (ledger-of w) slice-ws-id))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   moves
@@ -255,20 +242,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :any] [:vector :string]]}
   batch-held
-  "The instances plan `plan`'s batch holds now: its instances, in its order, less those whose
-   newest move touching this plan took them off it (`:from` its seq), wherever it sent them — a
-   later move back onto it (`:to {:plan seq}`) holds it again. A move off another batch, or naming
-   another instance, takes nothing off. The one reading of a slice's scope: its brief, its review's
-   must-hold and its readiness read it."
+  "The instances plan `plan`'s batch holds now, after the drain's moves (`reading.drain/batch-held`)."
   [w plan]
-  (let [n    (:seq plan)
-        last (reduce (fn [m mv]
-                       (cond
-                         (= {:plan n} (:to mv)) (assoc m (:instance mv) :on)
-                         (= n (:from mv))       (assoc m (:instance mv) :off)
-                         :else                  m))
-                     {} (moves w))]
-    (filterv #(not= :off (last %)) (:instances plan))))
+  (reading-drain/batch-held plan (moves w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:map-of :string :any]]}
   moved-to
@@ -295,128 +271,82 @@
   (let [answered (into #{} (map :blocker-seq) (entries-in w :blocker-answered))]
     (filterv #(not (answered (:seq %))) (entries-in w :blocker))))
 
-(declare claim-approval pending-claim graduation-owed graduation-claim)
-
 (defn ^{:malli/schema [:=> [:cat :any] :keyword]}
   drain-standing
-  "Where drain `w` stands beneath its pending proposals — read off its records alone. The claim
-   comes first: :claim-proposed while a claim its Design stage envisioned waits on the person's
-   approval (`pending-claim`, a newer claim included), :claim-owed while no claim was ever approved
-   — then :drain-chartered with no recipe version, else :awaiting-census with no census under it,
-   :drain-exhausted at zero with no instance unbound (`exit-holds?`), :draining otherwise. The one reading of it: drain-position answers it whenever no proposal is
-   pending, and view-drains marks the drain's phase step by it."
+  "Where drain `w` stands beneath its pending proposals (`reading.drain/drain-standing`)."
   [w]
-  (let [census (newest-census w)]
-    (cond
-      (pending-claim w)           :claim-proposed
-      (nil? (claim-approval w))   :claim-owed
-      (nil? (version w))          :drain-chartered
-      (nil? census)               :awaiting-census
-      (and (zero? (:remaining census)) (empty? (:unbound census))) :drain-exhausted
-      :else                       :draining)))
-
-(declare autonomous? landing-grants landing-requests landing-request-cap)
+  (reading-drain/drain-standing (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   exit-holds?
-  "Whether drain `w`'s exit holds: its newest census under the current recipe reads zero — every
-   instance of its claim live in the reading of main, or exempt, an instance moved out of every
-   batch or to the closing batch included — and names no instance UNBOUND: one that left its role
-   while holding, which says the role's description is unstable, so the claim no longer says what
-   was drained until the role is restated or the instance disputed. The one reading of a drain's
-   exit: its close, nido's close of an autonomous drain and its placement read it."
+  "Whether drain `w`'s exit holds: its newest census under the current recipe reads zero and names no
+   instance unbound (`reading.drain/exit-holds?`)."
   [w]
-  (let [c (newest-census w)]
-    (boolean (and c (zero? (:remaining c)) (empty? (:unbound c))))))
+  (reading-drain/exit-holds? (ledger-of w)))
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  graduation-claim
+  "The id of the claim a graduation commit states beside the law that replaces computed generic
+   `g` — `<g>-graduated`, in the generic's namespace: that the law enforces of every element in the
+   generic's role what the generic's instances did. A graduation plan's batch is these claims
+   (`plan-slice!`), so the slice's review holds its tip to each (:must-hold): it is the review that
+   judges the law's meaning, which no reading of the commit's text decides."
+  [g]
+  (str g "-graduated"))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  graduation-owed
+  "The computed generics drain `w`'s exit owes a GRADUATION for (D9), sorted
+   (`reading.drain/graduation-owed`)."
+  [w]
+  (reading-drain/graduation-owed (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   drain-position
-  "Where drain `w` stands on the drain recipe — its claim first, :claim-proposed or :claim-owed
-   (`drain-standing`) whatever recipe proposal is pending, then :recipe-proposed while one is,
-   otherwise its drain-standing, except that an exhausted drain the person made autonomous is
-   :drain-closing, nido's to close rather than the person's, while its exit holds (`exit-holds?`)
-   and it owes no graduation (`graduation-owed`) — one that owes one stays :drain-exhausted, since
-   nido's drain pass does not close it until the graduation is recorded. Read
-   off its records and its slices'. The one reading of it: lane-pipeline places a drain by it and
-   view-drains shows it."
-  [project w]
-  (let [standing (drain-standing w)]
-    (cond
-      (#{:claim-proposed :claim-owed} standing)                                standing
-      (seq (pending-proposals w))                                              :recipe-proposed
-      ;; nido's drain pass closes it only once it owes no graduation (D9): one owing it stays
-      ;; :drain-exhausted, the person's, rather than waiting on a pass that will not move it
-      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w)
-           (empty? (graduation-owed w)))                                        :drain-closing
-      :else                                                                    standing)))
+  "Where drain `w` stands on the drain recipe (`reading.drain/drain-position`), read off its own
+   ledger. What view-drains shows; lane-pipeline places a drain by the same reading."
+  [_project w]
+  (reading-drain/drain-position (ledger-of w)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  drain-placement
+  "What places drain `w` on its recipe: its position, with the seqs of the records a person may owe a
+   move over (`reading.drain/drain-placement`)."
+  [w]
+  (reading-drain/drain-placement (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   slice-position
-  "Where slice `w` stands on the slice recipe — :slice-landing while its landing is under way
-   (`landing-grants`: a :merge grant held whose landing has not failed), whoever gave it and
-   whatever the drain's mode, which is no person's move; else, once its drain cleared it,
-   :slice-autonomous while the drain is autonomous, nido has requested its landing fewer than
-   `landing-request-cap` times and `ws/slice-unlandable` admits it — nido's move — and
-   :slice-cleared otherwise — the person's, as on a supervised drain; else
-   :slice-reviewed once its newest review of its batch passed
-   (`ws/slice-review-passed?`), else :slice-implemented once its current generation records its
-   implementation completed, else :implementing once it records a layer, else :slice-started —
-   read off its records and its drain's alone. A slice owes no intent, baseline or design: its
-   plan on the drain and its recipe version are its yardstick. The one reading of it:
-   lane-pipeline places a slice by it and view-drains shows it."
+  "Where slice `w` stands on the slice recipe (`reading.drain/slice-position`), handed its units and
+   what its drain says of it, each read only where the position asks: :slice-closed once its own
+   ledger closed it for good, whatever its drain does. The one reading of it: lane-pipeline places a
+   slice by it and view-drains shows it."
   [project w]
-  (let [drain-w (some->> (drain-of w) (ws/read-ws project))
-        span    (generation/current-span (:entries w))]
-    (cond
-      (and drain-w (:under-way? (landing-grants project drain-w (:id w)))) :slice-landing
-      (and drain-w (cleared? drain-w (:id w)))
-      (if (and (autonomous? drain-w)
-               (< (count (landing-requests drain-w (:id w))) landing-request-cap)
-               (nil? (ws/slice-unlandable project w)))
-        :slice-autonomous
-        :slice-cleared)
-      (ws/slice-review-passed? w)                                 :slice-reviewed
-      (some #(= :implementation-completed (:kind %)) span)        :slice-implemented
-      (some #(= :layer-completed (:kind %)) (:entries w))         :implementing
-      :else                                                       :slice-started)))
+  (reading-drain/slice-position (ledger-of w) {:units (delay (ws/units project (:id w)))
+                                               :drain (delay (ws/said-by-drain project w))}))
 
 ;; ── the mode, and nido's landings under it ──────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   autonomy
-  "Drain `w`'s mode, read off its ledger alone. Autonomy is granted on the drain's CLAIM — what it
-   establishes, approved as design (`claim-approval`) — not on a recipe version: a recipe is the
-   method, every version of it the person signs off, and a signed-off recipe change keeps the drain
-   autonomous (D15). So `{:mode :autonomous :version v :claim c}` while the newest of its
-   :autonomy-granted and :autonomy-revoked entries is a grant citing claim c, c is the drain's
-   current claim approval and v its recipe version; otherwise `{:mode :supervised}`, with
-   `:lapsed-from` the claim approval a newest grant cites when a newer claim was approved since —
-   or the recipe version a grant from before claims cites, which lapsed when the drain's claim was
-   first approved. A drain with neither entry is supervised, so every drain starts supervised."
+  "Drain `w`'s mode, read off its ledger alone: `{:mode :autonomous :version v :claim c}`, or
+   `{:mode :supervised}` with what a grant lapsed from (`reading.drain/autonomy`)."
   [w]
-  (let [newest (last (filter #(#{:autonomy-granted :autonomy-revoked} (:kind %)) (:entries w)))
-        grant  (when (= :autonomy-granted (:kind newest))
-                 (ws/entry-at-seq (:project w) (:id w) (:seq newest)))
-        c      (:seq (claim-approval w))]
-    (cond
-      (nil? grant)                                {:mode :supervised}
-      (and c (= c (:claim grant)) (version w))    {:mode :autonomous :version (version w) :claim c}
-      :else                                       {:mode :supervised
-                                                   :lapsed-from (or (:claim grant) (:recipe grant))})))
+  (reading-drain/autonomy (ledger-of w)))
 
 (defn- autonomous?
-  "Whether drain `w` is autonomous now (`autonomy`)."
+  "Whether drain `w` is autonomous now."
   [w]
-  (= :autonomous (:mode (autonomy w))))
+  (reading-drain/autonomous? (ledger-of w)))
 
 (defn- landing-requests
   "nido's :landing-granted entries on drain `w` for slice `slice-ws-id`, oldest first."
   [w slice-ws-id]
-  (filterv #(= slice-ws-id (:slice %)) (entries-in w :landing-granted)))
+  (reading-drain/landing-requests (ledger-of w) slice-ws-id))
 
 (def landing-request-cap
-  "How many times nido requests one slice's landing: past it, landing the slice is the person's."
-  3)
+  "How many times nido requests one slice's landing (`reading.drain/landing-request-cap`)."
+  reading-drain/landing-request-cap)
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
   landing-grants
@@ -437,7 +367,7 @@
      :grant-by      (:grant-by (first granted))
      :occurrence    (:grant-occurrence (first granted))
      :failed?       failed?
-     :under-way?    (boolean (and (seq granted) (not failed?)))
+     :under-way?    (reading-drain/landing-under-way? us)
      :turn-running? (boolean (some :turn-running? us))}))
 
 ;; ── appending ───────────────────────────────────────────────────────────────
@@ -490,19 +420,14 @@
   "The drain's newest :claim-approved — the claim it establishes, approved as design — stamped with
    :seq, or nil while none is."
   [w]
-  (last (entries-in w :claim-approved)))
+  (reading-drain/claim-approval (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   pending-claim
-  "The drain's CLAIM waiting on the person: its newest :design entry, stamped with :seq, written
-   after its newest claim approval (or with none), that establishes something (`:establishes`) —
-   the claim the drain's Design stage envisioned. nil when there is none."
+  "The drain's CLAIM waiting on the person, stamped with :seq, or nil when there is none
+   (`reading.drain/pending-claim`)."
   [w]
-  (let [after (or (:seq (claim-approval w)) 0)]
-    (last (for [{n :seq} (filter #(and (= :design (:kind %)) (> (:seq %) after)) (:entries w))
-                :let [d (ws/entry-at-seq (:project w) (:id w) n)]
-                :when (seq (:establishes d))]
-            d))))
+  (reading-drain/pending-claim (ledger-of w)))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string] :int] :boolean]}
   approves-claim?
@@ -1080,16 +1005,6 @@
   (let [to (moved-to w)]
     (filterv #(= :out (to %)) (:due (newest-census w)))))
 
-(defn ^{:malli/schema [:=> [:cat :string] :string]}
-  graduation-claim
-  "The id of the claim a graduation commit states beside the law that replaces computed generic
-   `g` — `<g>-graduated`, in the generic's namespace: that the law enforces of every element in the
-   generic's role what the generic's instances did. A graduation plan's batch is these claims
-   (`plan-slice!`), so the slice's review holds its tip to each (:must-hold): it is the review that
-   judges the law's meaning, which no reading of the commit's text decides."
-  [g]
-  (str g "-graduated"))
-
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   graduation
   "The :graduated entry recording drain `w`'s graduation under its current claim — the newest one
@@ -1097,24 +1012,6 @@
   [w]
   (let [after (or (:seq (claim-approval w)) 0)]
     (last (filter #(> (:seq %) after) (entries-in w :graduated)))))
-
-(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
-  graduation-owed
-  "The computed generics drain `w`'s exit owes a GRADUATION for (D9), sorted: every generic a census
-   taken since its newest claim approval read computed (`census-of`'s `:computed`) — read across
-   those censuses, not the newest alone, since the graduation removes the generic from the reading
-   it replaces with a law. Only a canvas drain — its claim approved by the canvas commit that landed
-   it — owes one: a design nido holds carries no rules, so its guard stays judged. A :graduated
-   since that approval settles the generics it names and no other: one a later census first reads
-   computed is owed a graduation of its own."
-  [w]
-  (let [a     (claim-approval w)
-        since (fn [es] (filter #(> (:seq %) (:seq a)) es))]
-    (if (nil? (:commit a))
-      []
-      (vec (sort (reduce disj
-                         (into #{} (mapcat :computed) (since (censuses w)))
-                         (mapcat :generics (since (entries-in w :graduated)))))))))
 
 (defn ^{:malli/schema [:function
                        [:=> [:cat :project/id :workstream/id :string] :any]

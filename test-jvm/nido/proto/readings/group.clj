@@ -17,7 +17,7 @@
    outside input read through `replica/observed` is recorded too, and read for real, as the
    oracle reads it.
 
-   Every entry the group's functions read — its text (`entry/text`) or its parse (`entry/parsed`) —
+   Every entry the group's functions read — its text (`entry/text`) or its parse (`entry/parsed-row`) —
    is read through the one digest-keyed place the engine keeps parsed entries in
    (`nido.proto.readings.vocab/parsed`), by the digest the index row names: today's per-purpose
    caches, keyed by home, stream and seq, are not filled (R3; R2 filled them, ~0.96 GB).
@@ -144,23 +144,22 @@
             (try (answer req) (finally (reset! cores saved))))))))
 
 (defn- entry-overrides
-  "`entry/text` and `entry/parsed` of stream `k`'s entries answered from the digest each names
-   (`digests`, seq → content digest): the text fetched by digest and never kept, the parse kept in
+  "`entry/text` and `entry/parsed-row`, which every parse goes through, of stream `k`'s entries
+   answered from the digest each names (`digests`, seq → content digest): the text fetched by digest and never kept, the parse kept in
    the one parse cache (`rv/parsed`). Any other stream's entry is read as before."
   [k digests]
   (let [text @#'entry/text
-        parsed @#'entry/parsed
+        parsed-row @#'entry/parsed-row
         mine? (fn [w] (= k (str (name (:project w)) "/" (:id w))))
         row-at (fn [w n] (some #(when (= n (:seq %)) %) (:entries w)))]
     {#'entry/text (fn [w n]
                     (if (mine? w)
                       (when (row-at w n) (some-> (get digests n) rv/*fetch*))
                       (text w n)))
-     #'entry/parsed (fn [w n]
-                      (if (mine? w)
-                        (when-let [row (row-at w n)]
-                          (some-> (rv/parsed (:kind row) (get digests n)) (assoc :seq (:seq row) :at (:at row))))
-                        (parsed w n)))}))
+     #'entry/parsed-row (fn [w {:keys [seq kind at] :as row}]
+                          (if (mine? w)
+                            (some-> (rv/parsed kind (get digests seq)) (assoc :seq seq :at at))
+                            (parsed-row w row)))}))
 
 (declare run*)
 
