@@ -42,7 +42,7 @@
         (is (= #{} (:base (edited n))) n)))
     (testing "an edit of the domain rebuilds the stream states and what is read of them, and nothing read of a ledger alone"
       (let [kept (set/difference (set (keys (:derived vocab/declaration))) (:derived (edited 'nido.core.domain)))]
-        (is (set/subset? #{:fact :ledger-index :binding :loop-progress} kept))
+        (is (set/subset? #{:fact :ledger-index :binding :loop-progress :standing-marks :design-premises} kept))
         (is (empty? (set/intersection #{:ws-state :ws-core :ws-live} kept)))))
     (testing "an edit of how a path is read moves the relations holding one"
       (is (contains? (:base (edited 'nido.core.path)) :job)))))
