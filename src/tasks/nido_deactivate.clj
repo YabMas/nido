@@ -15,7 +15,7 @@
         here    (or (lifecycle/worktree-from-cwd given) given)
         [p id]  (if (and project ws)
                   [(keyword (name project)) (str ws)]
-                  (rcwd/project+ws-from-cwd here))
+                  (rcwd/known-owner here))
         session (:session (lifecycle/session-from-cwd here))]
     (if-not id
       (do (println (str given " resolves to no workstream — pass :project <p> :ws <ws-id>"))

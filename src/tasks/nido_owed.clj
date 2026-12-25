@@ -80,32 +80,36 @@
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]}
   owed-at
   "The answer for wherever the caller is standing, or nil when that is no
-   workstream.
+   workstream; throws when whose it is could not be read (`rcwd/known-owner`).
 
    Through the home-aware union, for the reason every cwd-based verb here takes
    it: a session HOME is a place an agent legitimately stands, and
-   `project+ws-from-cwd` resolves only inside the worktree."
+   its owner is resolved only inside the worktree."
   [given]
   (let [here (or (lifecycle/worktree-from-cwd given) given)]
-    (when-let [[project ws-id] (rcwd/project+ws-from-cwd here)]
+    (when-let [[project ws-id] (rcwd/known-owner here)]
       (assoc (owed project ws-id) :project project :ws-id ws-id))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   owed-cmd*
-  "Print what is owed. A READING, and it exits zero whatever it finds — the same
-   contract `bb nido:reentry:report` and `bb nido:design:diff` hold, and for the
-   same reason: a question that fails is a question nobody can ask in a script.
+  "Print what is owed. A READING: whatever it finds it exits zero, the same
+   contract `bb nido:reentry:report` and `bb nido:design:diff` hold. What it could
+   not read is no finding: when the core does not say whose directory this is, why
+   goes to stderr and the answer is :unread, which `owed-cmd` exits 1 on — an agent
+   acts on what this prints, and \"nothing owed\" would be wrong.
 
    `:project` with `:ws-id` names the workstream instead of the cwd: the core asks
    this way, from no worktree, to tell a conductor what the recipe owes. `:edn
    true` prints the answer as one EDN map rather than the line."
   [{:keys [cwd project ws-id edn]}]
   (let [given  (or cwd (System/getProperty "user.dir"))
+        unread (fn [why] (binding [*out* *err*] (println (str "owed: unknown — " why))) :unread)
         answer (if (and project ws-id)
                  (assoc (owed (keyword (name project)) (str ws-id))
                         :project (keyword (name project)) :ws-id (str ws-id))
-                 (owed-at given))]
+                 (rcwd/refusing-unread unread #(owed-at given)))]
     (cond
+      (= :unread answer) nil
       (and answer edn) (prn answer)
       answer           (println (owed-line answer))
       edn              (prn nil)
@@ -115,4 +119,4 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   owed-cmd [& args]
   (let [[_ opts] (task-args/split-args args)]
-    (owed-cmd* opts)))
+    (when (= :unread (owed-cmd* opts)) (System/exit 1))))

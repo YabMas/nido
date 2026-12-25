@@ -24,7 +24,7 @@
   (doseq [[verb f]
           {"nido:review:loop, nido:review:design"
            (fn [work] (with-redefs [lifecycle/worktree-from-cwd (constantly nil)
-                                    rcwd/project+ws-from-cwd    (constantly nil)]
+                                    rcwd/owner                  (constantly nil)]
                         (envision/as-review-job "nido:review:loop" [] work)))
            "nido:land:check"
            (fn [work] (with-redefs [land/check work] (land/cmd)))

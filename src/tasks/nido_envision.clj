@@ -40,11 +40,12 @@
 (defn- opts-of [args] (second (task-args/split-args args)))
 
 (defn- resolve-ws
-  "`{:project :ws-id :worktree}` for the session at `cwd`, or nil."
+  "`{:project :ws-id :worktree}` for the session at `cwd`, or nil when no workstream owns it; throws
+   as `rcwd/known-owner` does when that could not be read."
   [cwd]
   (let [given (or cwd (System/getProperty "user.dir"))
         wt    (or (lifecycle/worktree-from-cwd given) given)]
-    (when-let [[project ws-id] (rcwd/project+ws-from-cwd wt)]
+    (when-let [[project ws-id] (rcwd/known-owner wt)]
       {:project project :ws-id ws-id :worktree (str wt)})))
 
 (defn- records-of
@@ -57,6 +58,12 @@
     {:design design :intent intent}))
 
 (defn- fail! [code & lines] (doseq [l lines] (println l)) (System/exit code))
+
+(defn- saying-unread
+  "What `f` answers, reading whose worktree verb `task` runs in — which it refuses to go on without,
+   exit 1, when that could not be read."
+  [task f]
+  (rcwd/refusing-unread #(fail! 1 (str task " REFUSED · " %)) f))
 
 (defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
 
@@ -82,14 +89,16 @@
    :budget is the run's wall clock (`:wall-clock`, else `run-wall-clock`) and `job-margin-ms`.
    Inside a Job, or where no workstream owns the directory, `run` runs here. Otherwise this process
    exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why.
-   Either way a core restarting under it, as every landing's upgrade restarts it, is waited out."
+   Either way a core restarting under it, as every landing's upgrade restarts it, is waited out. A
+   core that still does not say who owns the directory has it refused, exit 1: run as nobody's, the
+   review would be under no wall clock and recorded on no workstream."
   [task args run]
   (records/awaiting-core-restart
    (fn []
      (let [[_ opts] (task-args/split-args args)
            cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
            [p ws-id] (when-not (System/getenv "NIDO_CORE_JOB")
-                       (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd cwd) cwd)))]
+                       (saying-unread task #(rcwd/known-owner (or (lifecycle/worktree-from-cwd cwd) cwd))))]
        (if-not (and p ws-id)
          (run)
          (let [wall   (launch/budget-ms! (or (some-> (:wall-clock opts) str) run-wall-clock))
@@ -117,7 +126,7 @@
    footprint reaches its code."
   [& args]
   (let [{:keys [cwd scope]} (opts-of args)
-        {:keys [project ws-id worktree]} (or (resolve-ws cwd) (fail! 2 "affirm: no session workstream at this directory"))
+        {:keys [project ws-id worktree]} (or (saying-unread "nido:design:affirm" #(resolve-ws cwd)) (fail! 2 "affirm: no session workstream at this directory"))
         scope   (mapv str (if (sequential? scope) scope [scope]))
         _       (when (empty? scope) (fail! 2 "affirm: name the change's :scope, the namespaces it touches"))
         {:keys [intent]} (records-of project ws-id)
@@ -177,7 +186,7 @@
   "Converge the workstream's governing design, and clear it when it converges."
   [& args]
   (let [{:keys [cwd budget max-rounds reviewer]} (opts-of args)
-        {:keys [project ws-id worktree]} (or (resolve-ws cwd) (fail! 2 "design: no session workstream at this directory"))
+        {:keys [project ws-id worktree]} (or (saying-unread "nido:review:design" #(resolve-ws cwd)) (fail! 2 "design: no session workstream at this directory"))
         {:keys [design intent]} (records-of project ws-id)]
     (cond
       (nil? design)
@@ -263,7 +272,7 @@
   [& args]
   (let [{:keys [cwd claim]} (opts-of args)
         _       (when-not claim (fail! 2 "accept: name the assumption, :claim <id>"))]
-    (if-let [{:keys [project ws-id worktree]} (resolve-ws cwd)]
+    (if-let [{:keys [project ws-id worktree]} (saying-unread "nido:design:accept" #(resolve-ws cwd))]
       (accept-in-ws! project ws-id worktree claim)
       (accept-in-project! cwd claim))))
 
@@ -464,9 +473,10 @@
       (if (activity/refused? res) :refused res))))
 
 (defn- ws-of
-  "The workstream of the session `worktree` is, or nil."
+  "The workstream of the session `worktree` is, or nil when it is none's; throws as
+   `rcwd/known-owner` does when that could not be read."
   [worktree]
-  (second (rcwd/project+ws-from-cwd worktree)))
+  (second (rcwd/known-owner worktree)))
 
 (defn- review-cmd*
   "Review the change at `:cwd` (the working directory) on the fabric, record its :review on the
@@ -478,7 +488,7 @@
   (let [given (or (some-> cwd str) (System/getProperty "user.dir"))
         [project worktree] (or (nido-design/coords (or (lifecycle/worktree-from-cwd given) given))
                                (fail! 2 "review: this directory belongs to no project nido knows"))
-        ws-id   (ws-of worktree)
+        ws-id   (saying-unread "nido:review:loop" #(ws-of worktree))
         design  (when ws-id (standing/governing-design project ws-id))
         ;; a drain slice is held to exactly its batch's instances: they must hold at its tip
         batch   (when ws-id (slice-batch project ws-id))

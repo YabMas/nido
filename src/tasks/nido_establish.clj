@@ -17,7 +17,7 @@
   (if (and project ws-id)
     [(keyword (name project)) (str ws-id)]
     (let [here (System/getProperty "user.dir")]
-      (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd here) here)))))
+      (rcwd/known-owner (or (lifecycle/worktree-from-cwd here) here)))))
 
 (defn- must-target [opts]
   (or (target opts)

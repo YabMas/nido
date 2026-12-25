@@ -199,7 +199,7 @@
   [{:keys [cwd]}]
   (let [given (or cwd (System/getProperty "user.dir"))
         here  (or (lifecycle/worktree-from-cwd given) given)]
-    (if-let [[project ws-id] (rcwd/project+ws-from-cwd here)]
+    (if-let [[project ws-id] (rcwd/known-owner here)]
       (attach! project ws-id here)
       (do (binding [*out* *err*]
             (println (str "attach: " here " resolves to no workstream — this is"

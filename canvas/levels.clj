@@ -169,6 +169,7 @@
             [canvas.tasks.nido-land :as tasks-nido-land]
             [canvas.tasks.nido-machine-cmd :as tasks-nido-machine-cmd]
             [canvas.tasks.nido-metrology-cmd :as tasks-nido-metrology-cmd]
+            [canvas.tasks.nido-owed :as tasks-nido-owed]
             [canvas.tasks.nido-rebase :as tasks-nido-rebase]
             [canvas.tasks.nido-release :as tasks-nido-release]
             [canvas.tasks.nido-session :as tasks-nido-session]
@@ -350,6 +351,7 @@
             tasks-nido-land/nido-land
             tasks-nido-machine-cmd/nido-machine-cmd
             tasks-nido-metrology-cmd/nido-metrology-cmd
+            tasks-nido-owed/nido-owed
             tasks-nido-rebase/nido-rebase
             tasks-nido-release/nido-release
             tasks-nido-session/nido-session

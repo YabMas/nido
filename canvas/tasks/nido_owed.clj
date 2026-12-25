@@ -45,11 +45,11 @@
     {:signature [:=> [:catn [:given :any]] [:maybe :map]]
      :delegates [owed]})
   (Operation owed-cmd*
-    "Print what is owed, and exit zero whatever it finds. A reading is not a gate: a question that
-     can fail is a question nobody can ask in a script."
+    "Print what is owed, or, when whose directory this is could not be read, why, answering
+     :unread."
     {:signature [:=> [:catn [:opts :map]] :any]
      :delegates [owed-at owed-line]})
   (Operation owed-cmd
-    "The `owed-cmd` entry point."
+    "The `owed-cmd` entry point: exits zero whatever it finds, 1 when it could not be read."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [owed-cmd*]}))

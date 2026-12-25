@@ -23,7 +23,7 @@
   (if (and project drain)
     [(keyword (name project)) (str drain)]
     (let [given (or cwd (System/getProperty "user.dir"))]
-      (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given)))))
+      (rcwd/known-owner (or (lifecycle/worktree-from-cwd given) given)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   census-cmd*

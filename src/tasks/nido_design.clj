@@ -182,8 +182,9 @@
    of the same name under another id. fukan copies every record the moves touch (`retrace`); each
    copy is appended to the ledger its original is in — the project's, or this session's
    workstream's. A copy is not a new verdict or acceptance, and its id names the record it copies.
-   Returns the exit code: 0 carried or nothing moved, 2 when fukan did not answer. `:dry-run true`
-   prints what would be carried and writes nothing."
+   Returns the exit code: 0 carried or nothing moved, 2 when fukan did not answer, or the core did not
+   say which workstream this directory is of, whose ledger would be passed over. `:dry-run true` prints
+   what would be carried and writes nothing."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:rename-from})
         cwd      (or (:cwd opts) (System/getProperty "user.dir"))
@@ -194,13 +195,16 @@
         (if-let [base-dir (spec-dirs-at "fabric:retrace" project worktree from spec-dirs)]
           (try
             (let [renames (design/claim-renames (str base-dir) (str worktree) spec-dirs)
-                  ws-id   (second (try (rcwd/project+ws-from-cwd cwd) (catch Throwable _ nil)))
+                  owner   (rcwd/refusing-unread #(do (println (str "fabric:retrace UNDECIDABLE · " %)) :unread)
+                                                (fn [] (rcwd/known-owner cwd)))
+                  ws-id   (when-not (= :unread owner) (second owner))
                   ws-file (when ws-id (let [f (rf/ledger-path project ws-id)] (when (fs/exists? f) (str f))))
                   files   (cond-> (rf/project-ledger-files project) ws-file (conj ws-file))]
               (println (str "fabric:retrace · " (count renames) " claim(s) moved against " from))
               (doseq [[o n] renames] (println (str "  " o " → " n)))
               (cond
                 (empty? renames) 0
+                (= :unread owner) 2
                 (empty? files)   (do (println "fabric:retrace · no ledger to carry") 0)
                 :else
                 (let [{:keys [status records error]} (design/retrace project worktree files renames)]

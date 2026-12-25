@@ -18,7 +18,28 @@
 (defn ^{:malli/schema [:=> [:cat :Path] :any]}
   project+ws-from-cwd
   "`owner` of `cwd`, or nil also when it could not be read — which a caller that must not take one
-   for the other asks `owner` for. Every verb that writes to or reads from \"its\" workstream finds
-   it here."
+   for the other asks `known-owner` for. Every verb that writes to or reads from \"its\" workstream
+   finds it here."
   [cwd]
   (try (owner cwd) (catch Throwable _ nil)))
+
+(defn ^{:malli/schema [:=> [:cat :Path] :any]}
+  known-owner
+  "`owner` of `cwd` for a verb that acts on the answer: when it could not be read, throws saying
+   why and that the verb can be run again, marked `{:core :unreachable}`."
+  [cwd]
+  (try (owner cwd)
+       (catch Throwable e
+         (throw (ex-info (str "which workstream owns " cwd " could not be read: "
+                              (or (ex-message e) (str (class e))) "\n  That is not the same as none owning it."
+                              " Run this again once the core answers; bb nido:core:status says whether it does.")
+                         {:core :unreachable} e)))))
+
+(defn ^{:malli/schema [:=> [:cat fn? fn?] :any]}
+  refusing-unread
+  "What `f` answers, or, when it met an owner `known-owner` could not read, what `refuse` answers of
+   why."
+  [refuse f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (if (= :unreachable (:core (ex-data e))) (refuse (ex-message e)) (throw e)))))
