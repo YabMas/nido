@@ -2916,6 +2916,16 @@
   (let [u (try (owed-revivals) (catch Throwable _ nil))]
     (when u (swap! model #(when % (assoc % :casualties u))))))
 
+(defn- refresh-moved-session!
+  "What a commit to stream `k` asks when `k` is a Session: its project's liveness read again
+   (`refresh-liveness!`), off the feed's thread. Told by `on-commit!`, which names every stream;
+   `wcore/follow!` names only the workstreams a commit moves."
+  [k]
+  (when (core-client/session-key? k)
+    (when-let [p (core-client/key-project k)]
+      (future (refresh-liveness! p))))
+  nil)
+
 (defn ^{:malli/schema [:=> [:cat [:? :map]] :any]}
   hold!
   "Make this process hold its rows, and start the sweep and the feed that keep them. Idempotent.
@@ -2930,17 +2940,11 @@
      ;; Coordination arrives on the core's feed: each workstream a commit changed is refreshed as
      ;; it lands, so what is held never waits for the sweep to show an ask or a closure.
      (when (and (compare-and-set! model nil held) sweep?)
+       (on-commit! ::session-liveness refresh-moved-session!)
        (wcore/follow! {:on-change    (fn [k]
-                                       (cond
-                                         ;; a Session moved: which of the project's sessions are
-                                         ;; up may have, off the feed's thread
-                                         (core-client/session-key? k)
-                                         (when-let [[_ p] (re-matches #"session:([^/]+)/.*" (str k))]
-                                           (future (refresh-liveness! p)))
-                                         :else
-                                         (when-let [[p ws] (wcore/split-key k)]
-                                           (when (some #(= p (name (key %))) (project/list-projects))
-                                             (refresh-selected! p ws)))))
+                                       (when-let [[p ws] (wcore/split-key k)]
+                                         (when (some #(= p (name (key %))) (project/list-projects))
+                                           (refresh-selected! p ws))))
                        ;; A catch-up is applied whole and then refreshes once, off the feed's
                        ;; thread so live messages keep arriving: every row a build read before
                        ;; the mirror held its workstream is recomputed by its stamp.
