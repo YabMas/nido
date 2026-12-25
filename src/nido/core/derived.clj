@@ -6,7 +6,7 @@
    HIDES how each reading is cut into relations, so that what a fact cannot move is not computed again.
 
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
-   alone says; `standing`, how its designs stand. A path in any row is as
+   alone says; `standing`, how its designs stand; `drain`, where drains and slices stand. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]))
 
@@ -14,6 +14,8 @@
   "The most entries of one ledger a reading is handed. Exceeding a bound fails the step, so each is far
    above what any workstream holds."
   8192)
+
+(def ^:private slices-bound "The most slices, plans or moves of one drain a reading is handed." 4096)
 
 (defn- reading
   "The symbol of function `f` of the relations of `family`."
@@ -95,11 +97,78 @@
                                 :goal      (chain :goal-chains :goal-chain)
                                 :base-goal (chain :goal-chains :base-goal-chain)}}}))
 
+(def ^{:malli/schema :map} drain
+  "Where drains and their slices stand, with what a drain says kept by the slice it is about."
+  (let [f         #(reading :drain %)
+        of-kind   (fn [pred] {:select {:from :drain-entries :where (f pred)}})
+        said      (fn [k from fn-name] {:group [:ws] :key k :fn (f fn-name) :reads {:live (live) :e (entries from)}})
+        of-roster (fn [op right] {op {:left :roster :right right :on [[:roster-slice :ws]] :bounded {:left 64}}
+                                  :key [:ws :seq :roster-slice]})]
+    {:drain-entries         {:select {:from :ledger-index :where (f :drain-entry?)}}
+     :slice-births          (of-kind :birth?)
+     :clearances            (of-kind :clearance?)
+     :slice-returns         (of-kind :return?)
+     :landing-requests      (of-kind :request?)
+     :mode-entries          (of-kind :mode?)
+     :slice-starts          (of-kind :start?)
+     :slice-plans           (of-kind :plan?)
+     :batch-moves           (of-kind :move?)
+     :merged-entries        (of-kind :merge?)
+
+     :slice-of              {:group [:ws] :key [:ws] :fn (f :slice-of)
+                             :reads {:live (live) :births (entries :slice-births)}}
+     :cleared               {:group [:ws] :key [:ws :seq] :fn (f :cleared)
+                             :reads {:live (live) :e (entries :clearances) :returns (entries :slice-returns)}}
+     :landing-request       (said [:ws :seq] :landing-requests :requests)
+     :roster                (said [:ws :seq] :slice-starts :roster)
+     :slice-plan            (said [:ws :planned] :slice-plans :plans)
+     :batch-move            (said [:ws :seq] :batch-moves :moves)
+     :drain-mode            (said [:ws] :mode-entries :mode)
+
+     :landed                {:group [:ws] :key [:ws] :fn (f :landed)
+                             :reads {:live (live) :closure {:rel :ws-closure :bounded 1} :merged (entries :merged-entries)}}
+     :roster-landed         (of-roster :join :landed)
+     :slice-shut            {:group [:ws] :key [:ws] :fn (f :shut)
+                             :reads {:closure {:rel :ws-closure :bounded 1} :closed {:rel :core-closed :bounded 1}}}
+     ;; a slice no row shuts is open, one the core never heard of included
+     :open-slice            (of-roster :anti-join :slice-shut)
+
+     ;; a slice its own ledger closed follows its drain no more, so what joins the two leaves it out
+     :slice-closed          {:group [:ws] :key [:ws] :fn (f :closed) :reads {:closure {:rel :ws-closure :bounded 1}}}
+     :slice-in-play         {:anti-join {:left :slice-of :right :slice-closed :on [[:ws :ws]]}}
+     :slice-drain-mode      {:join {:left :slice-in-play :right :drain-mode :on [[:drain :ws]]
+                                    :bounded {:left slices-bound}}
+                             :key [:ws :drain]}
+     :slice-rests           {:join {:left :slice-in-play :right :slice-plan :on [[:drain :ws] [:plan :planned]]
+                                    :bounded {:left slices-bound}}
+                             :key [:ws :drain :plan]}
+     :slice-moves           {:join {:left :slice-in-play :right :batch-move :on [[:drain :ws]]
+                                    :bounded {:left slices-bound :right slices-bound}}
+                             :key [:ws :seq :drain]}
+     :slice-siblings-landed {:join {:left :slice-in-play :right :roster-landed :on [[:drain :ws]]
+                                    :bounded {:left slices-bound :right slices-bound}}
+                             :key [:ws :seq :drain]}
+
+     :slice-position        {:group [:ws] :key [:ws] :fn (f :slice-position)
+                             :reads {:live     (live)
+                                     :ix       (entries :ledger-index)
+                                     :units    {:rel :ws-units :bounded 1}
+                                     :of       {:rel :slice-of :bounded 1}
+                                     :mode     {:rel :slice-drain-mode :bounded 1}
+                                     :cleared  {:rel :cleared :by [:slice] :bounded 256}
+                                     :requests {:rel :landing-request :by [:slice] :bounded 256}
+                                     :rests    {:rel :slice-rests :bounded 1}
+                                     :moves    {:rel :slice-moves :bounded slices-bound}
+                                     :siblings {:rel :slice-siblings-landed :bounded slices-bound}}}
+     :drain-position        {:group [:ws] :key [:ws] :fn (f :drain-position)
+                             :reads {:live (live) :ix (entries :ledger-index)}}}))
+
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing))
+  (merge state ledger standing drain))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read
    by any other is counted as undeclared."
-  [:ws-closure :loop-progress :standing-marks :design-premises :standing])
+  [:ws-closure :loop-progress :standing-marks :design-premises :standing :slice-of :cleared :landing-request
+   :roster :slice-plan :batch-move :drain-mode :slice-position :drain-position])
