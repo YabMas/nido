@@ -26,6 +26,10 @@
   "`append-entry-once!` writes an entry of a kind only when no entry of that kind satisfying the caller's identity is on the workstream's ledger as the core holds it — one an earlier append committed while its writer saw the reply lost included, which a read holds. Under the append lock it writes nothing over a match and otherwise appends as `append-entry!` does. An entry that does not parse through the read contract satisfies no identity and is left as it is."
   {:evidence "round" :owner record-workstream :reads [record-workstream] :kind "guarantee" :source "judged"})
 
+(Claim landing-check-refuses-what-it-could-not-ask
+  "bb nido:land:check never takes a workstream it could not read for none. When the core does not answer something one of its questions reads — which workstream owns the worktree among them — it exits non-zero, saying that the core could not be asked, why, and to run it again once the core answers; its questions that need no core are answered all the same. A worktree the core answers that no workstream owns is held to no design record."
+  {:evidence "test" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
+
 (Claim landing-recipe-runs-the-recording
   "Nido's landing recipe for its own work, CLAUDE.md's 'Landing work — no pull requests', runs bb nido:land:record as its step after jj git push -b main. On every outcome that leaves the landing unrecorded — origin's main not holding the worktree's tip and the workstream's governing design not standing among them — land:record exits non-zero naming why, and the recipe's way out is to repair the cause and run the step again. The push stands whatever the step answers, so the steps that put the landing on the services follow it recorded or not, as bb nido:land's do; a :merged that could not be appended before a close that was made is no refusal."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})

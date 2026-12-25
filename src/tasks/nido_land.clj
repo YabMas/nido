@@ -150,6 +150,44 @@
 
     (str "  No route recorded for " reason " — say so rather than working around it.")))
 
+(defn- owner-unread
+  "Why the workstream that owns `cwd`, just read as none, cannot be taken for none; nil when the core
+   answers that none does."
+  [cwd]
+  (try
+    (when (rcwd/owner cwd) "it did not answer a moment ago")
+    (catch Throwable e (or (ex-message e) (str (class e))))))
+
+(defn- owner-of
+  "The workstream that owns `cwd`, as [project ws-id], or nil when the core answers that none does.
+   Throws, marked for `asked`, when it could not be read: an owner nobody could name is not none."
+  [cwd]
+  (or (rcwd/project+ws-from-cwd cwd)
+      (when-let [why (owner-unread cwd)]
+        (throw (ex-info (str "whose worktree " cwd " is could not be read: " why) {:core :unreachable})))))
+
+(defn- asked
+  "What `question` answers of `files` and `cwd` — its exit code — or {:unasked why} when the core
+   could not be asked something it reads."
+  [question files cwd]
+  (try
+    (question files cwd)
+    (catch clojure.lang.ExceptionInfo e
+      (if (= :unreachable (:core (ex-data e))) {:unasked (ex-message e)} (throw e)))))
+
+(defn- unasked-refusal
+  "Refuse a check whose questions answered `answers` when one went unasked, saying so once; its exit
+   code, 0 when none did."
+  [answers]
+  (if-let [why (some :unasked (filter map? answers))]
+    (do (println (str "land:check REFUSED · the core could not be asked — " why))
+        (println "\nHow to clear it:")
+        (println (str "  Nobody could tell what this change is held to, which is not the same as nothing\n"
+                      "  holding it. Run this again once the core answers; bb nido:core:status says\n"
+                      "  whether it does."))
+        1)
+    0))
+
 (defn- landing-design
   "The design a landing of `ws-id` is held to: its governing design, or nil when a person
    deactivated nido's recipe on it — the recipe wrote that design, and stopping the recipe is the
@@ -198,7 +236,7 @@
    it owes a design, and landing it would skip that silently. The stage it owes
    is asked of `pipeline/of` rather than guessed, as review's refusal does."
   [_files cwd]
-  (if-let [[project ws-id] (rcwd/project+ws-from-cwd cwd)]
+  (if-let [[project ws-id] (owner-of cwd)]
     (if-let [design (landing-design project ws-id)]
       (let [st (standing/of-design project ws-id design)]
         (if (:cleared? st)
@@ -303,7 +341,7 @@
    review under its recipe version did not pass (`cws/slice-unlandable`) — before the push, where
    `nido:land:record`'s append would refuse it only once main held it. Any other workstream passes."
   [_files cwd]
-  (let [[project ws-id] (rcwd/project+ws-from-cwd cwd)
+  (let [[project ws-id] (owner-of cwd)
         why (some->> ws-id (cws/read-ws project) (cws/slice-unlandable project))]
     (if why
       (do (println (str "land:check REFUSED · " (name (:reason why))))
@@ -594,7 +632,7 @@
   ([files cwd may-ask?]
    (if-let [[project worktree] (coords files cwd)]
      (let [worktree  (str worktree)
-           [p ws-id] (rcwd/project+ws-from-cwd cwd)
+           [p ws-id] (owner-of cwd)
            ;; `coords` names the project as the registry spells it, a string; the session's
            ;; workstream names it as a keyword
            ws-id     (when (and p (= (name p) (name project))) ws-id)
@@ -625,6 +663,9 @@
    discover its blockers one push at a time will make one trip per blocker.
    Only what a check would ask of a judge is left unasked then (`claims-check`).
 
+   A question the core did not answer — whose worktree this is among them — refuses too: nothing it
+   would have held the change to was read.
+
    The files checked are `:cwd`'s; the workstream they are held to is `:ws-cwd`'s, which is
    `:cwd` unless a landing names the worktree it lands for while checking the tree it pushes.
 
@@ -636,9 +677,10 @@
         files (or (lifecycle/worktree-from-cwd given) given)
         ws    (if-let [w (some-> (:ws-cwd opts) str)] (or (lifecycle/worktree-from-cwd w) w) files)]
     (binding [*elsewhere* (atom [])]
-      (let [code (apply max (mapv #(% files ws) [standing-check structure-check slice-check]))
+      (let [answers (mapv #(asked % files ws) [standing-check structure-check slice-check])
             ;; last, since it may ask a judge, which is worth nothing where another check refuses
-            code (max code (claims-check files ws (zero? code)))]
+            answers (conj answers (asked #(claims-check %1 %2 (every? #{0} answers)) files ws))
+            code    (apply max (unasked-refusal answers) (filter int? answers))]
         (when-let [f (and (zero? code) (some-> (:elsewhere opts) str not-empty))]
           (spit f (pr-str (left-by @*elsewhere*))))
         code))))
@@ -669,14 +711,6 @@
   (println "\nHow to clear it:")
   (println (str "  " way-out))
   1)
-
-(defn- owner-unread
-  "Why the workstream that owns `cwd`, just read as none, cannot be taken for none; nil when the core
-   answers that none does."
-  [cwd]
-  (try
-    (when (rcwd/owner cwd) "it did not answer a moment ago")
-    (catch Throwable e (or (ex-message e) (str (class e))))))
 
 (defn- design-read
   "The design a landing of `ws-id` is held to and its standing, as {:design :standing}; {:unread why}
@@ -994,7 +1028,7 @@
   (try
     (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
       (when-let [[project worktree] (coords dir ws)]
-        (let [[p ws-id] (rcwd/project+ws-from-cwd ws)]
+        (let [[p ws-id] (owner-of ws)]
           {:outcome    (impl/outcome-of project (str worktree) (impl/change (str worktree)))
            :objections (objections (concat (rf/read-project-records project)
                                            (when ws-id (rf/read-records p ws-id))))})))

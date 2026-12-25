@@ -10,6 +10,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as cws]
    [nido.design.check :as design]
+   [nido.core.client :as client]
    [nido.core.release :as release]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
@@ -26,14 +27,25 @@
 
 (def ^:private a-design {:format :design :seq 4 :summary "s"})
 
+(def ^:private real-project+ws rcwd/project+ws-from-cwd)
+
+(defn- core-down
+  "What a read of the core throws when no core answers."
+  [& _]
+  (client/value! {:unavailable {:message "the core daemon does not answer" :socket "/s"}} :states))
+
 (defn- run
   "Drive the gate with both halves stubbed. `structure` defaults to nil = the cwd belongs to no
-   registered project, which is what every standing-only case wants."
-  [{:keys [session? design standing structure activation owed fabric outcome base args read based]}]
+   registered project, which is what every standing-only case wants. `named` stands for the read of which workstream
+   has the session the cwd is the worktree of, made for real where it is given."
+  [{:keys [named session? design standing structure activation owed fabric outcome base args read based]}]
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
-                    rcwd/project+ws-from-cwd (fn [_] (when session? [:nido "ws-1"]))
+                    lifecycle/session-from-cwd (fn [& _] (when named {:project "nido" :session "s"}))
+                    cws/turn-ws (constantly nil)
+                    cws/of-session (or named cws/of-session)
+                    rcwd/project+ws-from-cwd (if named real-project+ws (fn [_] (when session? [:nido "ws-1"])))
                     cws/latest-entry (fn [& _] design)
                     ;; `activation` is the ledger's newest :activated/:deactivated, nil for neither
                     cws/read-ws (fn [& _] {:entries (if activation [{:kind activation}] [])})
@@ -55,6 +67,28 @@
                     impl/outcome-of (constantly (if (contains? (or fabric {}) ::no-review) nil
                                                     (or outcome {:lens :answered :gaps []})))]
         [(apply land/check ":cwd" "/wt" args) (str out)]))))
+
+(deftest a-worktree-whose-owner-cannot-be-read-does-not-pass
+  (let [clear {:structure {:status :satisfied}}]
+    (testing "no core answers whose worktree it is"
+      (let [[code out] (run (assoc clear :named core-down))]
+        (is (= 1 code))
+        (is (str/includes? out "land:check REFUSED · the core could not be asked"))
+        (is (str/includes? out "the core daemon does not answer") "naming the reason")
+        (is (str/includes? out "once the core answers") "and the way out")
+        (is (not (str/includes? out "is no nido session")) "it is not taken for nobody's")
+        (is (= 1 (count (re-seq #"could not be asked" out))) "said once, whatever number of questions met it")
+        (is (str/includes? out "the code obeys nido's declared design") "what needs no core is still answered")))
+    (testing "the core goes away after it named the workstream"
+      (let [[code out] (run (assoc clear :named (let [n (atom 0)]
+                                                  (fn [& _] (if (= 1 (swap! n inc)) "ws-1" (core-down))))
+                                   :design a-design :standing {:cleared? true :cleared-by 5}))]
+        (is (= 1 code) "each question asks, and one unanswered refuses")
+        (is (str/includes? out "land:check REFUSED · the core could not be asked"))))
+    (testing "a worktree the core says no workstream owns still passes"
+      (let [[code out] (run (assoc clear :named (constantly nil)))]
+        (is (= 0 code))
+        (is (str/includes? out "is no nido session"))))))
 
 ;; ── Recording a landing ─────────────────────────────────────────────────────
 

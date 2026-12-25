@@ -306,7 +306,14 @@
       (is (= was (seen)) "a judgement that a finding does not hold dismisses it, and refuses no landing"))
     (testing "what cannot be read has the check run again"
       (with-redefs [land/coords (fn [& _] (throw (ex-info "x" {})))]
-        (is (not= (#'land/review-seen "/w" "/w") (#'land/review-seen "/w" "/w")))))))
+        (is (not= (#'land/review-seen "/w" "/w") (#'land/review-seen "/w" "/w"))))
+      (with-redefs [rcwd/owner (fn [_] (throw (ex-info "the core daemon does not answer" {})))
+                    land/coords (constantly ["p" "/w"])
+                    impl/change (constantly {:files []})
+                    impl/outcome-of (constantly nil)
+                    rf/read-project-records (constantly [])]
+        (is (not= (#'land/review-seen "/w" "/w") (#'land/review-seen "/w" "/w"))
+            "nor is a workstream whose name cannot be read one with no objections")))))
 
 (deftest a-landing-holds-the-test-slot-from-before-its-fetch-to-its-push
   ;; The slot here is the suite child's own (NIDO_TEST_SLOT_ROOT), never the machine's. Another
