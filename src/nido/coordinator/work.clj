@@ -695,6 +695,28 @@
   [w]
   (= :establish-proposed (restablish/establish-position w)))
 
+(defn- heard
+  "The core's entry `cw` for workstream record `w` as its person is to hear it: `cw` itself, but
+   on a workstream its ledger closed for good with an Establish proposal awaiting them
+   (`proposed?`), while the core still asks, or does nothing over a unit whose session failed to
+   start, the entry with that settled — closed, asking nothing and no failed start on it. Nobody
+   is shown a question on a workstream closed for good, whose core close withdraws it
+   (`carry-closes!`), nor asked to retry a session for work that is over, so what needs the person
+   on it is the proposal. A person's hold on its units stands."
+  [w cw]
+  (let [closed (cws/closure w)
+        state  (:state cw)]
+    (if (and state closed (not= :between-phases (:outcome closed)) (proposed? w)
+             (or (domain/asks-the-person? state)
+                 ;; While the core is at work the failed start is not the person's, and what runs shows.
+                 (and (nil? (wcore/activity cw)) (wcore/failure cw))))
+      (wcore/of-state
+       (-> state
+           (assoc :closed? true :conductor-stopped? false :operator-asks {})
+           (update :units update-vals
+                   #(cond-> % (= :failed (get-in % [:session :status])) (dissoc :session)))))
+      cw)))
+
 (defn- finished?
   "Whether the workstream record `w` is finished for the board: its records close it other than
    between phases (`closure`), or its row reads :done (`stage`) — and no run of it is stuck
@@ -750,7 +772,7 @@
          outcome (:outcome closed)
          spine   (to-spine row)
          ;; `held`, the core's entry as a caller already read it, else the one held here.
-         cw      (or held (core-of project ws-id))
+         cw      (heard w (or held (core-of project ws-id)))
          obs     #(act/of (observation project ws-id cw %1 %2 %3))
          between? (= :between-phases outcome)
          stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
@@ -1920,7 +1942,7 @@
   "The gate of spine row `row` from the asks the core holds awaiting the person (`asks-gate`). nil
    when the core holds none for it."
   [project row]
-  (let [held (core-of project (:ws-id row))]
+  (let [held (heard (cws/read-ws project (:ws-id row)) (core-of project (:ws-id row)))]
     (asks-gate project row (:state held) (:awaiting held))))
 
 (def ^:private failure-words

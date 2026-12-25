@@ -10,7 +10,7 @@
             [canvas.ui.surface :refer [needs-fragment]]))
 
 (Claim every-gate-carries-an-ask
-  "Every Gate gates lists in the :ask category carries an :ask — the core's open ask where the core holds one, else the Ask report-ask's ask builds for the move its position owes, from the record that move's question was written in: the owed blocker for answer-blocker, and for every other move the record the position read when it placed the workstream there, whatever was appended after it — together with the workstream's live intent, the actions the gate offers and any conductor note; a Gate in the :landing or :system-error category carries no question."
+  "Every Gate gates lists in the :ask category carries an :ask. Where the core holds an open ask on the workstream it is that ask, as its writer worded it, with the ways to answer it — save on one its ledger closed while an Establish proposal awaits the person, where it is the proposal's. Else it is the Ask report-ask's ask builds for the move the position owes, from the record that move's question was written in — the owed blocker for answer-blocker, and for every other move the record the position read when it placed the workstream there, whatever was appended after it — together with the workstream's live intent, the actions the gate offers and any conductor note recorded over that move. A Gate in the :landing or :system-error category carries no question."
   {:evidence "round" :owner coordinator-work :reads [gates Gate] :kind "guarantee" :source "judged"})
 
 (Claim a-kind-is-one-entry

@@ -228,7 +228,9 @@
         (let [row (some #(when (= id (:ws-id %)) %) (work/list-workstreams :brian))]
           (is (= :in-progress (:stage row)) "closed by its own landing, it is not done on the board")
           (is (= :establish-proposed (get-in row [:position :at])))
-          (is (= :person (get-in row [:status :owed-by])) "the person owes the move"))))))
+          (is (= :person (get-in row [:status :owed-by])) "the person owes the move")
+          (is (false? (:at-rest? (#'work/compute-entry :brian id)))
+              "and is not at rest, so every list refresh reaches it"))))))
 
 (deftest list-workstreams-preserves-ref-stage
   (with-tmp
@@ -1037,6 +1039,83 @@
             (workstream/reopen! :brian back :in-progress)
             (is (= [] (work/carry-closes! :brian)))
             (is (= [false false] (map closed? [open back])))))))))
+
+(deftest a-landed-establish-proposal-keeps-its-card-beside-a-question-the-core-still-holds
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (doseq [[what ask!] {"a question"          #(raise-person-ask! % "ask-1" "Which way?")
+                             "a conductor's stop" stop-conductor!}]
+          (testing (str what " open in the core when its landing closed it on its ledger alone")
+            (let [id   (establish/start-establish! :brian "readers go through the door")
+                  card (juxt :needs :owes :core-ask)
+                  list-cards #(mapv card (filter (comp #{id} :ws-id) (work/all-gates)))]
+              (establish/propose-outcome! :brian id {:outcome    :established
+                                                     :pattern    "every reader goes through the door"
+                                                     :edge-cases ["a reader inside the door"]
+                                                     :leverages  {:own-landing? true :commits []}
+                                                     :counter    {:command "bb countdown"}})
+              (ask! id)
+              (is (some? (:core-ask (work/gate :brian id))) "still open, what the core asks comes first")
+              (workstream/append-entry! :brian id {:kind :merged}
+                                        (pr-str {:format :merged :commit "abcdef1234" :url "u" :title "t"}))
+              (workstream/close! :brian id :done)
+              (is (= [:ask :decide-establish nil] (card (work/gate :brian id))) "the pane offers the proposal")
+              (is (= [:in-progress true :ask]
+                     (some #(when (= id (:ws-id %)) ((juxt :stage :needs-you (comp :needs :status)) %))
+                           (work/list-workstreams :brian)))
+                  "as its row says")
+              (try
+                (work/hold! {:sweep? false})
+                (work/grouped :brian)
+                (is (= [[:ask :decide-establish nil]] (list-cards)) "and Needs you lists it")
+                (finally (work/release!)))
+              (is (= [id] (work/carry-closes! :brian)) "the close then reaches the core, withdrawing what it asked")
+              (is (= [:ask :decide-establish nil] (card (work/gate :brian id))) "and the card stays as it was"))))))))
+
+(deftest a-landed-establish-proposal-keeps-its-card-beside-a-session-that-failed-to-start
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (doseq [[what ask!] {"alone"                  (constantly nil)
+                             "beside a question"      #(raise-person-ask! % "ask-1" "Which way?")
+                             "beside a stopped conductor" stop-conductor!}]
+          (testing what
+            (let [id   (establish/start-establish! :brian "readers go through the door")
+                  send! (fn [n c] (is (:events (client/command! (client/ws-key :brian id) (str id "/start/" n) c))))
+                  card (juxt :needs :owes :core-ask)]
+              (establish/propose-outcome! :brian id {:outcome    :established
+                                                     :pattern    "every reader goes through the door"
+                                                     :edge-cases ["a reader inside the door"]
+                                                     :leverages  {:own-landing? true :commits []}
+                                                     :counter    {:command "bb countdown"}})
+              (send! 1 {:command :open-unit :unit "u" :project "brian" :goal "g"})
+              (send! 2 {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :failed
+                        :detail {:message "pg would not start"}})
+              ;; the conductor hears of the failure and leaves it to the person
+              (send! 3 {:command :start-job :job "c1" :unit nil :hears (vec (keys (:inbox (core-state* id))))
+                        :spec {:executor :fake :instructions "i"}})
+              (send! 4 {:command :record-outcome :job "c1" :attempt 1 :outcome :completed})
+              (is (= [:system-error :retry-start nil] (card (work/gate :brian id)))
+                  "still open, the failed start comes first")
+              (ask! id)
+              (workstream/append-entry! :brian id {:kind :merged}
+                                        (pr-str {:format :merged :commit "abcdef1234" :url "u" :title "t"}))
+              (workstream/close! :brian id :done)
+              (is (= [:ask :decide-establish nil] (card (work/gate :brian id))) "the pane offers the proposal")
+              (is (= [:in-progress true :ask]
+                     (some #(when (= id (:ws-id %)) ((juxt :stage :needs-you (comp :needs :status)) %))
+                           (work/list-workstreams :brian)))
+                  "as its row says")
+              (try
+                (work/hold! {:sweep? false})
+                (work/grouped :brian)
+                (is (= [[:ask :decide-establish nil]]
+                       (mapv card (filter (comp #{id} :ws-id) (work/all-gates))))
+                    "and Needs you lists it")
+                (finally (work/release!))))))))))
 
 (deftest the-pane-s-gate-is-the-list-s-card
   (with-tmp
