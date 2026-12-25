@@ -313,23 +313,27 @@
 
 (def ^:private cpu-static
   "The centicores (100 is one core) a Job of each JobType requests before its rows measure more:
-   about what one of its Attempts keeps busy, read off the partial peaks rows carried by 2026-12-10
-   — a fukan check's JVM about three cores, a test suite's shards four or more (a suite that knows
-   its shard count declares its own), an agent that edits and builds two. Any other JobType one."
-  {:fukan-check 300 :test-suite 400 :agent 200 :review-fixer 200})
+   about what one of its Attempts keeps busy, read off the rows measured by 2026-12-25 — a fukan
+   check's JVM about two cores over its run, a test suite's shards four or more (a suite that knows
+   its shard count declares its own), an agent that edits and builds two, and half a core for a Job
+   that does little but wait on its model: a judge, an agent call, a dispose turn, a board title.
+   Any other JobType one."
+  {:fukan-check 200 :test-suite 400 :agent 200 :review-fixer 200
+   :agent-call 50 :review-judge 50 :dispose 50 :board-title 50})
 
 (def ^:private cpu-default 100)
 
 (def ^:private cpu-unmeasured
-  "The JobTypes that request their static figure whatever their rows measured. An agent's Attempt
-   spends most of its run waiting on its model, and it holds its reservation for the whole run, so
-   a peak reached while it built would reserve those cores through every wait. The gate already
-   admits on the host's measured load, which covers such a burst while it happens, and what an
-   agent starts as a Job of its own — a test suite, a fukan check — holds a lease of its own.
+  "The JobTypes that request their static figure whatever their rows measured. An agent's Attempt,
+   a model call and a review loop spend most of their run waiting on a model, and each holds its
+   reservation for the whole run, so a peak reached while it built would reserve those cores
+   through every wait. The gate already admits on the host's measured load, which covers such a
+   burst while it happens, and what one starts as a Job of its own — a test suite, a fukan check —
+   holds a lease of its own.
    A fukan check reads its sources in several runs side by side, a burst of up to ten cores in a
    run that keeps about two busy: reserving that burst throughout would leave room for one check
    on a machine that runs four."
-  #{:agent :review-fixer :fukan-check})
+  #{:agent :review-fixer :agent-call :review-judge :dispose :board-title :review :fukan-check})
 
 (defn ^{:malli/schema [:=> [:cat [:or :keyword :string] [:sequential :map]] :Request]}
   cpu-request

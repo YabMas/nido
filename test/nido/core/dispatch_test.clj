@@ -373,9 +373,9 @@
                (fn [_ _] (swap! reads inc) (into (mapcat #(vector (row :test-suite %) (row :fukan-check %)) [500 510 520 530 540])
                                                  [(row :agent 900)])))]
     (is (= 540 (of :test-suite)) "five partial peaks raise it to their 95th percentile")
-    (is (= 300 (of :fukan-check)) "a fukan check keeps its static figure whatever its peaks")
+    (is (= 200 (of :fukan-check)) "a fukan check keeps its static figure whatever its peaks")
     (is (= 200 (of :agent)) "one row is too few: the static figure")
-    (is (= 100 (of :board-title)) "a type with no rows: the default")
+    (is (= 100 (of :landing)) "a type with no rows: the default")
     (is (= 1 @reads) "the rows are read once for every type")))
 
 (deftest the-machine-port-takes-a-lease-for-a-running-job-it-holds-none-for
@@ -394,7 +394,7 @@
         starve? (atom true)
         port  (#'nido.core.release/machine-port (constantly nil))]
     (is (= {"p/ws-1/p/1" {:kind :agent-run :type :review :class :unit :arrival 100 :cpu 100}
-            "p/ws-1/c/1" {:kind :agent-run :type :review-judge :class :unit :arrival 120 :cpu 100 :parent "p/ws-1/p/1"}} desired)
+            "p/ws-1/c/1" {:kind :agent-run :type :review-judge :class :unit :arrival 120 :cpu 50 :parent "p/ws-1/p/1"}} desired)
         "each running Job's lease, with its class, its CPU and the lease of the Job owning it")
     (with-redefs [nido.platform.admission/try-admit!
                   (fn [_ opts] (swap! calls conj (dissoc opts :key))
@@ -404,7 +404,7 @@
       (reset! calls [])
       (reset! starve? false)
       ((:sync! port) desired)
-      (is (= [{:nest? false :class :unit :arrival 100 :cpu 100} {:nest? false :class :unit :arrival 120 :nested-in "L1" :cpu 100}] @calls)
+      (is (= [{:nest? false :class :unit :arrival 100 :cpu 100} {:nest? false :class :unit :arrival 120 :nested-in "L1" :cpu 50}] @calls)
           "a starved one is asked again at the next sync; the owner's first, the child nested in it")
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "a lease held is not taken twice"))))
@@ -883,7 +883,7 @@
     (is (= {:resource "cpu" :amount 150 :declared? true}
            (some #(when (= "cpu" (:resource %)) %) (get-in s [:jobs "t" :machine :requests])))
         "a suite's shard count, as its opener declared it")
-    (is (= {:resource "cpu" :amount 300}
+    (is (= {:resource "cpu" :amount 200}
            (some #(when (= "cpu" (:resource %)) %) (get-in s [:jobs "f" :machine :requests])))
         "else its JobType's static figure")))
 
@@ -958,7 +958,7 @@
                (client-job "b" :test-suite own 120 900))
         cpu (some #(when (= "cpu" (:resource %)) %) (b/queues {"p/ws-1" {:state s}} 200))]
     (is (:machine-scope? cpu) "the machine's gate counts it")
-    (is (= [["a" 300]] (mapv (juxt :job :amount) (:holders cpu))))
+    (is (= [["a" 200]] (mapv (juxt :job :amount) (:holders cpu))))
     (is (= [["b" 900]] (mapv (juxt :job :amount) (:waiting cpu))))))
 
 (deftest a-fire-whose-admission-is-given-back-keeps-its-trigger-s-unit

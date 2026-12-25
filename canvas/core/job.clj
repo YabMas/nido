@@ -315,9 +315,9 @@
     "A JobType's CPU Request, in centicores, given its AccountingRows of the last fourteen days:
      its static figure, raised to the 95th-percentile CPU peak its rows measured once five rows
      measured one and never lowered by them — every such reading is partial, so a lower bound
-     [cpu-admission]. An agent's, a review fixer's and a fukan check's request is never raised:
-     they hold it through long stretches that use far less, and the gate's measured load covers
-     their bursts."
+     [cpu-admission]. The request of a Job that mostly waits on a model — an agent's, a review
+     fixer's, a model call's, a review loop's — and a fukan check's is never raised: they hold it
+     through long stretches that use far less, and the gate's measured load covers their bursts."
     {:signature [:=> [:catn [:job-type [:or :keyword :string]] [:rows [:sequential :map]]] Request]})
   (Operation session-row
     "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is
