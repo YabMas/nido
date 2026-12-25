@@ -837,11 +837,17 @@
 
 (defn- rules-seed
   "The workstreams of `all-wss` ([{:ws :pos :state} …]) a start hands the conductor's rules: each
-   `open-ws?` holds of, and each whose landings the services are not upgraded onto yet, closed as a
+   `open-ws?` holds of; each holding a job not ended, closed between phases as it may be, whose
+   question or resume a kill may have left owed with no other commit to come there
+   [start-is-recovery]; and each whose landings the services are not upgraded onto yet, closed as a
    landed workstream is — the rules start no landing while an upgrade is due, and what is due is read
    off every unpaid landing [due-upgrade-goes-before-the-next-landing]."
   [open-ws? all-wss]
-  (filter #(or (open-ws? %) (seq (:unpaid-landings (:state %)))) all-wss))
+  (let [active? (requiring-resolve 'nido.core.domain/active-statuses)]
+    (filter #(or (open-ws? %)
+                 (some (comp @active? :status) (vals (:jobs (:state %))))
+                 (seq (:unpaid-landings (:state %))))
+            all-wss)))
 
 (defn- committed
   "Workstream `ws` as store `s` holds it, {:state :pos}, or nil where no commit made it: what the

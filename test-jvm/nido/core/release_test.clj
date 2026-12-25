@@ -146,6 +146,59 @@
            (landing/owed (seeded (first all) {:ws "p/landed" :pos 2 :state (landed now)}) now))
         "one not yet due holds nothing back")))
 
+(deftest a-start-goes-on-with-a-question-asked-between-phases
+  ;; [start-is-recovery] nothing else commits on a workstream closed between phases, so what its rules
+  ;; owed when the core was killed is issued by the start or by nobody
+  (let [db     (str (tmp) "/core.db")
+        ;; a core's life: `f` over its store and submit, the rules running only where `rules?`
+        life   (fn [rules? f]
+                 (let [s (store/open db) b (atom nil)
+                       w (writer/start s {:committed (fn [cs] (some-> @b (buffer/changed! cs)))})
+                       submit #(writer/submit! w %)
+                       owes-session? (comp seq d/sessions-owed :state)]
+                   (try
+                     (when rules?
+                       (reset! b (buffer/start {:submit submit :spec-fn (constantly nil)}))
+                       (buffer/changed! @b (#'release/rules-seed #(or (not (:closed? (:state %))) (owes-session? %))
+                                                                 (store/changed-since s 0))))
+                     (f s submit)
+                     (finally (some-> @b buffer/stop!) (writer/stop! w) (store/close s)))))
+        done!  (fn [submit k command]
+                 (let [o (deref (submit {:key k :ws "p/w" :command command}) 60000 :late)]
+                   (is (seq (:events o)) (pr-str k o))))
+        job    #(get-in (store/state % "p/w") [:jobs "t"])]
+    (life false
+          (fn [_ submit]
+            (done! submit "k0" {:command :open-unit :unit "u" :project "p" :goal "g"})
+            (done! submit "k1" {:command :record-provision-outcome :unit "u" :attempt "u up 1" :want :up
+                                :outcome :done :cwd "/w"})
+            (done! submit "k2" {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i" :cwd "/w"}})
+            (done! submit "k3" {:command :record-merge :unit "u"})
+            (done! submit "k4" {:command :close-workstream :outcome :between-phases})
+            (done! submit "k5" {:command :record-outcome :job "t" :outcome :asked
+                                :call {:id "c" :question "Which date did you announce?"}})))
+    (testing "killed before the question was raised, the next start raises it"
+      (life true
+            (fn [s _]
+              (is (await-until #(seq (d/awaiting-person (store/state s "p/w"))) 10000)
+                  (pr-str (job s))))))
+    (life false
+          (fn [s submit]
+            ;; raised here where the start did not, so the resume is shown on its own
+            (when (empty? (d/awaiting-person (store/state s "p/w")))
+              (done! submit "k6" {:command :raise-operator-ask :ask "ask t c" :binds ["t"] :concerns nil
+                                  :content {:question "Which date did you announce?"}}))
+            (done! submit "k7" {:command :answer-operator-ask :ask "ask t c" :answer "the 9th" :by :person})
+            (is (= :resolved (:status (job s))))))
+    (testing "killed before the answered job was resumed, the next start resumes it"
+      (life true
+            (fn [s _]
+              (is (await-until #(= [:running 2] ((juxt :status :attempt) (job s))) 10000)
+                  (pr-str (job s))))))
+    (testing "one closed for good is still not handed over"
+      (is (= [] (#'release/rules-seed (comp not :closed? :state)
+                                      [{:ws "p/over" :pos 3 :state {:closed? true :jobs {"t" {:id "t" :status :completed}}}}]))))))
+
 (deftest a-failed-bring-up-reaches-the-conductor
   (let [dir (tmp) s (store/open (str dir "/core.db")) w (writer/start s {:publish (fn [_])})
         p (provision/start {:submit #(writer/submit! w %) :control (control s w) :nido-dir "/n"

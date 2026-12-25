@@ -1743,8 +1743,8 @@
    the core's rebases are looked for after each commit another :followed?, so one owed only between
    two commits is opened too, while watches and wakes are read once, over what the whole message
    leaves. A start hands it, in
-   one message, every workstream not closed, and every closed one whose sessions are still to be destroyed
-   or whose landings no upgrade has paid."
+   one message, every workstream not closed, and every closed one that holds a job not ended, whose
+   sessions are still to be destroyed or whose landings no upgrade has paid."
   [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine landing-argv rebase-argv read-ws]
     :or {read-ws           (constantly nil)
          max-failures      (policy/of [:conductor :max-failures])
