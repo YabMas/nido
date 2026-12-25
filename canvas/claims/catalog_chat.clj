@@ -74,3 +74,7 @@
   "A chat panel's stream subscription patches only the transcript items, the status row and the busy signal that changed, and is unsubscribed when the browser goes away. A conversation started over — a transcript holding fewer items than the one the stream last sent — is the one exception: it re-renders the whole log, the status row and the busy signal."
   {:evidence "round" :owner session-chat :reads [canvas.session.chat/subscribe! session-chat] :kind "guarantee" :source "judged"})
 
+
+(Claim preview-holds-every-library-the-dashboard-needs
+  "A session's preview is started with everything the dashboard that starts it was started with: what lies in nido's own tree, its libraries included, is taken from the session's code and never from the tree that dashboard runs, and every dependency from outside that tree is taken as it is."
+  {:evidence "test" :owner session-preview :reads [session-preview] :kind "guarantee" :source "judged"})

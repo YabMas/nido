@@ -1,8 +1,12 @@
 (ns nido.session.preview-test
   (:require
+   [babashka.classpath :as cp]
    [babashka.fs :as fs]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [nido.platform.core :as core]
    [nido.platform.process :as proc]
+   [org.httpkit.client :as http]
    [nido.session.preview :as pv]))
 
 (deftest releasing-a-preview-forgets-every-copy-of-its-port
@@ -59,3 +63,34 @@
         (is (not (.isAlive ^Process live)) "the cached process is stopped")
         (is (nil? (get @@#'pv/previews k))))
       (finally (.destroyForcibly ^Process live)))))
+
+(deftest a-preview-serves-the-whole-dashboard-from-the-sessions-code
+  ;; A real preview of a tree holding what this one holds, so a library the dashboard comes to
+  ;; require is on its classpath or this fails, whichever library it is.
+  (let [wt (str (fs/create-temp-dir)) session (str "s-" (random-uuid))]
+    (try
+      (doseq [d ["src" "resources" "libraries"]]
+        (fs/create-sym-link (fs/path wt d) (fs/path (core/loaded-root) d)))
+      (with-redefs [pv/code-dir (constantly wt)]
+        (let [cp (#'pv/classpath wt)
+              r  @(http/get (str (pv/url "p" session) "/_catalog") {:timeout 15000})]
+          (is (not (str/includes? cp (str (core/loaded-root) "/"))) "nothing of the code this process runs")
+          (is (= 200 (:status r)) (str (:error r)))))
+      (finally (pv/stop! "p" session)
+               (fs/delete-tree wt)))))
+
+(deftest a-preview-started-from-a-release-runs-none-of-the-release
+  ;; A dashboard runs a release's copy of nido, whose marked source is the checkout it was copied
+  ;; from: what is the session's to supply is told by the copy, never by the checkout.
+  (with-redefs [core/loaded-root     (constantly "/home/core/releases/r1")
+                core/nido-source-dir (constantly "/checkout")
+                cp/get-classpath     (constantly (str/join ":" ["/home/core/releases/r1/src"
+                                                                "/home/core/releases/r1/resources"
+                                                                "/home/core/releases/r1/test"
+                                                                "/m2/malli.jar"
+                                                                "/gitlibs/lexicon/src"
+                                                                "/home/core/releases/r1/libraries/dock/src"
+                                                                "/home/core/releases/r1/libraries/dock/resources"]))]
+    (is (= ["/wt/src" "/wt/resources" "/m2/malli.jar" "/gitlibs/lexicon/src"
+            "/wt/libraries/dock/src" "/wt/libraries/dock/resources"]
+           (str/split (#'pv/classpath "/wt") #":")))))

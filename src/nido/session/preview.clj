@@ -2,10 +2,10 @@
   "A session's code served as a dashboard, by a process of its own: how a person sees what an
    agent changed before it lands.
 
-   HIDES how a preview is built and kept: its classpath — the `src` and `resources` of the
-   session's runtime checkout, then the dependency jars of the process asking — the port it holds
-   for as long as this process lives, and that a refresh is a sync of the checkout followed by a
-   restart of the process. A caller that frames the preview inside a page of its own reaches it by
+   HIDES how a preview is built and kept: its classpath — the `src`, the `resources`
+   and the libraries of the session's runtime checkout, then the dependencies of the process asking
+   from outside nido's own tree — the port it holds for as long as this process lives, and that a
+   refresh is a sync of the checkout followed by a restart of the process. A caller that frames the preview inside a page of its own reaches it by
    `forward!`, so that page keeps one origin; a caller that opens a whole page of the preview asks
    for its loopback `url`, so the page and every request it makes — its stream, its links — are
    the preview's own. A preview's own process is a dashboard that drives no side chat
@@ -58,12 +58,20 @@
   (try (with-open [_ (Socket. "127.0.0.1" (int port))] true) (catch Exception _ false)))
 
 (defn- classpath
-  "The checkout's own paths, then every jar on this process's classpath — the dependencies a
-   nido process was started with, which the checkout shares unless it changed `bb.edn`."
+  "The checkout's own `src` and `resources`, then every other entry of this process's classpath: one
+   under the tree this process runs (`core/loaded-root`, a release's copy in a dashboard running
+   one) — a library nido keeps beside its own code — as the checkout has it, and every dependency
+   from outside it, jar or directory, as it is. The checkout shares those unless it changed
+   `bb.edn`."
   [code-dir]
-  (str/join ":" (concat [(str (fs/path code-dir "src")) (str (fs/path code-dir "resources"))]
-                        (filter #(str/ends-with? % ".jar")
-                                (str/split (or (cp/get-classpath) "") #":")))))
+  (let [source (str (core/loaded-root) "/")]
+    (->> (str/split (or (cp/get-classpath) "") #":")
+         (remove str/blank?)
+         (map #(if (str/starts-with? % source) (str (fs/path code-dir (subs % (count source)))) %))
+         (concat [(str (fs/path code-dir "src")) (str (fs/path code-dir "resources"))])
+         (remove #{(str (fs/path code-dir "test"))})
+         distinct
+         (str/join ":"))))
 
 (defn- code-dir
   "Where a session's code is read from: its runtime's checkout after a sync, or its worktree when
