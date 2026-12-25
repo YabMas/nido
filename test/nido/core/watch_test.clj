@@ -273,6 +273,25 @@
         (is (= 1 (count (readiness s))))
         (is (= 2 (count (:watches s))))))))
 
+(deftest a-retry-between-phases-sets-no-watch
+  ;; [retry-sets-watch] closed between phases, a job waiting on its answer still needs its session,
+  ;; but the closed workstream's conductor is woken by nothing, so it holds no watch
+  (let [s (-> ws
+              (step! {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :done :cwd "/w"})
+              (step! {:command :start-job :job "k" :unit "u" :spec {:instructions "x" :cwd "/w"} :now t0})
+              (step! {:command :record-merge :unit "u"})
+              (step! {:command :close-workstream :outcome :between-phases :now t0})
+              (step! {:command :record-outcome :job "k" :outcome :asked :call {:id "c" :question "Healthy?"} :now t0})
+              (step! {:command :record-session-lost :unit "u"})
+              (step! {:command :record-provision-outcome :unit "u" :attempt "p2" :want :up :outcome :failed :detail "boom"}))
+        retried (step! s {:command :retry-provision :unit "u" :now t0})]
+    (is (= [{:unit "u" :want :up}] (map #(select-keys % [:unit :want]) (d/sessions-owed retried))) "it is owed up again")
+    (is (empty? (:watches retried)))
+    (is (empty? (d/violations retried)))
+    (is (= :ready (get-in (step! retried {:command :record-provision-outcome :unit "u" :attempt "p3" :want :up
+                                          :outcome :done :cwd "/w"})
+                          [:units "u" :session :status])))))
+
 (deftest next-due-is-the-earliest-moment-no-commit-announces
   (let [held (step! ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 500})
         s    (-> held

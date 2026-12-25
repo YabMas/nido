@@ -69,7 +69,7 @@
       :enacts {:command :discard-workstream}}
 
      {:name :workstream/close
-      :doc "The conductor closes the workstream once every unit has merged or been retracted; its watches end with it, every open ask is withdrawn, and every job waiting on an answer or to resume is cancelled."
+      :doc "The conductor closes the workstream once every unit has merged or been retracted; its watches end with it, every open ask is withdrawn, and every job waiting on an answer or to resume is cancelled. That the core may close it between phases, which keeps such a job and its session until it ends, is not declared."
       :by :conductor
       :input [[:w ?w [:ref :workstream]]]
       :requires [(workstream/not-closed ?w) (workstream/units-over ?w)]

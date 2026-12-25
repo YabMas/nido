@@ -3057,7 +3057,9 @@
       ;; a stop or destroy retried: no readiness to wait for, and the session stays :failed
       (not= :up (session-want state (get-in state [:units unit])))
       (accept {:event :provision-retried :unit unit :keeps-failed? true})
-      open (accept {:event :provision-retried :unit unit})
+      ;; Closed between phases, a job waiting on its answer still needs the session, but the closed
+      ;; workstream's conductor is woken by nothing, so it holds no watch.
+      (or open (:closed? state)) (accept {:event :provision-retried :unit unit})
       (>= (count (:watches state)) max-watches) (refuse :too-many-watches :max max-watches)
       :else (accept {:event :provision-retried :unit unit}
                     {:event :watch-set :watch (core-readiness-watch unit now)}))))
