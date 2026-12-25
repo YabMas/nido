@@ -296,6 +296,9 @@
                        (str "python3 -c \"$(cat <<'E'\n" code "\nE\n)\"")
                        (str "S='" code "'; python3 -c \"$S\"")
                        "python3 -c 'run([\"gh\", \"pr\", \"merge\", \"7\"])'"
+                       "python3 -c 'import os; os.system(\"gh -R o/r -R o/r pr merge 7 --squash\")'"
+                       "python3 - <<'E'\ncmd = ['gh', '-R', repo]\ncmd += ['pr']\nrun(cmd + ['merge', n])\nE"
+                       "python3 -c 'run([\"nido\",   \"land\"])'"
                        "node -e 'run([\"gh\", \"api\", \"-X\", \"PUT\", \"repos/o/r/pulls/7/merge\"])'"
                        "perl -e 'system(\"gh api graphql -f query=mutation{enqueuePullRequest(input:{})}\")'"
                        "bb -e '(shell \"bb nido:land\")'"
@@ -311,7 +314,8 @@
             (is (some? (refused cmd)) cmd)))
         (testing "a text that names none, or that nothing runs, is let through"
           (doseq [cmd ["python3 -c 'x = \"gh\"; print(\"merge the lists\")'"
-                       "python3 - <<'E'\nrun('gh pr view 7')\nprint('merge')\nE"
+                       "python3 - <<'E'\nprint('merge')\nrun('gh pr view 7 --json mergeable')\nE"
+                       "python3 -c 'run(\"gh pr view 7\"); print(\"automerge auto-merge\")'"
                        "bb -e \"(require 'tasks.nido-land)\""
                        "python3 -c 'run(\"bb nido:land:check\")'"
                        "python3 -c 'run(\"bb nido:workstream:tell :words go\")'"

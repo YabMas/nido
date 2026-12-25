@@ -99,24 +99,24 @@
     nil))
 
 (def ^:private task-named
-  "A nido task in a text, as `nido:<verb>` or as the shell wrapper's `nido <verb>`, written as a
-   command line or as the list of its words."
-  #"(?<![\w:-])nido(?::|[\s\"',]{1,4})([a-z][a-z:-]*[a-z])(?![\w:-])")
+  "A nido task as a text names it: `nido:<verb>`, or `nido` with the verb as the next word, whatever
+   stands between them that is no word. A word is letters, digits, `_` and `-`."
+  #"(?<![\w:-])nido(?::|[^\w-]+)([a-z][a-z:-]*[a-z])(?![\w:-])")
 
 (defn- acts-named
   "The person's acts a text the gate does not read names in plain words (`:text` of one of
    commit-gate/acts), as acts of that kind, each `:in-text?`; any other act as it is. A generic
-   append names one with each of `person-kinds` the text holds as a keyword or a string, and words
-   passed on do with the word `grants`. Which workstream or directory it is for is not read, so no
+   append names one with each of `person-kinds` that stands in the text as a word, and words passed
+   on do with the word `grants`. Which workstream or directory it is for is not read, so no
    grant covers it."
   [{:keys [kind text merges?] :as act}]
   (if (not= :unread kind)
     [act]
     (->> (concat (when merges? [{:kind :gh-pr :verb "merge"}])
                  (for [task (distinct (map #(str "nido:" (second %)) (re-seq task-named text)))
-                       args (cond (generic-appends task) (for [k person-kinds :when (re-find (re-pattern (str "[:\"' ]" (name k) "(?![\\w-])")) text)]
+                       args (cond (generic-appends task) (for [k person-kinds :when (re-find (re-pattern (str "(?<![\\w-])" (name k) "(?![\\w-])")) text)]
                                                            [":kind" (name k)])
-                                  (= "nido:workstream:tell" task) [(if (str/includes? text "grants") [":grants"] [])]
+                                  (= "nido:workstream:tell" task) [(if (re-find #"(?<![\w-])grants(?![\w-])" text) [":grants"] [])]
                                   :else [[]])]
                    {:kind :nido-task :task task :args args}))
          (mapv #(assoc % :in-text? true)))))

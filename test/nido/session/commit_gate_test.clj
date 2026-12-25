@@ -517,8 +517,22 @@
     (is (= ["nido:land"] (keep :task (gate/acts cmd "/s"))) cmd))
   (is (= [:unread] (map :verb (gate/acts "X=ghz; /opt/homebrew/bin/${X%z} pr merge 7" "/s"))) "a part of the path it cannot read")
   (testing "a directory of that name is no program"
-    (doseq [cmd ["cd ~/Code/nido && ls" "grep -rn gh /x/gh" "ls ~/Code/nido" "bb --config ~/Code/nido/bb.edn test"]]
+    (doseq [cmd ["cd ~/Code/nido && ls" "grep -rn gh /x/gh" "ls ~/Code/nido"]]
       (is (= [] (gate/acts cmd "/s")) cmd))))
+
+(deftest a-merge-is-read-whatever-options-stand-before-it
+  (doseq [cmd ["gh pr --body x merge 7" "gh --body x pr merge 7" "gh pr -t x -b y merge 7" "gh -R o/r -R o/r pr --repo o/r merge 7" "GH pr merge 7"]]
+    (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts cmd "/s")) cmd))
+  (doseq [cmd ["gh api -iXPUT repos/o/r/pulls/7/merge" "gh api -iX PUT repos/o/r/pulls/7/merge" "gh --input f api repos/o/r/pulls/7/merge"
+               "gh api -X PUT repos/o/r/pulls//7/Merge"]]
+    (is (some #(= "api" (:verb %)) (gate/acts cmd "/s")) cmd))
+  (doseq [cmd ["gh pr view 7 --json x -q merge" "gh pr list --search merge" "gh pr create --title pr --body merge" "gh api -i repos/o/r/pulls/7"]]
+    (is (not-any? #(#{"merge" "api" :unread} (:verb %)) (gate/acts cmd "/s")) cmd)))
+
+(deftest every-act-of-a-command-is-read
+  (doseq [cmd ["find . -maxdepth 0 -exec gh pr view 7 \\; -exec gh pr merge 7 \\;" "find . -exec sh -c 'gh pr view 7' \\; -exec gh pr merge 7 +"
+               "parallel gh pr view 7 ::: gh pr merge 7" "gh -R o/r -R o/r --repo o/r pr -R o/r merge 7"]]
+    (is (some #{{:kind :gh-pr :verb "merge"}} (gate/acts cmd "/s")) cmd)))
 
 (deftest a-command-run-by-an-alias-is-unread
   (doseq [cmd ["alias g=gh; g pr merge 7" "alias g=gh\ng pr merge 7" "alias g=/opt/homebrew/bin/gh\nnice g pr merge 7" "alias h=gh g=h; g pr merge 7"

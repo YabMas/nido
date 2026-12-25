@@ -295,6 +295,21 @@
       (str/starts-with? a "-") (recur more out)
       :else                    (recur more (conj out a)))))
 
+(defn- gh-paths
+  "Every way gh may find its subcommand in `args`: as `command-path` does, and with each option that
+   function does not know taking the next word as its value, as gh reads one that belongs to a
+   command further on — `gh pr --body b merge`."
+  [args]
+  (distinct
+   [(command-path args)
+    (command-path (loop [[a & more] args, out []]
+                    (cond (nil? a) out
+                          (= "--" a) (into out more)
+                          (and (string? a) (re-matches #"--[^=]+|-[^=-]" a) (not (valued-globals a)) (not (#{"--help" "--version" "-h"} a)))
+                          (recur (rest more) out)
+                          (valued-globals a) (recur (rest more) (conj out a (first more)))
+                          :else (recur more (conj out a)))))]))
+
 (defn- without-path
   "`args` with the words of `path` removed, each its first occurrence after the one before: the
    subcommand's own options and operands, wherever its path words stood among them."
@@ -342,7 +357,9 @@
    cannot read that part."
   [w]
   (let [part (last (str/split (str (if (map? w) (:text w) w)) #"/"))]
-    (when-not (and (map? w) (or (nil? part) (re-find #"[$`{]" part))) part)))
+    (when-not (and (map? w) (or (nil? part) (re-find #"[$`{]" part)))
+      ;; a file system may find `GH` for gh
+      (or (some->> part str/lower-case (re-matches #"gh|bb|bash|sh|zsh")) part))))
 
 (defn- shell-runner?
   "Whether the word `w` names one of `shell-runners`."
@@ -593,7 +610,9 @@
    nil when none is given. `:unsure?` when a word may be any option: one the gate cannot read whose
    written text does not begin as something else."
   [args]
-  (let [text   #(if (map? %) (:text %) %)
+  (let [;; `-i` takes no value, so `-iXPUT` is `-i -XPUT`
+        args   (mapcat #(if-let [[_ more] (and (string? %) (re-matches #"(?s)-i+([^i=-].*)" %))] ["-i" (str "-" more)] [%]) args)
+        text   #(if (map? %) (:text %) %)
         ;; what stands before the first substitution: known whatever the shell makes of the rest
         lead   #(if (map? %) (re-find #"^[^$`]*" (:text %)) %)
         method #(if (map? %) :unread (some-> % str/upper-case))
@@ -648,14 +667,14 @@
    cannot tell from an option. Any other write to a pull request opens or edits it, which is not a
    merge."
   [words]
-  (when (and (= "gh" (first words)) (= "api" (first (command-path (plain (rest words))))))
+  (when (and (= "gh" (first words)) (some #(= "api" (first %)) (gh-paths (plain (rest words)))))
     (let [{:keys [method fields input? operands unsure?]} (gh-api-call (without-path (rest words) ["api"]))
           text #(if (map? %) (:text %) %)]
       (when (or unsure?
                 (and (or input? (and method (not= "GET" method)) (and (seq fields) (not= "GET" method)))
                      (if (some #(re-find #"(?i)(^|/)graphql/?$" (text %)) operands)
                        (or input? (merging-document? fields))
-                       (some #(or (map? %) (re-find #"pulls/[^/\s]+/merge" %)) operands))))
+                       (some #(or (map? %) (re-find #"(?i)pulls/+[^/\s]+/+merge" %)) operands))))
         (cond-> {:verb "api"}
           (or unsure? input? (= :unread method) (some map? (concat fields operands))
               (some #(re-find #"^[^=]*=@" (text %)) fields)) (assoc :unread? true))))))
@@ -678,7 +697,8 @@
    gate does not follow."
   [words]
   (when (= "gh" (first words))
-    (let [[sub verb] (command-path (rest words))]
+    (let [paths      (gh-paths (rest words))
+          [sub verb] (or (first (filter #(= ["pr" "merge"] (take 2 %)) paths)) (first paths))]
       (cond
         (and (= "alias" sub) (#{"set" "import" :opaque} verb)) {:verb :unread}
         (= :opaque sub)                         {:verb :unread}
@@ -701,11 +721,11 @@
 (def ^:private act-named
   "Whether a word names, as text, an act `act-readers` reads: its words in order."
   (let [res (for [{:keys [words]} act-readers]
-              (re-pattern (str/join "[\\s\\S]*"
+              (re-pattern (str "(?i)" (str/join "[\\s\\S]*"
                                     (map #(if (re-matches #"\w+" %) (str "\\b" % "\\b") (java.util.regex.Pattern/quote %))
-                                         words))))
+                                         words)))))
         ;; the wrapper names a task with no `nido:` before it
-        res (conj (vec res) #"\bnido[\s\"',]{1,4}[a-z]")]
+        res (conj (vec res) #"\bnido[^\w-]+[a-z]")]
     (fn [w] (and (string? w) (boolean (some #(re-find % w) res))))))
 
 (def ^:private text-only-programs
@@ -1323,7 +1343,7 @@
 
 (def ^:private runs-more
   "The programs whose standing in a variable's value makes the command that reads it one to fill in."
-  #"(?<![\w-])(gh|nido|bb|sh|bash|zsh|eval)(?![\w-])|nido:")
+  #"(?i)(?<![\w-])(gh|nido|bb|sh|bash|zsh|eval)(?![\w-])|nido:")
 
 (defn- telling-names
   "The variables whose value, or one it is written with, names a program an act runs, or is unread."
@@ -1446,18 +1466,27 @@
                  (and (seq defined) (re-find #"(?<!\|)\|(?!\|)|\$\((?!\()|`|[<>]\(" command))
                  (re-find #"\bexec\b[^;\n]*>\s*\(" command)))))
 
-(def ^:private merge-named
-  "A merge of a pull request, as a text names it: `gh` and then a `pr merge`, a `pulls/<n>/merge`
-   path, or a GraphQL mutation that merges one or queues it to be — written as a command line or as
-   the list of its words."
-  #"(?i)(?<![\w-])gh(?![\w-])(?:\W+(?:-R|--repo)\W+[\w./-]+)?(?:\W+pr(?:\W+(?:-R|--repo)\W+[\w./-]+)?\W+merge\b|\W+api\b[\s\S]*?(?:pulls/[^\s/]+/merge\b|\b(?:merge|enqueue)PullRequest\b|PullRequestAutoMerge\b))")
+(defn- names-in-order?
+  "Whether `text` holds a word of each of `sets`, in order, whatever stands between them. A word is
+   letters, digits, `_` and `-`."
+  [text sets]
+  (let [m (re-matcher #"[\w-]+" text)]
+    (loop [[want & more :as left] sets]
+      (cond (empty? left) true
+            (.find m)     (recur (if (want (.group m)) more left))
+            :else         false))))
+
+(def ^:private merge-words
+  "The words by which a text names a merge of a pull request, in order: gh, one of its commands that
+   may merge one, and `merge` or a mutation of GitHub's that merges one or queues it to be."
+  [#{"gh"} #{"pr" "api"} #{"merge" "mergePullRequest" "enqueuePullRequest" "enablePullRequestAutoMerge"}])
 
 (defn- code-act
   "The act of handing `text`, which names an act and is no shell command line, to a program that may
    run it. The gate reads shell and does not read the text; `:merges?` when it names a merge."
   [text]
   (assoc (unread "it is code or data handed to a program, which the gate does not read")
-         :text text :merges? (boolean (re-find merge-named text))))
+         :text text :merges? (names-in-order? text merge-words)))
 
 (def ^:private unread-act
   "An act the gate cannot tell from a merge: a `gh` command it cannot read."
@@ -1495,7 +1524,7 @@
                              n))]
         (if (= more found) found (recur more))))))
 
-(defn- acts-of-words
+(defn- acts-of-one
   "The acts the words `ws` of one simple command, fed the words `fed`, make in `dir`, and the
    command lines they hand to a shell, as `{:acts [a …] :lines [l …] :code [w …]}`, `:code` the words naming an act that are
    none of its arguments, which the program they are handed to may run."
@@ -1506,11 +1535,12 @@
         ;; The program wherever it stands, by whatever path: a wrapper (`nice`, `env`, `xargs` …)
         ;; runs it as surely as the shell does. A path to `nido` is more often a directory, so it is
         ;; read as the program only where nothing else is one.
-        act-at (fn [named] (some (fn [i] (when-let [n (named (nth ws i))]
+        act-at (fn [named] (seq (keep (fn [i] (when-let [n (named (nth ws i))]
                                            (some #(some-> ((:read %) (assoc (subvec ws i) 0 n) dir) (vector i)) act-readers)))
-                                 (range (count ws))))
-        [act at] (or (act-at #(if (= "nido" %) % (#{"gh" "bb"} (program-name %))))
-                     (act-at #(#{"nido"} (program-name %))))
+                                 (range (count ws)))))
+        found  (or (act-at #(if (= "nido" %) % (#{"gh" "bb"} (program-name %))))
+                   (act-at #(#{"nido"} (program-name %))))
+        [act at] (first found)
         verb   (when-not act
                  (some (fn [i] (when (and (#{"bb" "nido"} (program-name (nth ws i))) (not-any? (comp #{"bb" "nido"} program-name) (take i ws))
                                           ;; a task's name, `nido:` and what follows it, in part or in whole
@@ -1530,7 +1560,7 @@
                                  {:kind :nido-task :task :unread :args [] :dir nil :unread? true}))
                        (range (count ws))))
         lines  (map text-of (concat (rest (drop-while #(not (shell-runner? %)) ws)) (when shell? fed)))]
-    {:acts (cond-> [] act (conj act) verb (conj verb)) :lines lines
+    {:acts (cond-> (mapv first found) verb (conj verb)) :lines lines
      ;; Anything else naming one of these past the first word may run it through something the gate
      ;; does not read. What a shell is handed is read as `lines`.
      :code (let [upto (cond (not act) (count ws)
@@ -1538,6 +1568,13 @@
                             :else at)]
              (into [] (comp (map text-of) (filter act-named))
                    (concat (rest (take-while #(not (shell-runner? %)) (take upto ws))) (when-not shell? fed))))}))
+
+(defn- acts-of-words
+  "`acts-of-one` of the words `ws`, each command a `find -exec` among them runs on its own."
+  [ws fed dir]
+  (let [runs (reduce (fn [out w] (if (#{"-exec" "-execdir" "-ok" "-okdir"} w) (conj out [w]) (conj (pop out) (conj (peek out) w)))) [[]] ws)]
+    (apply merge-with into {:acts [] :lines [] :code []}
+           (map #(acts-of-one % fed dir) runs))))
 
 (defn- unread-part
   "What of the simple command `text` an agent is told the gate cannot read, as it wrote it: the first
@@ -1767,14 +1804,14 @@
    `publication-verbs`, as `publications` is — or an act `acts` reads, spelled out or put
    together from an expansion, so nothing
    either recognises goes unchecked. The patterns are matched against the text with every line
-   continuation, quote and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
+   continuation, quote and backslash removed and `GH` and `BB` in lower case, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every
    other Bash call costs a `sed` and a shell `case`, and no bb start. The gate runs against the
    session's clutch. The host blocks on exit 2 alone, so in a turn the core runs a gate that could
    not run blocks the command; in a person's session it lets it through."
   []
   ;; in JSON a line continuation is `\\\n`: an escaped backslash, then an escaped newline
-  (str "i=$(cat); case \"$(printf '%s' \"$i\" | LC_ALL=C sed -e 's/\\\\\\\\\\\\n//g' -e \"s/['\\\"]//g\" -e 's/\\\\//g')\" in "
+  (str "i=$(cat); case \"$(printf '%s' \"$i\" | LC_ALL=C sed -e 's/\\\\\\\\\\\\n//g' -e \"s/['\\\"]//g\" -e 's/\\\\//g' -e 'y/BGH/bgh/')\" in "
        (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns)) ") "
        "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate; r=$?; "
        "if [ $r != 0 ] && [ $r != 2 ] && [ -n \"$NIDO_CORE_WS$NIDO_CORE_WORK\" ]; then "
