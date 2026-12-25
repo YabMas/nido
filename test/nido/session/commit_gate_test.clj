@@ -34,7 +34,7 @@
     (doseq [cmd ["gh pr --repo o/r merge 12 --squash" "gh --repo o/r pr merge 12" "gh -R o/r pr merge 12"
                  "gh pr -R o/r merge 12" "gh pr --repo=o/r merge 12"]]
       (is (= [{:kind :gh-pr :verb "merge"}] (gate/acts cmd "/s")) (str "an inherited option where gh takes it: " cmd)))
-    (is (= [{:kind :gh-pr :verb :unread}] (gate/acts "gh pr \"$V\" 12" "/s")) "a verb the gate cannot read")
+    (is (= [{:kind :gh-pr :verb :unread :part "$V"}] (gate/acts "gh pr \"$V\" 12" "/s")) "a verb the gate cannot read")
     (is (= [{:kind :gh-pr :verb "api"}] (gate/acts "gh --repo o/r api -X PUT repos/o/r/pulls/1/merge" "/s")))
     (is (= [{:kind :gh-pr :verb "create"}] (gate/acts "gh pr create --draft --title t" "/s"))))
   (testing "a gh api write that may merge a pull request, and no other"
@@ -50,7 +50,7 @@
                  "gh api -XPUT repos/o/r/pulls/1/merge"
                  "gh api graphql -Fquery=@q.graphql"
                  "gh api \"$ENDPOINT\" -X POST"]]
-      (is (= [{:kind :gh-pr :verb "api"}] (map #(dissoc % :unread?) (gate/acts cmd "/s"))) cmd))
+      (is (= [{:kind :gh-pr :verb "api"}] (map #(dissoc % :unread? :part) (gate/acts cmd "/s"))) cmd))
     (testing "one it cannot read says so, and one it can does not"
       (is (= [true] (map :unread? (gate/acts "gh api graphql -F query=@q.graphql" "/s"))))
       (is (= [true] (map :unread? (gate/acts "gh api graphql -f query=\"$q\"" "/s"))))
@@ -132,15 +132,40 @@
                    "R=o/r/pulls/1/merge; R=\"$R -X PUT\"; gh api repos/$R"
                    "A='-X PUT'; B=1; B=\"o/r/pulls/1/merge $A\"; gh api repos/$B --jq $A"]]
         (is (= ["api"] (map :verb (gate/acts cmd "/s"))) cmd)))
+    (testing "in a form the gate reads, a list, a split value or a function's arguments, as the shell has it"
+      (doseq [cmd ["V=(gh pr merge 7); \"${V[@]}\"" "V='gh pr merge'; ${=V} 7" "g(){ gh pr \"$@\"; }; g merge 7"
+                   "g(){ local n=$1; shift; \"$@\" > $n.log; }; g x gh pr merge 7" "g(){ gh pr $1 $2; }; g view 7; g merge 8"
+                   "f(){ g \"$@\"; }; g(){ gh pr \"$@\"; }; f merge 7" "gh pr \\\nmerge 7" "gh pr $'merge' 7"
+                   "cat <<E | sh\ngh pr merge 7\nE"]]
+        (is (some #{"merge"} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (= [] (gate/acts "f(){ gh api \"repos/$1\"; }; f 'o/r/pulls/1/merge -X PUT'; f o/r" "/s")))
+      (is (= [] (gate/acts "cat > f <<'E'\ngh pr merge 7\nE" "/s")) "a file only written is not read"))
+    (testing "and in any other form, a variable the command sets is said to be unread, never guessed at"
+      (doseq [cmd ["R='o/r/pulls/1/merge -X PUT-XGET'; gh api repos/${R%-XGET}" "R='o/r/x y'; gh api repos/${R/x y/pulls/1/merge -X PUT}"
+                   "R='o/r/pulls/1/merge -X PUT'; gh api repos/${R:0:99}" "R=o/r; gh api repos/${R/o/p}/pulls/7"
+                   "read R <<< 'o/r/pulls/1/merge -X PUT'; gh api repos/$R" "printf -v R '%s' x; gh api repos/$R"
+                   "gh api repos/o/r/pulls/1/{merge,x} -XPUT" "set -- 'o/r/pulls/1/merge -X PUT'; gh api repos/$1"]]
+        (is (some :unread? (gate/acts cmd "/s")) cmd))
+      (doseq [cmd ["V=xmerge; gh pr ${V#x} 7" "V=MERGE; gh pr ${V:l} 7" "N=merge; V=N; gh pr ${!V} 7" "gh pr $'\\x6derge' 7"
+                   "gh pr {merge,} 7" "{gh,pr,merge,7}" "L=(gh pr); L+=(merge 7); \"${L[@]}\""]]
+        (is (some #{:unread} (map :verb (gate/acts cmd "/s"))) cmd))
+      (is (= [:unread] (map :task (gate/acts "T=nido:landx; bb ${T%x}" "/s"))))
+      (is (= [:unread] (map :task (gate/acts "T=(nido:); T+=(land); bb \"${T[@]}\"" "/s")))))
+    (testing "where the form cannot decide what the command does, nothing is made of it"
+      (doseq [cmd ["R=o/r; gh api \"repos/${R%/*}/x\"" "R=o/r; gh api graphql -f query='{viewer{login}}' -f o=${R%/*} -f n=${R#*/}"
+                   "gh api repos/${R/o/p}/pulls/7" "j=u:7; gh api \"repos/o/r/jobs/${j#*:}\" > /tmp/${j%%:*}.log"
+                   "a=(); for n in x y; do a+=(--focus $n); done; bb ci:unit \"${a[@]}\"" "p=a/b; p=${p%/*}; bb lint"
+                   "for n in 1 2; do gh api repos/o/r/pulls -X GET -F n=$n; done"]]
+        (is (= [] (gate/acts cmd "/s")) cmd)))
     (testing "every literal of a list is read, and a list too long to read is not read in part"
       (let [each (fn [vs cmd] (gate/acts (str "for R in " (str/join " " (map #(str "'" % "'") vs)) "; do " cmd "; done") "/s"))
             word (fn [i] (apply str (map #(char (+ 97 (mod (quot i %) 26))) [26 1])))]
         (is (= ["view" "merge"] (map :verb (each (conj (mapv #(str "o/r pr view " %) (range 64)) "o/r pr merge 1") "gh -R $R"))))
         (is (= [] (each (range 200) "gh api repos/o/r/pulls/$R")) "numbers read alike")
         (is (= [] (each (map word (range 60)) "gh api repos/o/$R")))
-        (is (= [{:kind :gh-pr :verb :unread :unread? true}]
-               (each (conj (mapv #(str "o/" (word %)) (range 70)) "o/r/pulls/7/merge -X PUT") "gh api repos/$R")
-               (each (conj (mapv #(str "o/" (word %)) (range 70)) "o/r/pulls/7/merge -X PUT") "sh -c \"gh api repos/$R\"")))))
+        (is (= [{:kind :gh-pr :verb :unread :unread? true :part "$R, which may be more than the gate goes through"}]
+               (each (conj (mapv #(str "o/" (word %)) (range 420)) "o/r/pulls/7/merge -X PUT") "gh api repos/$R")
+               (each (conj (mapv #(str "o/" (word %)) (range 420)) "o/r/pulls/7/merge -X PUT") "sh -c \"gh api repos/$R\"")))))
     (testing "what another program or the environment puts into a call is not seen"
       (doseq [cmd ["J=$(gh api repos/o/r/actions/runs/1/jobs); gh api repos/o/r/actions/jobs/$J/logs"
                    "gh api repos/$REQUEST" "read id; gh api repos/o/r/actions/jobs/$id/logs"]]
@@ -160,6 +185,16 @@
                                 "/t/a")))
         "a `cd` in a subshell or a substitution moves only what runs inside it")
     (is (= [nil] (map :dir (gate/acts "pushd ../b && bb nido:workstream:pr:land :pr 7" "/t/a"))))
+    (doseq [cd ["f(){ cd ../b; };" "function f { cd ../b; };" "false && cd ../b;" "true || cd ../b;" "if false; then cd ../b; fi;"
+                "[ -d x ] && { cd ../b; };" "for i in 1; do cd ../b; done;" "cd ../b | cat;" "cd ../b &" "cd ../b &\n" "D=cd; $D ../b;"
+                "eval 'cd ../b';" "builtin cd ../b;" "! cd ../b;" "cd(){ :; }; cd ../b;" "CDPATH=/x; cd b;" "cd ../b || true;"]]
+      (is (= [nil] (distinct (map :dir (filter :task (gate/acts (str cd " bb nido:workstream:pr:land :pr 7") "/t/a")))))
+          (str cd " may not run, or not here, so where the next command runs is not told")))
+    (doseq [cd ["cd ../b;" "cd ../b &&" "cd ../b || exit 1;" "X=1 cd ../b\n" "cd ../b; for i in 1 2; do sleep 1; done;" "cd ../b; [ -d x ] || { echo no; exit 1; };"]]
+      (is (= ["/t/b"] (map :dir (gate/acts (str cd " bb nido:workstream:pr:land :pr 7") "/t/a")))
+          (str cd " runs wherever the next command does")))
+    (is (= [nil] (distinct (map :dir (gate/acts "cd ../b; for i in 1 2; do bb nido:workstream:pr:land; cd /x; done" "/t/a"))))
+        "a `cd` later in a loop comes before its second round")
     (is (= ["nido:workstream:close"] (map :task (gate/acts "nido workstream:close" "/s")))))
   (testing "a redirection is no word of the command it stands in"
     (doseq [r [" 2>&1" " > \"$L\" 2>&1" " >$L 2>&1" " </dev/null &> /tmp/l" " >>/tmp/l 2>>\"$E\"" " 2>&1 | tee \"$L\""]]
@@ -245,7 +280,8 @@
                  "g''h pr merge 7"
                  "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"
                  ;; a subcommand the parse cannot read may be any
-                 "gh \"$SUB\" merge 12 --squash" "gh `echo pr` merge 12" "gh -R o/r $SUB merge 12"]]
+                 "gh \"$SUB\" merge 12 --squash" "gh `echo pr` merge 12" "gh -R o/r $SUB merge 12"
+                 "gh p{r,} merge 7" "A=ni; bb ${A}do:land" "bb ni{do,}:land" "A=g; ${A}h pr merge 7; : gh pr"]]
       (is (seq (gate/acts cmd "/s")) (str "an act: " cmd))
       (is (reached? cmd) (str "the hook starts the gate for every act acts reads: " cmd)))))
 

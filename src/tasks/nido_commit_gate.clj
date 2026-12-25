@@ -87,10 +87,11 @@
   [{:keys [kind verb task args] :as act}]
   (case kind
     :gh-pr     (cond (= "merge" verb) "gh pr merge"
-                     (= :unread verb) "a gh command whose verb the gate cannot read, which may merge a pull request"
-                     (and (= "api" verb) (:unread? act)) "a gh api call the gate cannot read, which may merge a pull request"
+                     (= :unread verb) "a gh command that may merge a pull request"
+                     (and (= "api" verb) (:unread? act)) "a gh api call that may merge a pull request"
                      (= "api" verb)   "a gh api write that may merge a pull request")
     :nido-task (cond (person-tasks task) task
+                     (= :unread task) "a nido task that may be one only the person runs"
                      (and (generic-appends task) (appends-kind? person-kinds args)) (str task " of a person's kind")
                      (and (= "nido:workstream:tell" task)
                           (some #(or (not (string? %)) (re-matches #"(?i):?grants" %)) args))
@@ -103,14 +104,15 @@
   (or (= :gh-pr kind) (and (= :nido-task kind) (contains? #{"nido:land" "nido:ship"} task))))
 
 (defn- never-a-runs?
-  "Whether the person's act `act` is refused a background run's turn: landing or merging, which
-   takes the person's Land and a run has no workstream to hold one; giving a grant — an ask's
+  "Whether the person's act `act` is refused a background run's turn: one the gate cannot read;
+   landing or merging, which takes the person's Land and a run has no workstream to hold one; giving a grant — an ask's
    answer, words passed on with one, a drain slice's Land — taking one back by sending a landing
    back, setting a drain's mode, or confirming an Establish workstream's outcome. The other person's
    acts are not refused there, because a run's skill is made to do them — a recovery restores the
    sessions it repaired."
   [{:keys [kind task args] :as act}]
   (or (landing-act? act)
+      (= :unread task)
       (#{"nido:drain:mode" "nido:drain:land" "nido:workstream:blocker:answer" "nido:workstream:tell"
         "nido:workstream:send-back" "nido:workstream:pr:land" "nido:establish:confirm"} task)
       (and (generic-appends task) (appends-kind? never-a-runs-kinds args))))
@@ -170,10 +172,19 @@
                         (ws/own-pr (:pr opts))))
             (under? dir (get-in state [:units unit :session :cwd])))))))
 
-(def ^:private readable
-  "What an agent is told of a call the gate could not read."
-  (str "If it only reads, write it so the gate can see that: the path, the method and the GraphQL query "
-       "in the command itself, not in a variable or a file."))
+(defn- unreadable
+  "Why a command is refused for `act`, read as `phrase`, which the gate could not read: what of the
+   command that is, how to write it so that the gate can, and `theirs`, what to do where it is the
+   person's after all."
+  [act phrase theirs]
+  (str "Blocked: the gate cannot read `" (:part act) "`, so this is " phrase ". Write out what it stands for in "
+       "the command itself, or set it with a plain `R=word` or `for R in …` and use it as `$R`; a gh api call's "
+       "path, method and query stand in the command, never in a file. If it is the person's to do, " theirs))
+
+(defn- unread?
+  "Whether `act` is one the gate only says may be a person's, because it cannot read the command."
+  [{:keys [verb task] :as act}]
+  (boolean (or (:unread? act) (= :unread verb) (= :unread task))))
 
 (def ^:private core-wait-ms
   "How long the gate waits on the core for one command, whatever it asks. The host lets a command run when its hook
@@ -223,6 +234,12 @@
                       "that this command does. Write it out: `bb --config <nido>/bb.edn nido:workstream:entry:add "
                       ":project " (name p) " :ws-id " ws-id " :kind intent :file <edn>`.")
 
+                 (unread? a)
+                 (unreadable a act (if (and (contains? (:grants @state) :merge) (landing-act? a))
+                                     (str "no grant covers it: theirs lands this workstream through `bb --config "
+                                          "<nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
+                                     "ask them."))
+
                  (nil? @state)
                  (str "Blocked: " act " is the person's to do, and nido's core did not answer whether they "
                       "granted it. Nothing was refused for good: run the command again in a minute. If the "
@@ -231,18 +248,19 @@
                  (and (contains? (:grants @state) :merge) (landing-act? a))
                  (str "Blocked: " act " is the person's to do, even under their grant. The grant they "
                       "gave lands this workstream by its project's declared procedure through `bb "
-                      "--config <nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy."
-                      (when (:unread? a) (str " " readable)))
-
-                 (:unread? a) (str "Blocked: " act ". " readable " If it merges, that is the person's to do: ask them.")
+                      "--config <nido>/bb.edn nido:workstream:pr:land`, run in the unit's working copy.")
 
                  (and (contains? (:grants @state) :merge) (= "nido:workstream:pr:land" (:task a))
                       (get env "NIDO_CORE_UNIT"))
                  (str "Blocked: the person granted this landing, but the gate cannot tell that this command "
-                      "is it. Do not ask them again. Run `bb --config <nido>/bb.edn nido:workstream:pr:land` "
+                      "is it: " (cond (nil? (:dir a))             "it cannot tell which directory the landing runs in"
+                                      (nil? (read-args (:args a))) "it cannot read one of its arguments"
+                                      :else                        "it names another workstream, pull request or directory")
+                      ". Do not ask them again. Run `bb --config <nido>/bb.edn nido:workstream:pr:land` "
                       "from the unit's working copy, "
                       (get-in @state [:units (get env "NIDO_CORE_UNIT") :session :cwd])
-                      ", with any argument written out rather than in a variable.")
+                      ", by a `cd` that opens the command and stands in no branch, loop or function, with "
+                      "any argument written out rather than in a variable.")
 
                  (or (landing-act? a) (= "nido:workstream:pr:land" (:task a)))
                  (str "Blocked: " act " is the person's to do, and this is a turn nido runs. Do not ask them "
@@ -255,12 +273,12 @@
                  :else (ask act))))
            (some #(when (or k (never-a-runs? %))
                     (when-let [act (persons-act %)]
-                      (cond-> (if k
-                                (str "Blocked: " act " is the person's to do, and nido started this agent outside "
-                                     "any workstream, so no grant of theirs can reach it. Leave it undone, and say "
-                                     "in your answer what is left for them.")
-                                (ask act))
-                        (:unread? %) (str " " readable))))
+                      (cond
+                        (unread? %) (unreadable % act (if k "leave it undone and say so in your answer." "ask them."))
+                        k           (str "Blocked: " act " is the person's to do, and nido started this agent outside "
+                                         "any workstream, so no grant of theirs can reach it. Leave it undone, and say "
+                                         "in your answer what is left for them.")
+                        :else       (ask act))))
                  acts)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

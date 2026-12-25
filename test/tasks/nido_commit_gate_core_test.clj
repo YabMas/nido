@@ -51,6 +51,12 @@
           (let [why (gate/refusal (bash (str "cd \"$D\" && " land) *wt*) unit-env)]
             (is (re-find #"Do not ask them again" why))
             (is (str/includes? why *wt*))))
+        (testing "a landing after a cd that may not run, or not first, is not known to be the unit's own"
+          (doseq [before ["f(){ cd %s; };" "false && cd %s;" "if false; then cd %s; fi;"]]
+            (is (re-find #"cannot tell which directory the landing runs in.*a `cd` that opens the command"
+                         (or (gate/refusal (bash (str (format before *wt*) " " land) "/elsewhere") unit-env) ""))
+                before))
+          (is (nil? (gate/refusal (bash (str "cd " *wt* " && " land) "/elsewhere") unit-env))))
         (testing "the conductor is granted nothing, and a raw merge is never granted"
           (is (some? (gate/refusal (bash land *wt*) conductor-env)))
           (is (re-find #"even under their grant" (gate/refusal (bash "gh pr merge 12" *wt*) unit-env))))
@@ -146,7 +152,7 @@
         (is (re-find #"in the command itself" (why env)))
         (is (re-find #"in the command itself" (why {"NIDO_CORE_WORK" "work:brian/r"})))
         (fake-core/seed! c :brian "ws-1" [{:command :give-grant :grant :merge :by "person"}])
-        (is (re-find #"(?s)nido:workstream:pr:land.*in the command itself" (why env))
+        (is (re-find #"(?s)in the command itself.*nido:workstream:pr:land" (why env))
             "and, under a grant, how it lands")
         (doseq [cmd ["sh -c 'R=\"o/r/pulls/1/merge -X PUT\"; gh api repos/$R'"
                      (str "for R in " (str/join " " (map #(str "'o/r pr view " % "'") (range 64)))
@@ -155,6 +161,29 @@
                           " 'o/r/pulls/7/merge -X PUT'; do gh api repos/$R; done")]]
           (is (re-find #"nido:workstream:pr:land" (or (gate/refusal (bash cmd *wt*) env) ""))
               "a merge spelled out in a nested line or a long list is refused under a grant"))))))
+
+(deftest what-a-command-spells-out-is-read-or-refused
+  (fake-core/with-fake-core
+    (fn [_]
+      (let [envs [{"NIDO_CORE_WS" "brian/ws-1" "NIDO_CORE_UNIT" "u"} {"NIDO_CORE_WS" "operator:mothership"}
+                  {"NIDO_CORE_WORK" "run-1"}]]
+        (doseq [env envs]
+          (doseq [[cmd part] {"R='o/r/pulls/1/merge -X PUT-XGET'; gh api repos/${R%-XGET}" "${R%-XGET}"
+                              "V=xmerge; gh pr ${V#x} 7"                                   "${V#x}"
+                              "L=(gh pr); L+=(merge 7); \"${L[@]}\""                       "${L[@]}"
+                              "T=nido:landx; bb ${T%x}"                                    "${T%x}"
+                              "T=(nido:); T+=(land); bb \"${T[@]}\""                       "${T[@]}"
+                              "gh pr {merge,} 7"                                           "{merge,}"
+                              "gh pr $V 7"                                                 "$V"
+                              "gh api graphql --input q.json"                              "gh api graphql --input q.json"}]
+            (let [why (str (gate/refusal (bash cmd *wt*) env))]
+              (is (str/includes? why (str "Blocked: the gate cannot read `" part "`, so this is a")) (str cmd "\n" why)))
+            (is (nil? (gate/refusal (bash cmd *wt*) {})) "in the person's own session nothing is refused"))
+          (is (some? (gate/refusal (bash "n(){ bb --config /n/bb.edn \"$@\"; }; n nido:land" *wt*) env)))
+          (doseq [cmd ["R=o/r; gh api repos/$R/pulls/7" "R=o/r; gh api \"repos/${R%/*}/x\"" "gh api repos/$REQUEST"
+                       "n(){ bb --config /n/bb.edn \"$@\"; }; n lint"
+                       "a=(); for n in x y; do a+=(--focus $n); done; bb ci:unit \"${a[@]}\""]]
+            (is (nil? (gate/refusal (bash cmd *wt*) env)) cmd)))))))
 
 (deftest a-drains-mode-is-never-set-from-a-turn
   ;; [drain-mode-is-the-persons]: the mode verb is a person's task, refused from a drain's
