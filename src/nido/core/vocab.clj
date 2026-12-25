@@ -129,6 +129,17 @@
    :residency {:ends `streams/ends :clock `streams/clock :idle-ms (* 7 24 60 60 1000)}
    :path-resolver `path/path-under})
 
+(def entry-reader
+  "The var a relation's function reads a ledger entry's parse through, for whoever steps or reads the
+   relations to bind; its namespace holds the parser, so that namespace's code key names what was
+   parsed. The core names it, as it names every reading, and requires it nowhere."
+  'nido.coordinator.reading.entry/*read*)
+
+(def entry-readers
+  "The derived relations whose functions read a ledger entry's parse. A read by any other is counted
+   as undeclared."
+  [])
+
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]} kept-path
   "A path as a :path attribute keeps it, from the value the old store wrote: {:home-relative r}
    becomes r (\".\" for the home itself), an absolute path stays as it is; nil stays nil."

@@ -257,6 +257,21 @@
                 "a clutch registered later keeps its paths")
             (is (= (str mother "/runs/r") (clutch/rehome (str m "/runs/r"))) "the legacy home adopt moved")))))))
 
+(deftest the-homes-records-can-have-come-from-are-one-list-whatever-their-order
+  (let [origins (fn [names of]
+                  (with-machine
+                    (fn [m]
+                      (doseq [[i n] (map-indexed vector names)]
+                        (clutch/register! {:name n :band [(+ 9000 (* 100 i)) (+ 9099 (* 100 i))]} m))
+                      (with-redefs [clutch/current (constantly [:clutch {:name of :home (str m "/homes/" of) :machine m}])]
+                        (mapv #(subs % (count m)) (:origins (clutch/rehoming)))))))]
+    (is (= ["" "/homes/a" "/homes/b"] (origins ["a" "b" "c"] "c") (origins ["b" "a" "c"] "c")))
+    (is (= ["" "/homes/a" "/homes/b"] (origins ["a" "b" "c" "d"] "c"))
+        "a clutch registered later held none of its records")
+    (is (= [""] (origins ["a" "b"] "a")))
+    (with-redefs [clutch/current (constantly [:legacy "/m"])]
+      (is (= [] (:origins (clutch/rehoming))) "not adopted: nothing is rebased"))))
+
 (deftest a-record-names-its-homes-files-relative-to-its-home
   ;; The person's answer: records carried between homes save home-relative paths when written.
   (with-machine

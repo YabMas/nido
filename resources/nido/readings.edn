@@ -22,7 +22,7 @@
   :core     {:roots [nido.core.answers]}
   :board    {:roots [nido.coordinator.reading.board]}
   :drain    {:roots [nido.coordinator.reading.drain]}
-  :parse    {:roots [nido.coordinator.report]}
+  :parse    {:roots [nido.coordinator.report nido.coordinator.reading.entry]}
   :recovery {:roots [nido.coordinator.reading.recovery]}
   :schedule {:roots [nido.coordinator.reading.schedule]}
   :standing {:roots [nido.coordinator.reading.standing]}

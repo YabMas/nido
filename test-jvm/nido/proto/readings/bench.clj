@@ -1351,25 +1351,27 @@
 (defn- use-copy-rehomer!
   "Read every path the copy's log names under the home it was copied from (its copy.edn's
    :source-home — a remote clutch's, say) as the same path under the copy's home, as the store
-   reads a path under a home a clutch was carried from (`clutch/rehomer`): both the store the
+   reads a path under a home a clutch was carried from (`clutch/rehoming`): both the store the
    oracle opens and the bench's path classes read through it. A copy without copy.edn (taken
    before R3) is read as before."
   [home]
   (let [f (java.io.File. (str home "/copy.edn"))]
     (when (.exists f)
       (let [{:keys [source-home]} (edn/read-string (slurp f))
-            orig clutch/rehomer]
+            orig clutch/rehoming]
         (when (and (string? source-home) (not= source-home home))
-          (alter-var-root #'clutch/rehomer
+          (alter-var-root #'clutch/rehoming
                           (constantly
                            (fn []
-                             (let [r (orig)]
-                               (fn [text]
-                                 (cond
-                                   (= text source-home) home
-                                   (and (string? text) (str/starts-with? text (str source-home "/")))
-                                   (str home (subs text (count source-home)))
-                                   :else (r text))))))))))))
+                             (let [{:keys [rehome origins]} (orig)]
+                               {:origins (vec (sort (distinct (conj origins source-home))))
+                                :rehome
+                                (fn [text]
+                                  (cond
+                                    (= text source-home) home
+                                    (and (string? text) (str/starts-with? text (str source-home "/")))
+                                    (str home (subs text (count source-home)))
+                                    :else (rehome text)))})))))))))
 
 (defn use-home!
   "Point this process at the copy `home` and answers its canonical path: refuses a home inside a

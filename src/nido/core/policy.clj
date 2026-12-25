@@ -82,7 +82,10 @@
                  ;; of the core's 4 GB: over soft, the coldest streams leave memory; over hard,
                  ;; everything derived does, until a collection leaves less than soft
                  :soft-mb   1480
-                 :hard-mb   2870}
+                 :hard-mb   2870
+                 ;; parsed ledger entries held in memory, by their estimated size; the rest are read
+                 ;; back from the disk
+                 :parse-bytes (* 64 1024 1024)}
    ;; The writer (`nido.core.writer`).
    :writer      {:max-batch 64}})                  ; commands decided in one batch
 

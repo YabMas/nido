@@ -5,22 +5,33 @@
             [fukan.common.typing.malli]
             [canvas.core.latency :as latency]
             [canvas.libraries.murmur :as murmur]
+            [canvas.platform.clutch :as clutch]
             [canvas.vocab.claim :refer [Claim]]))
 
 (Module core-derivation
   "Nido's derived relations kept at the log's end inside the core, by one thread beside the writer.
    The writer tells it a position and goes on; it reads the log over a connection of its own.
 
-   HIDES the engine, the store its groups are kept in, when both are written, and what is done when
-   either fails or memory runs short."
+   HIDES the engine, the store its groups are kept in, the parses its relations read, when they are
+   written, what a read must be given, and what is done when any of them fails or memory runs short."
   (Operation start
     "Start deriving over the log under a nido home, on a thread of its own, answering at once."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [murmur/cold-start murmur/step! murmur/sweep! murmur/flush! murmur/guard murmur/tick!
-                 murmur/soften! latency/window latency/add! latency/turn! latency/summary]})
+                 murmur/soften! murmur/service murmur/declare-readers! murmur/parsed murmur/empty!
+                 murmur/close-service! clutch/rehoming clutch/resolve-home-refs
+                 latency/window latency/add! latency/turn! latency/summary]})
   (Operation changed!
     "Tell a derivation what the writer published: raise a number and wake its thread."
     {:signature [:=> [:catn [:derivation :map] [:changes [:sequential :map]]] :nil]})
+  (Operation read-rel
+    "The rows of a relation whose attributes equal a slice's, at the derivation's position; or a failure,
+     :unavailable while no engine runs or memory halted it."
+    {:signature [:=> [:catn [:derivation :map] [:rel :keyword] [:where :map]] :map]
+     :delegates [murmur/read-rel]}
+    (Claim a-read-is-given-what-a-step-is
+      "Whichever thread reads a relation through core-derivation, a row the read must compute, its stream having left memory or its group being stale, is computed with the same blobs and the same parses of ledger entries the engine's own steps are given."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation stop!
     "End a derivation's thread and wait for it, writing nothing first."
     {:signature [:=> [:catn [:derivation :map]] :nil]})
@@ -35,6 +46,12 @@
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-follows-the-log
     "Once core-derivation has caught up with the log, its :ws-state holds of every stream nido's vocabulary admits the state core-store serves, each path in it as the log keeps it, and of no other stream; and it does after any restart."
+    {:evidence "test" :kind "guarantee" :source "judged"})
+  (Claim derivation-store-is-of-one-home
+    "core-derivation goes on only from a store made under the home it runs for and under the same homes its clutch's records can have been carried from, since a row may hold a path as it is under them: a store of another home, or of other such homes, is deleted and the log folded again. Neither a new release nor the order the machine lists those homes in makes a store another one."
+    {:evidence "test" :kind "guarantee" :source "judged"})
+  (Claim derivation-keeps-its-parses
+    "Every ledger entry core-derivation parses is kept parsed under the clutch's home, its paths resolved, so neither a restart nor a new release whose parser is the same parses it again; one parsed under another home or by another parser is never read, and parses that cannot be read are deleted and made again without the log being folded again."
     {:evidence "test" :kind "guarantee" :source "judged"})
   (Claim derivation-restarts-itself
     "Whatever ends core-derivation's engine — a start, a step or a flush that fails — stops nothing else in the core: it says why and starts again from its store after a wait that doubles while it fails at the same place, to a bound; a store that cannot be read is deleted and made again from the log."

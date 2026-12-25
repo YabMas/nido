@@ -2,15 +2,20 @@
   "The readings' engine inside the core: one thread that keeps nido's derived relations
    (`nido.core.vocab`) at the log's end, beside the writer and never in its way.
 
-   HIDES the engine, the store its groups are kept in, when both are written, and what is done when
-   either fails or memory runs short.
+   HIDES the engine, the store its groups are kept in, the parses its relations read, when they are
+   written, what a read must be given, and what is done when any of them fails or memory runs short.
 
    What the writer does for it is `changed!`: raise a number and wake the thread. Everything else
    happens on the thread, over its own read-only connection to the log.
 
-   The store is `<home>/core/readings/groups-<n>.db`, `n` the format of what Murmur keeps of a group.
-   It is derived from the log alone and holds each path as the log keeps it, so it names no home; it
-   is deleted, and the log folded again, when it cannot be read.
+   Two files under `<home>/core/readings` hold what is derived: `groups-….db` the relations' groups
+   and `parses-….db` the ledger entries they read, parsed. A row may hold a path as it is under this
+   home, so each file's name says what its content was made under (`file-names`), and a file of any
+   other name is deleted. Both are derived from the log alone: one that cannot be read is deleted and
+   made again.
+
+   A relation's function may read a blob, or an entry's parse. Whoever computes one is given both
+   (`given`): the thread's steps, and every read, which goes through `read-rel`.
 
    One life of the engine: open the store, restore its last cut, then step in batches, the heap
    looked at around every one, and every so many positions, or a while after the first not kept,
@@ -31,40 +36,56 @@
             [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.guard :as guard]
             [nido.libraries.murmur.log :as mlog]
+            [nido.libraries.murmur.parse :as parse]
             [nido.libraries.murmur.store :as store]
-            [nido.libraries.murmur.vocab :as mvocab])
+            [nido.libraries.murmur.vocab :as mvocab]
+            [nido.platform.clutch :as clutch])
   (:import (java.lang.management ManagementFactory)
            (java.nio.file CopyOption Files StandardCopyOption)
+           (java.security MessageDigest)
            (java.sql SQLException)
            (java.util.concurrent.atomic AtomicLong)
            (java.util.concurrent.locks LockSupport)
            (java.util.function LongBinaryOperator)))
 
 (def ^:private store-format
-  "The format of what Murmur keeps of a group in its store (`engine/flush!`, `groups`). Murmur's own
-   code is in no relation's hash, so raise this when a store an earlier Murmur wrote would be
-   misread: the old file is deleted and the log folded into a new one."
+  "The format of what Murmur keeps of a group in its store (`engine/flush!`, `groups`) and of a parse,
+   and of how a content's paths are resolved (`clutch/resolve-home-refs`). Neither's code is in a
+   relation's hash or an entry's parser's, so raise this when what an earlier one wrote would be
+   misread: the old files are deleted and the log folded into new ones."
   1)
 
 (defn- log! [& xs] (binding [*out* *err*] (apply println "nido.core.derivation:" xs) (flush)))
 
 (defn- now-ms ^long [] (System/currentTimeMillis))
 
-;; ── the store's file ─────────────────────────────────────────────────────────
+;; ── the stores' files ────────────────────────────────────────────────────────
 
-(defn- store-dir [home] (io/file home "core" "readings"))
-(defn- store-file [home] (io/file (store-dir home) (str "groups-" store-format ".db")))
+(defn- store-dir ^java.io.File [home] (io/file home "core" "readings"))
+
+(defn- short-hash [v]
+  (subs (format "%064x" (BigInteger. 1 (.digest (MessageDigest/getInstance "SHA-256") (.getBytes (pr-str v) "UTF-8")))) 0 16))
+
+(defn- file-names
+  "The names of the two stores: what they hold is of this home, of the homes its records can have been
+   carried from (`origins`, in one order whatever the machine's list says), and, for the parses, of
+   the parser whose code key is `parser`. A release's own directory is in neither."
+  [home origins parser]
+  {:groups (str "groups-" store-format "-" (short-hash [home origins]) ".db")
+   :parses (str "parses-" store-format "-" (short-hash [home origins parser]) ".db")})
 
 (defn- store-files
-  "The files of every store under `home`, of any format, each with SQLite's own beside it."
+  "The files of every store under `home`, whatever they were made under, each with SQLite's own beside it."
   [home]
-  (filter #(re-matches #"groups-\d+\.db(-wal|-shm|-journal)?" (.getName ^java.io.File %))
+  (filter #(re-matches #"(groups|parses)-.*\.db(-wal|-shm|-journal)?" (.getName ^java.io.File %))
           (.listFiles (store-dir home))))
 
 (defn- drop-stores!
-  "Delete the store files under `home` that `drop?` holds of."
+  "Delete the store files under `home` whose names `drop?` holds of."
   [home drop?]
-  (doseq [^java.io.File f (store-files home) :when (drop? f)] (io/delete-file f true)))
+  (doseq [^java.io.File f (store-files home) :when (drop? (.getName f))] (io/delete-file f true)))
+
+(defn- of-store? [store] #(str/starts-with? % (str store "-")))
 
 (defn- causes [t] (take-while some? (iterate #(.getCause ^Throwable %) t)))
 
@@ -81,39 +102,47 @@
 
 ;; what a group holds is read only once its stream is needed, so a store that opens and restores may
 ;; still fail a step, however late and under whatever name the engine gives it. The store is asked.
+(defn- groups-files
+  "The files of groups under `home`: the one the last life made its own (`file-names`), having deleted
+   any other, or what stood there before a life that did not get so far."
+  [home]
+  (sort (filter #(re-matches #"groups-.*\.db" (.getName ^java.io.File %)) (store-files home))))
+
 (defn- read-through!
-  "Read every group of the store under `home` back, one at a time, until told to stop."
-  [{:keys [home stopping]}]
-  (let [g (groups/open-store (str (store-file home)))]
+  "Read every group of the store in `file` back, one at a time, until told to stop."
+  [{:keys [stopping]} file]
+  (let [g (groups/open-store (str file))]
     (try
       (groups/reduce-entries g (fn [_ {:keys [state-text]}] (when-not @stopping (edn/read-string state-text)) nil) nil)
       (finally (groups/close-store! g)))))
 
 (defn- written
-  "The length of the store's file under `home` and when it was last written: another once anything is
-   written to it."
-  [home]
-  (let [^java.io.File f (store-file home)] [(.length f) (.lastModified f)]))
+  "What `files` are, how long each is and when it was last written: another once anything is written
+   to one."
+  [files]
+  (mapv (fn [^java.io.File f] [(.getName f) (.length f) (.lastModified f)]) files))
 
 (defn- holds-unreadable?
-  "Whether the store under `home` holds a group that does not read back. One found to hold none is
+  "Whether the store of groups under `home` holds one that does not read back. One found to hold none is
    not looked through again until it is written to: a life that fails for a reason of its own ends
    over the same store every time."
   [{:keys [home stopping read-back] :as d}]
   (try
-    (when (and (.isFile ^java.io.File (store-file home)) (not= @read-back (written home)))
-      (read-through! d)
-      (when-not @stopping (reset! read-back (written home))))
+    (let [files (groups-files home)]
+      (when (not= @read-back (written files))
+        (run! #(read-through! d %) files)
+        (when-not @stopping (reset! read-back (written files)))))
     false
     (catch Throwable t (unreadable? t true))))
 
 (defn- store-lost?
-  "Whether a life that ended with `t` ended over a store that cannot be read. Only what may have come
-   of a group is worth looking through the store for: not memory running out, nor an SQLite error,
-   which says itself whether the file can be read."
-  [d t]
+  "Whether a life that ended with `t` ended over a store of groups that cannot be read. Only what may
+   have come of a group is worth looking through the store for: not memory running out, nor an SQLite
+   error, which says itself whether the file can be read, nor parses found broken."
+  [{:keys [parses-broken] :as d} t]
   (or (unreadable? t false)
-      (and (not-any? #(or (instance? Error %) (instance? SQLException %)) (causes t))
+      (and (not @parses-broken)
+           (not-any? #(or (instance? Error %) (instance? SQLException %)) (causes t))
            (holds-unreadable? d))))
 
 ;; ── one life of the engine ───────────────────────────────────────────────────
@@ -126,10 +155,10 @@
     (or ok (throw (ex-info "nido's vocabulary is refused" {:failure r})))))
 
 (defn- restored
-  "An engine at the last cut of the store under `home`, or at 0 where it holds none it can use, with
+  "An engine at the last cut of the store in `file`, or at 0 where it holds none it can use, with
    its store: the log after it is left to be stepped."
-  [home lg vocab]
-  (let [g (groups/open-store (str (store-file home)))]
+  [file lg vocab]
+  (let [g (groups/open-store (str file))]
     (try
       (let [{:keys [ok failed from]} (store/cold-start {:log lg :vocab vocab :store g :policies {} :to 0})]
         (when failed (failed! "the start" failed))
@@ -151,6 +180,43 @@
 
 (defn- raise! [{:keys [^AtomicLong committed]} pos]
   (.accumulateAndGet committed (long pos) (reify LongBinaryOperator (applyAsLong [_ a b] (max a b)))))
+
+;; ── what a relation's function is given ──────────────────────────────────────
+
+(defn- parse-service!
+  "The parse service of one life, its disk store in `file`: a store that cannot be opened, or that a
+   read of the life before found broken, is deleted and made again."
+  [{:keys [home parses-broken]} file]
+  (when @parses-broken
+    (drop-stores! home (of-store? "parses"))
+    (reset! parses-broken false))
+  (let [open #(parse/service (policy/of [:derivation :parse-bytes]) {:disk (str file)})]
+    (parse/declare-readers!
+     (try (open)
+          (catch Throwable t
+            (when-not (unreadable? t false) (throw t))
+            (log! "its parses cannot be read, and are made again:" (ex-message t))
+            (drop-stores! home (of-store? "parses"))
+            (open)))
+     vocab/entry-readers)))
+
+(defn- given
+  "The bindings a relation is computed under: `fetch`, how the fold reads a blob, and how a reading
+   reads an entry, out of the parse service `svc`, its content's paths resolved under the home. A
+   content that is not held throws out of the parse, so nothing is kept for it."
+  [{:keys [home parses-broken] :as d} fetch rehome svc]
+  {#'fold/*fetch* fetch
+   (requiring-resolve vocab/entry-reader)
+   (fn [kind digest read-as]
+     (try (parse/parsed svc kind digest #(read-as (clutch/resolve-home-refs home (fetch digest) rehome)))
+          (catch SQLException e
+            (if (unreadable? e false)
+              ;; it is the parses that broke: this life ends by it, whichever thread found it, and
+              ;; nothing thrown blames the groups
+              (do (reset! parses-broken true)
+                  (wake! d)
+                  (throw (ex-info (str "the parses cannot be read: " (ex-message e)) {:failure {:rule :parses-broken}})))
+              (throw e)))))})
 
 ;; ── what it says of itself ───────────────────────────────────────────────────
 
@@ -240,8 +306,9 @@
 
 (defn- follow!
   "Keep the engine `e` at the log's end until told to stop, under the guard `g`."
-  [{:keys [stopping started-at] :as d} e g]
+  [{:keys [stopping started-at parses-broken] :as d} e g]
   (loop [flushed (position e) unflushed-since nil]
+    (when @parses-broken (failed! "a read" {:pos (position e) :rel "an entry" :why "the parses cannot be read"}))
     (when-not @stopping
       (let [was-halted? (engine/halted? e)
             halted? (= :halted (guard/tick! g))]
@@ -267,40 +334,52 @@
             (when-not (or more? (:caught-up-s @(:status d)))
               (tell! d {:caught-up-s (/ (quot (- (now-ms) started-at) 100) 10.0)}))
             (let [told-in (told-when-due! d)]
-              ;; with nothing to tell or to flush it blocks until a commit, a trip or a stop
-              (when-not (or more? (behind? d pos) @(:tripped g))
+              ;; with nothing to tell or to flush it blocks until a commit, a trip, parses found
+              ;; broken or a stop
+              (when-not (or more? (behind? d pos) @(:tripped g) @parses-broken)
                 (park! d (when-let [dues (seq (remove nil? [told-in (when-not flush? due)]))]
                            (reduce min dues)))))
             (recur (if flush? pos flushed) (when-not flush? since))))))))
 
 (defn- live!
   "One life of the engine, from its store to whatever ends it."
-  [{:keys [home code] :as d}]
-  (drop-stores! home #(not (str/starts-with? (.getName ^java.io.File %) (str "groups-" store-format "."))))
+  [{:keys [home code life] :as d}]
   (let [dir (io/file home "core")
-        vocab (checked-vocabulary (code))
+        code (code)
+        vocab (checked-vocabulary code)
+        {:keys [rehome origins]} (clutch/rehoming)
+        parser (symbol (namespace vocab/entry-reader))
+        names (file-names home origins (or (get code parser)
+                                           (throw (ex-info "the entries' parser has no code key" {:ns parser}))))
+        file #(io/file (store-dir home) (names %))
+        _ (drop-stores! home (fn [n] (not-any? #(str/starts-with? n %) (vals names))))
         blobs (blob/directory (str dir "/blobs") {:root home})
         fetch (fn [dig] (vocab/blob-value (or (blob/fetch blobs dig)
                                               (throw (ex-info "a blob the log names is not held" {:digest dig})))))
         lg (mlog/open (str dir "/murmur.db") vocab {:blobs blobs :read-only true})]
     (try
       (raise! d (or ((get-in lg [:storage :last])) 0))
-      (binding [fold/*fetch* fetch]
-        (let [{e :engine st :store from :from}
-              (try (restored home lg vocab)
-                   (catch Throwable t
-                     (when-not (unreadable? t true) (throw t))
-                     (log! "its store cannot be read, and is made again from the log:" (ex-message t))
-                     (drop-stores! home any?)
-                     (restored home lg vocab)))]
-          (try
-            (reset! (:engine d) e)
-            (tell! d {:state :catching-up :position (position e) :from from})
-            (let [g (guard/guard {:engine e :soft-mb (policy/of [:derivation :soft-mb])
-                                  :hard-mb (policy/of [:derivation :hard-mb])
-                                  :on-trip #(wake! d)})]
-              (try (follow! d e g) (finally (guard/disarm! g))))
-            (finally (reset! (:engine d) nil) (groups/close-store! st)))))
+      (let [svc (parse-service! d (file :parses))]
+        (try
+          (let [given (given d fetch rehome svc)]
+            (with-bindings given
+              (let [{e :engine st :store from :from}
+                    (try (restored (file :groups) lg vocab)
+                         (catch Throwable t
+                           (when-not (unreadable? t true) (throw t))
+                           (log! "its store cannot be read, and is made again from the log:" (ex-message t))
+                           (drop-stores! home (of-store? "groups"))
+                           (restored (file :groups) lg vocab)))]
+                (try
+                  (reset! life {:engine e :given given})
+                  (tell! d {:state :catching-up :position (position e) :from from})
+                  (let [g (guard/guard {:engine e :soft-mb (policy/of [:derivation :soft-mb])
+                                        :hard-mb (policy/of [:derivation :hard-mb])
+                                        :on-halt [#(parse/empty! svc)]
+                                        :on-trip #(wake! d)})]
+                    (try (follow! d e g) (finally (guard/disarm! g))))
+                  (finally (reset! life nil) (groups/close-store! st))))))
+          (finally (parse/close-service! svc))))
       (finally (mlog/close! lg)))))
 
 (defn- run-loop
@@ -318,7 +397,7 @@
           ;; looked through only once the failure is told: a large store takes a while
           (when (store-lost? d t)
             (log! "its store cannot be read, and is made again from the log")
-            (drop-stores! home any?))
+            (drop-stores! home (of-store? "groups")))
           (loop []
             ;; it steps nothing while it waits, and still tells how far behind that leaves it
             (let [left (- until (now-ms))]
@@ -336,7 +415,9 @@
      :commits  the writer's window of commit times (`nido.core.latency`), told beside its own"
   [{:keys [home code commits]}]
   (let [d {:home home :code code :commits commits
-           :committed (AtomicLong. 0) :stopping (atom false) :engine (atom nil)
+           :committed (AtomicLong. 0) :stopping (atom false)
+           ;; {:engine :given} while one runs: the engine, and what its relations are computed under
+           :life (atom nil) :parses-broken (atom false)
            :status (atom {:state :starting}) :told (atom nil) :written-at (atom 0)
            :thread (atom nil) :failures (atom nil) :read-back (atom nil) :steps (latency/window) :started-at (now-ms) :turned-at (atom (now-ms))}
         t (doto (Thread. ^Runnable #(run-loop d) "nido-core-derivation") (.setDaemon true))]
@@ -353,6 +434,21 @@
     (raise! d pos)
     (wake! d))
   nil)
+
+(defn- unavailable [rel why] {:failed {:rel rel :rule :unavailable :why why}})
+
+(defn ^{:malli/schema [:=> [:cat :map :keyword :map] :map]} read-rel
+  "The rows of the relation `rel` whose attributes equal `where`'s, at the position the derivation `d`
+   is at: {:ok rows}, row key to row, or {:failed …}, its :rule :unavailable while no engine runs or
+   memory halted it. The one way a relation is read, from any thread: a read of a stream that left
+   memory computes it there, so it is given the blobs and parses the engine's own steps are."
+  [d rel where]
+  (if-let [{:keys [engine given] :as life} @(:life d)]
+    (try (with-bindings given (engine/read-rel engine rel where))
+         (catch Exception e
+           ;; the life it read from ended meanwhile, its stores closed under it
+           (if (identical? life @(:life d)) (throw e) (unavailable rel "the engine is starting again"))))
+    (unavailable rel "no engine runs")))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]} stop!
   "End the derivation's thread and wait for it. Nothing is written first, so its next start goes on

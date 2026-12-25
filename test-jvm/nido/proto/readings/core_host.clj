@@ -93,14 +93,14 @@
   [home x]
   (let [s (store/open-reader (str home "/core/core.db"))
         rehome (clutch/rehomer)
-        e @(:engine x)
+        e (:engine @(:life x))
         leaves @#'bench/leaf-diffs
         resolved @#'bench/resolved
         blobs (blob/directory (str home "/core/blobs") {:root home})]
     (try
       ;; a state an edit left to be computed is computed here, on the reading thread
       (binding [fold/*fetch* #(vocab/blob-value (blob/fetch blobs %))]
-        (let [heads (:ok (engine/read-rel e :ws-state {}))
+        (let [heads (:ok (derivation/read-rel x :ws-state {}))
               wss (filter streams/read? (store/workstreams s))
               held (fn [ws] (fold/state (engine/fold-accumulator (engine/value e) :ws-state [ws])))
               bad (for [ws wss
@@ -373,7 +373,7 @@
         hashes #(:hashes (:ok (mvocab/vocabulary (assoc vocab/declaration :code %))))
         moved (let [a (hashes code) b (hashes edited)] (vec (sort (remove #(= (a %) (b %)) (keys b)))))
         ;; the streams away whose state is to be computed again when it is next asked for
-        stale #(count (:stale (:state (engine/value @(:engine %)))))
+        stale #(count (:stale (:state (engine/value (:engine @(:life %))))))
         go! (fn [code] (let [x (derivation/start {:home home :code (constantly code)})] (caught-up x) x))
         _ (drop-readings! home)
         bare (live-mb)

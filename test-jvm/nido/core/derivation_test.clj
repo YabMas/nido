@@ -10,11 +10,17 @@
             [nido.core.release :as release]
             [nido.core.store :as store]
             [nido.core.streams :as streams]
+            [nido.core.vocab :as vocab]
             [nido.core.writer :as writer]
+            [nido.coordinator.reading.entry :as entry]
+            [nido.coordinator.report :as report]
             [nido.libraries.murmur.engine :as engine]
-            [nido.libraries.murmur.guard :as guard])
+            [nido.libraries.murmur.guard :as guard]
+            [nido.libraries.murmur.parse :as parse]
+            [nido.platform.clutch :as clutch])
   (:import (java.nio.file Files)
-           (java.nio.file.attribute FileAttribute)))
+           (java.nio.file.attribute FileAttribute)
+           (java.sql SQLException)))
 
 (def ^:private code (delay (code-key/of-tree (System/getProperty "user.dir"))))
 
@@ -48,10 +54,12 @@
           stop! #(when-let [x @current] (reset! current nil) (derivation/stop! x))]
       (try
         (f {:home home :store s :submit! submit! :derivation current :stop! stop!
-            :start! (fn []
-                      ;; what the one before said is none of this one's
-                      (io/delete-file (io/file home "core" "derivation.edn") true)
-                      (reset! current (derivation/start {:home home :code (fn [] @code) :commits (:commit-times w)})))})
+            :start! (fn start!
+                      ([] (start! @code))
+                      ([keys]
+                       ;; what the one before said is none of this one's
+                       (io/delete-file (io/file home "core" "derivation.edn") true)
+                       (reset! current (derivation/start {:home home :code (fn [] keys) :commits (:commit-times w)}))))})
         (finally (stop!) (writer/stop! w) (store/close s))))))
 
 (def ^:private spec {:executor :fake :instructions "do the thing"})
@@ -78,8 +86,8 @@
    those the vocabulary does not admit being streams it must not hold. Paths are none in these logs."
   [s x]
   (binding [fold/*fetch* (fn [dig] (throw (ex-info "nothing is fetched by a read" {:digest dig})))]
-    (let [e @(:engine x)
-          heads (:ok (engine/read-rel e :ws-state {}))]
+    (let [e (:engine @(:life x))
+          heads (:ok (derivation/read-rel x :ws-state {}))]
       (vec (for [ws (store/workstreams s)
                  :let [held (contains? heads [ws])]
                  :when (if (streams/read? ws)
@@ -132,7 +140,7 @@
     (fn [{:keys [store submit! start! derivation] :as c}]
       (start!)
       (is (eventually #(caught-up? c)))
-      (let [e @(:engine @derivation) held (promise) let-go (promise)
+      (let [e (:engine @(:life @derivation)) held (promise) let-go (promise)
             holder (future (locking (:lock e) (deliver held true) @let-go))]
         @held
         (try
@@ -152,7 +160,8 @@
         (let [x (derivation/start {:home home :code (fn [] @(promise))})]
           (commits! submit! "a" 1)
           (derivation/changed! x [{:pos 7}])
-          (is (nil? @(:engine x)))
+          (is (nil? @(:life x)))
+          (is (= :unavailable (get-in (derivation/read-rel x :ws-state {}) [:failed :rule])) "a read is answered so")
           (reset! (:stopping x) true)
           (binding [*err* (java.io.StringWriter.)] (.interrupt ^Thread @(:thread x)) (.join ^Thread @(:thread x)))))))
   (testing "one that throws is none"
@@ -188,7 +197,7 @@
       (spit (io/file home "core" "readings" "groups-0.db") "an older format")
       (binding [*err* (java.io.StringWriter.)]
         (start!)
-        (is (eventually #(and (caught-up? c) (some? @(:engine @derivation))))))
+        (is (eventually #(and (caught-up? c) (some? @(:life @derivation))))))
       (is (= 0 (:from (derivation/status home))) "from the log's start")
       (is (= [] (disagreeing store @derivation)))
       (is (not (.exists (io/file home "core" "readings" "groups-0.db"))) "a store of another format is gone"))))
@@ -199,10 +208,10 @@
       (commits! submit! "a" 3)
       (start!)
       (is (eventually #(and (caught-up? c) (= (store/position store) (:flushed (derivation/status home))))))
-      (is (contains? (get-in (engine/value @(:engine @derivation)) [:state :evicted]) "nido/ws-a1")
+      (is (contains? (get-in (engine/value (:engine @(:life @derivation))) [:state :evicted]) "nido/ws-a1")
           "a closed workstream is away in the store")
       (stop!)
-      (let [db (first (filter #(re-matches #"groups-\d+\.db" (.getName ^java.io.File %))
+      (let [db (first (filter #(re-matches #"groups-.*\.db" (.getName ^java.io.File %))
                               (.listFiles (io/file home "core" "readings"))))]
         (with-open [conn (java.sql.DriverManager/getConnection (str "jdbc:sqlite:" db))
                     st (.createStatement conn)]
@@ -224,7 +233,7 @@
       (commits! submit! "a" 1)
       (let [looking (promise) go-on (promise)]
         (with-redefs-fn {#'engine/step! (fn [& _] {:failed {:pos 1 :rel :ws-state :rule :threw :why "on purpose"} :applied []})
-                         #'derivation/read-through! (fn [_] (deliver looking true) @go-on nil)}
+                         #'derivation/read-through! (fn [_ _] (deliver looking true) @go-on nil)}
           (fn []
             (binding [*err* (java.io.StringWriter.)]
               (start!)
@@ -247,7 +256,7 @@
         (with-redefs-fn {#'engine/step! (fn [& args]
                                           (if @failing {:failed {:pos 3 :rel :ws-state :rule :threw :why "on purpose"} :applied []}
                                               (apply step! args)))
-                         #'derivation/read-through! (fn [d] (swap! looks inc) (read! d))}
+                         #'derivation/read-through! (fn [d file] (swap! looks inc) (read! d file))}
           (fn []
             (binding [*err* (java.io.StringWriter.)]
               (commits! submit! "a" 2)
@@ -286,14 +295,17 @@
 (deftest memory-over-budget-halts-it-and-not-the-core
   (with-core {:hard-mb 1 :soft-mb 100000 :guard-ms 20}
     (fn [{:keys [home store submit! start! derivation] :as c}]
+     (let [emptied (atom 0) empty! parse/empty!]
+      (with-redefs [parse/empty! (fn [svc] (swap! emptied inc) (empty! svc))]
       (binding [*err* (java.io.StringWriter.)]
         (commits! submit! "a" 2)
         (start!)
-        (is (eventually #(some? @(:engine @derivation))))
+        (is (eventually #(some? @(:life @derivation))))
         (is (eventually #(do (System/gc) (pos? (:halts (derivation/status home) 0)))) "the old generation holds more than 1 MB")
+        (is (pos? @emptied) "the parses it held are dropped with the rest")
         (commits! submit! "b" 2)
         (is (eventually #(and (caught-up? c) (empty? (disagreeing store @derivation))) 60000)
-            "once a collection leaves less than the soft budget it goes on")))))
+            "once a collection leaves less than the soft budget it goes on")))))))
 
 (deftest it-tells-how-far-behind-it-is-while-it-steps-nothing
   (testing "halted for memory"
@@ -336,3 +348,135 @@
             (commits! submit! "b" 1)
             (is (eventually #(caught-up? c)) "until there is something to follow")
             (is (pos? @looks))))))))
+
+;; ── a relation that reads entries, and what its rows were made under ─────────
+
+(def ^:private computed-on "The threads `answered` ran on." (atom #{}))
+
+(defn answered
+  "What each answer to a blocker on a stream says: its entries, parsed."
+  [_ {:keys [entries]}]
+  (swap! computed-on conj (.getName (Thread/currentThread)))
+  (for [{:keys [ws seq kind content]} (vals entries) :when (= :blocker-answered kind)]
+    {:ws ws :seq seq :says (:summary (entry/parsed kind content))}))
+
+(def ^:private with-answers
+  (assoc-in vocab/declaration [:derived :answered]
+            {:group [:ws] :key [:ws :seq] :fn `answered :reads {:entries {:rel :ledger-entry :bounded 100}}}))
+
+(defn- keyed
+  "The code keys with `answered`'s own at `a` and, given one, the parser's at `p`."
+  ([a] (assoc @code 'nido.core.derivation-test a))
+  ([a p] (assoc (keyed a) 'nido.coordinator.reading.entry p)))
+
+(defn- with-answered-core
+  "`with-core` with `answered` declared, one stream holding an answer that names a file of the home,
+   and `:parsed`, how many entries the read contract was asked for."
+  [f]
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home submit!] :as c}]
+      (let [parsed (atom 0) parse-event report/parse-event says (str home "/runs/r1")]
+        (with-redefs [vocab/declaration with-answers
+                      vocab/entry-readers [:answered]
+                      report/parse-event (fn [kind r] (swap! parsed inc) (parse-event kind r))]
+          (doseq [command [{:command :create-workstream :identity {:project :nido :external-refs [] :created-at "2026-12-01T00:00:00Z"}}
+                           {:command :append-entry :after 0 :row {:kind :blocker-answered :at "t" :ext "edn"}
+                            :content (pr-str {:format :blocker-answered :blocker-seq 1 :session nil :summary says})}]
+                  :let [o (submit! "nido/ws-a" command)]]
+            (when-not (:events o) (throw (ex-info (str "a command was not admitted: " o) {:command command}))))
+          (reset! parsed 0)
+          (f (assoc c :parsed parsed :says says)))))))
+
+(defn- says-of [x] (into {} (map (fn [[k r]] [k (:says r)])) (:ok (derivation/read-rel x :answered {:ws "nido/ws-a"}))))
+
+(defn- all-kept?
+  "Whether it is at the log's end with everything written."
+  [{:keys [home] :as c}]
+  (and (caught-up? c) (let [st (derivation/status home)] (= (:position st) (:flushed st (:from st))))))
+
+(deftest a-row-a-read-computes-is-the-row-a-step-would
+  (with-answered-core
+    (fn [{:keys [home submit! start! stop! derivation says] :as c}]
+      (submit! "nido/ws-a" {:command :close-workstream})
+      (start! (keyed "one"))
+      (is (eventually #(and (all-kept? c) (= 1 (:evicted (derivation/status home))))) "the closed stream left memory")
+      (is (= {["nido/ws-a" 1] says} (says-of @derivation)) "its path is the one under this home")
+      (stop!)
+      ;; its relation defined anew, a stream away is computed again by whoever first reads it
+      (start! (keyed "two"))
+      (is (eventually #(caught-up? c)))
+      (reset! computed-on #{})
+      (is (= {["nido/ws-a" 1] says} @(future (says-of @derivation))))
+      (is (seq @computed-on))
+      (is (not (contains? @computed-on "nido-core-derivation")) "the reader's own thread computed it"))))
+
+(deftest only-a-store-made-under-the-same-homes-is-gone-on-from
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (let [from! (fn [origins & [keys]]
+                    (with-redefs [clutch/rehoming (constantly {:rehome identity :origins origins})]
+                      (stop!)
+                      (start! (or keys @code))
+                      (is (eventually #(all-kept? c)))
+                      (is (= [] (disagreeing store @derivation)))
+                      (:from (derivation/status home))))]
+        (commits! submit! "a" 2)
+        (is (= 0 (from! ["/m"])))
+        (is (= 14 (from! ["/m"])) "the same homes: gone on from")
+        (testing "another release's directory changes nothing"
+          (let [release (temp-home)]
+            (doseq [d ["src" "resources" "libraries"]
+                    ^java.io.File f (file-seq (io/file (System/getProperty "user.dir") d)) :when (.isFile f)
+                    :let [to (io/file release (subs (str f) (inc (count (System/getProperty "user.dir")))))]]
+              (io/make-parents to) (io/copy f to))
+            (doseq [f ["deps.edn" "bb.edn"]] (io/copy (io/file (System/getProperty "user.dir") f) (io/file release f)))
+            (is (= 14 (from! ["/m"] (code-key/of-tree release))))))
+        (is (= 0 (from! ["/m" "/m/homes/other"])) "another home its records can have come from")
+        (is (= 2 (count (filter #(.endsWith (.getName ^java.io.File %) ".db") (.listFiles (io/file home "core" "readings")))))
+            "one store and its parses are all that is kept")
+        (testing "a store carried into another home"
+          (stop!)
+          (let [there (temp-home)]
+            (doseq [^java.io.File f (file-seq (io/file home "core")) :when (and (.isFile f) (not= "derivation.edn" (.getName f)))
+                    :let [to (io/file there (subs (str f) (inc (count home))))]]
+              (io/make-parents to) (io/copy f to))
+            (with-redefs [clutch/rehoming (constantly {:rehome identity :origins ["/m" "/m/homes/other"]})]
+              (let [x (derivation/start {:home there :code (fn [] @code)})]
+                (is (eventually #(= 14 (:position (derivation/status there)))))
+                (is (= 0 (:from (derivation/status there))))
+                (derivation/stop! x)))))))))
+
+(deftest an-entry-is-parsed-once-across-restarts-and-releases
+  (with-answered-core
+    (fn [{:keys [home start! stop! derivation parsed says] :as c}]
+      (let [again! (fn [keys]
+                     (stop!)
+                     (reset! parsed 0)
+                     (start! keys)
+                     (is (eventually #(all-kept? c)))
+                     (is (= {["nido/ws-a" 1] says} (says-of @derivation)))
+                     [@parsed (pos? (:from (derivation/status home)))])
+            parses (fn [] (first (filter #(re-matches #"parses-.*\.db" (.getName ^java.io.File %)) (.listFiles (io/file home "core" "readings")))))]
+        (is (= [1 false] (again! (keyed "one"))))
+        (is (= [0 true] (again! (keyed "two"))) "its relation computed again, over the parse kept")
+        (is (= [1 true] (again! (keyed "three" "another parser"))) "another parser parses it again, the log not folded")
+        (stop!)
+        (doseq [^java.io.File f (.listFiles (io/file home "core" "readings"))
+                :when (re-find #"^parses-.*(-wal|-shm)$" (.getName f))] (.delete f))
+        (spit (parses) (apply str (repeat 9000 "not a database ")))
+        (binding [*err* (java.io.StringWriter.)]
+          (is (= [1 true] (again! (keyed "four" "another parser"))) "parses that cannot be opened are made again"))
+        (testing "parses found broken by a read of them"
+          (let [parsed! parse/parsed broken (atom true)]
+            (with-redefs [parse/parsed (fn [& args]
+                                         (if (compare-and-set! broken true false)
+                                           (throw (SQLException. "malformed" "" 11))
+                                           (apply parsed! args)))]
+              (binding [*err* (java.io.StringWriter.)]
+                (stop!)
+                (reset! parsed 0)
+                (start! (keyed "five" "another parser"))
+                (is (eventually #(= {["nido/ws-a" 1] says} (says-of @derivation))) "are made again")
+                (is (not @broken))
+                (is (eventually #(caught-up? c)))
+                (is (= [1 true] [@parsed (pos? (:from (derivation/status home)))]) "by a life after, the log not folded")))))))))

@@ -105,18 +105,22 @@
      legacy clutch."
     {:signature [:=> [:catn [:role :keyword]] [:map [:unit :string] [:label :string]]]
      :delegates [current]})
-  (Operation rehomer
-    "A function rebasing a value written before records named their home's files home-relatively — a
+  (Operation rehoming
+    "How a value written under another home is read under the current clutch's, and the homes it is
+     rebased from, both of one reading of the machine's list. A function rebasing a value written before records named their home's files home-relatively — a
      string that is wholly a path under a home the
      current clutch's records can have been carried from: the machine directory, the legacy home
      adopt moved, or a clutch registered before the current one, which split may have moved them
      out of — onto the current clutch's home. Only a whole value is rebased: a path inside a longer
      text, a diagnosis or a prompt, is kept as written, and a path under any other home, another
-     clutch's evidence, is answered as it is. Reads
-     only the machine's list, once, when made; it rebases nothing before adoption or for a process
+     clutch's evidence, is answered as it is. It rebases nothing before adoption or for a process
      acting for no clutch."
-    {:signature [:=> [:catn] fn?]
+    {:signature [:=> [:catn] [:map [:rehome fn?] [:origins [:vector :string]]]]
      :delegates [current]})
+  (Operation rehomer
+    "The rebasing function alone."
+    {:signature [:=> [:catn] fn?]
+     :delegates [rehoming]})
   (Operation rehome
     "A value as rehomer answers it."
     {:signature [:=> [:catn [:text [:maybe :string]]] [:maybe :string]]

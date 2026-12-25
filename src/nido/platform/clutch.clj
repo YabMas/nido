@@ -269,9 +269,10 @@
                      (when (or (not (re-find #"\s" rel)) (.exists (io/file (str at) rel))) rel))))
            (home-forms home)))))
 
-(defn ^{:malli/schema [:=> [:cat] fn?]}
-  rehomer
-  "A function rebasing a value a record held before records named their home's files
+(defn ^{:malli/schema [:=> [:cat] [:map [:rehome fn?] [:origins [:vector :string]]]]}
+  rehoming
+  "{:rehome :origins}, both made from one reading of the machine's list. :rehome is a function
+   rebasing a value a record held before records named their home's files
    home-relatively: a string that is wholly a path under a home the current clutch's records can
    have been carried from — the machine directory itself, the legacy home adopt moved into the
    mothership, each clutch registered before the current one, which split may have moved it
@@ -281,13 +282,15 @@
    is kept as written, and so is a path under any other home, which only another clutch's
    evidence (a phoned-home message) names. Every home lies inside the machine directory, so a path
    under a registered home — this one's included — is never read as one under the machine
-   directory itself. Reads only the machine's list, once, when made. It
-   answers a value as it is on a machine not yet adopted, for a process acting for no clutch, and
-   for anything not a string."
+   directory itself. It answers a value as it is on a machine not yet adopted, for a process
+   acting for no clutch, and for anything not a string.
+
+   :origins are those homes it rebases from, each once and sorted: with the home it rebases onto,
+   all of the machine's list that decides what it answers. None where it rebases nothing."
   []
   (let [[tag c] (current)]
     (if (not= :clutch tag)
-      identity
+      {:rehome identity :origins []}
       (let [here    (:home c)
             all     (clutches-in (:machine c))
             ;; homes/ holds only homes, registered or not: nothing under it was the legacy home's
@@ -299,12 +302,20 @@
                          vec)
             rebase  (fn [h text] (when-let [rel (path-under h text here)]
                                    (if (= "" rel) here (str here "/" rel))))]
-        (fn [text]
-          (cond
-            ;; a path under a registered home is that home's, whatever lies above it
-            (some #(path-under % text here) earlier) (some #(rebase % text) earlier)
-            (some #(path-under % text here) homes)   text
-            :else (or (rebase (:machine c) text) text)))))))
+        {:origins (vec (sort (distinct (conj earlier (str (:machine c))))))
+         :rehome
+         (fn [text]
+           (cond
+             ;; a path under a registered home is that home's, whatever lies above it
+             (some #(path-under % text here) earlier) (some #(rebase % text) earlier)
+             (some #(path-under % text here) homes)   text
+             :else (or (rebase (:machine c) text) text)))}))))
+
+(defn ^{:malli/schema [:=> [:cat] fn?]}
+  rehomer
+  "The function `rehoming` makes, for a caller that keeps nothing made with it."
+  []
+  (:rehome (rehoming)))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
   rehome
