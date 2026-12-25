@@ -87,7 +87,7 @@
   {:evidence "round" :owner job/core-job :reads [job/AccountingRow job/TerminalState job/accounting-row] :kind "guarantee" :source "judged"})
 
 (Claim one-terminal-row-reconciler-terminates
-  "The reconciler moves a Job, any but a session service's, whose launcher died to a terminal state on its next pass, save a conductor's Dispose Job whose Attempt ended :resource-exhausted: that Attempt's end is recorded on the pass, and the Job waits for a later Attempt [an-exhausted-conductor-backs-off]; a Job whose process was killed while its launcher lives is reported ended by that launcher, which awaits it, and a session service's by the reconciler as [service-launch-unawaited] says."
+  "The reconciler moves a Job, any but a session service's, whose launcher died to a terminal state on its next pass, save two. A Job is ended there only once its Enclosure is known to be ended: where a driver that no longer encloses on this host made it, and that driver does not say whether it lives or does not confirm its end, the Job stays as it is, and each later pass asks again [reap-converges]. The other is a conductor's Dispose Job whose Attempt ended :resource-exhausted: that Attempt's end is recorded on the pass, and the Job waits for a later Attempt [an-exhausted-conductor-backs-off]. A Job whose process was killed while its launcher lives is reported ended by that launcher, which awaits it, and a session service's by the reconciler as [service-launch-unawaited] says."
   {:evidence "round" :owner reconcile/core-reconcile :reads [reconcile/reap! reconcile/launcher-alive?] :kind "guarantee" :source "judged"})
 
 (Claim owner-ends-enclosure-ends
@@ -143,7 +143,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim host-protections-kept
-  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state, other than a run's owner read back from its scope's name and a detached service outliving its run's cancel, hold over the Enclosure and its drivers, kernel-enforced only where the systemd driver encloses [darwin-is-honest], a scope a running process was adopted into included: a Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
+  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state, other than a run's owner read back from its scope's name and a detached service outliving its run's cancel, hold over the Enclosure and its drivers, kernel-enforced only where the Enclosure's driver reports its enforcement as :kernel, as systemd's does, and the container's where a caller names it, and macOS's does not [darwin-is-honest], a scope a running process was adopted into included: a Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
   {:evidence "round" :owner enclosure/platform-enclosure :reads [enclosure/platform-enclosure enclosure/Capabilities enclosure/make] :kind "guarantee" :source "judged"})
 
 (Claim accounting-is-the-read
