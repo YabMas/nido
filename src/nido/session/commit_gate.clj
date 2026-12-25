@@ -748,6 +748,20 @@
             (and (nil? q) (= c \}))                      (if (= 1 depth) (inc j) (recur (inc j) (dec depth) q))
             :else                                        (recur (inc j) depth q)))))))
 
+(declare simple-commands words only-text? piped-on?)
+
+(defn- feeds-shell?
+  "Whether the command line `line`, which a heredoc stands on, runs a shell that may read the
+   heredoc. A file it redirects to is no program it runs, nor is a word handed to a program that runs
+   nothing (`only-text?`), unless a substitution in that word may run one."
+  [line]
+  (boolean
+   (some (fn [{:keys [text]}]
+           (let [ws (words text)]
+             (and (some #(re-find #"(?<![\w.-])(?:sh|bash|zsh|eval)(?!\w|\.\w)" (if (map? %) (:text %) %)) ws)
+                  (or (re-find #"\$\(|`" text) (not (only-text? ws false true))))))
+         (remove keyword? (simple-commands line)))))
+
 (defn- lifted
   "`command` with what stands inside its words lifted out: `{:text t :inner [line …] :bodies
    [{:text b :fed? b :by l :piped? b} …] :unclosed? b}`. Each substitution is `outside-word` in `t`, its command
@@ -823,8 +837,11 @@
               (let [line (subs s (inc (or (str/last-index-of s "\n" i) -1)) i)]
                 (recur (+ i (count all)) nil
                        (conj waiting {:end word :plain? (seq q) :by line
-                                      :piped? (boolean (re-find #"^[^|;&\n]*(?:\|(?!\|)|>\()" (subs s i)))
-                                      :fed? (boolean (re-find #"\b(sh|bash|zsh|eval)\b" (str line (first (str/split-lines (subs s i))))))})
+                                      :piped? (let [after (first (str/split-lines (subs s i)))]
+                                                (and (boolean (re-find #"^[^|;&]*(?:\|(?!\|)|>\()" after))
+                                                     (piped-on? (vec (simple-commands (str line after)))
+                                                                (dec (count (simple-commands (str line "<<")))))))
+                                      :fed? (feeds-shell? (str line (first (str/split-lines (subs s i)))))})
                        inner bodies))
               (do (.append out "<<") (recur (+ i 2) nil waiting inner bodies)))
 
@@ -1380,12 +1397,19 @@
                                (not fed?))))))))
 
 (defn- piped-on?
-  "Whether what the `i`th of the simple commands `parts` writes goes to another program: a pipe
-   follows it, or the group or the branch it may stand in, or it stands in a `<(…)` or writes to a
+  "Whether what the `i`th of the simple commands `parts` writes goes to a program that may run it: a
+   pipe follows it, to any but one of `text-only-programs` whose own output goes to none, or the group or the branch it may stand in, or it stands in a `<(…)` or writes to a
    `>(…)`."
   [parts i]
   (let [after (drop (inc i) parts)]
-    (boolean (or (= "|" (:op (first after)))
+    (boolean (or (and (= "|" (:op (first after)))
+                      (let [{:keys [text]} (first after)
+                            program (some-> (first (from-program (words text))) text-of (str/split #"/") last)]
+                        (or (not (text-only-programs program))
+                            ;; a substitution in its words reads the same pipe
+                            (str/includes? text (subs outside-word 1))
+                            (re-find #"\$\(|`" text)
+                            (piped-on? parts (inc i)))))
                  (and (= :open (first after)) (re-find #">\s*$" (:text (nth parts i) "")))
                  (some (fn [[a b]] (and (= :open b) (re-find #"<\s*$" (:text a "")))) (partition 2 1 (take i parts)))
                  (some (fn [[a b]] (and (= "|" (:op b))
@@ -1654,16 +1678,15 @@
   "The `case` patterns for what `acts` reads, read off `act-readers`: any text holding a reader's
    words in order — or its program followed by its first words and then a word the parse cannot
    read (`opaque-marks`), which may stand for the next of them, as `command-path` reads one. A
-   nido task is matched by what `nido-task` needs of the text — `nido` with a `:` somewhere after
-   it, as both `nido:<verb>` and the wrapper's `nido <verb>` have whatever separates the words —
-   never by its spelling, and by a `bb` whose task the parse may not read."
+   nido task is matched by `nido` alone, since the wrapper's `nido <verb>` holds no other fixed
+   text, and by a `bb` whose task the parse may not read."
   (let [pattern (fn [words] (str "*" (str/join "*" (map #(str "'" % "'") words)) "*"))]
     (distinct
      (for [{:keys [words]} act-readers
-           ws (concat [words]
-                      (for [i (range 1 (count words)), m opaque-marks]
-                        (conj (subvec words 0 i) m))
-                      (when (= "nido" (first words)) (for [m opaque-marks] ["bb" m])))]
+           ws (if (= "nido" (first words))
+                (cons ["nido"] (for [m opaque-marks] ["bb" m]))
+                (cons words (for [i (range 1 (count words)), m opaque-marks]
+                              (conj (subvec words 0 i) m))))]
        (pattern ws)))))
 
 (defn- clutch-env
@@ -1676,14 +1699,15 @@
   "The shell command the host runs on each Bash call. It reads the host's JSON
    once and starts bb only when the command could name a publication — read off
    `publication-verbs`, as `publications` is — or an act `acts` reads, so nothing
-   either recognises goes unchecked. The patterns are matched against the text with every quote
-   and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
+   either recognises goes unchecked. The patterns are matched against the text with every line
+   continuation, quote and backslash removed, because `tokenize` removes them before either reads a word: `ni''do`
    and `g\\h` are the words `nido` and `gh` to the parse, and must be to the prefilter. Every
-   other Bash call costs a `tr` and a shell `case`, and no bb start. The gate runs against the
+   other Bash call costs a `sed` and a shell `case`, and no bb start. The gate runs against the
    session's clutch. The host blocks on exit 2 alone, so in a turn the core runs a gate that could
    not run blocks the command; in a person's session it lets it through."
   []
-  (str "i=$(cat); case \"$(printf '%s' \"$i\" | tr -d \"\\\\\\\\'\\\"\")\" in "
+  ;; in JSON a line continuation is `\\\n`: an escaped backslash, then an escaped newline
+  (str "i=$(cat); case \"$(printf '%s' \"$i\" | LC_ALL=C sed -e 's/\\\\\\\\\\\\n//g' -e \"s/['\\\"]//g\" -e 's/\\\\//g')\" in "
        (str/join "|" (concat (map verb-pattern publication-verbs) act-patterns)) ") "
        "printf '%s' \"$i\" | " (clutch-env) "bb --config '" (fs/path (core/nido-source-dir) "bb.edn") "' nido:commit:gate; r=$?; "
        "if [ $r != 0 ] && [ $r != 2 ] && [ -n \"$NIDO_CORE_WS$NIDO_CORE_WORK\" ]; then "

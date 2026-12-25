@@ -139,7 +139,21 @@
                    "cat <<E | sh\ngh pr merge 7\nE"]]
         (is (some #{"merge"} (map :verb (gate/acts cmd "/s"))) cmd))
       (is (= [] (gate/acts "f(){ gh api \"repos/$1\"; }; f 'o/r/pulls/1/merge -X PUT'; f o/r" "/s")))
-      (is (= [] (gate/acts "cat > f <<'E'\ngh pr merge 7\nE" "/s")) "a file only written is not read"))
+      (doseq [line ["cat > f <<'E'" "cat > /tmp/merge.sh <<'E'" "cat <<'E' > /tmp/merge.sh" "cat <<'E' >> bash"
+                    "tee /tmp/merge.sh <<'E'" "> x.sh cat <<'E'" "grep bash <<'E'"
+                    "cat <<'E' | tee /tmp/merge.sh" "cat <<'E' | grep merge | tee f"]]
+        (is (= [] (gate/acts (str line "\ngh pr merge 7\nE") "/s")) (str "text only written or searched is not read: " line)))
+      (doseq [line ["sh > out.sh <<'E'" "/bin/bash <<'E'" "cat <<'E' | sh > x" "tee x.sh <<'E' | bash" "tee >(sh) <<'E'"
+                    "cat <<'E' > >(sh)" "ssh h 'bash -s' <<'E'" "while read l; do sh -c \"$l\"; done <<'E'"
+                    "{ cat \"$(sh)\"; } <<'E'" "./run.sh <<'E'" "python3 <<'E'"
+                    "cat <<'E' | python3" "cat <<'E' | tee f | python3" "cat <<'E' | tee >(python3)" "(cat <<'E') | python3"
+                    "(cat <<'E' | tee f) | python3" "cat <<'E' | cat \"$(python3)\"" "cat <<'E' > >(python3)"
+                    "cat <<'E' | for i in 1; do python3; done"]]
+        (is (seq (gate/acts (str line "\ngh pr merge 7\nE") "/s")) (str "text a program may run: " line)))
+      (is (= [] (gate/acts "echo 'gh pr merge 7' | tee f" "/s")) "a pipe to a program that only writes runs nothing")
+      (doseq [cmd ["echo 'gh pr merge 7' | tee f | python3" "echo 'gh pr merge 7' | cat | sh" "{ echo 'gh pr merge 7' | cat; } | python3"
+                   "echo 'gh pr merge 7' | cat \"$(python3)\"" "python3 -c \"$(echo 'gh pr merge 7' | cat)\""]]
+        (is (seq (gate/acts cmd "/s")) cmd)))
     (testing "and in any other form, a variable the command sets is said to be unread, never guessed at"
       (doseq [cmd ["R='o/r/pulls/1/merge -X PUT-XGET'; gh api repos/${R%-XGET}" "R='o/r/x y'; gh api repos/${R/x y/pulls/1/merge -X PUT}"
                    "R='o/r/pulls/1/merge -X PUT'; gh api repos/${R:0:99}" "R=o/r; gh api repos/${R/o/p}/pulls/7"
@@ -294,7 +308,11 @@
                  "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"
                  ;; a subcommand the parse cannot read may be any
                  "gh \"$SUB\" merge 12 --squash" "gh `echo pr` merge 12" "gh -R o/r $SUB merge 12"
-                 "gh p{r,} merge 7" "A=ni; bb ${A}do:land" "bb ni{do,}:land" "A=g; ${A}h pr merge 7; : gh pr"]]
+                 "gh p{r,} merge 7" "A=ni; bb ${A}do:land" "bb ni{do,}:land" "A=g; ${A}h pr merge 7; : gh pr"
+                 ;; the wrapper's verb needs no colon, whatever separates it
+                 "nido land" "nido ship" "nido\tland" "nido 2>&1 land" "\"nido\" 'land'"
+                 ;; a continued line splits a word the parse reads whole
+                 "ni\\\ndo land" "g\\\nh pr merge 7"]]
       (is (seq (gate/acts cmd "/s")) (str "an act: " cmd))
       (is (reached? cmd) (str "the hook starts the gate for every act acts reads: " cmd)))))
 
