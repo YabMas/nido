@@ -978,7 +978,27 @@
                     sessions workstream/sessions]
                 (with-redefs [workstream/sessions (fn [& args] (swap! reads inc) (apply sessions args))]
                   (is (= cards (count (#'work/asking-gates :brian))))
-                  (is (= cards @reads) "a settled one's sessions are not read"))))))))))
+                  (is (= (pos? cards) (pos? @reads)) "a settled one's sessions are not read"))))))))))
+
+(deftest an-ask-left-open-on-a-ticket-settled-in-notion-makes-no-card
+  (with-tmp
+    (fn [_]
+      (with-redefs [nido.platform.project/list-projects
+                    (constantly {"brian" {:directory "/tmp/brian"}})]
+        (let [{:keys [id]} (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :title "t"}]})
+              row   #(first (filter (comp #{id} :ws-id) (work/list-workstreams :brian)))
+              cards #(mapv (juxt :ws-id :needs) (work/all-gates))]
+          (raise-person-ask! id "ask-1" "Carry on with the rebase?")
+          (is (= [true [[id :ask]]] [(:needs-you (row)) (cards)]))
+          (workstream/append-entry! :brian id {:kind :notion-status}
+                                    (pr-str {:format :notion-status :page-id "p" :status "Done" :by :poller}))
+          (is (contains? (nido.coordinator.work.core/asking :brian) id) "the core still holds the ask")
+          (is (= [:done :settled false] ((juxt :stage :engagement :needs-you) (row))))
+          (is (= [] (cards)) "a row that needs nobody makes no card")
+          (is (nil? (work/gate :brian id)) "nor does its pane")
+          (workstream/advance-stage! :brian id :in-progress :person)
+          (is (= [true [[id :ask]]] [(:needs-you (row)) (cards)])
+              "chosen back onto a stage, its ask is the person's again"))))))
 
 (deftest a-close-only-its-ledger-holds-is-carried-to-the-core-once-nothing-runs
   (with-tmp

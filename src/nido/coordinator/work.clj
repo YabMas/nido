@@ -1353,27 +1353,32 @@
 (defn- asking-gate
   "What Needs you shows of workstream `ws-id`, which the core answered as asking with `held`
    ({:state :awaiting}): its gate, built from no row but what the record and its sessions say of
-   it — label, tag, links and origin as the board names them, :awaiting-gate as its stage, what
-   runs as the core holds it. nil for one its ledger settled — closed with any outcome but
-   :between-phases, as its board row reads it settled — whatever the core still holds open: a
-   settled workstream asks nothing and has nothing to wake, so nothing of it is read past the
-   close that says so."
+   it — label, tag, links and origin as the board names them, :awaiting-gate as its stage — and
+   its activity as its board row reads it (`with-status`). nil for one whose activity does not
+   need the person, whatever the core still holds open: a settled workstream asks nothing and has
+   nothing to wake, a ticket settled in Notion with no close on its ledger included. Of one its
+   ledger closed with any outcome but :between-phases nothing is read past the close that says so."
   [project ws-id held]
   (let [w      (cws/record-of-state ws-id (:state held))
         closed (when w (cws/closure w))]
     (when (or (nil? closed) (= :between-phases (:outcome closed)))
-      (let [a        (act/of (observation project ws-id held false nil nil))
-            sessions (when w (cws/sessions project ws-id))
-            row      {:ws-id  ws-id
-                      :origin (if w (classify-origin w) :notion)
-                      :stage  :awaiting-gate
-                      :label  (if w (wsv/label w sessions) ws-id)
-                      :tag    (if w (wsv/tag w sessions) ws-id)
-                      :links  (if w (wsv/ref-links w) [])
-                      ;; What still runs beside the ask, as every row reads it.
-                      :doing  (:doing a)
-                      :status (:status (board/coordination a))}]
-        (board/core-gate (core-inputs project ws-id held) row)))))
+      (let [;; The one classification its board row takes; a workstream the core holds no record
+            ;; of has no row, and is read off the core alone.
+            a (if w
+                (with-status project {:ws-id ws-id :source (classify-origin w)} false held)
+                (board/coordination (act/of (observation project ws-id held false nil nil))))]
+        (when (:needs-you a)
+          (let [sessions (when w (cws/sessions project ws-id))
+                row      {:ws-id  ws-id
+                          :origin (if w (classify-origin w) :notion)
+                          :stage  :awaiting-gate
+                          :label  (if w (wsv/label w sessions) ws-id)
+                          :tag    (if w (wsv/tag w sessions) ws-id)
+                          :links  (if w (wsv/ref-links w) [])
+                          ;; What still runs beside the ask, as every row reads it.
+                          :doing  (:doing a)
+                          :status (:status a)}]
+            (board/core-gate (core-inputs project ws-id held) row)))))))
 
 (defn- asking-reading
   "`project`'s gates as the core answers them in one request (`wcore/asking`), in key order: one
