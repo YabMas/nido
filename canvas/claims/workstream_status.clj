@@ -53,7 +53,7 @@
   {:evidence "round" :owner open-findings :reads [open-findings] :kind "guarantee" :source "judged"})
 
 (Claim findings-from-ledger-answered
-  "record-standing answers a workstream's open findings at the record-status level, from reading-standing over the ledger it fetches; the board's count asks it, the position asks reading-standing the same over the ledger it is handed, and neither computes them itself."
+  "record-standing answers a workstream's open findings at the record-status level, from reading-standing over the ledger it fetches, for callers that hold none; the board's count and the position each ask reading-standing the same over the ledger they are handed, and neither computes them itself."
   {:evidence "round" :owner record-standing :reads [canvas.coordinator.record.standing/open-findings record-standing] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status

@@ -44,7 +44,7 @@
   {:evidence "test" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim person-sees-the-refusal
-  "At a refused landing the person's Try again appends a :landing :renewed, their act, leaving the grant held, so the refusals in a row start again. Their Land there, once the implementation review passed, first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant. Where that Land puts the change in the landing queue, the queue carries it out and the conductor is not told of it; otherwise the conductor hears that Land and, under [conductor-told-the-refusal], directs the unit to clear the refusal. While that review has not passed, Land gives no grant."
+  "At a refused landing the person's Try again appends a :landing :renewed, their act, leaving the grant held, so the refusals in a row start again. Their Land there, once the implementation review passed, first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant. Where that Land queues a change [land-queues-the-change], the landing queue lands it and the conductor is not told of the Land; where it queues none, the conductor hears it and, under [conductor-told-the-refusal], directs the unit to clear the refusal. While that review has not passed, Land gives no grant."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim person-sees-the-refusal-on-the-row
