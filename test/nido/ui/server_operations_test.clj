@@ -1,7 +1,6 @@
 (ns nido.ui.server-operations-test
   (:require
    [babashka.fs :as fs]
-   [clojure.set :as set]
    [clojure.string :as str]
    [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.core :as core]
@@ -94,9 +93,15 @@
     (fn []
       (let [never     (promise)
             asked     (promise)
-            requester (atom #{})
-            measured  (atom #{})
-            hung      (fn [& _] (swap! measured conj (.getId (Thread/currentThread))) (deliver asked true) @never)]
+            ;; The threads answering a request now: one that has answered goes back to the pool a
+            ;; reading takes its own from.
+            answering (atom #{})
+            waited    (atom false)
+            thread    #(.getId (Thread/currentThread))
+            hung      (fn [& _]
+                        (when (@answering (thread)) (reset! waited true))
+                        (deliver asked true)
+                        @never)]
         (with-redefs [host/read-host            hung
                       admission/status          hung
                       admission/shared-status   hung
@@ -108,12 +113,13 @@
                       server/compute-machine    hung
                       server/compute-spend      hung]
           (doseq [uri operations-uris]
-            (let [resp (deref (future (swap! requester conj (.getId (Thread/currentThread)))
-                                      (server/handle-request {:request-method :get :uri uri :query-string "scope=nido"}))
+            (let [resp (deref (future (swap! answering conj (thread))
+                                      (try (server/handle-request {:request-method :get :uri uri :query-string "scope=nido"})
+                                           (finally (swap! answering disj (thread)))))
                               20000 ::waited)]
               (is (= 200 (:status resp)) (str uri " answers while every reading hangs"))))
           @asked
-          (is (empty? (set/intersection @requester @measured)) "no reading runs on a request's own thread")
+          (is (not @waited) "no reading runs on a request's own thread")
           (let [home (page "/operations")]
             (is (= 3 (count (re-seq #">reading<" home))) "the host, the release and the recovery say they are being read")
             (is (not (str/includes? home "Flaky tests")) "a notice not read yet says nothing"))
