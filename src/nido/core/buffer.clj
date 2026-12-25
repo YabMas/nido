@@ -710,6 +710,14 @@
        "`gh api graphql`), and only when it is not, push that commit to the PR's branch. "
        "Never push to a PR in the merge queue, nor while that cannot be read, and never split the push and pr:land over two jobs."))
 
+(defn- landing-step
+  "What a direction to run pr:land adds about the landing's pull request, whichever position the
+   direction is given at: to open the one it owes first, or to push the one opened already. nil for
+   a landing that is no pull request's."
+  [pr-owed? pushes?]
+  (cond pr-owed? pr-first
+        pushes?  push-first))
+
 (defn- turn-under-way
   "The active job of `unit` its owed rebase waits for, or nil. Neither the core's own rebase nor
    the unit's first job, which waits for this very rebase, is one."
@@ -776,8 +784,7 @@
                                  "Direct it now, without asking anything: start_unit_job on the open unit whose working copy holds the change, "
                                  "instructing it to run `" d/nido-cli " nido:workstream:pr:land` in that working copy — "
                                  "it lands by the procedure the project declares — and to report what it printed."
-                                 (when pr-owed? pr-first)
-                                 (when pushes? push-first)
+                                 (landing-step pr-owed? pushes?)
                                  (except-left-alone left))))
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up"
@@ -937,8 +944,7 @@
             "unit whose working copy holds the change, without asking, to run `" nido-verb
             " nido:workstream:pr:land` in that working copy and to report what it printed. An earlier attempt may "
             "have been cut off: tell the unit to check first whether main already holds the change."
-            (when pr-owed? pr-first)
-            (when pushes? push-first))
+            (landing-step pr-owed? pushes?))
 
        person
        (str "  Owed: " (name person) " — at " at ", and it is the person's to do. Direct no unit to do it; "
@@ -1025,7 +1031,7 @@
        :else
        (str "  Owed now: " (name stage) " (" (name mode) ") — at " at ". Direct a unit to do it; `" nido-verb
             " nido:owed` in its working copy names it."
-            (when (and pushes? (= :land stage)) push-first)))
+            (when (= :land stage) (landing-step pr-owed? pushes?))))
      (when (and directs? (not (:all? left))) (except-left-alone left))
      held)))
 

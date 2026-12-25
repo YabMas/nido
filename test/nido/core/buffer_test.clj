@@ -682,6 +682,22 @@
         (is (re-find #"push it, never while the PR is in the merge queue" t))
         (is (re-find #"pr:land` again in that working copy, in the same job" t))))))
 
+(deftest a-slice-s-landing-under-way-directs-the-pull-request-it-owes-first
+  ;; The slice's own landing position, which no direction for a release candidate covers.
+  (let [said   (fn [landing & kinds]
+                 (b/brief "brian/ws" {:units {} :grants {:merge {:by "nido" :occurrence 1}}
+                                      :binding {:qa :none :landing landing :by "nido"}
+                                      :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k})
+                                                                (into [:slice :activated :design :design-cleared :review] kinds)))}
+                          [] {:at :slice-landing :stage :land :mode :working-copy :project :brian :ws-id "ws"}))
+        opens? #(str/includes? % "open it with /prepare-draft-pr first")
+        pushes? #(str/includes? % "before it runs pr:land: compare the PR's head")]
+    (doseq [l [:pr-auto :pr-squash]]
+      (is (= [true false] ((juxt opens? pushes?) (said l))) (str l " with no PR recorded"))
+      (is (= [false true] ((juxt opens? pushes?) (said l :pr-opened))) (str l " with one recorded")))
+    (is (str/includes? (said :push-main) "Owed now: land"))
+    (is (= [false false] ((juxt opens? pushes?) (said :push-main))) "a project that pushes main owes none")))
+
 (deftest a-granted-landing-directs-the-pull-request-it-owes-first
   (let [said (fn [landing & kinds]
                (b/brief "brian/ws" (cond-> {:units {} :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) kinds))}
