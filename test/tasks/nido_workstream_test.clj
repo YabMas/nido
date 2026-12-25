@@ -827,6 +827,9 @@
                                "an answer in Dutch"          (answered-ask "Which way?" "Ja, dat doel klopt")
                                "an answer nothing holds"     (answered-ask "Which way?" nil)
                                "a message about it"          {:chat [{:id "m" :from :person :text "The goal is fine."}]}
+                               "a message about its criteria" {:chat [{:id "m" :from :person :text "The acceptance criteria are approved; do not change them"}]}
+                               "one in Dutch"                {:chat [{:id "m" :from :person :text "De acceptatiecriteria kloppen."}]}
+                               "an answer on when it is done" (answered-ask "Which way?" "Keep the done-when as it is")
                                "a Land"                      {:grants {:merge {:by "person" :occurrence 1}} :grant-seq 1}
                                "a Land since spent"          {:grant-seq 1}}]
               (reset! state {})

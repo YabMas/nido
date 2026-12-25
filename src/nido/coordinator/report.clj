@@ -1892,13 +1892,22 @@
    design and recording a landing are not here, and so stay the person's own."
   #{:intent :merge})
 
+(def ^:private names-goal-pattern
+  "The words a goal and its criteria go by, each a whole word."
+  (re-pattern (str "(?i)(?<![a-z])(?:"
+                   "(?:goal|intent|intention|objective|requirement|scope|doel|doelstelling|eis)(?:s|en)?"
+                   "|(?:acceptatie)?criteri(?:a|on|um)"
+                   "|done[- ]when|definition of done|klaar als"
+                   ")(?![a-z])")))
+
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   names-goal?
-  "Whether `text` — a string, or a record or ask read as one — speaks of a goal: the word goal or
-   intent, or doel, as the person may write it. Read to tell whether the person has had a say on a
+  "Whether `text` — a string, or a record or ask read as one — speaks of a goal: of the goal
+   itself or of what says it is met, its criteria, which an :intent states as its :done-when — in
+   English or Dutch, as the person may write it. Read to tell whether the person has had a say on a
    workstream's goal, so it errs towards yes."
   [text]
-  (boolean (and text (re-find #"(?i)(?<![a-z])(goal|intent|doel)(s|en)?(?![a-z])"
+  (boolean (and text (re-find names-goal-pattern
                               (if (string? text) text (pr-str text))))))
 
 (def BlockerOption
