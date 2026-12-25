@@ -170,7 +170,7 @@
           [whose in] {"b's" :b "a's alone" :a}]
     (testing (str how ", the chat running being " whose)
       (run-in :shared
-        (fn [{:keys [wt-a wt-b chat! reap!]}]
+        (fn [{:keys [wt-a wt-b chat! reap! removed]}]
           (let [chat (chat! "p--ws-1")
                 wt-c (str (fs/path (fs/parent wt-a) "c"))
                 defs [(pg :isolated) repl {:type :process :name :extra}]]
@@ -190,6 +190,7 @@
               (let [out (with-out-str (change! wt-b wt-c))]
                 (is (= (= :b in) (str/includes? out "still running and still uses the old database")))
                 (is (not (str/includes? out "chat was stopped")) "nothing ended it")))
+            (is (not-any? #{"b"} @removed) "so it keeps its home")
             (is (empty? (reap!)) "the Enclosure is a's still")
             (with-out-str (engine/stop-session! wt-a))
             (is (= [chat] (reap!)) "and ends with a's own down")))))))
@@ -325,26 +326,68 @@
             (with-out-str (engine/stop-session! wt-a))
             (is (= [chat] (reap!)) "until the session goes down")))))))
 
-(deftest a-chat-whose-session-could-not-be-read-keeps-its-ports-through-a-restart
-  ;; the core answers no state, though it would have taken the down; no service runs as a Job, so
-  ;; the runtime stops all the same
-  (doseq [starts? [true false]]
+(defn- no-core [f] (with-redefs [client/state (fn [_] {:unavailable {:message "no core"}})] (f)))
+
+(deftest a-restart-or-move-whose-down-the-core-does-not-answer-stops-nothing
+  ;; no service runs as a Job, so a plain down would stop all the same; a restart cannot say what
+  ;; became of the chat, whichever database it comes up on
+  (doseq [[verb go!] {:restart      #(restart! % "ws-1")
+                      :new-database #(let [defs [(pg :isolated) repl]]
+                                       (with-redefs [engine/load-session-edn (constantly {:services defs})
+                                                     engine/read-session-edn (constantly {:services defs})]
+                                         (restart! % "ws-1")))
+                      :move         move!}]
+    (testing verb
+      (run-in :shared
+        (fn [{:keys [wt-a chat! reap! stopped removed row]}]
+          (chat! "p--ws-1")
+          (let [port (hold-port! "p--ws-1" 4100)]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"down was not committed" (no-core #(go! wt-a))))
+            (is (nil? (:down-at (row "p--ws-1"))))
+            (is (empty? @stopped) "its services run on")
+            (is (empty? @removed) "and its home and hooks stay")
+            (is (some? (state/read-session "p--ws-1")))
+            (is (= "p--ws-1" (proc/port-holder port)))
+            (is (empty? (reap!)) "and the chat runs on")))))))
+
+(deftest a-restart-the-core-does-not-answer-has-what-it-changed-undone
+  (run-in :shared
+    (fn [{:keys [wt-a chat!]}]
+      (chat! "p--ws-1")
+      (let [undone (atom 0)]
+        (is (thrown? clojure.lang.ExceptionInfo
+                     (no-core #(with-out-str
+                                 (engine/restart-session! wt-a {:runtime-key "ws-1" :session-name "a"}
+                                                          (fn [] (engine/stop-session! wt-a))
+                                                          (fn [] (swap! undone inc)))))))
+        (is (= 1 @undone))))))
+
+(deftest a-chat-a-plain-down-could-not-end-is-ended-by-the-next
+  (run-in :shared
+    (fn [{:keys [wt-a chat! reap! stopped]}]
+      (let [chat (chat! "p--ws-1")
+            port (hold-port! "p--ws-1" 4100)]
+        (no-core #(with-out-str (engine/stop-session! wt-a)))
+        (is (seq @stopped) "no service runs as a Job, so the runtime stops")
+        (is (= "p--ws-1" (proc/port-holder port)) "nobody else is handed the port")
+        (is (empty? (reap!)) "and the chat runs on")
+        (with-out-str (engine/stop-session! wt-a))
+        (is (= [chat] (reap!)) "until the next down, which can be read, ends it")
+        (is (nil? (proc/port-holder port)) "and lets go of the port")))))
+
+(deftest a-chat-that-runs-on-keeps-its-home-through-a-restart-that-does-not-start
+  (letfn [(failing! [wt] (with-redefs [service/start-service! (fn [& _] (throw (ex-info "no JVM" {})))]
+                           (is (thrown? clojure.lang.ExceptionInfo (restart! wt "ws-1")))))]
     (run-in :shared
-      (fn [{:keys [wt-a chat! reap! row]}]
-        (let [chat   (chat! "p--ws-1")
-              port   (hold-port! "p--ws-1" 4100)
-              start! service/start-service!]
-          (with-redefs [client/state (fn [_] {:unavailable {:message "no core"}})
-                        service/start-service! (if starts? start! (fn [& _] (throw (ex-info "no JVM" {}))))]
-            (if starts?
-              (restart! wt-a "ws-1")
-              (is (thrown? clojure.lang.ExceptionInfo (restart! wt-a "ws-1")))))
-          (is (nil? (:down-at (row "p--ws-1"))) "no down is committed over an unread state")
-          (is (= "p--ws-1" (proc/port-holder port)) "nobody else is handed the port")
-          (is (empty? (reap!)) "and the chat runs on")
-          (with-out-str (engine/stop-session! wt-a))
-          (is (= [chat] (reap!)) "until the session's next down, which can be read, ends it")
-          (is (nil? (proc/port-holder port)) "and lets go of the port"))))))
+      (fn [{:keys [wt-a chat! removed]}]
+        (chat! "p--ws-1")
+        (failing! wt-a)
+        (is (empty? @removed))))
+    (testing "and one that ends no chat it holds leaves none"
+      (run-in :shared
+        (fn [{:keys [wt-a removed]}]
+          (failing! wt-a)
+          (is (= ["a"] @removed)))))))
 
 (deftest a-move-beside-others-waits-until-its-chat-is-recorded-where-it-goes
   ;; b keeps the runtime up, so no down leaves a's chat to the other: its record there does

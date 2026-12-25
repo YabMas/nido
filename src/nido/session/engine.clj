@@ -581,14 +581,17 @@
   [down]
   (not (or (= :committed (:answer down)) (no-session? down))))
 
+(def ^:private ^:dynamic *start-follows?*
+  "Whether the stop being made is a move's or a restart's, which a start follows: what becomes of
+   the Session's chat has to be known before anything stops, and a chat that runs on keeps the
+   session home it runs in, whether or not that start comes up."
+  false)
+
 (defn- kept-chat
   "What a restart whose down answered `down` hands the start that follows of the chat it kept: the
-   Enclosures it runs in, or, where the down could not name them, that the runtime's ports stay
-   held, since a chat that may run on may still name them."
+   Enclosures it runs in."
   [down]
-  (cond-> {}
-    (seq (:chats down))             (assoc :chats (:chats down))
-    (and down (uncommitted? down))  (assoc :hold-ports? true)))
+  (if-let [chats (seq (:chats down))] {:chats chats} {}))
 
 (defn- let-go-of-ports!
   "Release the ports held for runtime `instance-id`, which has stopped, but for those a chat that
@@ -651,8 +654,10 @@
    [service-launch-unawaited]: the reaper then ends each of its service Jobs, with its Enclosure,
    and records it succeeded rather than failed. A runtime that may run a service Job
    (`runs-service-job?`) stops nothing when the down is not committed, unless the answer shows its
-   Session holds none (`no-session?`) — this throws, naming why, as does any move its chat outlives;
-   one that runs none commits it where the core takes it and stops either way. Saved and unsaved services alike are stopped in reverse of the order
+   Session holds none (`no-session?`) — this throws, naming why, as does any stop that keeps a chat
+   and any stop a start follows (`*start-follows?*`): neither can say what became of a chat the core
+   did not answer for. Another stop of one that runs none commits it where the core takes it and
+   stops either way. Saved and unsaved services alike are stopped in reverse of the order
    the project declares them in — the order they start in — so a service that holds what a later
    one runs on (a claim the JVM's connections draw on) is stopped after it; one no longer
    declared keeps its place after the saved service before it. A stop that throws is reported
@@ -690,8 +695,9 @@
     (when (and instance-id
                (not= :committed (:answer down))
                (not (no-session? down))
-               ;; a move its chat outlives must know that chat is left to its destination
-               (or (:to chat) (runs-service-job? session instance-id ordered)))
+               ;; what a start follows must know what became of the chat: one it cannot name would
+               ;; lose its home and its ports, or run on over another database with nothing said
+               (or chat *start-follows?* (runs-service-job? session instance-id ordered)))
       (throw (not-committed instance-id down "none of its services is stopped")))
     (doseq [svc-def (reverse ordered)]
       (let [svc-name    (:name svc-def)
@@ -991,7 +997,7 @@
         (some-> @started roll-back!)
         (when-let [chats (seq (:chats opts))]
           (proc/keep-ports-for-chat! instance-id chats #{}))
-        (when-not (:hold-ports? opts) (proc/release-ports! instance-id)))
+        (proc/release-ports! instance-id))
       (throw e)))))))
 
 (defn- session-alive?
@@ -1317,7 +1323,8 @@
         (with-session-lease session-name
           #(let [keep? (outlives? (runtime-database existing)
                                   (database-of (:instance-id existing) defs target-shared?))
-                 down  (stop-services! existing (:instance-id existing) (when keep? :kept))]
+                 down  (binding [*start-follows?* true]
+                         (stop-services! existing (:instance-id existing) (when keep? :kept)))]
              (when-not keep? (say-what-became! (chat-dirs existing) down))
              (start-services! project-dir (:project-name existing) (:instance-id existing) session-edn
                               (cond-> opts keep? (merge (kept-chat down)))
@@ -1367,7 +1374,7 @@
         carry!   #(carry-chat! project-name on instance-id project-dir session-name stays?)
         ;; With no down to leave the chat to the other runtime, it is recorded there first.
         carried  (when stays? (carry!))
-        down     (stop! (when runs-on? {:to instance-id}))
+        down     (binding [*start-follows?* true] (stop! (when runs-on? {:to instance-id})))
         chats    (cond stays? carried
                        keep?  (carry!)
                        :else  (:chats down))]
@@ -1463,7 +1470,8 @@
   [project-dir project-name on instance-id session-name keep? stop!]
   (let [stop (fn [chat]
                (let [down (atom nil)]
-                 (binding [*restart-stop* {:project-dir (str project-dir) :chat chat :down down}]
+                 (binding [*start-follows?* true
+                           *restart-stop* {:project-dir (str project-dir) :chat chat :down down}]
                    (stop!))
                  @down))]
     (cond
@@ -1494,8 +1502,9 @@
    would be brought up from once the session has stopped — joining the members still on it, else
    started cold — is examined (`checkout/examine!`) before `stop!` runs, and is what the start
    then writes. So a conflict or a migration the runtime would refuse refuses the restart with
-   the session still running and nothing deleted; `refused!`, when given, is called first, to
-   undo what the caller changed before asking. Read the pg mode the start will have before
+   the session still running and nothing deleted, as does a down the core does not commit;
+   `refused!`, when given, is called first, to undo what the caller changed before asking. Read the pg
+   mode the start will have before
    calling: it is what admits.
 
    A chat the session runs is left running by the down `stop!` commits, which says so, unless the
@@ -1524,9 +1533,14 @@
                  (throw e))))]
     (let [on    (resolve-instance-id project-dir)
           {:keys [chats] :as kept}
-          (restart-stop! project-dir project-name on instance-id (:session-name opts)
-                               (boolean (when on (keeps-database? on instance-id existing join? dest)))
-                               stop!)]
+          (try (restart-stop! project-dir project-name on instance-id (:session-name opts)
+                              (boolean (when on (keeps-database? on instance-id existing join? dest)))
+                              stop!)
+               (catch clojure.lang.ExceptionInfo e
+                 ;; refused before anything stopped: what the caller changed before asking is undone
+                 (when (and refused! (= :down-not-committed (:reason (ex-data e))) (state/read-session on))
+                   (refused!))
+                 (throw e)))]
       (try
         (start-session! project-dir (cond-> opts
                                       candidate (assoc :candidate candidate :main main)
@@ -1571,8 +1585,8 @@
    does not: then the runtime is restarted cold under what they ask for, which is nothing, so the
    last member that wanted a JVM takes it down with it. Their chats outlive that restart unless
    their database goes with it (`outlives?`) — and not for the session's own restart (`chat`
-   :kept), which brings that database back. `chat`, given by a move or a restart the session's own
-   chat outlives, keeps the session home that chat runs in."
+   :kept), which brings that database back. A move or a restart (`*start-follows?*`) keeps the
+   session home: the session's own chat, which no down of a runtime that stays up ends, runs in it."
   [project-dir session chat]
   (let [instance-id (:instance-id session)
         session-name (get (state/members session) (str project-dir))
@@ -1592,7 +1606,7 @@
                                 (as-> r (assoc r :members (dissoc (state/members r) (str project-dir))))))
     (state/remove-from-registry! (str project-dir))
     (sync-checkout! session (code-members (:project-name session) others) nil)
-    (when (and session-name (not chat))
+    (when (and session-name (not chat) (not *start-follows?*))
       (try (launcher/remove-artifacts! (:project-name session) session-name)
            (catch Exception e
              (core/log-step (str "warning: failed to remove launcher artifacts: "
@@ -1608,7 +1622,8 @@
               keep?     (or (= :kept chat)
                             (outlives? (runtime-database session)
                                        (database-of instance-id defs (shared-defs? defs))))
-              down      (stop-services! session instance-id (when keep? :kept))
+              down      (binding [*start-follows?* true]
+                          (stop-services! session instance-id (when keep? :kept)))
               ;; the leaver's own among them, unless it runs on where the leaver goes
               _         (when-not keep?
                           (say-what-became! (chat-dirs (cond-> session chat (assoc :members others))) down))
@@ -1666,7 +1681,11 @@
         (doseq [dir (keys (:member-states session))]
           (unrender-member! dir session))
         (let [down (stop-services! session instance-id chat)]
-        (when-not chat (state/forget-chat-runtime! project-dir))
+        ;; A chat no down ended runs on, with nothing else left to find it by: the next stop ends it.
+        (cond (and down (uncommitted? down))
+              (state/note-chat-runtime! project-dir instance-id
+                                        (get (state/members session) (str project-dir) (:name session)))
+              (not chat) (state/forget-chat-runtime! project-dir))
         (when (:checkout session)
           (checkout/remove! instance-id (str project-dir)))
         ;; Clean up state
@@ -1685,7 +1704,8 @@
                (core/log-step (str "warning: failed to remove agent CLAUDE.md: "
                                    (ex-message e)))))
         ;; A chat that runs on runs in its session home, which the start that follows writes again.
-        (when-not (and chat (seq (:chats down)))
+        ;; So does one its end does not reach, since another Session holds its Enclosure still.
+        (when-not (and *start-follows?* (seq (if chat (:chats down) (:held down))))
           (try (launcher/remove-artifacts! (:project-name session)
                                            (get (state/members session) (str project-dir) (:name session)))
                (catch Exception e

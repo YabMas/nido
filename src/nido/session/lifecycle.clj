@@ -1325,6 +1325,16 @@
                                                                   :runtime-key runtime-key)
                                                     (fn [] (down! name opts)) nil)))))))
 
+(defn- stop-to-restart!
+  "Stop the session in `wt-path` as the first half of `verb`. A failure to stop a service is logged,
+   and the verb goes on; a down the core did not commit is thrown, since nothing was stopped then,
+   and what the verb would delete next is still in use."
+  [wt-path verb]
+  (try (engine/stop-session! wt-path)
+       (catch Exception e
+         (when (= :down-not-committed (:reason (ex-data e))) (throw e))
+         (core/log-step (str "warning: stop during " verb ": " (ex-message e))))))
+
 (defn- effective-pg-mode
   "Resolved PG mode for a session: the per-session override if set, else the
    project's :postgresql service-def mode."
@@ -1388,9 +1398,7 @@
          (engine/restart-session!
           wt-path (assoc opts :session-name name :runtime-key runtime-key)
           (fn []
-            (try (engine/stop-session! wt-path)
-                 (catch Exception e
-                   (core/log-step (str "warning: stop during reset: " (ex-message e)))))
+            (stop-to-restart! wt-path "reset")
             (let [pg-data (state/pg-data-dir instance-id)]
               (when (fs/exists? pg-data)
                 (core/log-step (str "Dropping PGDATA at " pg-data))
@@ -1427,9 +1435,7 @@
             (engine/restart-session!
              wt-path (assoc opts :session-name name :runtime-key runtime-key)
              (fn []
-               (try (engine/stop-session! wt-path)
-                    (catch Exception e
-                      (core/log-step (str "warning: stop during isolate: " (ex-message e))))))
+               (stop-to-restart! wt-path "isolate"))
              #(restore-pg-mode-override! instance-id prior)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
@@ -1456,9 +1462,7 @@
             (engine/restart-session!
              wt-path (assoc opts :session-name name :runtime-key runtime-key)
              (fn []
-               (try (engine/stop-session! wt-path)
-                    (catch Exception e
-                      (core/log-step (str "warning: stop during share: " (ex-message e)))))
+               (stop-to-restart! wt-path "share")
                (let [pg-data (state/pg-data-dir instance-id)]
                  (when (fs/exists? pg-data)
                    (core/log-step (str "Dropping private PGDATA at " pg-data))
