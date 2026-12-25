@@ -124,13 +124,6 @@
 (defn ^{:malli/schema [:=> [:cat] :map]}
   read-rail-daemon "Seam over health for stubbing in tests." [] (control/read-daemon-health))
 
-(defn- gate-kind
-  "The needs kind a gate is counted under: its :needs. Every gate names one of the three
-   (`work/read-gates`); one that named none would be a move the person is asked for, so it is
-   counted as an ask rather than nowhere."
-  [{:keys [needs]}]
-  (case needs (:landing :system-error) needs :ask))
-
 (defn- tally
   "What needs the person, counted once for a request, by project and kind: every project's gates
    (`gates`, as read-gates answered them) under their :needs, and the workstream anchors
@@ -142,7 +135,7 @@
   [{:keys [gates unavailable red-unknown]} unseen]
   (let [add (fn [acc project kind item] (update-in acc [(name project) kind] (fnil conj []) item))]
     {:by-project  (as-> {} acc
-                    (reduce (fn [acc g] (add acc (:project g) (gate-kind g) g)) acc gates)
+                    (reduce (fn [acc g] (add acc (:project g) (work/needs-kind g) g)) acc gates)
                     (reduce (fn [acc a] (add acc (:project a) :chat a))
                             acc (sort-by (juxt :project :ws-id) unseen)))
      :unavailable (or unavailable {})

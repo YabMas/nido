@@ -75,3 +75,25 @@
                                          :sessions (into #{} (map :name) sessions)
                                          :at-rest? (or (:settled? ok) (:finished? ok))))
          unreadable (assoc :unreadable unreadable))])))
+
+;; ── what is read of the rows ─────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} shown?
+  "`:board`: whether a board row is one of the board's: of every stage but :done, a dismissed one and one
+   settled between phases among them. One whose ledger cannot say is."
+  [{:keys [entry]}]
+  (not= :done (get-in entry [:row :stage])))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} workers
+  "`:finished-worker`: each session of a finished workstream, by its project and its name."
+  [{k :ws} {:keys [row]}]
+  (let [{:keys [project workers]} (get-in (workstream/only row) [:entry :wind])]
+    (for [w (distinct workers)] {:ws k :project project :worker w})))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} winding-down
+  "`:winding-down`: a finished workstream's row of the winding-down band, while a session of it is up
+   (`board/still-live`)."
+  [{k :ws} {:keys [row live]}]
+  (when-let [wind (get-in (workstream/only row) [:entry :wind])]
+    (when-let [w (board/still-live wind (into #{} (map :worker) (vals live)))]
+      [{:ws k :project (:project wind) :wind w}])))

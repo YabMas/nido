@@ -1,0 +1,108 @@
+(ns nido.coordinator.reading.relation.gate-test
+  "What needs the person of each project, the landing queue's order and what winds down, as the relations
+   keep them, against the readings asked over the states whole."
+  (:require
+   [clojure.test :refer [deftest is testing]]
+   [nido.core.domain :as d]
+   [nido.test.relations :as r]))
+
+(def ^:private streams ["p/a" "p/b" "q/a"])
+(def ^:private triggers ["nightly" "weekly"])
+
+(defn- a-trigger-set [rng]
+  (vec (for [t triggers :when (pos? (r/pick rng (range 4)))]
+         (cond-> {:name t :enabled? true} (pos? (r/pick rng (range 4))) (assoc :schedule {:at "03:00"})))))
+
+(defn- run-command [rng]
+  (let [p (r/pick rng ["p" "q"]) n (r/pick rng (range 6)) id (str "r" n) k (str "work:" p "/" id)]
+    (case (int (r/pick rng (range 5)))
+      0 [d/triggers-stream {:command :record-triggers :triggers {p (a-trigger-set rng)}}]
+      (1 2) [k {:command :start-unit-of-work
+                :unit-of-work {:id id :project p :goal "g" :trigger (r/pick rng triggers)
+                               :fired-at (str "2026-01-0" (inc (mod (* 5 n) 7)) "T00:00:00Z") :payload {:subject (str "c" n)}}
+                :spec {:executor :fake :instructions "i"}}]
+      3 [k (r/pick rng [{:command :start-job :job "j" :unit id :spec {:executor :fake :instructions "i"}}
+                        {:command :record-provision-outcome :unit id :attempt "p1" :want :up
+                         :outcome (r/pick rng [:done :failed]) :cwd "/w" :detail {:message "m"}}])]
+      4 [k {:command :record-outcome :job "j" :attempt 1 :outcome (r/pick rng [:completed :failed])}])))
+
+(deftest a-trigger-is-red-while-its-newest-finished-run-failed
+  (let [seen (atom 0) known (atom #{})]
+    (doseq [seed (range 1 7)]
+      (r/call-in-world
+       (fn [w]
+         (r/a-walk w seed 200 (fn [rng _] (run-command rng))
+                   (fn [i] (swap! seen + (count (r/rows w :red-schedule)))
+                     (swap! known conj (count (r/rows w :triggers)))
+                     (is (= [] (r/differences w [:red-schedule :red-unknown])) (str "seed " seed " at " i)))))))
+    (is (pos? @seen))
+    (is (= #{0 1 2} @known) "what is not known of either project, of one and of none")))
+
+(defn- session-command [rng]
+  (let [p (r/pick rng ["p" "q"]) id (r/pick rng ["s1" "s2"]) k (str "session:" p "/" id)]
+    [k (case (int (r/pick rng (range 8)))
+         0 {:command :open-session :session {:id id :project p :instance-id id}}
+         (1 2) {:command :record-session-member :name (r/pick rng ["u" "v"]) :member {:lite? (r/pick rng [true false])}}
+         3 {:command :record-session-member-left :name (r/pick rng ["u" "v"])}
+         (4 5) {:command :open-job :job (str "j" (r/pick rng (range 30))) :type :service :owner {:kind :session :id id}
+                :spec {:service (r/pick rng ["app" "app" "pg"])}}
+         6 {:command :record-outcome :job (str "j" (r/pick rng (range 30))) :attempt 1 :outcome :completed}
+         7 {:command :commit-session-down})]))
+
+(def ^:private question
+  {:question "Ship it?" :explored "Looked at it." :recommendation "Yes"
+   :options [{:option "Yes" :consequence "It ships."} {:option "No" :consequence "It waits."}]})
+
+(def ^:private asked
+  "What a unit's turn writes that ends asking the person."
+  [{:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :done :cwd "/w"}
+   {:command :start-job :job "j1" :unit "u" :spec {:executor :fake :instructions "i"}}
+   {:command :record-outcome :job "j1" :attempt 1 :outcome :asked :call (assoc question :id "call-1")}
+   {:command :raise-operator-ask :ask "a1" :binds #{"j1"} :content question}])
+
+(defn- work-command [rng w]
+  (let [k (r/pick rng streams) u (r/pick rng ["u" "v"])]
+    (case (int (r/pick rng (range 13)))
+      (9 10) [k (r/pick rng asked)]
+      11 [k {:command :answer-operator-ask :ask "a1" :answer {:option "Yes"} :by :person}]
+      12 [k {:command :withdraw-operator-ask :ask "a1"}]
+      0 [k {:command :open-unit :unit u :project (subs k 0 1) :goal "g"}]
+      1 [k {:command :record-provision-outcome :unit u :attempt "p1" :want :up :outcome (r/pick rng [:done :failed])
+            :cwd (str r/home "/sessions/" (subs k 0 1) "/" u) :detail {:message "m"}}]
+      2 [k {:command :give-grant :grant :merge :by "person" :position (r/pick rng (range 1 50))}]
+      (3 4) [k {:command :queue-landing :unit u}]
+      5 [k (r/append {:format :closed :outcome (r/pick rng [:done :dismissed :between-phases]) :by :nido})]
+      6 [k (r/append {:format :reopened :stage :in-progress :by :person})]
+      7 [k (r/append {:format :blocker :summary "s" :needs "n?" :after "It resumes once you answer."})]
+      8 (r/an-entry rng w k))))
+
+(deftest what-winds-down-what-is-queued-and-what-needs-the-person
+  (let [seen (atom {})]
+    (doseq [seed (range 1 7)]
+      (r/call-in-world
+       (fn [w]
+         (doseq [k streams]
+           (r/commit! w k (r/born (subs k 0 1) {:qa nil :landing :push-main})
+                      {:command :open-unit :unit "u" :project (subs k 0 1) :goal "g"}))
+         (apply r/commit! w "q/a" asked)
+         (r/a-walk w seed 160 (fn [rng w] (case (int (r/pick rng (range 4))) 0 (run-command rng) 1 (session-command rng) (work-command rng w)))
+                   (fn [i]
+                     (doseq [rel [:live-session :winding-down :landing-order :project-gate :board]]
+                       (swap! seen update rel (fnil max 0) (count (r/rows w rel))))
+                     (is (= [] (r/differences w)) (str "seed " seed " at " i))))
+         (is (= {} (r/undeclared w))))))
+    (testing "the walk reached each"
+      (is (every? pos? (vals @seen)) (pr-str @seen))
+      (is (< 1 (:landing-order @seen)) "two changes stood in the queue at once"))))
+
+(deftest a-move-reaches-the-cards-and-the-tally-of-its-own-project-alone
+  (r/call-in-world
+   (fn [w]
+     (doseq [k streams]
+       (r/commit! w k (r/born (subs k 0 1) {:qa nil :landing :push-main})
+                  {:command :open-unit :unit "u" :project (subs k 0 1) :goal "g"}))
+     (let [moved #(into #{} (map ffirst) (r/told w %))]
+       (doseq [[k p] [["p/a" "p"] ["q/a" "q"]]]
+         (apply r/commit! w k asked)
+         (is (= #{p} (moved :gate-tally) (moved :project-gate)))
+         (is (= 1 (:n (first (r/rows w :gate-tally {:project p}))))))))))

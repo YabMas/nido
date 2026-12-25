@@ -7,11 +7,13 @@
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.reading.board :as board]
+   [nido.coordinator.reading.card :as card]
    [nido.coordinator.reading.drain :as drain]
    [nido.coordinator.reading.entry :as entry]
    [nido.coordinator.reading.ledger :as ledger]
    [nido.coordinator.reading.pipeline :as pipeline]
    [nido.coordinator.reading.recovery :as recovery]
+   [nido.coordinator.reading.schedule :as schedule]
    [nido.coordinator.reading.standing :as standing]
    [nido.coordinator.report :as report]
    [nido.core.answers :as answers]
@@ -258,6 +260,19 @@
     (let [order (landing/queue (into {} (map (juxt identity #(state w %))) (workstreams w)))]
       (assoc q :position (inc (.indexOf ^java.util.List (mapv :ws order) k)) :of (count order)))))
 
+(defn- redness [w project]
+  (schedule/red project (get (:project-triggers (state w d/triggers-stream)) project)
+                (filter #(= project (:project %)) (runs w))))
+
+(defn red
+  "The red scheduled triggers of `project`, nil where its trigger set is not known."
+  [w project]
+  (:red (redness w project)))
+
+(defn- projects "Every project a workstream, a run or a trigger set is of." [w]
+  (into (set (keys (:project-triggers (state w d/triggers-stream))))
+        (concat (map #(first (str/split % #"/")) (workstreams w)) (map :project (runs w)))))
+
 (defn board-row
   "The board row of `k` with what goes beside it, :unreadable where its ledger cannot say."
   [w k]
@@ -281,6 +296,24 @@
       (throws-or #(let [{:keys [settled? finished?] :as e} (board/entry in)]
                     (assoc (select-keys e [:row :settled? :gate :wind])
                            :sessions (into #{} (map :name) (:sessions in)) :at-rest? (or settled? finished?)))))))
+
+(defn winding-down
+  "The winding-down row of `k`, or nil."
+  [w k]
+  (let [row (board-row w k)]
+    (when-let [wind (and (map? row) (:wind row))]
+      (board/still-live wind (into #{} (keep (fn [[p n]] (when (= p (:project wind)) n))) (live-sessions w))))))
+
+(defn gates
+  "Every project's cards: its workstreams' and its red triggers'."
+  [w]
+  (into {} (for [p (into #{} (map #(first (str/split % #"/"))) (workstreams w))
+                 :let [ks (filter #(= p (first (str/split % #"/"))) (workstreams w))
+                       gs (concat (for [k ks :let [r (board-row w k) g (when (map? r) (:gate r))] :when g]
+                                    ;; an ask's card stands at the gate, whatever stage its row is at
+                                    (cond-> g (:core-ask g) (assoc :stage :awaiting-gate)))
+                                  (map card/red-schedule-gate (red w p)))] :when (seq gs)]
+             [p (set gs)])))
 
 (defn rebases-owed
   "The rebases every open workstream's units owe onto the newest main anyone was told of."
@@ -309,7 +342,10 @@
    :drain-position [#(some-> (one %1 :drain-position %2) (dissoc :ws)) drain-placement]
    :open-slice    [#(set (map :roster-slice (rows %1 :open-slice {:ws %2}))) #(set (open-slices %1 %2))]
    :pipeline      [#(or-unreadable (one %1 :pipeline %2) :status) status]
-   :board-row     [#(or-unreadable (one %1 :board-row %2) :entry) board-row]})
+   :board-row     [#(or-unreadable (one %1 :board-row %2) :entry) board-row]
+   :board         [#(or-unreadable (one %1 :board %2) :entry)
+                   #(let [r (board-row %1 %2)] (when-not (= :done (get-in r [:row :stage])) r))]
+   :winding-down  [#(:wind (one %1 :winding-down %2)) winding-down]})
 
 (defn- started-sessions [w]
   (into #{} (for [[p nm _] (streams-of w "journal:") :when (= "recovery" nm)
@@ -321,7 +357,15 @@
   {:rebases-owed  [#(set (rows % :rebases-owed)) rebases-owed]
    :live-session  [#(into #{} (map (juxt :project :name)) (rows % :live-session)) live-sessions]
    :held-start    [#(into #{} (map (juxt :project :session)) (rows % :held-start))
-                   (fn [w] (into #{} (filter (fn [[p s]] (held-start? w p s))) (started-sessions w)))]})
+                   (fn [w] (into #{} (filter (fn [[p s]] (held-start? w p s))) (started-sessions w)))]
+   :red-schedule  [(fn [w] (into {} (map (fn [[p rs]] [p (mapv :red (sort-by :nth rs))])) (group-by :project (rows w :red-schedule))))
+                   (fn [w] (into {} (for [p (keys (:project-triggers (state w d/triggers-stream))) :let [r (seq (red w p))] :when r] [p (vec r)])))]
+   ;; a project whose trigger set nobody recorded: not known to have none red, its other cards standing
+   :red-unknown   [(fn [w] (apply disj (projects w) (map :project (rows w :triggers))))
+                   (fn [w] (into #{} (filter #(:unknown (redness w %))) (projects w)))]
+   :project-gate  [(fn [w] (into {} (map (fn [[p rs]] [p (set (map :gate rs))])) (group-by :project (rows w :project-gate)))) gates]
+   :gate-tally    [(fn [w] (into {} (map (juxt (juxt :project :kind) :n)) (rows w :gate-tally)))
+                   (fn [w] (into {} (for [[p gs] (gates w) [k xs] (group-by card/needs-kind gs)] [[p k] (count xs)])))]})
 
 (defn differences
   "Every relation that says of some workstream, or of the clutch, another thing than the states do, those

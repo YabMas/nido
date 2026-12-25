@@ -655,6 +655,14 @@
      :outcome (or (:outcome (standing/closure ledger)) :done)
      :workers (mapv :name (remove :conductor sessions))}))
 
+(defn ^{:malli/schema [:=> [:cat :map [:set :string]] [:maybe :map]]}
+  still-live
+  "Winding-down row `wind` of a finished workstream (`wind`) as the band shows it: with those of its
+   sessions that are among `live`, or nil when none is."
+  [wind live]
+  (when-let [s (seq (filter live (:workers wind)))]
+    (-> (dissoc wind :workers) (assoc :sessions (vec s) :needs-you false))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   entry
   "The board row of one workstream, whole, over its inputs: its :row, whether that row is :settled?,

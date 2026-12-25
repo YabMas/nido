@@ -26,7 +26,7 @@
   :recovery {:roots [nido.coordinator.reading.recovery]}
   :relation {:roots [nido.coordinator.reading.relation.workstream nido.coordinator.reading.relation.standing
                      nido.coordinator.reading.relation.drain nido.coordinator.reading.relation.board
-                     nido.coordinator.reading.relation.recovery]}
+                     nido.coordinator.reading.relation.recovery nido.coordinator.reading.relation.gate]}
   :schedule {:roots [nido.coordinator.reading.schedule]}
   :standing {:roots [nido.coordinator.reading.standing]}
   :pipeline {:roots [nido.coordinator.reading.pipeline]}}}

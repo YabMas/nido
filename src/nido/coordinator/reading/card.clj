@@ -714,3 +714,10 @@
                 ;; Between phases is closed, so it reads :settled — and is still owed a person's
                 ;; :assert-gate, which only a gate carries.
                 (not (and settled? (not= :awaiting-gate (:stage row)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :keyword]}
+  needs-kind
+  "The kind a gate is counted under: its :needs. One that names none of the three would be a move the
+   person is asked for, so it is counted as an ask rather than nowhere."
+  [{:keys [needs]}]
+  (case needs (:landing :system-error) needs :ask))

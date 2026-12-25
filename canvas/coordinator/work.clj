@@ -129,7 +129,7 @@
     "Workstreams that are FINISHED and still holding a live session — the ones costing memory
      for work nobody is doing."
     {:signature [:=> [:catn [:project :project/id] [:live-names :any] [:rows [:? :any]]] [:vector :map]]
-     :delegates [board/finished? board/wind]})
+     :delegates [board/finished? board/wind board/still-live]})
   (Operation grouped "A project's workstreams grouped along the spine."
     {:signature [:=> [:catn [:project :project/id] [:live-names [:? :any]]] :map]
      :delegates [list-workstreams]})
@@ -249,6 +249,10 @@
     (Claim unknown-red-is-said-beside-the-gates
       "While whether a project's scheduled triggers are red is not known, read-gates names it in :red-unknown, with why, and not in :unavailable, and still answers every other gate it read of that project."
       {:evidence "test" :kind "guarantee" :source "judged"}))
+  (Operation needs-kind
+    "The kind a gate is counted under."
+    {:signature [:=> [:catn [:gate :map]] :keyword]
+     :delegates [card/needs-kind]})
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."
     {:signature [:=> [:catn] [:vector Gate]] :delegates [read-gates]})

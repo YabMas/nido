@@ -86,6 +86,9 @@
      its failed run reported and that of its newest completed run before it, linking to the schedules
      page."
     {:signature [:=> [:catn [:red :map]] :map]})
+  (Operation needs-kind
+    "The kind a gate is counted under: its :needs, or an ask where it names none of the three."
+    {:signature [:=> [:catn [:gate :map]] :keyword]})
   (Operation owes-card?
     "Whether a spine row gets a Needs you card: not dismissed, needing the person, and not settled
      unless it awaits a gate."

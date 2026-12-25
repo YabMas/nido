@@ -8,7 +8,8 @@
    By family: `state`, the parts of a workstream's state; `ledger`, its ledger's index and what that
    alone says; `standing`, how its designs stand; `drain`, where drains and slices stand; `rebases`,
    the mains and what is owed onto them; `recovery`, the sessions whose failed start is held; `queue`,
-   the order of the landing queue; `board`, its status and its board row. A path in any row is as
+   the order of the landing queue; `board`, a workstream's status, its board row and what winds down;
+   `gates`, what needs the person of each project. A path in any row is as
    it is under this home."
   (:require [nido.core.aspects :as aspects]
             [nido.core.landing :as landing]
@@ -256,11 +257,42 @@
                  :reads (merge both {:rec (one :ws-record) :core (one :ws-core) :pipeline (one :pipeline)
                                      :progress (one :claim-progress)
                                      :open-slices {:rel :open-slice :bounded slices-bound}
-                                     :held (one :ws-held-start) :place {:rel :landing-order :by [:ws] :bounded 1}})}}))
+                                     :held (one :ws-held-start) :place {:rel :landing-order :by [:ws] :bounded 1}})}
+     ;; a finished workstream with a session up is winding down; found from the session, so one coming
+     ;; up or going down reaches the workstreams it worked on and no other
+     :finished-worker {:group [:ws] :key [:ws :project :worker] :fn (f :workers) :reads {:row (one :board-row)}}
+     :live-worker     {:join {:left :finished-worker :right :live-session :on [[:project :project] [:worker :name]]
+                              :bounded {:left 64}}
+                       :key [:ws :project :worker]}
+     :winding-down    {:group [:ws] :key [:ws] :fn (f :winding-down)
+                       :reads {:row (one :board-row) :live {:rel :live-worker :bounded 64}}}
+     :board           {:select {:from :board-row :where (f :shown?)}}}))
+
+(def ^{:malli/schema :map} gates
+  "What needs the person of each project, and how much of each kind: a workstream's move reaches the cards
+   of its own project alone."
+  (let [f  #(reading :gate %)
+        of [:project :trigger]]
+    {:triggers          {:group [:project] :key [:project] :reads {:t {:rel :triggers-loaded :by [:project] :on [:project]}}
+                         :fold {:init nil :add (f :triggers-add) :extract (f :triggers-extract)
+                                :order (reading :workstream :fact-order)}}
+     :scheduled-trigger {:group [:project] :key of :fn (f :scheduled) :reads {:triggers {:rel :triggers}}}
+     :finished-runs     {:select {:from :ws-state :where `aspects/run?}}
+     :trigger-run       {:group [:ws] :key [:ws] :fn (f :trigger-run) :reads {:run {:rel :finished-runs :bounded 1}}}
+     :trigger-standing  {:group of :key of :reads {:r {:rel :trigger-run :by of :on of}}
+                         :fold {:init nil :needs-rows true :order (f :fired-order)
+                                :add (f :standing-of) :retract (f :standing-of) :extract (f :standing-extract)}}
+     :red-schedule      {:group of :key of :fn (f :red)
+                         :reads {:scheduled {:rel :scheduled-trigger :bounded 1} :standing {:rel :trigger-standing}}}
+     :ws-gate           {:group [:ws] :key [:ws] :fn (f :of-workstream) :reads {:row {:rel :board-row :bounded 1}}}
+     :project-gate      {:group [:project] :key [:project :about] :fn (f :of-project)
+                         :reads {:ws {:rel :ws-gate :by [:project] :bounded 4096}
+                                 :red {:rel :red-schedule :by [:project] :bounded 4096}}}
+     :gate-tally        {:group-by {:from :project-gate :by [:project :kind] :agg {:n :count}}}}))
 
 (def ^{:malli/schema :map} relations
   "Every relation of every family."
-  (merge state ledger standing drain rebases recovery queue board))
+  (merge state ledger standing drain rebases recovery queue board gates))
 
 (def ^{:malli/schema [:vector :keyword]} entry-readers
   "The relations whose functions read what an entry or a record says, which a parse is kept for. A read

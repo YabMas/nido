@@ -431,13 +431,6 @@
   (assoc (wsv/grouped-by-stage (into [] (mapcat #(get (:by-stage p) %)) board-stages))
          :winding-down (held-winding-down p)))
 
-(defn- still-live
-  "Winding-down row `wind` of a finished workstream (`reading.board/wind`) as the band shows it: with
-   those of its sessions that are among `live`, or nil when none is."
-  [wind live]
-  (when-let [s (seq (filter live (:workers wind)))]
-    (-> (dissoc wind :workers) (assoc :sessions (vec s) :needs-you false))))
-
 (defn- held-winding-down
   "The winding-down band from `p`'s held rows: each finished workstream one of the held
    live sessions (`live-session-names`) belongs to, found by that session's name, so no other finished row is visited."
@@ -446,7 +439,7 @@
         ids  (distinct (keep #(get (:finished-by-session p) %) live))]
     (->> ids
          (keep (fn [id]
-                 (some-> (:wind (get (:entries p) id)) (still-live live))))
+                 (some-> (:wind (get (:entries p) id)) (board/still-live live))))
          (sort-by :ws-id)
          vec)))
 
@@ -487,7 +480,7 @@
                      ;; Between phases is closed and not finished: it has its own band,
                      ;; and a row is on exactly one.
                      (when (board/finished? ledger (cws/closure w) (:stage row) (get-in row [:status :stuck]))
-                       (still-live (board/wind {:project project :record w :ledger ledger
+                       (board/still-live (board/wind {:project project :record w :ledger ledger
                                                 :sessions (cws/sessions project (:id w))})
                                    live)))))
            vec))))
@@ -1537,6 +1530,12 @@
                    (assoc-in acc [:unavailable (name pname)] (or (ex-message t) (str t))))))
           {:gates [] :unavailable {}}
           (project/list-projects)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :keyword]}
+  needs-kind
+  "The kind a gate `read-gates` answers is counted under (`reading.card/needs-kind`)."
+  [gate]
+  (card/needs-kind gate))
 
 (defn ^{:malli/schema [:=> [:cat] [:vector :Gate]]}
   all-gates

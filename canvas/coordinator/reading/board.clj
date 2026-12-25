@@ -105,6 +105,9 @@
     "The winding-down band's row of a finished workstream, less its live sessions."
     {:signature [:=> [:catn [:in :map]] :map]
      :delegates [naming/ws-source naming/label standing/closure]})
+  (Operation still-live
+    "A winding-down row with those of its sessions that are live, or nil when none is."
+    {:signature [:=> [:catn [:wind :map] [:live [:set :string]]] [:maybe :map]]})
   (Operation entry
     "A workstream's row, whether it is settled or finished, the card it owes and its winding-down
      row."
