@@ -64,7 +64,7 @@
   {:evidence "round" :owner postgres/run-in-enclosure! :reads [postgres/run-in-enclosure!] :kind "guarantee" :source "judged"})
 
 (Claim bypass-is-closed-undeclared-launch-refused
-  "Every operation that reaches platform-launch's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared: the seam's every entry — a public function of it reaching the primitive through its private ones — is declared one or the other by its SpawnSeam, and any other operation reaches the primitive only through an entry, which classifies it, since starting a process anywhere else is refused [one-spawn-seam]."
+  "Every operation that reaches platform-launch's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared: the seam's every entry — a public function of it reaching the primitive through its private ones, by a call or by a value it reads — is declared one or the other by its SpawnSeam; no method of the seam and no form of it outside its functions reaches the primitive but through an entry; and any other operation reaches the primitive only through an entry, which classifies it, since starting a process anywhere else is refused [one-spawn-seam]."
   {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
 
 (defrelation :host-admission-undeclared-launch-breached
