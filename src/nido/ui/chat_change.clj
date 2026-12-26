@@ -33,6 +33,7 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [nido.coordinator.control :as control]
+            [nido.coordinator.control.release :as control-release]
             [nido.session.change :as change]
             [nido.session.chat :as chat]
             [nido.session.preview :as preview]))
@@ -196,9 +197,12 @@
 (def ^:private step-line #"^land · (.+)$")
 (def ^:private pushed-line #"^land pushed · ([0-9a-f]+)$")
 (def ^:private failed-line #"^land · .*FAILED · (.+)$")
-(def ^:private refusal-line #"^\S+ REFUSED · ")
+(def ^:private refusal-line
+  ;; A recording that wrote only part of what a landing is due says INCOMPLETE, headline, detail and
+  ;; way-out as a refusal does.
+  #"^\S+ (?:REFUSED|INCOMPLETE) · ")
 (def ^:private interrupted-line #"^\S+ INTERRUPTED · ")
-(def ^:private verdict-line #"^\S+ (?:ok|REFUSED) · ")
+(def ^:private verdict-line #"^\S+ (?:ok|REFUSED|INCOMPLETE) · ")
 (def ^:private exit-line
   ;; The line session-change's publish! appends once the landing exited — its own, never the
   ;; landing's: `publish exited · <code>`.
@@ -210,7 +214,7 @@
 (defn- read-outcome
   "How a landing went, read from the lines of its output: `{:blocks :exit :pushed :failed
    :interrupted}`. Every refusal block in the order printed — a block opened by a line
-   `<verb> REFUSED · …`, for any verb, holding every line after it up to the next verdict (one of
+   `<verb> REFUSED · …` or `<verb> INCOMPLETE · …`, for any verb, holding every line after it up to the next verdict (one of
    those, or `<verb> ok · …`), step (`land · …`), push (`land pushed · …`) or the output's end,
    less blank lines at its end, each a vector of its lines; `:interrupted`, the first line
    `<verb> INTERRUPTED · …` printed where no block is open — why a landing that refused nothing
@@ -263,6 +267,14 @@
   [{:keys [project session]}]
   (some-> (try (change/latest-output project session) (catch Exception _ nil)) outcome-of))
 
+(defn- with-upgrade
+  "Outcome `o` with, as :upgrade, what did not complete of putting the services onto what it landed
+   (`control-release/landing-upgrade`): the core makes that upgrade after the landing has ended, so
+   it is read apart from the landing's output, at each read."
+  [{:keys [pushed exit] :as o}]
+  (let [up (when (and pushed exit) (control-release/landing-upgrade pushed))]
+    (cond-> o up (assoc :upgrade up))))
+
 (defn- blocks-text [blocks] (str/join "\n\n" (map #(str/join "\n" %) blocks)))
 
 (defn- outcome-text
@@ -272,7 +284,8 @@
   (let [kept (str "The landing's full output is kept at " log ".")]
     (cond
       (and pushed (= 0 exit))
-      (str "Published to main as " pushed ". " kept)
+      (str "Published to main as " pushed ". The services are put onto it apart from the landing; "
+           "one that does not complete is said above the conversation. " kept)
 
       pushed
       (str "Published to main as " pushed ". What followed the push did not complete"
@@ -447,7 +460,7 @@
    recorded an end and its exit code, the commit of any push, and every refusal block; empty when
    the session keeps no output."
   [desk]
-  (if-let [{:keys [exit pushed blocks log]} (latest-outcome desk)]
+  (if-let [{:keys [exit pushed blocks log upgrade]} (some-> (latest-outcome desk) with-upgrade)]
     [{:label  (str "publish · the last landing run of this chat's change "
                    (cond (and pushed (= 0 exit)) (str "landed " pushed)
                          pushed                  (str "landed " pushed ", then exited " exit)
@@ -461,14 +474,19 @@
                    (if exit (str "Ended: exit " exit) "Ended: not yet — no exit is recorded") "\n"
                    (if pushed (str "Pushed: " pushed " is on origin's main") "Pushed: nothing") "\n"
                    (if (seq blocks)
-                     (str "Refusals, as printed:\n\n" (blocks-text blocks))
-                     "Refusals: none printed"))}]
+                     (str "Refused or left incomplete, as printed:\n\n" (blocks-text blocks))
+                     "Refusals: none printed")
+                   (when upgrade
+                     (str "\nThe services were not put onto it: " (:words upgrade)
+                          "\nThat upgrade's output: " (:log upgrade))))}]
     []))
 
 (defn ^{:malli/schema [:=> [:cat :map]
                        [:map [:publishing [:map [:outcome {:optional true}
                                                  [:map [:log :string] [:exit {:optional true} :int]
                                                   [:pushed {:optional true} :string]
+                                                  [:upgrade {:optional true}
+                                                   [:map {:closed true} [:words :string] [:log :string]]]
                                                   [:blocks [:vector [:vector :string]]]]]]]]]}
   bar
   "What the session's change bar renders — `{:change :publishing}`, see
@@ -486,7 +504,7 @@
              :publishing (cond-> (assoc (dissoc p :sealed) :restart (control/latest-landing))
                            ;; Read from the kept output at every read, so a dashboard that
                            ;; restarted since the landing ran shows it as the one that ran it did.
-                           true (into (when-let [o (latest-outcome desk)] {:outcome o}))
+                           true (into (when-let [o (latest-outcome desk)] {:outcome (with-upgrade o)}))
                            ;; As long as the sealed revision is held — after it lands too, until
                            ;; the worktree rejoins.
                            sealed (assoc :landing (try (change/landing project session sealed)

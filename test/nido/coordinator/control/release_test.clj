@@ -152,6 +152,66 @@
   (is (= :unknown (:outcome (outcome-of ["update · upgrading from /c" "Exception in thread" "update exited · 1"] 1 false)))
       "an upgrade that threw before its verdict is never read as upgraded"))
 
+(def ^:private landed "0123456789abcdef0123456789abcdef01234567")
+(def ^:private not-upgraded "land · core not upgraded · FAILED · the core upgrade refused: r2 did not serve")
+
+(defn- landing-upgrade-of
+  "What landing-upgrade answers for `landed` where `runs`, each [started-at & lines], are the kept
+   upgrade runs and the services run the releases `core` and `dashboard`."
+  [{:keys [core dashboard]} & runs]
+  (let [home (str (fs/create-temp-dir {:prefix "upg-home"}))
+        dir  (fs/path (:core (paths home)) "landing-upgrades")]
+    (fs/create-dirs dir)
+    (doseq [[at & lines] runs]
+      (spit (str (fs/path dir (str at "-aaaaaaaaaaaa.log"))) (str (str/join "\n" lines) "\n")))
+    (with-redefs [release/paths             (constantly (paths home))
+                  release/current-release   (constantly core)
+                  release/dashboard-release (constantly dashboard)
+                  release/release-base      {"/r/old" "a0" "/r/past" "d2" "/r/odd" "e3"}
+                  release/release-source    (constantly "/src/nido")
+                  jj/jj!                    (fn [_ & args]
+                                              (condp #(str/ends-with? %2 %1) (nth args (inc (.indexOf (vec args) "-r")))
+                                                "& ::d2" {:exit 0 :out landed :err ""}
+                                                "& ::a0" {:exit 0 :out "" :err ""}
+                                                {:exit 1 :out "" :err "no such revision"}))]
+      (some-> (control-release/landing-upgrade (subs landed 0 12)) (update :log #(str (fs/file-name %)))))))
+
+;; [an-upgrade-is-read-for-its-landing]
+(deftest an-upgrade-that-did-not-complete-is-read-for-its-landing
+  (let [went  (partial landing-upgrade-of {:core "/r/old" :dashboard "/r/old"})
+        pays  (str "land · pays ffffffffffffffff " landed)
+        words (fn [& lines] (:words (went (into [90 pays] lines))))
+        bad   [90 pays not-upgraded "  way out" "upgrade exited · 1"]]
+    (is (nil? (went)) "no upgrade yet")
+    (is (= {:words "core not upgraded · FAILED · the core upgrade refused: r2 did not serve" :log "90-aaaaaaaaaaaa.log"}
+           (went bad))
+        "a run that pays it, whatever commit its file is named for")
+    (is (nil? (went [90 pays "land · core upgraded onto 0123456789ab" "upgrade exited · 0"])))
+    (is (nil? (went bad [200 pays "land · core upgraded onto ffffffffffff" "upgrade exited · 0"])) "a later run that paid it too")
+    (is (nil? (went [200 "land · pays eeeeeeeeeeeeeeee" not-upgraded "upgrade exited · 1"])) "one that pays others, though it started later")
+    (is (nil? (went [200 not-upgraded "upgrade exited · 1"])) "one that names nothing it pays")
+    (is (= "300-aaaaaaaaaaaa.log" (:log (went bad [300 pays not-upgraded "upgrade exited · 1"]))) "the newest speaks")
+    (testing "one that skipped the upgrade put the services nowhere, though it exited zero"
+      (is (= "core not upgraded · no checkout" (words "land · core not upgraded · no checkout" "upgrade exited · 0"))))
+    (testing "one that says no reason is said by its last line"
+      (is (= "Killed" (words "Killed" "upgrade exited · 137"))))
+    (testing "one that ended with no exit recorded has no words of its own"
+      (is (= "the upgrade ended without saying how" (words "land · putting the services onto 0123456789ab"))))
+    (testing "one that still runs says nothing"
+      (with-redefs [kept-run/outcome (fn [_ _] {:lines [pays] :exit nil :running true})]
+        (is (nil? (went bad)))))))
+
+(deftest a-failed-upgrade-is-said-no-more-once-the-services-run-the-landing
+  (let [said? (fn [alone core dashboard]
+                (some? (landing-upgrade-of {:core core :dashboard dashboard}
+                                           [90 (str "land · pays " alone landed) not-upgraded "upgrade exited · 1"])))]
+    (is (true? (said? "" "/r/old" "/r/old")))
+    (is (false? (said? "" "/r/past" "/r/past")) "whoever put them there")
+    (is (true? (said? "" "/r/old" "/r/past")) "the dashboard alone is not the services")
+    (is (false? (said? "the dashboard alone · " "/r/old" "/r/past")) "but is all this upgrade was to move")
+    (is (true? (said? "" "/r/none" "/r/odd")) "no base recorded, or one jj does not know, is not said to hold it")
+    (is (true? (said? "" nil nil)))))
+
 (deftest an-update-is-started-as-a-kept-run-and-refused-while-one-runs
   (let [home (str (fs/create-temp-dir {:prefix "upd-home"}))
         started (atom [])]

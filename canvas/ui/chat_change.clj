@@ -5,6 +5,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.session.chat :as chat]
             [canvas.coordinator.control :as control]
+            [canvas.coordinator.control.release :as control-release]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module ui-chat-change
@@ -60,11 +62,16 @@
                  [:map [:publishing [:map [:outcome {:optional true}
                                            [:map [:log :string] [:exit {:optional true} :int]
                                             [:pushed {:optional true} :string]
+                                            [:upgrade {:optional true}
+                                             [:map {:closed true} [:words :string] [:log :string]]]
                                             [:blocks [:vector [:vector :string]]]]]]]]]
-     :delegates [chat/pending chat/landing control/latest-landing chat/latest-output]})
+     :delegates [chat/pending chat/landing control/latest-landing chat/latest-output control-release/landing-upgrade]}
+    (Claim published-says-an-upgrade-that-did-not-complete
+      "Where the session's last landing run took a push to main and has ended, bar's `:outcome` carries under `:upgrade` what control-release's landing-upgrade answers for that commit at this read: the words the upgrade printed and where its output is kept, when the services were not put onto the landing. It carries none while no upgrade for it has ended, and none once one has put them there."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation outcome-refs
     "How the session's last landing run went, read from its newest kept output as `bar` reads its
      `:outcome`, and worded as the references a send carries to the conversation's agent; empty
      when the session has no kept output."
     {:signature [:=> [:catn [:desk :map]] [:vector :map]]
-     :delegates [chat/latest-output]}))
+     :delegates [chat/latest-output control-release/landing-upgrade]}))

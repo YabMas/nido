@@ -1370,6 +1370,19 @@
   (let [one {:commit "c1" :at 1 :dashboard-only true} two {:commit "c2" :at 2 :dashboard-only false}]
     (is (= {:sent [["nido/a" ["c1"] true] ["nido/b" ["c2"] true]] :ran [[:all "c2"]] :code 0}
            (pay {"nido/a" {:unpaid-landings [one]} "nido/b" {:unpaid-landings [two]} "nido/c" {}} {:upgraded "c2"})))
+    (testing "it names what it pays before it moves anything [an-upgrade-names-what-it-pays]"
+      (let [lines (fn [states]
+                    (let [out (with-out-str
+                                (with-redefs [land/owing-streams      (constantly states)
+                                              land/restart-daemon!    (fn [c] (println "MOVED") {:upgraded c})
+                                              land/move-dashboard!    (fn [c] (println "MOVED") {:dashboard-moved c})
+                                              nido.core.client/command! (constantly {:events []})]
+                                  (#'land/pay-owed!)))]
+                      (filter #(re-find #"pays|MOVED" %) (str/split-lines out))))]
+        (is (= ["land · pays c1 c2" "MOVED"]
+               (lines {"nido/a" {:unpaid-landings [(assoc one :failed? true)]} "nido/b" {:unpaid-landings [two]}})))
+        (is (= ["land · pays the dashboard alone · c1" "MOVED"] (lines {"nido/a" {:unpaid-landings [one]}})))
+        (is (= [] (lines {"nido/a" {}})))))
     (is (= [[:dashboard "c1"]] (:ran (pay {"nido/a" {:unpaid-landings [one]}} {:dashboard-moved "c1"}))))
     (testing "a failure is told, and only a newer landing has it tried again"
       (is (= [["nido/a" ["c1"] false]] (:sent (pay {"nido/a" {:unpaid-landings [one]}} {:failed "x" :way-out "w"})))))

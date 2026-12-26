@@ -165,6 +165,12 @@
       (is (str/includes? out "release did not serve"))
       (is (str/includes? out "land:record REFUSED · origin&apos;s main lacks the tip"))
       (is (str/includes? out kept-log))))
+  (testing "a landing whose services were not put onto it says so in the upgrade's words, with its output's path"
+    (doseq [o [(landed "0123456789abcdef") (assoc (landed "0123456789abcdef") :exit 1)]]
+      (let [out (bar nil {:outcome (assoc o :upgrade {:words "core not upgraded · FAILED · r2 did not serve" :log "/kept/up.log"})})]
+        (is (str/includes? out "Published <code>0123456789ab"))
+        (is (str/includes? out "core not upgraded · FAILED · r2 did not serve"))
+        (is (str/includes? out "/kept/up.log")))))
   (testing "a landing with no end recorded yet names its output"
     (is (str/includes? (bar nil {:outcome {:log kept-log :blocks []}}) kept-log))))
 

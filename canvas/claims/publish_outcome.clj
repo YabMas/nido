@@ -19,7 +19,7 @@
   {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/session-change] :kind "guarantee" :source "judged"})
 
 (Claim refusal-read-whole
-  "ui-chat-change reads a refusal in a landing's output as a block: a line `<verb> REFUSED · <headline>`, for any verb, opens one, and it holds every line after it up to the next line that is a verdict (`<verb> ok · …` or `<verb> REFUSED · …`), a step (`land · …`), a push (`land pushed · …`), or the output's end, less blank lines at its end."
+  "ui-chat-change reads a refusal in a landing's output as a block: a line `<verb> REFUSED · <headline>` or `<verb> INCOMPLETE · <headline>`, for any verb, opens one, and it holds every line after it up to the next line that is a verdict (`<verb> ok · …`, `<verb> REFUSED · …` or `<verb> INCOMPLETE · …`), a step (`land · …`), a push (`land pushed · …`), or the output's end, less blank lines at its end."
   {:evidence "round" :owner change/ui-chat-change :reads [change/publish! change/ui-chat-change] :kind "guarantee" :source "judged"})
 
 (Claim refusal-read-whole-publish-carries-every-block
@@ -27,7 +27,7 @@
   {:evidence "round" :owner change/publish! :reads [change/publish!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-said-whole
-  "A publish whose landing ran and did not land, or landed and then exited non-zero, ends with a chat note and a bar state that carry each refusal block of its outcome [refusal-read-whole] line for line and its kept output's path [publish-keeps-its-output], with the exit code in place of the blocks when the output holds none. One that landed and exited zero says `Published to main as <commit>.` with no refusal. A Publish that starts no landing — another chat's publish runs, the change cannot be sealed, or its output file cannot be made — has no output: its note and the bar say why it did not start, naming no path, and the bar holds that only until the next publish or a dashboard restart."
+  "A publish whose landing ran and did not land, or landed and then exited non-zero, ends with a chat note and a bar state that carry each refusal block of its outcome [refusal-read-whole] line for line and its kept output's path [publish-keeps-its-output], with the exit code in place of the blocks when the output holds none. One that landed and exited zero says `Published to main as <commit>.` with no refusal, and the bar says beside it an upgrade that did not complete [published-says-an-upgrade-that-did-not-complete]. A Publish that starts no landing — another chat's publish runs, the change cannot be sealed, or its output file cannot be made — has no output: its note and the bar say why it did not start, naming no path, and the bar holds that only until the next publish or a dashboard restart."
   {:evidence "round" :owner change/ui-chat-change :reads [change/publish! change/bar] :kind "guarantee" :source "judged"})
 
 (Claim outcome-read-from-the-output
@@ -35,11 +35,11 @@
   {:evidence "round" :owner change/ui-chat-change :reads [change/bar change/rejoin!] :kind "guarantee" :source "judged"})
 
 (Claim bar-shows-refusal-whole
-  "For a publish whose landing ran, the change bar renders a refusal as its headline line followed by each refusal block, every line of it as printed, and the kept output's path, and renders the same blocks and path under a landing that pushed and then failed, from the state ui-chat-change's bar reads from the kept output [outcome-read-from-the-output], as much after a dashboard restart as before one; it builds them from the house components, with no inline style."
+  "For a publish whose landing ran, the change bar renders a refusal as its headline line followed by each refusal block, every line of it as printed, and the kept output's path, and renders the same blocks and path under a landing that pushed and then failed, and the words and the output's path of an upgrade that did not complete under a landing that pushed, from the state ui-chat-change's bar reads from the kept output [outcome-read-from-the-output], as much after a dashboard restart as before one; it builds them from the house components, with no inline style."
   {:evidence "round" :owner surface/ui-components-chat :reads [surface/ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish
-  "outcome-refs tells the agent, at each send, how the session's newest landing run stands in its kept output [publish-keeps-its-output], by the reader of [refusal-read-whole]: the file's path; whether that run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. What it says is always that of the file as it stands at that send — an earlier reading is used again only while the file is unchanged — so a dashboard restart changes nothing of it; and it answers none when the session has no kept output."
+  "outcome-refs tells the agent, at each send, how the session's newest landing run stands in its kept output [publish-keeps-its-output], by the reader of [refusal-read-whole]: the file's path; whether that run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed; and, beside the file, an upgrade onto what it pushed that did not complete, as the bar says it [published-says-an-upgrade-that-did-not-complete]. What it says of the file is always that of the file as it stands at that send — an earlier reading is used again only while the file is unchanged — so a dashboard restart changes nothing of it; and it answers none when the session has no kept output."
   {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs change/ui-chat-change] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish-side-chat

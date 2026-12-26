@@ -2773,6 +2773,9 @@
       (do (step "no upgrade is owed") 0)
       :else
       (let [{:keys [commit dashboard-only]} owed
+            ;; what the kept output is read by for one landing (control-release/landing-upgrade)
+            _ (step "pays " (when dashboard-only "the dashboard alone · ")
+                    (str/join " " (distinct (map :commit (mapcat :unpaid-landings (vals states))))))
             _ (step "putting " (if dashboard-only "the dashboard alone" "the services") " onto " (short-id commit))
             r (if dashboard-only (move-dashboard! commit) (restart-daemon! commit))
             paid? (boolean (or (:upgraded r) (:dashboard-moved r)))]

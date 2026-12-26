@@ -1,12 +1,13 @@
 (ns nido.coordinator.control.release
   "The current clutch's release, for a surface: whether it is behind what the clutch follows
    (`target` — origin's main on the mothership, the newest release tag elsewhere), and the person's
-   update of it, started and read back.
+   update of it, started and read back; and how the upgrade onto a landing went.
 
    HIDES how the standing is derived (the release's recorded base against the target in the
    checkout the release came from, counted by jj), how stale a fetch may be before it is made again
    in the background, how an update is started so that the dashboard it restarts does not end it,
-   and where the update runs' output is kept.
+   where the update runs' output is kept, how a kept run of the upgrade the landings owe is read for
+   the landings it pays, and how the services' releases are read to hold a landing.
 
    Every jj call reads the checkout with --ignore-working-copy: the checkout is a person's, and a
    reading of it must never snapshot what they are editing."
@@ -305,3 +306,59 @@
         {:refused (str "the update could not be started: " (or (ex-message e) (str (class e))))}))))
    (catch Exception e
      {:refused (str "the update could not be started: " (or (ex-message e) (str (class e))))})))
+
+;; ── the upgrade a landing owes ───────────────────────────────────────────────
+
+(defn- upgrade-went
+  "How the kept upgrade run whose output is `log` went, by its own lines, or nil while it runs:
+   {:pays :dashboard-only? :log}, the commits it printed that it pays and whether it moved the
+   dashboard alone for them, with :words where it did not put the services onto them."
+  [log]
+  (let [{:keys [lines exit running]} (kept-run/outcome log "upgrade")
+        [_ alone pays] (some #(re-find #"^land · pays (the dashboard alone · )?(.+)$" %) lines)
+        said     (->> lines
+                      (remove #(or (str/blank? %) (re-matches #"upgrade exited · -?\d+" %)))
+                      (map #(str/replace (str/trim %) #"^land · " "")))
+        not-made (last (filter #(str/starts-with? % "core not upgraded") said))]
+    (when-not running
+      (cond-> {:log log :dashboard-only? (some? alone) :pays (some-> pays (str/split #" "))}
+        (or not-made (not= 0 exit))
+        (assoc :words (or not-made
+                          (when-not exit "the upgrade ended without saying how")
+                          (last said)))))))
+
+(defn- runs-landing?
+  "Whether the services an upgrade was to move — the core and the dashboard, or with
+   `dashboard-only?` the dashboard — run a release holding the landing of `commit`, whoever put them
+   there. A release holds it where the base it records is `commit` or descends from it, read in the
+   checkout the release came from; one that cannot be read is not said to hold it."
+  [commit dashboard-only?]
+  (let [holds? (fn [release-of]
+                 (try
+                   (let [dir    (release-of (release/paths))
+                         base   (some-> dir release/release-base)
+                         source (when base (release/release-source dir))]
+                     (boolean
+                      (and source
+                           (not (str/blank? (jj-read source "log" "--no-graph" "-r" (str commit " & ::" base)
+                                                     "-T" "commit_id"))))))
+                   (catch Exception _ false)))]
+    (every? holds? (cond-> [release/dashboard-release] (not dashboard-only?) (conj release/current-release)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map {:closed true} [:words :string] [:log :string]]]]}
+  landing-upgrade
+  "What did not complete of putting the clutch's services onto the landing of `commit`: the newest
+   kept upgrade run that printed that it pays that commit, in the words that run printed, with where
+   its output is kept. Nil when one of those runs put the services there, when none has ended, when
+   the services it was to move run the landing by now, and when none can be read."
+  [commit]
+  (try
+    (let [dir  (fs/path (:core (release/paths)) "landing-upgrades")
+          went (->> (when (fs/directory? dir) (fs/glob dir "*.log"))
+                    (sort-by #(or (some-> (re-find #"^\d+" (str (fs/file-name %))) parse-long) 0))
+                    (keep #(upgrade-went (str %)))
+                    (filter (fn [{:keys [pays]}] (some #(str/starts-with? % commit) pays))))
+          newest (last went)]
+      (when (and newest (every? :words went) (not (runs-landing? commit (:dashboard-only? newest))))
+        (select-keys newest [:words :log])))
+    (catch Exception _ nil)))

@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control :as control]
+            [nido.coordinator.control.release :as control-release]
             [nido.session.change :as change]
             [nido.session.chat :as chat]
             [nido.session.preview :as preview]
@@ -45,6 +46,7 @@
                    change/landing    (constantly nil)
                    change/onto-main! (constantly [])
                    control/latest-landing (constantly nil)
+                   control-release/landing-upgrade (constantly nil)
                    preview/refresh!  (constantly nil)]
        ~@body)))
 
@@ -275,6 +277,42 @@
         (is (str/starts-with? (second (first @notes)) "Published to main as 0123456789ab."))
         (is (not (str/includes? (second (first @notes)) "REFUSED"))))))
   (forget! "ui-l"))
+
+(deftest a-landing-recorded-in-part-says-so-in-the-recordings-words
+  (forget! "ui-i")
+  (quietly [notes]
+    (let [log (kept! ["land pushed · 0123456789ab"
+                      "land:record INCOMPLETE · the landing is recorded; the workstream stays open" ""
+                      "How to complete it:" "  run this again" ""] 1)
+          d   (desk "ui-i" (atom []))]
+      (with-redefs [change/latest-output (constantly log)]
+        (chat-change/rejoin! d)
+        (is (= [["land:record INCOMPLETE · the landing is recorded; the workstream stays open" ""
+                 "How to complete it:" "  run this again"]]
+               (get-in (chat-change/bar d) [:publishing :outcome :blocks])))
+        (is (str/includes? (second (first @notes)) "the workstream stays open"))
+        (is (str/includes? (:detail (first (chat-change/outcome-refs d))) "the workstream stays open")))))
+  (forget! "ui-i"))
+
+;; [published-says-an-upgrade-that-did-not-complete]
+(deftest a-landing-whose-services-were-not-upgraded-says-so-at-the-next-read
+  (quietly [_]
+    (let [log (kept! ["land pushed · 0123456789ab" "land ok · 0123456789ab is on origin's main"] 0)
+          d   (desk "ui-u" (atom []))
+          up  {:words "core not upgraded · FAILED · r2 did not serve" :log "/kept/up.log"}
+          of  (fn [] (get-in (chat-change/bar d) [:publishing :outcome :upgrade]))]
+      (with-redefs [change/latest-output (constantly log)]
+        (is (nil? (of)))
+        (with-redefs [control-release/landing-upgrade {"0123456789ab" up}]
+          (is (= up (of)) "read at each read, though the landing's output is unchanged")
+          (let [{:keys [detail]} (first (chat-change/outcome-refs d))]
+            (is (str/includes? detail "r2 did not serve"))
+            (is (str/includes? detail "/kept/up.log"))))
+        (testing "a landing that pushed nothing, or has not ended, is asked of no upgrade"
+          (doseq [l [(kept! ["land REFUSED · x"] 1) (kept! ["land pushed · 0123456789ab"] nil)]]
+            (with-redefs [change/latest-output            (constantly l)
+                          control-release/landing-upgrade (fn [& _] (is false "not asked"))]
+              (is (nil? (of))))))))))
 
 (deftest a-publish-that-starts-no-landing-names-no-output
   (forget! "ui-n")

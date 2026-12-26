@@ -549,21 +549,26 @@
 
 (defn- outcome-lines
   "How the last landing run went (`nido.ui.chat-change/read-outcome`, with its `:log`), as the bar
-   says it: published, with what failed after the push; not published, with every refusal block;
-   or no end recorded yet."
-  [{:keys [blocks exit pushed failed log]} landing]
-  (let [short (fn [c] [:code (subs c 0 (min 12 (count c)))])]
+   says it: published, with what failed after the push and an upgrade of the services that did not
+   complete; not published, with every refusal block; or no end recorded yet."
+  [{:keys [blocks exit pushed failed upgrade log]} landing]
+  (let [short    (fn [c] [:code (subs c 0 (min 12 (count c)))])
+        upgraded (when upgrade
+                   (list [:p.chat-change-refused {:role "alert"} "The services were not put onto it: " (:words upgrade)]
+                         [:p.chat-change-kept "The upgrade's output: " [:code (:log upgrade)]]))]
     (cond
       (and pushed (= 0 exit))
       (list [:p.chat-change-done {:role "status"} "Published " (short pushed) " to main."]
-            (landing-summary "landed" landing))
+            (landing-summary "landed" landing)
+            upgraded)
 
       pushed
       (list [:p.chat-change-done {:role "status"} "Published " (short pushed) " to main."]
             (landing-summary "landed" landing)
             [:p.chat-change-refused {:role "alert"} "What followed the push did not complete"
              (when failed (str ": " failed)) " (exit " exit ")."]
-            (refusal-blocks blocks log))
+            (refusal-blocks blocks log)
+            upgraded)
 
       exit
       (list [:p.chat-change-refused {:role "alert"} "Not published"
@@ -887,7 +892,8 @@ for the text and keep the tint, so it still reads as **yours** without competing
               after a throw-away; or {} — each beside `:restart`, the latest landing as
               `nido.coordinator.control/latest-landing` answers it, and `:outcome`, how the last
               landing run went as its kept output reads (`{:log :blocks :exit :pushed :failed}`,
-              see `nido.ui.chat-change/read-outcome`), shown when nothing above is: published, with
+              see `nido.ui.chat-change/read-outcome`, and `:upgrade`, `{:words :log}`, where the
+              services were not put onto it), shown when nothing above is: published, with
               what failed after the push and every refusal block; or not published, with every
               refusal block — headline, detail and way-out as printed — and the path of the whole
               output; `:landing` shown beside a publish until the worktree is back on main. While a change lands,
@@ -947,6 +953,22 @@ for the text and keep the tint, so it still reads as **yours** without competing
       :props {:change nil
               :publishing {:outcome (assoc landed-outcome :exit 1
                                            :failed "the core upgrade refused: release did not serve")}}}
+     {:title "published, recorded in part"
+      :note  "Main took the push, and its recording wrote only part of what it is due: in the
+              recording's own words, with its way out."
+      :props {:change nil
+              :publishing {:outcome (assoc landed-outcome :exit 1
+                                           :blocks [["land:record INCOMPLETE · the landing of 0123456789ab is recorded on the ledger of ws-1; the core did not take the merge, so the close is not written and the workstream stays open"
+                                                     ""
+                                                     "How to complete it:"
+                                                     "  repair what it names, then run this again: bb nido:land:record :project nido :ws ws-1 :commit 0123456789abcdef"]])}}}
+     {:title "published, services not upgraded"
+      :note  "The core puts the services onto a landing after it ended: where that did not complete,
+              the upgrade's own words stand beside the landing, with where its output is kept."
+      :props {:change nil
+              :publishing {:outcome (assoc landed-outcome :upgrade
+                                           {:words "core not upgraded · FAILED · the core upgrade refused: the new release did not serve"
+                                            :log   "~/.nido/core/landing-upgrades/1798268219978-0123456789ab.log"})}}}
      {:title "published, restart owed"
       :note  "The landing's restart is owed, and the bar names what the daemon waits for."
       :props {:change nil

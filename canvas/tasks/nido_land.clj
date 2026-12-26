@@ -6,6 +6,7 @@
    of Surface — holding a hundred of these to a facade would push forwarding functions into the
    work plane and make it shallow."
   (:require [fukan.common.vocab.code.module :refer [Module]]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.daemon.lifecycle :as daemon]
             [canvas.design.footprint :as footprint]
@@ -108,7 +109,10 @@
      submit how it went. A run that only settles an unanswered push by hand is a :landing-settle
      Job, holding the same lane."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [restart-daemon! release/with-upgrade-lock]})
+     :delegates [restart-daemon! release/with-upgrade-lock]}
+    (Claim an-upgrade-names-what-it-pays
+      "Where an upgrade is owed, upgrade-cmd prints one line `land · pays <commit> …` naming every landed commit some stream still leaves unpaid, once it has read them holding the merge lane and before it moves any service; the line says `the dashboard alone` where that is all it moves. Where none is owed it prints no such line."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation figures-cmd
     "bb entry point printing a project's landing figures over a window."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [landings/figures]}))

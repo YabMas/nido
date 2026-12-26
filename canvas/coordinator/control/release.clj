@@ -8,6 +8,7 @@
             [canvas.platform.clutch :as clutch]
             [canvas.platform.jj :as jj]
             [canvas.platform.kept-run :as kept-run]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Kind ReleaseStanding
@@ -53,14 +54,15 @@
 
 (Module control-release
   "The current clutch's release, for a surface: whether it is behind what the clutch follows, and
-   the person's update of it, started and read back.
+   the person's update of it, started and read back, and what did not complete of putting it onto
+   a landing.
 
    HIDES how the standing is derived (the release's recorded base against origin's main in the
    checkout the release came from, counted by jj), how stale a fetch may be before it is made
    again in the background, how an update is started so that the dashboard it restarts does not
    end it, and where the update runs' output is kept.
 
-   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`."
+   Its interface: `target`, `standing`, `standing-at`, `update!`, `last-update`, `landing-upgrade`."
   {:child [ReleaseStanding UpdateOutcome]}
   (Operation target
     "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
@@ -90,4 +92,14 @@
      verdict from that file's lines alone, whether it still runs from the process kept-run recorded
      for it — or nil when none is kept."
     {:signature [:=> [:catn] [:maybe UpdateOutcome]]
-     :delegates [kept-run/outcome]}))
+     :delegates [kept-run/outcome]})
+  (Operation landing-upgrade
+    "What did not complete of putting the clutch's services onto one landing: the words the newest
+     upgrade run for it printed, and where its output is kept; nil when there is nothing to say."
+    {:signature [:=> [:catn [:commit :string]]
+                 [:maybe [:map {:closed true} [:words :string] [:log :string]]]]
+     :delegates [release/paths release/current-release release/dashboard-release release/release-base
+                 release/release-source kept-run/outcome jj/jj!]}
+    (Claim an-upgrade-is-read-for-its-landing
+      "landing-upgrade answers from the kept upgrade runs whose output names the landing's commit among what they pay [canvas.tasks.nido-land/an-upgrade-names-what-it-pays]. It answers nil when none of them has ended, when one of them put the services onto what it pays, when the services the newest was to move run a release that holds the landing by now, whoever put them there, and when the runs cannot be read. Otherwise it answers the newest ended one, with the path of its output, in these words: its line starting `core not upgraded`; where it printed none and no exit was recorded, that the upgrade ended without saying how; else the last line it printed. One that exited zero without a line starting `core not upgraded` put the services there."
+      {:evidence "test" :kind "guarantee" :source "judged"})))
