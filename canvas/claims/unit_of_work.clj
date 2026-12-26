@@ -51,7 +51,7 @@
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim landing-waits-for-the-acceptance-its-design-needs
-  "The landing check refuses the change of a workstream whose governing design was envisioned on the fabric while a part of its goal is argued only through an assumption the person has not accepted; a part another argument carries without that assumption waits on nobody. The refusal names each such assumption with what it says and the command that records the person's acceptance: as all that is owed where the design would clear once they are accepted, else beside what the judge and the workstream's agent owe."
+  "The landing check refuses the change of a workstream whose governing design was envisioned on the fabric while a part of its goal is argued only through an assumption the person has not accepted, unless a person deactivated nido's recipe on that workstream; a part another argument carries without that assumption waits on nobody. The refusal names each such assumption with what it says and the command that records the person's acceptance: as all that is owed where the design would clear once they are accepted, else beside what the judge and the workstream's agent owe."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim older-eras-stay-readable

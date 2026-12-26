@@ -212,6 +212,14 @@
     (is (str/includes? out "newest design at entry 4 does not stand"))
     (is (empty? calls))))
 
+(deftest a-landing-is-recorded-whatever-its-design-says-once-the-recipe-is-deactivated
+  (let [[code out calls] (record-run {:held? true :standing {:cleared? false}
+                                      :ws {:id "ws-1" :entries [{:kind :activated} {:kind :deactivated}]}})
+        [[_ _ landing]] calls]
+    (is (= 0 code) out)
+    (is (= [:append :close] (mapv first calls)))
+    (is (not (contains? landing :design)) "the :merged cites no design")))
+
 (deftest a-landing-short-of-a-confirmed-premise-is-refused-by-name
   ;; A buildable design whose premise no design round confirmed stands — it is not "does not
   ;; stand" — and the refusal names the premise and sends the agent to bb nido:review:design.
@@ -869,7 +877,7 @@
    handed to it. `stage`, when given, is the rows the workstream's envisioned design reads as beside
    those. Returns {:code :out :asked :base-judged :left :claims}, `:left` what a passed check leaves
    and `:claims` what the report says of the claims question."
-  [{:keys [rows after answered at-base agenda standing structure outcome stage]}]
+  [{:keys [rows after answered at-base agenda standing structure outcome stage activation]}]
   (let [asked (atom []) judged (atom [])
         f     (str (fs/path (fs/create-temp-dir) "elsewhere.edn"))
         agenda (or agenda {:claims ["c"] :unaccounted []})]
@@ -885,7 +893,7 @@
                           (if (seq ids) ((or at-base (constantly {:pre {} :regress #{} :unknown (set ids)})) judge)
                               {:pre {} :regress #{} :unknown #{}}))
             [code said] (run {:session? true :design (cond-> a-design stage (assoc :envisioned true))
-                              :standing (or standing stands)
+                              :standing (or standing stands) :activation activation
                               :structure (or structure {:status :satisfied})
                               :outcome outcome :read read-change :based based :args [":report" f]})
             report      (edn/read-string (slurp f))]
@@ -1101,6 +1109,11 @@
         (is (str/includes? out "rests on an assumption the person has not accepted\n  assumed  — One writer runs at a time."))
         (is (str/includes? out command))
         (is (not (str/includes? out "no longer clears")))))
+    (testing "a deactivated recipe's design holds no landing, so nothing waits on the acceptance"
+      (let [stage [(ob-row :due) (why ["c" "assumed"]) (assumed :unaccepted)]
+            {:keys [code out]} (ask-run {:rows [live] :after [live] :stage stage :activation :deactivated})]
+        (is (zero? code) out)
+        (is (not (str/includes? out "the person has not accepted")))))
     (testing "a rely whose argument rests on it is met with it, however many arguments lie between"
       (let [relies  (fn [id on & [m]]
                       [(merge {:node id :kind :claim :species :rely :status :due :assumption true :serves [ob]
