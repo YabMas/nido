@@ -3,9 +3,9 @@
    a declared SPAWN SEAM starts an operating-system process. Everything else that needs one has it
    started by the seam — a Job's Attempt, an owned process in an Enclosure, or a bounded call.
 
-   The laws read fukan's extracted effects: a function that performs `:spawn` — a babashka.process
-   call, clojure.java.shell, a ProcessBuilder or Runtime.exec — in any namespace a seam does not
-   name exactly is an offender. It bites only because fukan's effect classifier attributes
+   The laws read fukan's extracted effects: a function, a method or a namespace's own form — a value,
+   a top-level call — that performs `:spawn` — a babashka.process call, clojure.java.shell, a
+   ProcessBuilder or Runtime.exec — in any namespace a seam does not name exactly is an offender. It bites only because fukan's effect classifier attributes
    `:spawn` to those four kinds of call — the factory design's spawn-classified claim, landed with
    it.
 
@@ -13,7 +13,14 @@
    private functions — is an ENTRY, and the seam declares each entry a launcher or a tool call. A
    function outside the seam reaches the spawn only through an entry, since spawning anywhere else
    is refused, so the entry it calls is what classifies it; a new entry the seam declares neither
-   fails the check until it is declared."
+   fails the check until it is declared.
+
+   A function reaches the spawn as much through a value it reads as through a call: one that looks a
+   private function up in a table and calls what it finds is an entry like any other. What the seam's
+   own forms and methods do no function classifies: a table of the seam's, or a registration it makes
+   as it loads, hands the private function itself to whoever reads it, and a method runs for whoever
+   calls its multimethod. So neither may start a process itself, nor hold or call a private function
+   that reaches the spawn. They use an entry instead, which is declared."
   (:require [fukan.canvas.core.structure :refer [defstructure defrelation]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.region :refer [NsPrefix]]))
@@ -25,17 +32,53 @@
    (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
    (contains ?nse ?f) (is ?f :fukan.common.extraction.clojure.operation/Fn)])
 
-;; The step leads with the recursive call: the spawning functions are few, and walking the seam's
-;; calls backward from them touches only their callers. It steps only through the seam's interior:
+;; Each step leads with the recursive call: the spawning functions are few, and walking the seam's
+;; calls and uses backward from them touches only what reaches them. It steps only through the seam's interior:
 ;; a function that reaches the spawn by calling a public one reaches it through that entry, which
 ;; is what classifies it, as it classifies a caller outside the seam.
 (defrelation :spawn-seam-reaches
-  "Function ?f, in a spawn seam, starts an operating-system process itself, or calls — at any
-   depth, through private functions of its own namespace — one that does."
+  "Function ?f, in a spawn seam, starts an operating-system process itself, or calls, or reaches
+   through a value it reads — at any depth, through private functions of its own namespace — one that
+   does."
   [?f]
   [(spawn-seam-fn ?f ?_nse) (performs ?f ?e) [?e :val/name "spawn"]]
   [(spawn-seam-reaches ?g) [?g :val/private true] (calls ?f ?g)
+   (spawn-seam-fn ?g ?nse) (spawn-seam-fn ?f ?nse)]
+  [(spawn-seam-reaches ?g) [?g :val/private true] (uses ?f ?g)
    (spawn-seam-fn ?g ?nse) (spawn-seam-fn ?f ?nse)])
+
+(defrelation :spawn-held-by-form
+  "In the seam's namespace named ?ns a form that is no function's — a value, a registration — or a
+   method reaches the spawn through no entry. ?what names the private function the form names, the
+   method that starts a process itself or calls such a private function, or the namespace whose own
+   form starts one."
+  [?ns ?what]
+  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?nse) (uses ?nse ?f)
+   (named ?nse ?ns) (named ?f ?what)]
+  [(spawn-seam-reaches ?f) [?f :val/private true] (spawn-seam-fn ?f ?nse) (calls ?m ?f)
+   (is ?m :fukan.common.extraction.clojure.method/Method) (contains ?nse ?m)
+   (named ?nse ?ns) (named ?m ?what)]
+  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns]
+   (is ?m :fukan.common.extraction.clojure.method/Method) (performs ?m ?e) [?e :val/name "spawn"]
+   (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?m)
+   (named ?nse ?ns) (named ?m ?what)]
+  [(is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns]
+   (is ?nse :fukan.common.extraction.clojure.module/Ns) (performs ?nse ?e) [?e :val/name "spawn"]
+   (named ?nse ?ns) (named ?nse ?what)])
+
+(defrelation :spawn-outside-seam
+  "In the namespace named ?ns, which no SpawnSeam names, ?what starts an operating-system process: a
+   function or a method of it, by its name, or a form of the namespace that is neither's, by the
+   namespace's own name."
+  [?ns ?what]
+  [(is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
+   (performs ?x ?e) [?e :val/name "spawn"]
+   (named ?nse ?ns) (named ?x ?what)
+   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns])]
+  [(is ?nse :fukan.common.extraction.clojure.module/Ns)
+   (performs ?nse ?e) [?e :val/name "spawn"]
+   (named ?nse ?ns) (named ?nse ?what)
+   (not-join [?ns] (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px) [?px :val/value ?ns])])
 
 (defrelation :spawn-entry-declared
   "Function ?f realizes an Operation a spawn seam declares a launcher or a tool call."
@@ -67,15 +110,8 @@
   (law "only a spawn seam's namespaces start an operating-system process"
     {:scope :global
      :key :launch/spawn-outside-seam
-     :offenders [?ns ?fn]
-     :where [(is ?f :fukan.common.extraction.clojure.operation/Fn)
-             (performs ?f ?e) [?e :val/name "spawn"]
-             (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?f)
-             (named ?nse ?ns) (named ?f ?fn)
-             (not-join [?nse]
-               (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
-               (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px)
-               [?px :val/value ?n])]})
+     :offenders [?ns ?what]
+     :where [(spawn-outside-seam ?ns ?what)]})
   (law "every entry of a spawn seam is declared a launcher or a tool call"
     {:scope :global
      :key :launch/entry-undeclared
@@ -83,6 +119,11 @@
      :where [(spawn-entry-undeclared ?f)
              (contains ?nse ?f) (is ?nse :fukan.common.extraction.clojure.module/Ns)
              (named ?nse ?ns) (named ?f ?fn)]})
+  (law "no form or method of a spawn seam starts an operating-system process but through an entry"
+    {:scope :global
+     :key :launch/spawn-held-by-form
+     :offenders [?ns ?what]
+     :where [(spawn-held-by-form ?ns ?what)]})
   (law "no Operation is declared both a launcher and a tool call"
     {:scope :global
      :key :launch/entry-declared-twice

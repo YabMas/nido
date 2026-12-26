@@ -29,19 +29,13 @@
   {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
 
 (defrelation :factory-spawn-seam-breached
-  "The claim `?c`, one-spawn-seam, and something breaks it: a function that starts an
-   operating-system process in a namespace no SpawnSeam names. That is what the SpawnSeam law
+  "The claim `?c`, one-spawn-seam, and something breaks it: a function, a method or a namespace's own
+   form that starts an operating-system process in a namespace no SpawnSeam names. That is what the SpawnSeam law
    :launch/spawn-outside-seam finds, read again here so a rule answers the claim rather than
    leaving it to no one."
   [?c]
   [(identity ?c "canvas.claims.factory/one-spawn-seam")
-   (is ?x :fukan.common.extraction.clojure.operation/Fn)
-   (performs ?x ?e) [?e :val/name "spawn"]
-   (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
-   (not-join [?nse]
-     (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
-     (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px)
-     [?px :val/value ?n])])
+   (spawn-outside-seam ?_ns ?_what)])
 
 (defrelation :factory-spawn-seam-fails
   "one-spawn-seam fails: something breaks it."

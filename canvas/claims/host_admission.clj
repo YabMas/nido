@@ -69,20 +69,25 @@
 
 (defrelation :host-admission-undeclared-launch-breached
   "The claim `?c`, bypass-is-closed-undeclared-launch-refused, and something breaks it: a spawn
-   seam's entry its seam declares neither a launcher nor a tool call — what the SpawnSeam law
-   :launch/entry-undeclared finds, read again here so a rule answers the claim."
+   seam's entry its seam declares neither a launcher nor a tool call, or a form or a method of the
+   seam's that reaches the spawn through no entry — what the SpawnSeam laws :launch/entry-undeclared and
+   :launch/spawn-held-by-form find, read again here so a rule answers the claim."
   [?c]
   [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
-   (spawn-entry-undeclared ?_f)])
+   (spawn-entry-undeclared ?_f)]
+  [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
+   (spawn-held-by-form ?_ns ?_what)])
 
 (defrelation :host-admission-undeclared-launch-fails
-  "bypass-is-closed-undeclared-launch-refused fails: a spawn seam's entry is undeclared."
+  "bypass-is-closed-undeclared-launch-refused fails: a spawn seam's entry is undeclared, or a
+   form or a method of the seam's reaches the spawn through no entry."
   (:sub :fabric-computed-fails)
   [?c ?c]
   [(host-admission-undeclared-launch-breached ?c)])
 
 (defrelation :host-admission-undeclared-launch-holds
-  "bypass-is-closed-undeclared-launch-refused holds: every spawn seam's entry is declared."
+  "bypass-is-closed-undeclared-launch-refused holds: every spawn seam's entry is declared, and
+   no form or method of the seam's reaches the spawn but through an entry."
   (:sub :fabric-computed-holds)
   [?c ?c]
   [(identity ?c "canvas.claims.host-admission/bypass-is-closed-undeclared-launch-refused")
