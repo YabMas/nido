@@ -166,6 +166,19 @@
   {:owner admission/platform-admission :form "discharge" :target admission/core-states-each-jobs-class
    :premises [ha/order-is-class-then-arrival-core-stamps-class]})
 
+(Justification discharge-core-holds-none-of-its-own-back
+  "The dispatcher asks for its own Jobs in the gate's order and states each one's place as its
+   arrival, so a place it keeps for a Starved Job holds back none of its own that the order puts
+   ahead."
+  {:owner admission/platform-admission :form "discharge" :target admission/core-holds-none-of-its-own-back
+   :premises [ha/order-is-class-then-arrival-own-places-never-block]})
+
+(Justification discharge-nothing-else-makes-room
+  "What nido starts is ended only for a reason of its own or at a declared memory limit, and nothing
+   in nido stops running work to make room, so nothing beside the gate does."
+  {:owner admission/platform-admission :form "discharge" :target admission/nothing-else-makes-room
+   :premises [ha/never-kills-to-make-room-stops-for-own-reasons]})
+
 (Justification discharge-deadlines-count-from-admission
   "The core counts a turn's deadline from after its admission and reads a waiting turn as waiting
    for memory, launch! counts an agent call's budget from its admission, and a fukan check counts
@@ -196,11 +209,13 @@
 
 (Justification fulfil-room-never-destroys-work
   "Admission never stops, signals or throttles running work and only pauses new starts under
-   pressure, so making room destroys nothing — given that what it reads is a fair picture of
-   room and pressure rises before memory runs out."
+   pressure, and nothing else in nido stops running work to make room, so making room destroys
+   nothing — given that what it reads is a fair picture of room and pressure rises before memory
+   runs out."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim room-never-destroys-work})
    :premises [admission/never-kills-to-make-room admission/pressure-pauses-never-kills
+              admission/nothing-else-makes-room
               memavailable-estimates-room pressure-rises-first]})
 
 (Justification fulfil-no-start-around-the-gate
@@ -216,10 +231,12 @@
 
 (Justification fulfil-waiting-is-ordered
   "Waiters go nested first, then by class, then by arrival — each of the core's Jobs in the class
-   its committed state gives it — and none passes one ahead of it, so waiting is ordered."
+   its committed state gives it — none passes one ahead of it, and a place the core keeps for one
+   of its Jobs holds back none of its own that the order puts ahead, so waiting is ordered."
   {:owner admission/platform-admission :form "fulfilment"
    :target (Obligation {:link admission-brings-about-heavy-starts :claim waiting-is-ordered})
-   :premises [admission/order-is-class-then-arrival admission/core-states-each-jobs-class]})
+   :premises [admission/order-is-class-then-arrival admission/core-states-each-jobs-class
+              admission/core-holds-none-of-its-own-back]})
 
 (Justification fulfil-waiting-is-not-work
   "A wrapper makes its admission visible the moment it happens, and the deadlines the core, launch!

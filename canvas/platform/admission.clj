@@ -16,6 +16,7 @@
             [canvas.design.check :as check]
             [canvas.design.explorer :as explorer]
             [canvas.platform.launch :as launch]
+            [canvas.platform.process :as process]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.misc :as misc]
             [canvas.session.postgres :as postgres]))
@@ -168,9 +169,6 @@
                                                    [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  [:or Lease [:map [:starved :string]]]]}
-    (Claim order-is-class-then-arrival-own-places-never-block
-      "A place in line a dispatcher keeps for a Job it holds Starved never holds back a Job of its own that the gate's order puts ahead of it: the dispatcher states each Job's place in line as its arrival — its opening, or the place of the Job before it on its UnitOfWork where an operator ask cancelled that one before it was ever admitted — and asks for its own Jobs in the gate's order — nested first, then class, then arrival, then the key it asks under — so a Job of its own refused only because another of its own waited is admitted once everything it requests fits, and no exception to the order is made for any caller."
-      {:evidence "round" :kind "guarantee" :source "judged"})
     (Claim whole-request-admission-one-machine-start
       "A Job's memory and CPU Requests are asked of the machine's gate as one start and decided at once."
       {:evidence "round" :kind "guarantee" :source "judged"}))
@@ -394,6 +392,10 @@
     "Every Job the core asks the machine's gate to admit is asked for in the admission class its
    committed state gives it."
     {:reads [buffer/core-buffer] :source "judged"})
+  (Rely core-holds-none-of-its-own-back
+    "A place in line the core keeps for a Job it holds Starved never holds back a Job of its own
+   that the gate's order puts ahead of it."
+    {:reads [buffer/core-buffer] :source "judged"})
   (Rely deadlines-count-from-admission
     "Every deadline the core arms over a turn's start, the budget launch! arms over an agent call
    and the deadline a fukan check arms count from that start's admission, so a start held longer
@@ -401,6 +403,10 @@
    admission, its run reads as waiting for memory, not working."
     {:reads [turn/core-turn agent/launch! check/check]
      :source "judged"})
+  (Rely nothing-else-makes-room
+    "Nothing else in nido stops running work to free memory or make room for other work; the only
+   memory reason it ends work for is that work's own declared memory limit."
+    {:reads [process/platform-process] :source "judged"})
   (Claim agent-launches-take-leases
     "Every agent session nido starts or reopens is admitted as a start of the agent-run kind before it runs: one the core runs as a Job — a turn, a judge, a review or design run's agent, the cost bench's agent sample — is admitted by the core's dispatcher on the agent-run Request every agent Job makes, and one started outside the core — a session's chat adapter, a `nido work` session, whether nido spawns the process, execs into it or hands its command to a person's terminal tab — runs inside a command launched through wrap-command with the agent-run kind. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
     {:evidence "round" :reads [platform-admission wrap-command turn/core-turn buffer/core-buffer]

@@ -35,6 +35,10 @@
   "The core stamps each turn's admission class from its committed state when it launches it: its dispatcher asks the machine's gate for each Job's start in the class the Job's stream's committed state gives it — a Job opened from inside another, its owner's; a conductor's hearing a person's input, or a Job the operator owns, :person; a workstream's Job, :unit; a UnitOfWork's, a loop's or a Session's, :background."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/start] :kind "guarantee" :source "judged"})
 
+(Claim order-is-class-then-arrival-own-places-never-block
+  "A place in line a dispatcher keeps for a Job it holds Starved never holds back a Job of its own that the gate's order puts ahead of it: the dispatcher states each Job's place in line as its arrival — its opening, or the place of the Job before it on its UnitOfWork where an operator ask cancelled that one before it was ever admitted — and asks for its own Jobs in the gate's order — nested first, then class, then arrival, then the key it asks under — so a Job of its own refused only because another of its own waited is admitted once everything it requests fits, and no exception to the order is made for any caller."
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer] :kind "guarantee" :source "judged"})
+
 (Claim order-is-class-then-arrival-queues-show-the-order
   "The queues list the waiting Jobs, and number their positions, in the order the dispatcher goes through them — nested first, then by admission class, then by arrival — each with its class, and after all of those the Jobs it asks nothing for yet, a conductor's waiting out its backoff, a unit's whose unknowns have not settled and a unit's that decide refuses to admit in the state the queues are read from. A position is a place in that order, not a promise of being admitted next: a Job whose counted resource is full keeps its place while the dispatcher passes it over for a later one that fits."
   {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
