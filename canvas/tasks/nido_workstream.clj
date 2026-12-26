@@ -133,9 +133,12 @@
      core's :merge grant held. A landing handed to GitHub before is answered as landing/on-its-way
      answers it, with nothing reviewed, landed or recorded."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused! pipeline/landing-held]}
+     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused! pipeline/landing-held pipeline/slice-held]}
     (Claim the-landing-verb-lands-nothing-unsettled
-      "After its change is seen reviewed, and before it hands anything to lane-landing's land!, pr-land* refuses a workstream lane-pipeline's landing-held says may not be landed, in its words, whichever procedure its project lands by and whatever :merge grant it holds — recorded like every refusal it makes, and leaving the grant held."
+      "After its change is seen reviewed, and before it hands anything to lane-landing's land!, pr-land* refuses a workstream lane-pipeline's landing-held says may not be landed, in its words, whichever procedure its project lands by and whatever :merge grant it holds — recorded like every refusal it makes, save on a drain's slice [a-held-slices-landing-waits-under-its-grant], and leaving the grant held."
+      {:evidence "test" :kind "guarantee" :source "judged"})
+    (Claim a-held-slices-landing-waits-under-its-grant
+      "A refusal pr-land* throws of a drain's slice while lane-pipeline's slice-held says it may not be landed is answered in its words and appends no :landing step, so it does not fail the landing granted: the :merge grant, the person's or nido's, stands with its landing under way, and is landed under without being given again once slice-held answers nil."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation bindings-cmd
     "bb nido:workstream:bindings — how many workstreams of each registered project the core has

@@ -727,10 +727,12 @@
 
 (defn- unsettled
   "What holds workstream `ws-id`, placed at `position`, from its landing, in words, or nil: what
-   `reading/unsettled` says of the position, else a question the core alone holds (`asked-in-core`)."
+   `reading/unsettled` says of the position, else, while it is not closed, a question the core alone
+   holds (`asked-in-core`). A ticket settled in Notion is placed :shipped with where its own records
+   leave it (:beneath), and closes nothing."
   [project ws-id position]
   (or (reading/unsettled position)
-      (when-not (= :shipped (:at position)) (asked-in-core project ws-id))))
+      (when (or (not= :shipped (:at position)) (:beneath position)) (asked-in-core project ws-id))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   slice-held

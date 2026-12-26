@@ -25,6 +25,15 @@
    [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
+(defn- move
+  "Where `position` stands and whose move is next, with at :landing-refused the refusal that placed it."
+  [position]
+  (cond-> {:at     (:at position)
+           :stage  (:stage (:next position))
+           :mode   (:mode (:next position))
+           :person (work/awaiting-human position)}
+    (:refusal position) (assoc :refusal (:refusal position))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   owed
   "What `ws-id` owes: the position, the stage and mode due, the stage a PERSON
@@ -34,7 +43,8 @@
    for which it says whether it is a drain.
 
    `:refusal` rides along at :landing-refused: the refusal that placed it, its words and how many
-   stand in a row (`pipeline/of`'s). The position is the one the board places (`work/position`).
+   stand in a row (`pipeline/of`'s). `:beneath` does where a person settled the ticket in Notion: the
+   same of the place the workstream's own records leave it, which a landing granted on it still owes. The position is the one the board places (`work/position`).
 
    `:person` is a stage rather than a boolean because the two callers want
    different halves of it — a boundary wants to know THAT somebody does, a
@@ -46,16 +56,11 @@
   [project ws-id]
   (let [position (work/position project ws-id)
         w        (ws/read-ws project ws-id)]
-    (cond->
-     {:at      (:at position)
-     :stage   (:stage (:next position))
-     :mode    (:mode (:next position))
-     :person  (work/awaiting-human position)
-     :held-by (:run-id (activity/read-live project ws-id))
-     :activated? (boolean (some-> w standing/activated?))
-     :drain?  (boolean (some-> w drain/drain?))}
-      ;; At :landing-refused, the refusal that placed it, so the conductor is told its words.
-      (:refusal position) (assoc :refusal (:refusal position)))))
+    (cond-> (assoc (move position)
+                   :held-by (:run-id (activity/read-live project ws-id))
+                   :activated? (boolean (some-> w standing/activated?))
+                   :drain?  (boolean (some-> w drain/drain?)))
+      (:beneath position) (assoc :beneath (move (:beneath position))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   owed-line

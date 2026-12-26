@@ -150,7 +150,7 @@
       "Where reading what holds a slice's landing, or whether findings are open on a drain, throws, wakes! says so, posts nothing of that reading and goes on: every other event of that drain, and every other slice and drain of the project, is posted on the same pass."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim no-wake-directs-what-only-the-person-may-run
-      "No wake or notice wakes! posts tells a conductor to run a nido task the commit gate leaves to the person, nido:findings:resolve among them: findings left open on a drain whose exit holds are recorded settled by the :findings-resolved entry the coordinator may append itself."
+      "No wake or notice wakes! posts tells a conductor to run a nido task the commit gate leaves to the person, nido:findings:resolve among them: findings left open on a drain whose exit holds are recorded settled by the :findings-resolved entry the coordinator may append itself, as any unit does [canvas.claims.implementation-review/conductor-told-the-findings-open] — told to append it only once the work a finding asks for has landed, or the person said it is not to be done, naming that commit or answer."
       {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim a-returned-slice-hands-back-anew
       "A slice with a standing return is handed back to its drain's coordinator again once that return was posted to it and nothing of it is running or waiting, whether or not its conductor gave a unit more work: the wake's key names the newest standing return."

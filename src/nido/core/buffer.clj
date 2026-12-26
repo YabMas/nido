@@ -872,9 +872,9 @@
    change `queued?` says is nido's to land or the person's to answer about (`queued-lines`).
    `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`), `pushes?` that it
    lands one already opened (`landing-pushes?`). `left` names the units directed nothing now
-   (`left-alone`). `waits?` says the workstream is a slice not placed at its landing
-   (`slice-landing-waits?`): its grant stands, and directs nothing until it is."
-  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? queued? pr-owed? pushes? left waits?]
+   (`left-alone`). `waits` says, in words, why the landing waits though it is granted
+   (`landing-waits`): its grant stands, and directs nothing until that settles."
+  [{:keys [kind unit job attempt outcome actions-unknown? key] :as item} refused? queued? pr-owed? pushes? left waits]
   (case kind
     :job-ended    (str "unit " unit ": job " job " ended " (name outcome)
                         (when actions-unknown? (str " — what it did is UNKNOWN; settle it (settle_unknown, key \""
@@ -896,8 +896,8 @@
                             (str ", and the landing stands refused. "
                                  "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
                                  "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
-                            waits?
-                            (str ", and the grant stands, but the slice is not placed at its landing now. Direct no unit to land: "
+                            waits
+                            (str ", and the grant stands, but " waits ". Direct no unit to land: "
                                  "what it owes first is said under Recipe below, and you are told there when to land. "
                                  "Never ask the person to press Land again")
                             (:all? left)
@@ -978,6 +978,26 @@
   [state owed]
   (and (slice-recipe? state) (not= :slice-landing (:at owed))))
 
+(defn- question-open?
+  "Whether a question on `state` waits for the person's answer and holds its landing: an open operator
+   ask but those nido raises of itself, on a workstream nido's recipe runs on. The core alone holds
+   it, so `owed` names it nowhere, and the landing verb refuses while it is open."
+  [state]
+  (boolean (and (or (recipe-running? state) (slice-recipe? state))
+                (some #(not (d/unbound-ask-kinds (:kind %))) (d/awaiting-person state)))))
+
+(defn- landing-waits
+  "Why a landing granted on `state` directs nothing now, in words, or nil: a question is open on it
+   (`question-open?`), it is a slice not at its landing (`slice-landing-waits?`), or its ticket is
+   settled in Notion while its own records (`owed`, from `under-the-grant`) leave something owed first."
+  [state owed]
+  (cond
+    (question-open? state)             "a question on it waits for the person's answer"
+    (slice-landing-waits? state owed)  "the slice is not placed at its landing now"
+    (and (:notion-settled? owed)
+         (not (#{:release-candidate :land-granted :slice-landing} (:at owed))))
+    "something on it has not settled"))
+
 (defn- owed-wanted?
   "Whether a conductor job on `state` is told what the recipe owes, read off the pipeline: the
    recipe runs and the design is cleared — before clearance `code-held` already says it, from the
@@ -991,29 +1011,57 @@
 
 (def ^:private nido-verb d/nido-cli)
 
+(def ^:private nothing-left-but-landing
+  "The positions that leave a workstream nothing to settle before its landing. :landing-refused is
+   told by its refusal."
+  #{:release-candidate :land-granted :landing-refused
+    :slice-reviewed :slice-cleared :slice-autonomous :slice-landing})
+
+(defn- owed-under-the-queue
+  "What is owed on `state` before the landing the queue is making of it can go through, or nil when
+   nothing is: the stage `owed` places it at, and the person's answer to an open question. Named and
+   directed to nobody: the queue lands the revision it fixed, so a repair made beside it would not be
+   in it, while an unsettled change is handed back at the landing check, which wakes the conductor."
+  [state {:keys [at stage person]}]
+  (let [stage (when (and stage (or (recipe-running? state) (slice-recipe? state))
+                         (not (nothing-left-but-landing at)))
+                (str (name stage) " — at " (name at) (when person ", the person's to do")))
+        owed  (remove nil? [stage (when (question-open? state) "the person's answer to the question open on it")])]
+    (when (seq owed)
+      (str "Owed now: " (str/join ", and " owed) "; then its landing, under the grant that still stands. "
+           "The landing is not let through before that has settled: the queue hands the change back when it comes to it, "
+           "and you are told there what to direct. Have no unit repair it before then, since the queue would land the "
+           "change without the repair."))))
+
 (defn- queued-lines
   "What the conductor is told of a change nido is landing itself — queued at a step before it needs
    work, or waiting on the person's answer about its interruptions — or nil when none is. It takes
    the place of every line directing a landing: the queue moves the change on, and a second
    direction for it would race that [queued-change-directed-to-no-landing]. Where the workstream still
    stands at :landing-refused (`owed`) — an earlier attempt's refusal, the change queued again since —
-   the refusal is quoted, and nothing says that nothing is owed."
+   the refusal is quoted, and nothing says that nothing is owed. Nor does it where something is owed
+   before the landing (`owed-under-the-queue`), which is named, or its ticket is settled in Notion."
   [state owed]
   (when-let [{:keys [unit step]} (:queued-landing state)]
     (let [refused (when (= :landing-refused (:at owed))
                     (str "\n  An earlier landing of it was refused, in these words:\n"
-                         (quoted (get-in owed [:refusal :words]))))]
+                         (quoted (get-in owed [:refusal :words]))))
+          first-owed (owed-under-the-queue state owed)]
       (cond
         (landing/underway step)
         (str "  Landing: the person pressed Land, and nido is landing unit " unit "'s change itself — it is in the "
-             "landing queue (" (name step) "). " (if refused "Owed: its landing, which is nido's to make." "Owed: nothing of you.")
+             "landing queue (" (name step) "). " (cond
+               first-owed                          first-owed
+               (or refused (:notion-settled? owed)) "Owed: its landing, which is nido's to make."
+               :else                               "Owed: nothing of you.")
              " Direct that unit to land, rebase, check or push "
              "nothing, and start no job of it for the landing; you are told when the change needs work or has merged."
              refused)
         (= :asks-person step)
         (str "  Landing: unit " unit "'s landing was interrupted too often, and the person is asked whether to try it "
              "again. Nothing was found wrong with the change: direct nothing for it until they answer, save a unit's "
-             "rebase onto a moved main said under Rebase, which is directed all the same." refused)))))
+             "rebase onto a moved main said under Rebase, which is directed all the same."
+             (when first-owed (str " " first-owed)) refused)))))
 
 (defn- core-rebased
   "The open units whose rebase the core owes, which nobody is directed to make
@@ -1048,8 +1096,9 @@
    move is the person's, and no unit is directed. `pr-owed?` says the landing owes a pull request
    first (`landing-owes-pr?`), `left` names the units directed nothing now (`left-alone`), and
    `core` those whose rebase is the core's (`core-rebased`): the rebase is no step of what they are
-   directed to."
-  [{:keys [stage refusal]} granted? pr-owed? left core]
+   directed to. While a question waits for the person (`question?`) the clearing waits for their answer,
+   since no landing is let through before it."
+  [{:keys [stage refusal]} granted? pr-owed? left core question?]
   (let [{:keys [words in-a-row row]} refusal
         n (or in-a-row 0)]
     (cond
@@ -1075,6 +1124,9 @@
                   "then changed so it no longer rests on it and is reviewed again. It records an acceptance only on their word. "
                   "Anything else it clears itself."
                   (when pr-owed? pr-first)
+                  (when question?
+                    (str " But a question on the workstream waits for the person's answer, and no landing is let through "
+                         "before it: start that job only once you hear the answer."))
                   (except-core-rebased core)
                   (except-left-alone left))))
 
@@ -1113,13 +1165,17 @@
    state (`refusal-direction`). `granted?` says the core holds the person's :merge grant, which the
    pipeline cannot see: under it a candidate or a published change is the unit's to land, told in
    every brief until a merge spends the grant, so a landing cut off before it merged or was refused
-   is directed again. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`),
+   is directed again — after the implementation review at :published, which says that review has not
+   passed over the change as it stands. `pr-owed?` says the landing owes a pull request first (`landing-owes-pr?`),
    `pushes?` that it lands one already opened (`landing-pushes?`).
    `left` names the units directed nothing now (`left-alone`): with no other unit open, what is owed
-   is named and directed to nobody."
-  [{:keys [at stage mode person held-by project ws-id slice? needs-work?]} granted? pr-owed? pushes? left]
+   is named and directed to nobody. `question?` says a question waits for the person's answer
+   (`question-open?`): no landing is directed until it is answered."
+  [{:keys [at stage mode person held-by project ws-id slice? needs-work? question?]} granted? pr-owed? pushes? left]
   (let [at   (some-> at name)
         landing? (boolean (and granted? (#{"release-candidate" "published" "land-granted"} at)))
+        review-first? (and landing? (= "published" at))
+        the-landing   (str (when review-first? "the implementation review, then ") "the landing the person granted with Land")
         directs? (boolean (and stage (or landing? (not (or person (= :release mode))))))
         held (when held-by (str " A run holds the workstream (" held-by "): something is already advancing it; "
                                 "direct nothing that would race it. To act once it lets go, set a watch {kind: review-claim-free} and end your job."))]
@@ -1128,15 +1184,24 @@
        (nil? stage)
        (str "  Owed: nothing — at " at ", and this arc is over.")
 
+       (and question? directs? (or landing? (= :land stage)))
+       (str "  Owed now: the person's answer to the question open on this workstream, then "
+            (if landing? the-landing "its landing") " — at " at ". No landing is let through while a question waits: "
+            "direct no unit to land until you hear the answer; what is owed then is said here again."
+            (when granted? " The landing's grant still stands: never ask them to press Land again."))
+
        (and directs? (:all? left))
-       (str "  Owed now: " (if landing?
-                             "the landing the person granted with Land"
-                             (name stage))
+       (str "  Owed now: " (if landing? the-landing (name stage))
             " — at " at ". " (waits-for-left-alone left)
             (when landing? " Their Land still stands: never ask them to press Land again."))
 
        landing?
-       (str "  Owed now: the landing the person granted with Land — at " at ". Their Land still stands and no "
+       (str "  Owed now: " the-landing " — at " at ". "
+            (when review-first?
+              (str "The review has not passed over the change as it stands, and no landing is let through until it has: "
+                   "have the unit below run `" nido-verb " nido:review:loop` first, in the same job, and land only where that "
+                   "ends clear — else land nothing and report the status it ended at. "))
+            "Their Land still stands and no "
             "landing has merged under it: never ask them to press Land again. Unless a job of that unit is "
             "active — then wait to hear it end — or it owes a rebase said under Rebase, which goes first, direct the "
             "unit whose working copy holds the change, without asking, to run `" nido-verb
@@ -1154,7 +1219,7 @@
             (landing-step pr-owed? pushes?))
 
        (= "slice-autonomous" at)
-       (str "  Owed: nothing of you — at " at ": nothing is left but its landing, which nido grants. Direct no unit to land "
+       (str "  Owed: its landing — at " at ": nothing else is left, and it is nido's to grant. Direct no unit to land "
             "until you hear it granted." (when granted? slice-landing-failed))
 
        person
@@ -1298,7 +1363,8 @@
            (cond
              queued (str queued)
              owed
-             (owed-direction (assoc owed :slice? true :needs-work? (= :needs-work (get-in state [:queued-landing :step])))
+             (owed-direction (assoc owed :slice? true :needs-work? (= :needs-work (get-in state [:queued-landing :step]))
+                                    :question? (question-open? state))
                              (contains? (:grants state) :merge) (landing-owes-pr? state)
                              (landing-pushes? state) left)
              :else
@@ -1320,7 +1386,7 @@
            (cond
              queued (str queued)
              owed
-             (owed-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state) (landing-pushes? state) left)
+             (owed-direction (assoc owed :question? (question-open? state)) (contains? (:grants state) :merge) (landing-owes-pr? state) (landing-pushes? state) left)
              :else
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
                   ":layer-completed entries and an :implementation-completed citing the cleared design; then the "
@@ -1344,7 +1410,7 @@
                  "until then, whatever the person's Land and however many refusals stand in a row — save a unit's "
                  "rebase onto a moved main said under Rebase, which is not this refusal's and is directed all the same."))
       :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge) (landing-owes-pr? state)
-                                                left (core-rebased state left))])))
+                                                left (core-rebased state left) (question-open? state))])))
 
 (defn- rebase-instructions
   "What the job started as a unit's rebase onto `project`'s main `onto` is told
@@ -1433,6 +1499,15 @@
        "unit's next job from there, telling it what was already done. Ask the person, by an ask of your own (mcp__nido__ask), only "
        "when an effect outside the worktree may have happened, nothing you can read tells whether it did, and doing it twice would matter."))
 
+(defn- under-the-grant
+  "`owed` as a conductor is told it: while the core holds a landing granted on a workstream whose ticket
+   a person settled in Notion, what its own records leave owed (:beneath), since the landing waits on
+   that and not on the ticket."
+  [state {:keys [beneath] :as owed}]
+  (if (and beneath (contains? (:grants state) :merge))
+    (merge (dissoc owed :beneath) beneath {:notion-settled? true})
+    owed))
+
 (defn- since-and-now
   "What a conductor job has not yet heard, and the workstream now: its units and its recipe."
   [state items owed]
@@ -1443,8 +1518,8 @@
          pr-owed? (landing-owes-pr? state)
          pushes?  (landing-pushes? state)
          left     (left-alone state)
-         waits?   (slice-landing-waits? state owed)]
-     (map #(str "- " (describe-item % refused? queued? pr-owed? pushes? left waits?)) items))
+         waits    (landing-waits state owed)]
+     (map #(str "- " (describe-item % refused? queued? pr-owed? pushes? left waits)) items))
    [""
     "Units:"]
    (for [u (sort-by :id (vals (:units state)))]
@@ -1457,7 +1532,10 @@
      ["" (str settle-unknown-rule (except-left-alone (left-alone state)))])
    (rebase-lines state)
    [""]
-   (recipe-lines state owed)))
+   (recipe-lines state owed)
+   (when (:notion-settled? owed)
+     [(str "  Its ticket is settled in Notion, so the board lists it as done and shows the person nothing it owes them. "
+           "Where the move above is theirs, ask them.")])))
 
 (defn ^{:malli/schema [:=> [:cat :string :map [:sequential :map] [:? [:maybe :map]]] :string]} brief
   "What a conductor job is told: its role, what it has not yet heard, and the workstream now.
@@ -1484,7 +1562,7 @@
      chat-rule
      ""]
     (watch-lines state)
-    (since-and-now state items owed))))
+    (since-and-now state items (under-the-grant state owed)))))
 
 (defn- drain?
   "Whether `state` is a drain's: its ledger index holds a :drain birth entry."
@@ -1510,7 +1588,7 @@
      chat-rule
      ""]
     (watch-lines state)
-    (since-and-now state items owed))))
+    (since-and-now state items (under-the-grant state owed)))))
 
 ;; ── the conductor tools ──────────────────────────────────────────────────────
 

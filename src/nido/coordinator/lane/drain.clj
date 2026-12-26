@@ -1136,6 +1136,23 @@
              (newest #{:reopened})
              (str ":"))))
 
+(declare posted unheard)
+
+(defn- heard-of?
+  "Whether the coordinator whose state is `st` knows of slice `sw`'s newest landing or close by a wake
+   named `k`, as releases before `closed-anew` named each of them: it heard that wake, and a turn of it
+   began after the landing or close was recorded, whose brief says where the slice stands."
+  [st k sw]
+  (let [at (some->> (:entries sw) (filter #(#{:merged :closed} (:kind %))) last :at str java.time.Instant/parse .toEpochMilli)]
+    (and at ((posted st) k) (not ((unheard st) k))
+         (some #(and (nil? (:unit %)) (nil? (:owner %)) (> (get-in % [:machine :opened-at] 0) at)) (vals (:jobs st))))))
+
+(defn- close-key
+  "The key of the wake named `k` for slice `sw`'s newest landing or close, told to the coordinator with
+   state `st`."
+  [st k sw]
+  (if (heard-of? st k sw) k (str k (closed-anew sw))))
+
 (defn- idle?
   "Whether core state `st` of a slice has nothing running, unheard or asked: every job ended, its
    conductor's inbox empty and no ask of it open."
@@ -1196,7 +1213,7 @@
      ;; told of an earlier phase's landing is told again.
      ;; Likewise one that landed again after a findings round reopened it.
      {:key  (let [sw (ws/read-ws project ws-id)]
-              (str "wake:landed:" ws-id (some->> sw ws/phase-opened-at (str ":")) (some-> sw closed-anew)))
+              (close-key ((:state core) project (:id w)) (str "wake:landed:" ws-id (some->> sw ws/phase-opened-at (str ":"))) sw))
       :text (str "Slice " ws-id " landed.")})
    (for [{:keys [ws-id]} (drain/slices w)
          :let [sw (ws/read-ws project ws-id)]
@@ -1205,7 +1222,7 @@
                     (not (source-drain/landed? project ws-id)))]
      ;; One reopened since an earlier close is told of again when it closes again: the key of a later
      ;; close names that reopening.
-     {:key (str "wake:dropped:" ws-id (closed-anew sw))
+     {:key (close-key ((:state core) project (:id w)) (str "wake:dropped:" ws-id) sw)
       :text (str "Slice " ws-id " was closed without landing: the instances it held are due again. "
                  "Plan them again.")})
    (for [{:keys [slice instance] n :seq} (drain/open-misfits w)]
@@ -1236,9 +1253,10 @@
                      (readable (:id w) #(= :findings-open (:at (pipeline/of project (:id w)))))
                      (:seq (last (filter #(= :findings (:kind %)) (:entries w)))))]
      [{:key  (str "wake:findings:" n)
-       :text (str (:message (pipeline/close-held project (:id w))) " (entry " n "). Plan what each asks, or ask the "
-                  "person. Record what is settled as a :findings-resolved naming the round, the item ids and what "
-                  "resolved them ({:format :findings-resolved :round N :items [..] :by \"..\"}), with "
+       :text (str (:message (pipeline/close-held project (:id w))) " (entry " n "). Plan the work each asks for, or ask the "
+                  "person where it should not be done: leaving one undone is theirs to say. Once the work of one is "
+                  "landed, or they said so, record it as a :findings-resolved naming the round, the item ids and that "
+                  "commit or answer ({:format :findings-resolved :round N :items [..] :by \"..\"}), with "
                   "nido:workstream:entry:add :project " (name project) " :ws-id " (:id w)
                   " :kind :findings-resolved :file <edn>.")}])
    (for [{:keys [slice seq step]} (refused-landing-steps core project w)]

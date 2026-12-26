@@ -123,11 +123,15 @@
               (is (= 1 @calls)))))))))
 
 (deftest a-question-only-the-core-holds-stops-the-landing-until-it-is-answered
-  ;; [landing-held-by-the-one-rule]
-  (landing-on :push-main
+  ;; [landing-held-by-the-one-rule]: a ticket settled in Notion closes nothing, so one is held there too
+  (doseq [settled? [false true]]
+   (landing-on :push-main
     (fn []
-      (let [[id] (pressed-candidate! :push-main true)
+      (let [[id add!] (pressed-candidate! :push-main true)
             cmd! #(client/command! (client/ws-key :brian id) %1 %2)]
+        (when settled?
+          (add! :notion-status {:format :notion-status :page-id "abc" :status "Review" :by :poller})
+          (is (= :shipped (:at (pipeline/of :brian id)))))
         (is (nil? (last-look id)))
         (cmd! "turn" {:command :start-job :job "q1" :unit nil :spec {:executor :fake :instructions "i"}})
         (cmd! "asked" {:command :record-outcome :job "q1" :attempt 1 :outcome :asked :call {:id "call-1" :question "Which one?"}})
@@ -135,7 +139,7 @@
         (is (re-find #"a question on it waits" (str (:words (last-look id)))))
         (cmd! "answers" {:command :answer-operator-ask :ask "a1" :answer "the first" :by :person})
         (is (nil? (last-look id)))
-        (is (granted? id) "under the same press")))))
+        (is (granted? id) "under the same press"))))))
 
 (deftest a-workstream-nidos-recipe-does-not-run-on-owes-none-of-it
   ;; [landing-held-by-the-one-rule]: a session landing by hand records nothing, which is not unsettled
@@ -173,6 +177,51 @@
           (raise! add! q)
           (is (= :shipped (:at (pipeline/of :brian id))))
           (is (re-find words (str (:words (last-look id)))) (str at)))))))
+
+(deftest a-landing-stopped-over-a-ticket-settled-in-notion-is-told-and-goes-on
+  ;; [a-landing-held-over-a-settled-ticket-is-told]
+  (doseq [status ["Review" "Done"], [at [words raise! settle!]] raised :when (not= :blocked at)]
+    (testing (str status " " at)
+      (landing-on :push-main
+        (fn []
+          (let [[id add! q] (pressed-candidate! :push-main true)
+                calls (atom 0)
+                _     (add! :notion-status {:format :notion-status :page-id "abc" :status status :by :poller})
+                n     (raise! add! q)]
+            (is (re-find words (str (pr-land! id calls))))
+            (is (zero? @calls))
+            (let [told (conductor-told id)]
+              (is (re-find (if (= :qa-failed at) #"at qa-failed" #"at findings-open") told) "its conductor is told what holds it")
+              (is (re-find #"settled in Notion" told))
+              (is (not (re-find #"Owed: nothing" told))))
+            (settle! id add! q n)
+            (is (= :shipped (:at (pipeline/of :brian id))) "the ticket still settled")
+            (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "then told to land")
+            (is (granted? id))
+            (is (= :ok (pr-land! id calls)) "with no second press")
+            (is (= 1 @calls))))))))
+
+(deftest a-review-owed-again-over-a-settled-ticket-is-told-before-the-landing
+  ;; [a-landing-held-over-a-settled-ticket-is-told]: no QA holds it, so its records leave it :published
+  (qt/with-tmp
+    (fn [_]
+      (with-redefs [project/qa (constantly nil) project/landing (constantly :push-main)]
+        (let [[id add!] (qt/ledger)
+              d      (qt/designed! add!)
+              built! #(add! :implementation-completed {:format :implementation-completed :design {:seq d} :summary "done" :artifacts []})]
+          (add! :activated {:format :activated :by :nido})
+          (built!)
+          (reviews/review! :brian id :converged)
+          (wcore/act! :brian id {:command :give-grant :grant :merge :by "person"})
+          (add! :notion-status {:format :notion-status :page-id "abc" :status "Review" :by :poller})
+          (built!)
+          (is (= [:shipped :published] ((juxt :at (comp :at :beneath)) (pipeline/of :brian id))))
+          (is (re-find #"review has not passed" (str (:message (pipeline/landing-held :brian id)))))
+          (let [told (conductor-told id)]
+            (is (re-find #"Owed now: the implementation review, then the landing the person granted" told))
+            (is (re-find #"(?s)nido:review:loop.*nido:workstream:pr:land" (subs told (str/index-of told "Owed now:")))
+                "the review first")
+            (is (re-find #"settled in Notion" told))))))))
 
 (deftest a-passed-review-with-no-pull-request-standing-is-held-by-the-pull-request
   ;; [unsettled-is-the-one-landing-rule]: a findings round restarts the trail, dropping the earlier :pr-opened

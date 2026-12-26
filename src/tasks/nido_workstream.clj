@@ -1043,6 +1043,14 @@
       (when (map? out) (warn-unrecorded (pr-str (:refused out)))))
     (catch Exception e (warn-unrecorded (ex-message e)))))
 
+(defn- waits-as-a-slice?
+  "Whether workstream `id` is a drain's slice whose landing something unsettled holds
+   (`pipeline/slice-held`). Its landing waits then and has not failed: a :refused step would fail the
+   grant it is made under, and the person would have to press Land again once it settled. False when
+   that cannot be read, so the refusal is recorded."
+  [project id]
+  (try (some? (pipeline/slice-held project id)) (catch Exception _ false)))
+
 (defn- record-landing-step!
   "Append what land! answered for PR `pr` as the landing's step: :submitted, with how the PR was
    handed over, or :refused (`record-refusal!`) — of no PR when `pr` is nil, since a workstream
@@ -1106,7 +1114,8 @@
    the PR land! answered for, else against the refs it considered, else — a workstream with no PR
    — against none. A :submitted that could not be recorded is never passed over: in place of the
    answer this throws :landing-unrecorded, saying the PR was handed over. A refusal that could not be
-   is warned about on stderr and answered all the same. The workstream is read from the
+   is warned about on stderr and answered all the same. One made of a drain's slice while something
+   on it has not settled is answered and not recorded (`waits-as-a-slice?`). The workstream is read from the
    directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
@@ -1169,7 +1178,7 @@
             r)))
       (catch clojure.lang.ExceptionInfo e
         ;; the record that failed is no refusal, and its landing may have been handed over
-        (when-not (= :landing-unrecorded (:reason (ex-data e)))
+        (when-not (or (= :landing-unrecorded (:reason (ex-data e))) (waits-as-a-slice? p id))
           (record-refusal! p id nil {:error :refused :detail (ex-message e)}))
         (throw e)))))
 

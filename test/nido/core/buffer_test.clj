@@ -808,7 +808,10 @@
                   {:at :published :stage :review-implementation :mode :mechanical :project :nido :ws-id "ws-1"}]]
       (testing (str (:at owed) " under a held Land, hearing only that a job ended")
         (let [b (b/brief "nido/ws-1" held ended owed)]
-          (is (str/includes? b "Owed now: the landing the person granted with Land"))
+          (is (str/includes? b (if (= :published (:at owed))
+                                 "Owed now: the implementation review, then the landing the person granted with Land"
+                                 "Owed now: the landing the person granted with Land")))
+          (is (= (= :published (:at owed)) (str/includes? b "nido:review:loop` first")))
           (is (str/includes? b "nido:workstream:pr:land"))
           (is (not (str/includes? b "the person lands it with Land")))
           (is (not (str/includes? b "Direct no unit to do it")))))
@@ -1292,6 +1295,65 @@
             :let [t (slice-brief {} granted owed)]]
       (is (not (now? t)) (str (:at owed)))
       (is (str/includes? t "the grant stands, but the slice is not placed at its landing now") (str (:at owed))))))
+
+(def ^:private asked
+  {"a1" {:id "a1" :status :open :binds #{"conductor-1"} :content {:question "Which one?"}}})
+
+(deftest a-slice-with-a-question-open-is-not-told-to-land
+  ;; [a-slices-conductor-is-told-its-recipe] the question is the core's alone: the position names none
+  (let [owed    {:at :slice-landing :stage :land :mode :working-copy}
+        granted [{:kind :landing-granted :by "nido"}]
+        lands?  #(str/includes? % "nido:workstream:pr:land")]
+    (doseq [items [[] granted]
+            state [{} {:queued-landing {:unit "u" :step :needs-work}}]
+            :let [t (slice-brief (assoc state :operator-asks asked) items owed)]]
+      (is (not (lands? t)))
+      (is (str/includes? t "Owed now: the person's answer to the question open on this workstream, then its landing")))
+    (is (str/includes? (slice-brief {:operator-asks asked} granted owed) "but a question on it waits for the person's answer"))
+    (testing "an answered one, and one nido raised of itself, hold nothing"
+      (doseq [ask [{:status :answered} {:kind :conductor-stopped}]]
+        (is (lands? (slice-brief {:operator-asks (update asked "a1" merge ask)} granted owed)))))))
+
+(deftest a-queued-change-over-a-settled-ticket-is-told-what-holds-it
+  ;; [a-landing-held-over-a-settled-ticket-is-told] [queued-change-directed-to-no-landing]
+  (let [ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k}) [:activated :intent :design :design-cleared :review]))
+        told   (fn [step state beneath]
+                 (b/brief "nido/ws" (merge {:units {} :grants {:merge {:by "person" :occurrence 1}} :ledger ledger
+                                            :queued-landing {:unit "u" :step step}} state)
+                          [{:kind :landing-granted :by "person"}]
+                          {:at :shipped :activated? true :project :nido :ws-id "ws" :beneath beneath}))]
+    (doseq [step [:waiting :preparing :ready :landing :asks-person]]
+      (doseq [[at stage] [[:qa-failed :address-qa] [:findings-open :address-findings] [:published :review-implementation]]
+              :let [t (told step {} {:at at :stage stage :mode :working-copy})]]
+        (testing (str step " " at)
+          (is (str/includes? t (str "Owed now: " (name stage) " — at " (name at) "; then its landing, under the grant")))
+          (is (not (str/includes? t "Owed: nothing")))
+          (is (not (str/includes? t "nido:workstream:pr:land")))
+          (is (str/includes? t "settled in Notion"))))
+      (let [ready {:at :release-candidate :stage :land :mode :release}]
+        (is (not (str/includes? (told step {} ready) "Owed: nothing")))
+        (is (str/includes? (told step {:operator-asks asked} ready) "Owed now: the person's answer"))))))
+
+(deftest a-land-heard-over-a-settled-ticket-waits-for-what-is-owed-first
+  ;; [a-landing-held-over-a-settled-ticket-is-told]
+  (let [told (fn [state beneath]
+               (b/brief "nido/ws" (merge {:units {} :grants {:merge {:by "person" :occurrence 1}}
+                                          :ledger (vec (map-indexed (fn [i k] {:seq (inc i) :kind k})
+                                                                    [:activated :intent :design :design-cleared :review]))} state)
+                        [{:kind :landing-granted :by "person"}]
+                        {:at :shipped :activated? true :project :nido :ws-id "ws" :beneath beneath}))
+        now? #(str/includes? % "Direct it now, without asking anything")
+        ready {:at :release-candidate :stage :land :mode :release}
+        refused {:at :landing-refused :stage :clear-refusal :mode :working-copy :refusal {:words "w" :in-a-row 1}}]
+    (is (now? (told {} ready)))
+    (is (not (now? (told {} {:at :qa-failed :stage :address-qa :mode :working-copy}))))
+    (is (not (now? (told {} {:at :published :stage :review-implementation :mode :mechanical}))))
+    (let [t (told {:operator-asks asked} ready)]
+      (is (not (now? t)))
+      (is (str/includes? t "then the landing the person granted with Land"))
+      (is (not (str/includes? t "nido:workstream:pr:land"))))
+    (is (str/includes? (told {:operator-asks asked} refused) "start that job only once you hear the answer"))
+    (is (not (str/includes? (told {} refused) "start that job only once")))))
 
 (deftest a-slice-whose-granted-landing-failed-is-told-to-clear-it
   ;; [a-slices-failed-landing-is-cleared-under-its-grant]

@@ -2734,3 +2734,113 @@
         (is (= 2 (count (heard))) "once")
         (deliver-wakes! d)
         (is (string? (:slice (start-slice! d after))))))))
+
+(defn- coordinator-turn!
+  "A turn of drain `d`'s coordinator, begun `after-ms` from now, having heard every wake posted to it."
+  [d id after-ms]
+  (swap! (:states *core*) update d
+         #(-> % (assoc :inbox {})
+              (assoc-in [:jobs id] {:id id :unit nil :status :completed
+                                    :machine {:opened-at (+ after-ms (System/currentTimeMillis))}}))))
+
+(deftest an-upgrade-wakes-nobody-again-for-a-landing-heard-under-its-old-name
+  ;; [drain-wakes-are-census-and-landings]: before reopenings were named, every landing of a slice had one key
+  (doseq [open? [true false], outcome [:done :dropped]]
+    (testing (str (if open? "open" "closed") " drain, " outcome)
+      (with-tmp
+        (fn []
+          (let [[d c] (coordinated-drain)
+                s     (cleared-slice d c)
+                old   (str (if (= :done outcome) "wake:landed:" "wake:dropped:") s)
+                about (fn [] (filterv #(str/includes? (:id %) (str ":" s)) (wakes d)))
+                end!  (fn [] (when (= :done outcome) (passed-review! s)) (ws/close! p s outcome nil :nido))]
+            (ws/close! p s :dropped nil :nido)
+            (ws/reopen! p s :in-progress)
+            (end!)
+            ((:notice! *core*) p d old "old wake")
+            (let [before (count (about))]
+              (coordinator-turn! d "after" 1000)
+              (when-not open?
+                (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
+                (lane/close! *core* p d))
+              (dotimes [_ 2] (lane/wakes! p *core*))
+              (is (= before (count (about))) "nothing of it is told again")
+              (when open?
+                (testing "one that lands or closes after the upgrade is told once"
+                  (ws/reopen! p s :in-progress)
+                  (swap! (:states *core*) assoc-in [d :jobs "after" :machine :opened-at] 1)
+                  (end!)
+                  (dotimes [_ 2] (lane/wakes! p *core*))
+                  (is (= (inc before) (count (about)))))))))))))
+
+(deftest a-slice-under-way-at-the-upgrade-repeats-nothing-and-old-ones-are-left-alone
+  ;; [a-held-slice-is-told-what-it-owes] [positions-owed-by-mode]
+  (doseq [autonomous? [false true]]
+    (testing (if autonomous? "autonomous" "supervised")
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c]   (coordinated-drain)
+                  census  (:seq (drain/newest-census (ws/read-ws p d)))
+                  slice!  (fn [n] (let [plan (in-turn c #(lane/plan! p d {:instances [n] :rests-on [] :census census}))]
+                                    (deliver-wakes! d)
+                                    (:slice (start-slice! d plan))))
+                  built   (doto (slice! "g@s-1") built!)
+                  reviewd (doto (slice! "g@s-2") built! passed-review!)
+                  cleared (doto (slice! "g@s-3") built! passed-review!)
+                  _       (in-turn c #(lane/clear! p d cleared))
+                  landed  (doto (slice! "g@s-4") built! passed-review!)
+                  _       (slice-append! landed :merged {:commit "abcdef1" :url "u" :title "t"})
+                  _       (ws/close! p landed :done nil :nido)
+                  dropped (doto (slice! "g@s-5") built!)
+                  _       (ws/close! p dropped :dropped nil :nido)
+                  placed  #(let [at (pipeline/of p %)] [(:at at) (get-in at [:next :stage]) (pipeline/owed-by at)])]
+              (in-mode! d autonomous?)
+              (is (= [:slice-implemented :review-slice] (take 2 (placed built))) "implemented: its review is next")
+              (doseq [s [reviewd cleared]]
+                (is (= [:qa-unplanned :plan-qa :agent] (placed s)) "reviewed: only the QA plan it never had is owed"))
+              (dotimes [_ 3] (lane/wakes! p *core*) (lane/advance! p *core*))
+              (is (= [0 1 1 0 0] (mapv (comp count held-notices) [built reviewd cleared landed dropped]))
+                  "each one held is told once, and one landed or closed is told nothing")
+              (doseq [s [built reviewd cleared]]
+                (is (not-any? #{:intent :goals :baseline :design} (map :kind (:entries (ws/read-ws p s)))))
+                (is (not (re-find #"the design is NOT cleared|the intent \(" (conductor-told s))) "nor is a design asked of it"))
+              (slice-plan! cleared nothing-visible)
+              (is (true? (:granted? (lands! d cleared autonomous?))) "the review and the clearance it had still count"))))))))
+
+(deftest a-press-holds-over-what-is-raised-before-the-landings-own-look
+  ;; [a-held-slices-landing-waits-under-its-grant]
+  (doseq [autonomous? [false true], names-pr? [true false]]
+    (testing (str (if autonomous? "autonomous" "supervised") (if names-pr? " by pull request" " by push"))
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d c] (coordinated-drain)
+                  s     (cleared-slice d c)
+                  calls (atom 0)
+                  land! #(with-redefs [rcwd/project+ws-from-cwd (constantly [p s])
+                                       ws/turn-ws               (constantly nil)
+                                       landing/names-pr?        (constantly names-pr?)
+                                       landing/on-its-way       (constantly nil)
+                                       landing/land!            (fn [& _] (swap! calls inc) {:status :ok :via :auto})
+                                       envision/review-first!   (constantly nil)
+                                       change/arc-tip           (constantly "abc")]
+                           (try (:status (task/pr-land* {})) (catch clojure.lang.ExceptionInfo e (ex-message e))))]
+              (when names-pr? (ws/add-ref! p s {:adapter :github :id "o/r#1"}))
+              (slice-plan! s nothing-visible)
+              (in-mode! d autonomous?)
+              (is (:under-way? (lands! d s autonomous?)))
+              (let [given (:occurrence (grants-of d s))]
+                (slice-append! s :findings {:round 1 :items [{:id "f1" :summary "off" :severity :tweak}]})
+                (is (re-find #"findings are open" (str (land!))))
+                (is (zero? @calls))
+                (is (:under-way? (grants-of d s)) "the landing waits, and has not failed")
+                (dotimes [_ 2] (lane/advance! p *core*) (lane/wakes! p *core*))
+                (is (= 1 (count (held-notices s))) "the slice is told, once")
+                (findings/resolve! p s ["f1"] "abcdef2")
+                (passed-review! s)
+                (slice-plan! s nothing-visible)
+                (is (= :slice-landing (:at (pipeline/of p s))))
+                (is (re-find #"Owed now: the landing granted on this slice" (conductor-told s)))
+                (is (= :ok (land!)))
+                (is (= [1 given] [@calls (:occurrence (grants-of d s))]) "under the one grant")))))))))

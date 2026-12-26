@@ -23,7 +23,7 @@
             [canvas.tasks.nido-workstream :refer [pr-land* send-back*]]))
 
 (Claim refusal-recorded-for-every-procedure
-  "Every refusal pr-land* answers for the workstream it resolved, from a directory of that workstream, is appended as one :landing :refused entry whose :words are the words that refusal was answered in, save one whose append is refused or throws [canvas.claims.stack-landing/refusal-says-next-step-recorded]."
+  "Every refusal pr-land* answers for the workstream it resolved, from a directory of that workstream, is appended as one :landing :refused entry whose :words are the words that refusal was answered in, save one made of a drain's slice while lane-pipeline's slice-held says it may not be landed [canvas.tasks.nido-workstream/a-held-slices-landing-waits-under-its-grant], and one whose append is refused or throws [canvas.claims.stack-landing/refusal-says-next-step-recorded]."
   {:evidence "round" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 
