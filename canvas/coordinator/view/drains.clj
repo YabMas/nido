@@ -8,9 +8,9 @@
 (Kind Observed
   "What runs on a drain and on each of its slices, keyed by ws-id: for each, the Activity
    view-activity's of answered over that workstream's observation in the work plane, trusted as
-   given — and :lands?, whether the pipeline places it as the person's to land.
-   A workstream absent from it has nothing running and is not placed so."
-  [:map-of :workstream/id [:map [:engagement :keyword] [:lands? {:optional true} :boolean]]])
+   given — and :lands, who lands it where the pipeline places it to land with nothing unsettled: the
+   person or nido. A workstream absent from it has nothing running and is nobody's to land."
+  [:map-of :workstream/id [:map [:engagement :keyword] [:lands {:optional true} [:enum :person :nido]]]])
 
 (Kind Landings
   "Where each drain's waiting claim stands for approving, keyed by ws-id: what lane-drain's
@@ -55,7 +55,7 @@
    since the start, :rose?),
    :poll (the source's last read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe changes, by time), :plans,
    :slices (each :ws-id :plan :instances :rests-on :position :column :landing? :landed-at :pr
-   :review :unlandable :lands? :cleared? :moved-off :misfits :doing :checks), :instances (each :instance :generic :element :status :by, and
+   :review :unlandable :lands :cleared? :moved-off :misfits :doing :checks), :instances (each :instance :generic :element :status :by, and
    :why where its status is :exempt), :tally (instances per status, and :total),
    :misfits (every one, open or answered), :residue, :moved-out (those moved out of every batch and still due), :escalations, :claim (the claim waiting
    on the person, a claim Need, whether or not it can be approved yet), :needs (the decisions owed the

@@ -1778,9 +1778,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   slice-unlandable
-  "Why slice `w` of `project` may not land yet, with :message, or nil when it may
-   (`reading.drain/slice-unlandable`). The one predicate of a slice being landable: the append of its
-   landing, lane-drain's ask for one and the pre-push landing gate all read it."
+  "Why slice `w` of `project` may not land yet for what it rests on or its review of its batch, with
+   :message, or nil when neither holds it (`reading.drain/slice-unlandable`). The append of its landing
+   reads it alone; whatever gives or runs a landing reads it through lane-pipeline's `slice-held`,
+   which asks that everything else settled too."
   [project w]
   (reading-drain/slice-unlandable (entry/ledger-of (:project w) (:id w) w) (said-by-drain project w)))
 

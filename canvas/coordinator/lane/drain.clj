@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.lane.drive :as pipeline]
             [canvas.platform.jj :as jj]
             [fukan.common.typing.malli]))
 
@@ -102,8 +103,12 @@
     "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start whose plan is no longer open is logged and answered. One refused for what may yet clear — a wake unheard, a new recipe with no census yet — is thrown, so the envelope stays claimed and is dispatched again: a source fires a plan's start once."
     {:signature [:=> [:catn [:core :map] [:fire :any]] :any]})
   (Operation land!
-    "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
-    {:signature [:=> [:catn [:core :map] [:project :project/id] [:slice-id :workstream/id]] :map]})
+    "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready), or while anything else on it has not settled (:unsettled). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:slice-id :workstream/id]] :map]
+     :delegates [pipeline/slice-held]}
+    (Claim no-slice-lands-unsettled
+      "land! asks the core for no :merge grant of a slice while lane-pipeline's slice-held says why it may not be landed, and refuses in those words. A slice its coordinator has not cleared is the one thing it lands all the same, as the person's override."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation misfit!
     "A slice's session recording an instance of its batch its recipe does not establish, on its drain. Refused from any session but one of a slice of the drain it names — or, given none, of the drain its session's slice belongs to. Answers {:drain :misfit}."
     {:signature [:function [:=> [:catn [:project :project/id] [:arg1 :any]] :any] [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:arg2 :any]] :any]]})
@@ -143,8 +148,12 @@
     "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its claim approval and current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them. Answers the entry's seq."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:mode :keyword]] :any]})
   (Operation advance!
-    "nido's acts on each of `project`'s autonomous drains open in the core and on its ledger, through `core`: complete the newest landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each cleared slice slice-unlandable admits, neither landed nor closed, that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."
-    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]}
+    "nido's acts on each of `project`'s autonomous drains open in the core and on its ledger, through `core`: complete the newest landing request of each cleared slice lane-pipeline's slice-held admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each such slice that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]
+     :delegates [pipeline/slice-held]}
+    (Claim nido-lands-no-slice-unsettled
+      "advance! asks the core for no :merge grant of a slice, a request asked again and a renewal included, while lane-pipeline's slice-held says why it may not be landed: an autonomous drain needs no press of Land, and waits for everything a person's Land waits for."
+      {:evidence "test" :kind "guarantee" :source "judged"})
     (Claim no-landing-granted-on-a-withdrawn-clearance
       "advance! gives a slice's :merge grant, a request asked again included, only while record-drain's cleared? answers the slice cleared, read under the drain's append lock it holds until the core answered the give — so a return and nido's grant fall one before the other, and a slice returned first is not landed by nido until it is cleared again."
       {:evidence "test" :kind "guarantee" :source "judged"}))

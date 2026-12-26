@@ -3,6 +3,8 @@
    reading."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.reading.pipeline :as reading-pipeline]
+            [canvas.vocab.claim :refer [Claim]]
             [fukan.common.typing.malli]))
 
 (Module reading-card
@@ -25,8 +27,13 @@
     {:signature [:=> [:catn [:position [:maybe :map]]] [:maybe :keyword]]})
   (Operation person-lands?
     "Whether the person's Land lands a position: a release candidate, a slice its drain lands, or a
-     refused landing no Land of theirs is held for and whose review passed."
-    {:signature [:=> [:catn [:position [:maybe :map]]] :boolean]})
+     refused landing no Land of theirs is held for and whose review passed — never one with something
+     unsettled."
+    {:signature [:=> [:catn [:position [:maybe :map]]] :boolean]
+     :delegates [reading-pipeline/unsettled]}
+    (Claim land-is-offered-only-once-settled
+      "person-lands? answers false of every position reading-pipeline's unsettled says something of, so no surface that offers the person's Land through it offers one while a review, QA, a finding or a question is unsettled."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation asks-several?
     "Whether a report is a blocker asking more than one question — answered on its card, one answer
      per question, by :answer-questions."

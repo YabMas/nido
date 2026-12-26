@@ -50,9 +50,11 @@
 (defn- read-drain
   "Drain `d` as its page shows it, each slice handed in as the pipeline places it."
   [d]
-  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))]
-                             [ws-id {:engagement :settled
-                                     :lands? (card/person-lands? (pipeline/of p ws-id))}]))))
+  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))
+                                 :let [at (pipeline/of p ws-id)]]
+                             [ws-id (cond-> {:engagement :settled}
+                                      (card/person-lands? at)            (assoc :lands :person)
+                                      (= :slice-autonomous (:at at))     (assoc :lands :nido))]))))
 
 (defn- frag [d tab] (views/drain-fragment (read-drain d) tab nil))
 

@@ -17,7 +17,7 @@
    :in-flight :untouched :exempt (a count, or :not-reported) :since-previous :since-start :rose?), :poll (the source's last
    read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe
    changes, by time), :plans, :slices (each :ws-id :plan :instances — its batch as it holds it —
-   :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable :lands? :cleared?
+   :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable :lands :cleared?
    :moved-off :misfits :doing :checks), :instances (each :instance :generic :element :status :by,
    and :why where its status is :exempt), :tally (instances per status, and :total), :misfits
    (every one, open or answered), :residue (the due instances no started batch holds, each with
@@ -35,9 +35,9 @@
 (def Observed
   "What runs on a drain and on each of its slices, keyed by ws-id: for each, the Activity
    view-activity's of answered over that workstream's observation in the work plane, trusted as
-   given — and :lands?, whether the pipeline places it as the person's to land (`card/person-lands?`).
-   A workstream absent from it has nothing running and is not placed so."
-  [:map-of :string [:map [:engagement :keyword] [:lands? {:optional true} :boolean]]])
+   given — and :lands, who lands it where the pipeline places it to land with nothing unsettled: the
+   person or nido. A workstream absent from it has nothing running and is nobody's to land."
+  [:map-of :string [:map [:engagement :keyword] [:lands {:optional true} [:enum :person :nido]]]])
 
 (def Landings
   "Where each drain's waiting claim stands for approving, keyed by ws-id: what lane-drain's
@@ -197,7 +197,7 @@
                           between?                              {:reason  :between-phases
                                                                  :message (str ws-id " landed a phase and waits for its next to open")}
                           (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
-            :lands?     (boolean (:lands? (get observed ws-id)))
+            :lands      (:lands (get observed ws-id))
             :cleared?   (drain/cleared? w ws-id)
             :moved-off  (vec (remove (set held) (:instances p)))
             :misfits    (count (filter #(and (= ws-id (:slice %)) (not (:answer %))) (drain/misfits w)))
@@ -346,7 +346,7 @@
 (defn- needs
   "The decisions drain `w` owes the person: its waiting `claim` while it is theirs to decide
    (`claim-owed?`), its open escalations, its pending proposals, each
-   cleared slice slice-unlandable admits that the pipeline places as the person's to land (:lands?
+   cleared slice slice-unlandable admits that the pipeline places as the person's to land (:lands
    — never one whose QA is owed or failed, that has open findings or a question unanswered, whose
    landing is under way, or that nido lands on an autonomous drain), its close while its position is :drain-exhausted — never while a proposal is pending,
    which places it at :recipe-proposed, nor on an autonomous drain whose exit holds, which nido
@@ -363,7 +363,7 @@
           {:kind :proposal :seq (:seq p) :reason (:reason p) :at (:at p)
            :counts (diff-counts (:diff p)) :diff (:diff p)})
         (for [s slices :when (and (= :slice-cleared (:position s)) (= :awaiting-land (:column s))
-                                  (nil? (:unlandable s)) (:lands? s))]
+                                  (nil? (:unlandable s)) (= :person (:lands s)))]
           (land-need s))
         (when (= :drain-exhausted (drain/drain-position project w))
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])}])
@@ -387,7 +387,7 @@
         flying    (filter #(and (in-flight? %) (not (between-phases? %))) slices)
         paused    (filter between-phases? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)
-        nidos     (filter #(= :slice-autonomous (:position %)) flying)]
+        nidos     (filter #(= :nido (:lands %)) flying)]
     (cond
       (seq needs)
       {:owner :person :why (str (count needs) " decision" (when (< 1 (count needs)) "s") " owed you")}

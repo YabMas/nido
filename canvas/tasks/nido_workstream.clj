@@ -5,7 +5,9 @@
    reaches widely and declares that it does, which is why Tasks is its own band rather than part
    of Surface — holding a hundred of these to a facade would push forwarding functions into the
    work plane and make it shallow."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.lane.drive :as pipeline]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.lane.landing :as landing]
             [canvas.coordinator.record.workstream :as workstream]
@@ -131,7 +133,10 @@
      core's :merge grant held. A landing handed to GitHub before is answered as landing/on-its-way
      answers it, with nothing reviewed, landed or recorded."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused!]})
+     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused! pipeline/slice-held]}
+    (Claim the-landing-verb-lands-no-slice-unsettled
+      "After its change is seen reviewed, and before it hands anything to lane-landing's land!, pr-land* refuses a drain's slice lane-pipeline's slice-held says may not be landed, whichever procedure its project lands by and whatever :merge grant it holds."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation bindings-cmd
     "bb nido:workstream:bindings — how many workstreams of each registered project the core has
      bound to no recipe, after binding them when asked to backfill."

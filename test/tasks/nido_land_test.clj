@@ -1331,13 +1331,11 @@
     (is (str/includes? out "could not be read on this tree: the liveness reading did not finish"))))
 
 (deftest a-slice-that-may-not-land-is-refused-before-the-push
-  (with-redefs [cws/read-ws (fn [_ id] {:id id :entries []})
-                cws/slice-unlandable (fn [_ w] {:reason :rests-unlanded :message (str (:id w) " rests on plans not yet landed: 3")})]
+  (with-redefs [pipeline/slice-held (fn [_ id] {:reason :rests-unlanded :message (str id " rests on plans not yet landed: 3")})]
     (let [[code out] (run {:session? true})]
       (is (= 1 code))
       (is (str/includes? out "land:check REFUSED · rests-unlanded"))))
-  (with-redefs [cws/read-ws (fn [_ id] {:id id :entries []})
-                cws/slice-unlandable (constantly nil)]
+  (with-redefs [pipeline/slice-held (constantly nil)]
     (is (= 0 (first (run {:session? true}))) "a landable slice, or no slice, passes")))
 
 ;; ── clearance-needs-confirmed-premises, at the landing ──────────────────────

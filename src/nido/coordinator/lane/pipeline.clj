@@ -713,6 +713,20 @@
         l (ledger-of project ws-id w)]
     (reading/of l (held project ws-id w l))))
 
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
+  slice-held
+  "Why drain slice `ws-id` may not be landed now, as {:reason :message}, or nil when it may, and nil
+   for a workstream that is no slice: `ws/slice-unlandable` while what it rests on or its review of its
+   batch holds it, else :unsettled, saying what `reading/unsettled` says of where it stands. What every
+   landing of a slice is given and run on: lane-drain's, by the person or by nido, the landing
+   verb's and the landing check's."
+  [project ws-id]
+  (let [w (ws/read-ws project ws-id)]
+    (when (and w (drain/slice? w))
+      (or (ws/slice-unlandable project w)
+          (when-let [why (reading/unsettled (of project ws-id))]
+            {:reason :unsettled :message (str ws-id " may not land yet: " why)})))))
+
 ;; ── What every surface shows ───────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :keyword]} owed-by

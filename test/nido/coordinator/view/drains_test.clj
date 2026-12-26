@@ -64,9 +64,11 @@
 (defn- read-drain
   "Drain `d` as its page shows it, each slice handed in as the pipeline places it."
   [d]
-  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))]
-                             [ws-id {:engagement :settled
-                                     :lands? (card/person-lands? (pipeline/of p ws-id))}]))))
+  (view/drain p d (into {} (for [{:keys [ws-id]} (drain/slices (ws/read-ws p d))
+                                 :let [at (pipeline/of p ws-id)]]
+                             [ws-id (cond-> {:engagement :settled}
+                                      (card/person-lands? at)            (assoc :lands :person)
+                                      (= :slice-autonomous (:at at))     (assoc :lands :nido))]))))
 
 (defn- col [r s] (:column (first (filter #(= s (:ws-id %)) (:slices r)))))
 
@@ -382,8 +384,11 @@
   ;; [next-move-derived-from-the-value]: a closed slice is in no row, whatever position it was at
   (let [base  {:ws-id "ws-d" :version 1 :readings [{:recipe 1}]}
         owner (fn [column] (:owner (#'view/next-move
-                                    (assoc base :slices [{:ws-id "ws-s" :position :slice-autonomous :column column}]))))]
+                                    (assoc base :slices [{:ws-id "ws-s" :position :slice-autonomous :lands :nido :column column}]))))]
     (is (= :nido (owner :awaiting-land)))
+    (is (= :slice (:owner (#'view/next-move
+                           (assoc base :slices [{:ws-id "ws-s" :position :slice-autonomous :column :awaiting-land}]))))
+        "one the pipeline places elsewhere, its QA owed say, is the slice's own to settle")
     (is (= :slice (:owner (#'view/next-move
                            (assoc base :slices [{:ws-id "ws-s" :position :slice-landing :column :landing}]))))
         "a landing under way is the slice's own")

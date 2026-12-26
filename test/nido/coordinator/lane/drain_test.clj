@@ -9,9 +9,12 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.drain :as lane]
+   [nido.coordinator.lane.findings :as findings]
+   [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.fabric :as rf]
+   [nido.coordinator.record.qa-test :as qt]
    [nido.coordinator.record.establish :as establish]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
@@ -24,7 +27,9 @@
    [nido.session.lifecycle :as lifecycle]
    [nido.review.cwd :as rcwd]
    [nido.session.state :as sstate]
-   [tasks.nido-envision]
+   [nido.session.change :as change]
+   [tasks.nido-envision :as envision]
+   [tasks.nido-land :as land]
    [tasks.nido-workstream :as task]))
 
 (def ^:private due-all
@@ -1288,6 +1293,120 @@
         (is (= {:failed? true :under-way? false} (select-keys (grants-of d s) [:failed? :under-way?]))
             "the second unit's failed turn fails the slice's landing")
         (is (= :granted (:granted (lane/land! *core* p s))) "so the person's Land renews it")))))
+
+(defn- slice-append! [s kind record]
+  (ws/append-entry! p s {:kind kind} (pr-str (assoc record :format kind)))
+  (count (:entries (ws/read-ws p s))))
+
+(def ^:private unsettled-slices
+  "What each thing left unsettled on a cleared slice whose review passed reads as, by what puts it
+   there: [what the refusal's words name, (fn [slice plan]) leaving the slice so]."
+  (let [plan! (fn [s plan] (slice-append! s :qa-plan (-> (qt/product-plan 1) (dissoc :design) (assoc :batch {:plan plan}))))
+        walk! (fn [s q verdict] (slice-append! s :qa-walk (qt/walk q [["open" :pass] ["check" verdict]])))]
+    {:qa-unplanned  [#"no QA plan"          (fn [_ _])]
+     :qa-owed       [#"QA has not been walked" (fn [s plan] (plan! s plan))]
+     :qa-failed     [#"QA failed"           (fn [s plan] (walk! s (plan! s plan) :fail))]
+     :findings-open [#"findings are open"   (fn [s plan]
+                                              (walk! s (plan! s plan) :pass)
+                                              (slice-append! s :closed {:outcome :done :note "landed"})
+                                              (findings/file! p s {:items [{:summary "off" :severity :tweak}]}))]
+     :blocked       [#"question"            (fn [s plan]
+                                              (walk! s (plan! s plan) :pass)
+                                              (slice-append! s :blocker {:summary "which?" :after "a" :needs "Which one?"}))]}))
+
+(defn- plan-of [s] (:plan (drain/slice-birth (ws/read-ws p s))))
+
+(defn- unsettled-slice!
+  "[drain slice]: a cleared, reviewed slice left as `leave!` leaves it, which the pipeline places `at`."
+  [at leave!]
+  (let [[d c] (coordinated-drain)
+        s     (cleared-slice d c)]
+    (leave! s (plan-of s))
+    (is (= at (:at (pipeline/of p s))))
+    [d s]))
+
+(deftest the-person-lands-no-slice-with-something-unsettled
+  ;; [no-slice-lands-unsettled]
+  (doseq [[at [words leave!]] unsettled-slices]
+    (testing (name at)
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d s] (unsettled-slice! at leave!)
+                  e     (try (lane/land! *core* p s) nil (catch clojure.lang.ExceptionInfo e e))]
+              (is (= :unsettled (:reason (ex-data e))))
+              (is (re-find words (str (some-> e ex-message))) "the refusal names what has not settled")
+              (is (false? (:granted? (grants-of d s))) "and grants nothing"))))))))
+
+(deftest nido-lands-no-slice-with-something-unsettled
+  ;; [no-slice-lands-unsettled]
+  (doseq [[at [_ leave!]] unsettled-slices]
+    (testing (name at)
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[d s] (unsettled-slice! at leave!)]
+              (lane/set-mode! p d :autonomous)
+              (lane/advance! p *core*)
+              (is (= [0 false] ((juxt (comp count :requests) :granted?) (grants-of d s)))))))))))
+
+(deftest no-landing-verb-or-check-passes-a-slice-with-something-unsettled
+  ;; [no-slice-lands-unsettled]: what a grant given before it came unsettled still meets
+  (doseq [[at [words leave!]] unsettled-slices]
+    (testing (name at)
+      (with-tmp
+        (fn []
+          (with-redefs [project/qa (constantly :browser)]
+            (let [[_ s] (unsettled-slice! at leave!)
+                  code  (atom nil)
+                  calls (atom [])]
+              (slice-cmd! s "given-before" {:command :give-grant :grant :merge :by "person"})
+              (let [out (with-out-str
+                          (with-redefs-fn {#'land/owner-of (constantly [p s])}
+                            #(reset! code (#'land/slice-check nil "/wt"))))]
+                (is (= 1 @code) "the landing check refuses it")
+                (is (re-find words out)))
+              (doseq [names-pr? [true false]]
+                (with-redefs [rcwd/project+ws-from-cwd (constantly [p s])
+                              ws/turn-ws               (constantly nil)
+                              landing/names-pr?        (constantly names-pr?)
+                              landing/on-its-way       (constantly nil)
+                              landing/land!            (fn [& a] (swap! calls conj a) {:status :ok :via :queued})
+                              envision/review-first!   (constantly nil)
+                              change/arc-tip           (constantly "abc")]
+                  (when names-pr? (ws/add-ref! p s {:adapter :github :id "o/r#1"}))
+                  (let [e (try (task/pr-land* {}) nil (catch clojure.lang.ExceptionInfo e e))]
+                    (is (re-find words (str (some-> e ex-message))) "and the landing verb refuses it"))))
+              (is (empty? @calls) "landing nothing"))))))))
+
+;; [landing-granted-in-two-places]: a landing path that gave its own grant would skip what they ask.
+(deftest a-landing-is-granted-by-the-work-plane-alone
+  (is (= {"src/nido/coordinator/work.clj" 3}
+         (into {} (for [f     (fs/glob "src" "**.clj")
+                        :let  [n (count (re-seq #":give-grant\s+:grant\s+:merge" (slurp (str f))))]
+                        :when (pos? n)]
+                    [(str f) n])))
+      "core-resolve!'s Land, at its two positions, and the grant lane-drain asks for"))
+
+(deftest a-slice-lands-once-everything-settled
+  ;; [no-slice-lands-unsettled]
+  (doseq [autonomous? [false true]]
+    (with-tmp
+      (fn []
+        (with-redefs [project/qa (constantly :browser)]
+          (let [[d c] (coordinated-drain)
+                s     (cleared-slice d c)
+                q     (slice-append! s :qa-plan (-> (qt/product-plan 1) (dissoc :design) (assoc :batch {:plan (plan-of s)})))]
+            (when autonomous?
+              (lane/set-mode! p d :autonomous)
+              (lane/advance! p *core*)
+              (is (empty? (:requests (grants-of d s))) "nido waits for the walk"))
+            (slice-append! s :qa-walk (qt/walk q [["open" :pass] ["check" :pass]]))
+            (if autonomous?
+              (do (lane/advance! p *core*)
+                  (is (= {:granted? true :grant-by "nido"} (select-keys (grants-of d s) [:granted? :grant-by]))
+                      "and lands it with no press of Land"))
+              (is (= :granted (:granted (lane/land! *core* p s)))))))))))
 
 (deftest nido-grants-nothing-a-slice-the-land-checks-refuse-or-the-coordinator-did-not-clear
   (with-tmp

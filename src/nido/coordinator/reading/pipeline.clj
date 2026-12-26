@@ -796,6 +796,44 @@
     (cond-> a
       (= :establish-intent (:stage a)) (assoc :from kind))))
 
+(def ^:private unsettled-words
+  "What each position that holds a landing back says of the workstream it places."
+  {:blocked       "a question on it waits for an answer"
+   :findings-open "findings are open on it"
+   :qa-failed     "its QA failed"
+   :qa-owed       "its QA has not been walked"
+   :qa-unplanned  "it has no QA plan yet"
+   :review-owed   "its review left something to settle"
+   :awaiting-gate "its next phase waits for its gate"
+   :unplaceable   "where it stands cannot be read"})
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :string]]}
+  unsettled
+  "What has not settled on the workstream placed at `position` (`of`'s answer), in words, or nil when
+   nothing is left but its landing: its review passed, its QA passed or is not owed, and neither
+   findings nor a question stand open. THE one rule of when a workstream may be landed: whatever
+   offers, gives or runs a landing asks it here and holds no condition of its own beside it. A closed
+   workstream has nothing unsettled.
+
+   The QA is read beside the position, since a slice stays at :slice-landing while its landing is
+   under way whatever its QA has come to say since."
+  [{:keys [at qa refusal] :as position}]
+  (let [held (case (:state qa)
+               :failed :qa-failed
+               :owed   (if (= :product (:surface qa)) :qa-owed :qa-unplanned)
+               nil)]
+    (cond
+      (= :shipped at)                                    nil
+      (unsettled-words at)                               (unsettled-words at)
+      held                                               (unsettled-words held)
+      (= :land (:stage (next-action at nil)))            nil
+      ;; A refused landing nobody's Land is held for is placed with :land next only once its
+      ;; review passed; the pipeline's own answer says so beside the refusal.
+      (and (= :landing-refused at)
+           (or (:review-passed? refusal)
+               (= :land (get-in position [:next :stage])))) nil
+      :else                                              "its review has not passed")))
+
 (defn- owed-stages
   "The stages `reading` — `goals/amendment`'s — still owes, given whether its newest design is
    cleared: the design envisioned again under the amended goal, then converged. No survey is owed:

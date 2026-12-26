@@ -1,7 +1,8 @@
 (ns canvas.coordinator.lane.drive
   "Self-spec: the lanes that advance work by themselves — the driver, the arc it reads, the merge
    lane, spawning, review sweeps, run cleanup, and the legacy migration."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.reading.ledger :as ledger]
             [canvas.coordinator.reading.pipeline :as reading :refer [WorkstreamStatus]]
@@ -89,6 +90,15 @@
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [reading/of ledger/read-by reading-standing/governing-design standing/of-design drain/drain-placement drain/slice-position
                  workstream/read-ws workstream/recipe-binding workstream/sessions]})
+  (Operation slice-held
+    "Why a drain's slice may not be landed now, or nil when it may: what it rests on or its review of
+     its batch, as record-workstream's slice-unlandable says, else whatever reading-pipeline's
+     unsettled says of where it stands. Nil for a workstream that is no slice."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
+     :delegates [of reading/unsettled drain/slice? workstream/read-ws workstream/slice-unlandable]}
+    (Claim slice-held-until-everything-settled
+      "slice-held answers nil of a drain's slice only when record-workstream's slice-unlandable admits it and reading-pipeline's unsettled says nothing of the position `of` places it at; otherwise its :message names what holds it. Of a workstream that is no slice it answers nil."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation owed-by
     "Who owes a position's next move, by its mode: what a row reads off the one position it is
      placed at, which may not be the one `status` read."

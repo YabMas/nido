@@ -1692,7 +1692,8 @@
   land!
   "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed
    (:rests-unlanded), or until its newest review under the recipe version it runs under passed — the
-   recipe's ready gates judged (:not-ready), both read by `ws/slice-unlandable`. A slice whose
+   recipe's ready gates judged (:not-ready), or while anything else on it has not settled
+   (:unsettled), all read by `pipeline/slice-held`. A slice whose
    :merge grant the core already holds is refused as a landing under way (:landing-under-way) unless
    its landing failed since the grant was given, when the grant is spent and given again by the
    person. Then the landing is granted on the slice in the core, whose conductor lands it in the
@@ -1702,9 +1703,9 @@
   [core project slice-id]
   (let [sw  (ws/read-ws project slice-id)
         dw  (ws/read-ws project (drain/drain-of sw))
-        why (ws/slice-unlandable project sw)
+        why (pipeline/slice-held project slice-id)
         g   (drain/landing-grants project dw slice-id)]
-    ;; A person's override waives the coordinator's clearance, never the rests or the ready gates.
+    ;; A person's override waives the coordinator's clearance and nothing else.
     (when why (refuse! (:message why) (:reason why) {:ws-id slice-id}))
     (when (:under-way? g)
       (refuse! (str slice-id "'s landing is under way already") :landing-under-way {:ws-id slice-id}))
@@ -1724,7 +1725,7 @@
   (str "drain-landing/" (name project) "/" drain-id "/" n))
 
 (defn- grantable
-  "The slices of drain `w` nido may act on the landing of: cleared, admitted by slice-unlandable,
+  "The slices of drain `w` nido may act on the landing of: cleared, admitted by `pipeline/slice-held`,
    neither landed nor closed, by the core or on its ledger — whether it may still request one is
    `landing-grants`' count's."
   [core project w]
@@ -1734,7 +1735,7 @@
                    (not (source-drain/landed? project ws-id))
                    (nil? (ws/closure sw))
                    (core-open? core project ws-id)
-                   (nil? (ws/slice-unlandable project sw)))]
+                   (nil? (pipeline/slice-held project ws-id)))]
     ws-id))
 
 (defn- while-cleared
@@ -1785,7 +1786,7 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   advance!
   "nido's acts on each of `project`'s autonomous drains open in the core and on its ledger, through `core`: complete the newest
-   landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by
+   landing request of each cleared slice `pipeline/slice-held` admits, neither landed nor closed, by
    making its keyed core writes again under the same keys, then grant the landing of each such
    slice that holds no grant, and renew the failed landing of such a slice — whether nido or the
    person gave its grant — once no turn of the slice runs, neither path past record-drain's cap per

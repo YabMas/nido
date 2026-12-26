@@ -8,6 +8,7 @@
    (`nido.coordinator.work`), which hands this the pieces."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.reading.pipeline :as pipeline]
    [nido.coordinator.report :as report]))
 
 (defn- lettered-ids
@@ -362,12 +363,14 @@
   "Whether the person's Land lands `position`, so it is offered: a release candidate, whose
    implementation review passed; a slice its drain lands (`slice-landing-positions`); or a refused
    landing no Land of theirs is held for and whose review passed — which `with-status` places with
-   :land next. A :published change is not: its review did not pass, and it owes that first. While
-   the core holds their Land a refused landing is nido's to clear, and Land is not offered."
+   :land next. Never one with something unsettled (`pipeline/unsettled`), a :published change whose
+   review did not pass among them. While the core holds their Land a refused landing is nido's to
+   clear, and Land is not offered."
   [position]
-  (or (= :release-candidate (:at position))
-      (contains? slice-landing-positions (:at position))
-      (and (= :landing-refused (:at position)) (= :land (get-in position [:next :stage])))))
+  (and (nil? (pipeline/unsettled position))
+       (or (= :release-candidate (:at position))
+           (contains? slice-landing-positions (:at position))
+           (and (= :landing-refused (:at position)) (= :land (get-in position [:next :stage]))))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
   asks-several?

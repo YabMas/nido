@@ -1085,7 +1085,8 @@
    (change/arc-tip), so a PR it was never pushed to is refused, as is every PR while that commit
    cannot be read; for a workstream that records no PR it is not read, land! refusing it as having
    nothing to land. Before that commit is read the change is reviewed as it is, when no review has
-   seen it so (`nido-envision/review-first!`), and a review that does not end clear lands nothing. A
+   seen it so (`nido-envision/review-first!`), and a review that does not end clear lands nothing;
+   nor does a drain's slice on which something has not settled (`pipeline/slice-held`). A
    :push-main landing takes no :pr and is reviewed first here too: then the change of the unit in
    this worktree is put in the landing queue, where nido lands it.
    A directory in no session's workstream is refused, and so, in a turn the core runs, is one that
@@ -1123,7 +1124,11 @@
                                      {:reason :other-working-copy :ws-id id :cwd cwd})))))
         reviewed! (fn []
                     (when-let [{:keys [refused way-out]} (nido-envision/review-first! (str (worktree-of cwd)))]
-                      (throw (ex-info (str refused " — " way-out) {:reason :unreviewed :ws-id id}))))]
+                      (throw (ex-info (str refused " — " way-out) {:reason :unreviewed :ws-id id}))))
+        ;; read after the review, whose outcome is one of the things that must have settled
+        settled!  (fn []
+                    (when-let [{:keys [message reason]} (pipeline/slice-held p id)]
+                      (throw (ex-info message {:reason reason :ws-id id}))))]
     ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
     ;; so it is recorded in the words it is answered in before it leaves.
     (try
@@ -1150,13 +1155,14 @@
                 (do
                   ;; before the finished commit is read: the review's fixer may add to it. With no PR there
                   ;; is nothing to land, which is land!'s to say
-                  (when (seq prs) (reviewed!))
+                  (when (seq prs) (reviewed!) (settled!))
                   (let [tip (when (seq prs) (change/arc-tip (worktree-of cwd)))
                         r  (landing/land! p id (cond-> {:prs prs} ref (assoc :pr (:id ref)) tip (assoc :commit tip)))
                         on (or (:pr r) (some->> prs seq (str/join ", ")))]
                     (record-landing-step! p id on r)
                     r))))
           (let [_ (reviewed!)
+                _ (settled!)
                 r (landing/land! p id {:dir (worktree-of cwd)})]
             (when-not (= :ok (:status r))
               (record-refusal! p id nil r))

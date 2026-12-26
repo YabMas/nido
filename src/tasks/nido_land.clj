@@ -370,18 +370,19 @@
     (unplaced cwd "whether its code obeys a declared design cannot be told")))
 
 (defn- slice-check
-  "Refuse a drain's slice that may not land yet — a slice it rests on has not landed, or its newest
-   review under its recipe version did not pass (`cws/slice-unlandable`) — before the push, where
-   `nido:land:record`'s append would refuse it only once main held it. Any other workstream passes."
+  "Refuse a drain's slice that may not land yet — a slice it rests on has not landed, its newest
+   review of its batch did not pass, or something else on it has not settled (`pipeline/slice-held`) —
+   before the push. Any other workstream passes."
   [_files cwd]
   (let [[project ws-id] (owner-of cwd)
-        why (some->> ws-id (cws/read-ws project) (cws/slice-unlandable project))]
+        why (some->> ws-id (pipeline/slice-held project))]
     (if why
       (do (println (str "land:check REFUSED · " (name (:reason why))))
           (println (str "  " (:message why)))
           (println "\nHow to clear it:")
           (println (str "  A slice lands from its own session by `bb nido:drain:land :slice " ws-id "`,\n"
-                        "  once every slice it rests on has landed and its newest review passed."))
+                        "  once every slice it rests on has landed, its newest review passed, and nothing\n"
+                        "  else on it is left to settle: its QA, its findings, a question on it."))
           1)
       0)))
 

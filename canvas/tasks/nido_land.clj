@@ -10,6 +10,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.control.release :as control-release]
             [canvas.coordinator.daemon.lifecycle :as daemon]
+            [canvas.coordinator.lane.drive :as pipeline]
             [canvas.design.footprint :as footprint]
             [canvas.tasks.nido-core :as nido-core]
             [canvas.tasks.nido-envision :as nido-envision]
@@ -30,7 +31,11 @@
    landed."
   (Operation check
     "The landing gate: every question, and a refusal from any is a refusal."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [pipeline/slice-held]}
+    (Claim the-landing-check-passes-no-slice-unsettled
+      "check refuses a drain's slice while lane-pipeline's slice-held says why it may not be landed, in those words, and the gate asks that again before its push: a slice whose QA fails, or that a finding or a question is raised on, after its landing was granted is not pushed."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation claims-check
     "Whether the fabric, read on the tree being landed, is clear for this change: every claim the
      change put at stake — its code or its text moved since it left main — is live there, judged at

@@ -65,6 +65,15 @@
      :delegates [standing/qa* standing/qa-yardstick ledger/current-span]})
   (Operation next-action "The stage to run next and the mode it runs in, or nil at a terminus."
     {:signature [:=> [:catn [:position :any] [:kind :keyword]] [:maybe :map]]})
+  (Operation unsettled
+    "What has not settled on the workstream placed at `position` — a review not passed, QA owed or
+     failed, findings or a question open — in words, or nil when nothing is left but its landing. The
+     one rule of when a workstream may be landed."
+    {:signature [:=> [:catn [:position [:maybe :map]]] [:maybe :string]]
+     :delegates [next-action]}
+    (Claim unsettled-is-the-one-landing-rule
+      "unsettled answers nil of a placed position only where the workstream is closed, or its next action is :land — or it is a refused landing whose review passed — and the QA reading the position carries is neither :owed nor :failed. Of any other it answers words naming what has not settled: a review not passed, QA not planned, not walked or failed, findings open, a question unanswered."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation amendment-owed
     "The stages the amendment of a goal still owes that goal's unit, in order, each with the live goal
      and the seqs it cites or supersedes, and no text."

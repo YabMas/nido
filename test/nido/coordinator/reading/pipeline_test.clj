@@ -400,3 +400,17 @@
 (deftest whether-a-landing-opens-a-pr-is-read-both-ways
   (doseq [[l lands?] [[:push-main false] [:pr-auto true] [:pr-squash true] [{:error :x} {:error :x}]]]
     (is (= lands? (reading/lands-pr? l) (landing/lands-pr? l)))))
+
+(deftest only-a-landing-position-with-its-qa-settled-has-nothing-unsettled
+  ;; [unsettled-is-the-one-landing-rule]
+  (let [landings #{:release-candidate :land-granted :slice-reviewed :slice-cleared :slice-autonomous :slice-landing}]
+    (doseq [at reading/positions]
+      (is (= (or (= :shipped at) (contains? landings at)) (nil? (reading/unsettled {:at at})))
+          (str at)))
+    (doseq [at landings, qa [{:state :failed} {:state :owed :surface :product} {:state :owed}]]
+      (is (re-find #"QA" (str (reading/unsettled {:at at :qa qa}))) (str at " " qa)))
+    (doseq [at landings, qa [{:state :off} {:state :not-applicable} {:state :passed}]]
+      (is (nil? (reading/unsettled {:at at :qa qa})))))
+  (testing "a refused landing waits on its review alone"
+    (is (nil? (reading/unsettled {:at :landing-refused :refusal {:review-passed? true}})))
+    (is (= "its review has not passed" (reading/unsettled {:at :landing-refused :refusal {:review-passed? false}})))))

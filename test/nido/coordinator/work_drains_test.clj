@@ -92,7 +92,7 @@
                          (is (= at (:at (pipeline/of :brian s))))
                          (let [r (work/drain :brian d)]
                            [(boolean (some #(= :land (:kind %)) (:needs r)))
-                            (boolean (some :lands? (:slices r)))
+                            (boolean (some #(= :person (:lands %)) (:slices r)))
                             (get-in r [:next :owner])]))]
               (reviews/review! :brian s :converged)
               (drain/clear-slice! :brian d s)
