@@ -686,6 +686,8 @@
             (tell! d {:state :catching-up :position (position e) :from from
                       :making? (not (.exists (whole-mark dir (:groups names))))})
             (reset! life {:id (str (random-uuid)) :engine e :server server :given given :parses parses :log-end log-end})
+            ;; at once: an upgrade waits to hear whether this release has what it goes on from
+            (write-status! d)
             (guarded d e [;; before the cut: whoever it cuts off asks again, and is told since when
                           #(tell! d {:halted-at (now-ms)})
                           #(serve/cut-off-all! server) #(parse/empty! parses)] #(follow! d e server %))

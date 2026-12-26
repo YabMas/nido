@@ -856,6 +856,8 @@
                   nido-core/adopt-live-sessions! (constantly [])
                   nido-core/not-the-cores        (constantly nil)
                   nido-core/ready-timeout-ms     0
+                  ;; the core of these goes on from its readings
+                  release/readings-refusal       (constantly nil)
                   nido-core/exit!                (fn [c] (reset! exited c))
                   supervisor/manager             (constantly :systemd)
                   supervisor/with-service        (fn [k f] (binding [sd/*unit* (str "nido-t-" (name k))] (f)))
@@ -877,7 +879,7 @@
                             #'nido-core/unreachable    (constantly nil)
                             #'nido-core/service-path   (constantly "/narrow/bin")})]
         (is (= 1 exit))
-        (is (re-find #"core upgrade REFUSED — .* — restored r1" out) out)
+        (is (re-find #"core upgrade REFUSED — .*did not both serve.* — restored r1" out) out)
         (is (str/ends-with? (str (release/current-release ps)) "/r1"))
         (doseq [k [:core :intake :dashboard]]
           (is (= (get orig k) (unit-text units k)) (str (name k) "'s unit is the one it ran under")))

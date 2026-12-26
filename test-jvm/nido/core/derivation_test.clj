@@ -818,6 +818,28 @@
           (commits! submit! "b" 1)
           (is (eventually #(empty? (left)))))))))
 
+(deftest whether-it-goes-on-from-its-store-is-said-once-it-is-opened
+  ;; an upgrade waits for it, so it is not held back as what is told later is
+  (with-core {:batch 5 :flush-positions 10 :status-ms 600000}
+    (fn [{:keys [home submit! start! stop!]}]
+      (commits! submit! "a" 3)
+      (let [prepare! #(derivation/prepare! {:home home :code (constantly @code)})
+            said #(:making? (derivation/status home) ::nothing)
+            {:keys [groups]} (prepare!)]
+        (start!)
+        (is (eventually #(false? (said))))
+        (stop!)
+        (doseq [f (.listFiles (io/file home "core" "readings"))] (io/delete-file f true))
+        (prepare!)
+        (doseq [end ["-wal" "-shm"]] (io/delete-file (io/file home "core" "readings-next" (str groups end)) true))
+        (spit (io/file home "core" "readings-next" groups) (apply str (repeat 5000 "not a store")))
+        (let [logged (atom [])]
+          (with-redefs [derivation/log! (fn [& xs] (swap! logged conj (apply print-str xs)))]
+            (start!)
+            (is (eventually #(true? (said))) "one that cannot be opened is made again")
+            (stop!))
+          (is (some #(re-find #"its store cannot be read.*not a database" %) @logged) "and the log says why"))))))
+
 (deftest a-start-takes-over-no-store-made-half
   (with-core {:batch 5 :flush-positions 10}
     (fn [{:keys [home store submit! start! derivation] :as c}]

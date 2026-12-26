@@ -900,6 +900,34 @@
   [ps commit]
   (some? (readings-prepared ps commit)))
 
+(defn- readings-refusal
+  "Why release `rev`, whose core serves, is not kept for want of the readings' store it was to go on
+   from, or nil once its engine says it goes on from it. Read of what that core's own process wrote, never
+   the one before it: that it makes a store anew, that it failed, or nothing within `timeout-ms`."
+  [{:keys [home release-file rev]} timeout-ms]
+  (let [read-edn #(try (edn/read-string (slurp %)) (catch Exception _ nil))
+        end (+ (System/currentTimeMillis) timeout-ms)]
+    (loop []
+      (let [{:keys [pid state making? failure]} (read-edn (io/file home "core" "derivation.edn"))
+            its-own? (and pid (= pid (:pid (read-edn release-file))))]
+        (cond
+          (and its-own? (= :failed state)) (str "release " rev " could not open the board's data: " (:why failure))
+          (and its-own? making?)           (str "release " rev " had to make the board's data again")
+          (and its-own? (false? making?))  nil
+          (< (System/currentTimeMillis) end) (do (Thread/sleep 200) (recur))
+          :else (str "release " rev " did not say within " (quot timeout-ms 1000) " s whether it has the board's data"))))))
+
+(defn- forget-readings!
+  "Have the readings' store named `groups` stand as ready no longer: it is deleted, and no commit is said
+   to have its stores made."
+  [ps groups]
+  ;; what says it is whole goes first: a kill on the way leaves none that says so of a store that is gone
+  (doseq [^java.io.File f (sort-by #(let [n (.getName ^java.io.File %)] (cond (str/ends-with? n ".whole") 0 (str/ends-with? n ".db") 1 :else 2))
+                                   (mapcat #(.listFiles (io/file (:core ps) %)) ["readings" "readings-next"]))
+          :when (str/starts-with? (.getName f) groups)]
+    (io/delete-file f true))
+  (io/delete-file (prepared-file ps) true))
+
 (defn- before-main?
   "Whether a JVM that exited 1 and wrote `err` was ended by the machine before the release's `-main` could
    tell: it did not start, memory or the disk ran out while the source loaded, or its libraries could
@@ -1540,12 +1568,15 @@
    than left on `new`. Answers the steps that did not come back, empty when the core serves as
    `old` again and :restore-others! answered nil. When the previous core is not started — there is
    none, or the store could not be converted back — its definition is still given back, through
-   :put-back-core!, so what the upgrade wrote does not outlive the restore."
-  [ps old new {:keys [stop! start! start-previous! put-back-core! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode? old-dashboard]}]
+   :put-back-core!, so what the upgrade wrote does not outlive the restore. `:forget` names the readings'
+   store the new release could not go on from, which is deleted once its core stopped. Whether the
+   previous one has its own is not asked: it makes it where it has none."
+  [ps old new {:keys [stop! start! start-previous! put-back-core! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode? old-dashboard forget]}]
   (let [failed (atom [])
         step!  (fn [what f] (try (f) true
                                  (catch Exception e (swap! failed conj (str what " failed: " (message e))) false)))]
     (step! "stopping the core" stop!)
+    (when forget (step! "deleting the board's data the release could not go on from" #(forget-readings! ps forget)))
     (let [decoded? (or (not decode?) (step! "converting the store back" #(decode-store! new)))]
       (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
       (if-not old
@@ -1605,8 +1636,12 @@
                     not. Run once the core serves.
      :restore-others! (fn []) put the intake host and the dashboard back on the previous release
                     after a restore, answering as :start-others! does.
-     :timeout-ms    how long a release has to bind the socket (default `upgrade-timeout-ms`)
-   The release is kept only when the core serves and :start-others! answers that both serve. Once
+     :readings      the name of the readings' store the new release goes on from (`make-readings!`);
+                    nil where the person goes without, and it is not asked for
+     :timeout-ms    how long a release has to bind the socket, and then to say that it goes on from
+                    that store (default `upgrade-timeout-ms`)
+   The release is kept only when the core serves, goes on from the store :readings names, and
+   :start-others! answers that both serve. Once
    the core has been stopped, every failure leads to the restore — a core that does not serve in
    time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! —
    and each restore step runs even when one before it threw, except that the previous core is not
@@ -1618,7 +1653,7 @@
    :preflight! that answers why — is
    {:refused why}, with current left on the release that ran and nothing stopped: nothing before
    the stop throws."
-  [{:keys [home rev stop! start! rebuild! start-others! timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]
+  [{:keys [home rev stop! start! rebuild! start-others! readings timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]
   (let [opts (assoc opts :timeout-ms timeout-ms)
         [ps old old-dashboard refused]
         (try (let [ps (paths (or home (nido-home)))] [ps (current-release ps) (dashboard-release ps) nil])
@@ -1627,6 +1662,9 @@
     (if (:refused plan)
       plan
       (let [{:keys [new rebuild?]} plan
+            ;; one that stands among the running release's stores is that release's too
+            shared?  (and readings (.exists (io/file (:core ps) "readings" (str readings ".whole"))))
+            without  (atom nil)
             stopped? (try (stop!) true (catch Exception e (message e)))
             logged   (.length ^java.io.File (core-log ps))]
         (if (string? stopped?)
@@ -1639,13 +1677,15 @@
                       (relink! (:dashboard ps) new)
                       (start!)
                       (if (serving? (assoc ps :rev rev) timeout-ms)
-                        (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: "))
+                        (or (when readings (reset! without (readings-refusal (assoc ps :rev rev) timeout-ms)))
+                            (some->> (start-others!) (str "release " rev " served, but the intake host and the dashboard did not both serve: ")))
                         (str "release " rev " did not bind the socket within " (quot timeout-ms 1000) "s"
                              (some->> (start-refusal ps logged) (str ": its "))))
                       (catch Exception e (str "release " rev ": " (message e))))]
             (if-not why
               {:live rev}
-              (let [failed (restore! ps old new opts (assoc plan :old-dashboard old-dashboard))
+              (let [failed (restore! ps old new opts (assoc plan :old-dashboard old-dashboard
+                                                                 :forget (when (and @without (not shared?)) readings)))
                     prev   (some-> old io/file .getName)]
                 (if (empty? failed)
                   {:restored prev :why why}

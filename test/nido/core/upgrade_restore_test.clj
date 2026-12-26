@@ -343,3 +343,46 @@
         (is (= 2 (first (run unit "bb nido:land"))))
         (is (= 0 (first (run unit "gh pr view 12"))) "a read runs"))
       (finally (fs/delete-tree dir)))))
+
+(deftest a-release-is-kept-only-once-it-goes-on-from-its-readings
+  (let [store "groups-1-aa.db"
+        file  (fn [ps & more] (apply io/file (:core ps) more))
+        put!  (fn [f v] (io/make-parents f) (spit f v))
+        ;; an upgrade to a core that writes `said` of its readings
+        run   (fn [said & {:keys [shared? overrides]}]
+                (let [{:keys [ps] :as h} (home! true) others (atom 0) started (atom []) restored (atom false)
+                      where (if shared? "readings" "readings-next")]
+                  (put! (file ps where store) "")
+                  (put! (file ps where (str store ".whole")) "")
+                  (put! (file ps "readings" "groups-1-bb.db") "")
+                  (release/readings-prepared! ps "c2")
+                  (put! (file ps "derivation.edn") (pr-str {:pid 1 :state :running :making? false}))
+                  (let [r (with-redefs [release/serving? (constantly true)]
+                            (upgrade! h restored
+                                      (merge {:readings store :timeout-ms 600
+                                              :start! (fn []
+                                                        (swap! started conj (fs/file-name (release/current-release ps)))
+                                                        (spit (:release-file ps) (pr-str {:rev "r2" :pid 2}))
+                                                        (when said (put! (file ps "derivation.edn") (pr-str (assoc said :pid 2)))))
+                                              ;; the one put back has none either, and is not asked
+                                              :start-previous! (fn []
+                                                                 (swap! started conj (fs/file-name (release/current-release ps)))
+                                                                 (spit (:release-file ps) (pr-str {:rev "r1" :pid 3}))
+                                                                 (put! (file ps "derivation.edn") (pr-str {:pid 3 :state :catching-up :making? true})))
+                                              :start-others! (fn [] (swap! others inc) nil)}
+                                             overrides)))]
+                    {:r r :others @others :started @started :stands? (release/readings-stand? ps store)
+                     :prepared? (release/readings-prepared? ps "c2") :old? (.exists (file ps "readings" "groups-1-bb.db"))})))
+        back  (fn [why] {:r {:restored "r1" :why why} :others 0 :started ["r2" "r1"] :stands? false :prepared? false :old? true})]
+    (testing "one that goes on from it is kept"
+      (is (= {:r {:live "r2"} :others 1 :started ["r2"] :stands? true :prepared? true :old? true}
+             (run {:state :catching-up :making? false}))))
+    (testing "one that does not is put back once, with why, and its store stands as ready no longer"
+      (is (= (back "release r2 had to make the board's data again") (run {:state :catching-up :making? true})))
+      (is (= (back "release r2 could not open the board's data: it broke") (run {:state :failed :failure {:why "it broke"}}))))
+    (testing "what the core before it wrote is not its word"
+      (is (= (back "release r2 did not say within 0 s whether it has the board's data") (run nil))))
+    (testing "a store that is the previous release's too is left to it"
+      (is (:stands? (run {:state :catching-up :making? true} :shared? true))))
+    (testing "where the person goes without, it is not asked"
+      (is (= {:live "r2"} (:r (run {:state :catching-up :making? true} :overrides {:readings nil})))))))

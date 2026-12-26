@@ -167,7 +167,8 @@
      the live link and the dashboard's own link at the release, start the core, and, once it serves
      in time, run the caller's :start-others! — the start of the intake host and the dashboard on
      what those links point at — so all three end on one release whatever a dashboard move left
-     the dashboard on. The release is kept only when the core serves and :start-others! answers that both serve;
+     the dashboard on. The release is kept only when the core serves, goes on from the readings'
+     store the caller names, and :start-others! answers that both serve;
      otherwise the core is stopped, the store converted back with the new release's :decode-store!
      when that release writes a later store format than the previous one, the previous release is
      linked back (its state rebuilt when the fold changed) and the dashboard's link put back on the
@@ -185,7 +186,10 @@
      the previous core with the caller's :start-previous! when given — as it ran before the
      upgrade, not as :start! writes it now. The options' :base
      and :tag, when given, are recorded in the release it installs."
-    {:signature [:=> [:catn [:opts :map]] :map]})
+    {:signature [:=> [:catn [:opts :map]] :map]}
+    (Claim a-release-without-its-readings-is-not-kept
+      "Where the caller names the readings' store a release goes on from, the release is kept only once its own core process says it goes on from a store that stands. One that makes it anew, fails to open it, or says neither within the time a release has to serve, is put back for that reason, and each reason is told apart. The store named then stands as ready no longer, unless it is the previous release's too. The previous release is started whether or not it has its own, so no upgrade goes back and forth between two releases."
+      {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation move-dashboard!
     "Move the dashboard alone onto a release of a checkout, or of the tree it is handed (install-release!) — what follows a Surface-only landing —
      keeping it there only once it serves: install the release, point the dashboard's previous
