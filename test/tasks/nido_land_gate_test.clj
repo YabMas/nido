@@ -256,11 +256,14 @@
         (is (= checks (count (filter #{:check} @events))))))))
 
 (deftest a-design-that-stopped-standing-during-the-suite-is-not-pushed
-  (let [wt     (repo!)
-        before (rev wt "main@origin")
-        {:keys [result]} (run-gate wt nil :ledger (constantly {:outcome :needs-work :cause :check-refused :words "w"}))]
-    (is (= :check-refused (:cause result)))
-    (is (= before (rev wt "main@origin")))))
+  ;; whichever landing it is: the working copy's, or a named revision, as the chat's Publish lands
+  (doseq [named? [false true]]
+    (let [wt     (repo!)
+          before (rev wt "main@origin")
+          {:keys [result]} (run-gate wt (when named? (rev wt "@-"))
+                                     :ledger (constantly {:outcome :needs-work :cause :check-refused :words "w"}))]
+      (is (= :check-refused (:cause result)))
+      (is (= before (rev wt "main@origin"))))))
 
 (deftest a-review-recorded-during-the-suite-is-read-before-the-push
   (doseq [[refuses? code] [[true 1] [false 0]]]

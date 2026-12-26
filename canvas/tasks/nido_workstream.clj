@@ -133,9 +133,9 @@
      core's :merge grant held. A landing handed to GitHub before is answered as landing/on-its-way
      answers it, with nothing reviewed, landed or recorded."
     {:signature [:=> [:catn [:opts :map]] :map]
-     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused! pipeline/slice-held]}
-    (Claim the-landing-verb-lands-no-slice-unsettled
-      "After its change is seen reviewed, and before it hands anything to lane-landing's land!, pr-land* refuses a drain's slice lane-pipeline's slice-held says may not be landed, whichever procedure its project lands by and whatever :merge grant it holds."
+     :delegates [workstream/own-pr nido-envision/review-first! landing/names-pr? landing/on-its-way landing/land! workstream/append-entry! workstream/append-landing-refused! pipeline/landing-held]}
+    (Claim the-landing-verb-lands-nothing-unsettled
+      "After its change is seen reviewed, and before it hands anything to lane-landing's land!, pr-land* refuses a workstream lane-pipeline's landing-held says may not be landed, in its words, whichever procedure its project lands by and whatever :merge grant it holds — recorded like every refusal it makes, and leaving the grant held."
       {:evidence "test" :kind "guarantee" :source "judged"}))
   (Operation bindings-cmd
     "bb nido:workstream:bindings — how many workstreams of each registered project the core has

@@ -1365,7 +1365,7 @@
               (slice-cmd! s "given-before" {:command :give-grant :grant :merge :by "person"})
               (let [out (with-out-str
                           (with-redefs-fn {#'land/owner-of (constantly [p s])}
-                            #(reset! code (#'land/slice-check nil "/wt"))))]
+                            #(reset! code (#'land/settled-check nil "/wt"))))]
                 (is (= 1 @code) "the landing check refuses it")
                 (is (re-find words out)))
               (doseq [names-pr? [true false]]
@@ -1500,7 +1500,7 @@
               (is (= :slice-landing (:at (pipeline/of p s))))
               (is (re-find #"Owed now: the landing granted on this slice" (conductor-told s))
                   "settled, it goes on under the same grant")
-              (is (nil? (pipeline/slice-held p s))))))))))
+              (is (nil? (pipeline/landing-held p s))))))))))
 
 (deftest a-walk-that-fails-or-cannot-be-done-ends-as-a-wait-somebody-hears-of
   ;; [a-held-slice-is-told-what-it-owes]

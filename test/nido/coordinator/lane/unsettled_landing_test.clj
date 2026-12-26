@@ -1,0 +1,147 @@
+(ns nido.coordinator.lane.unsettled-landing-test
+  "[landing-held-by-the-one-rule], for a workstream that is no drain's slice: what is raised on it after its
+   Land was pressed stops the landing just before it hands over or pushes anything, in words, and the
+   landing goes on under the same Land once that has settled."
+  (:require
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is testing use-fixtures]]
+   [nido.coordinator.lane.findings :as findings]
+   [nido.coordinator.lane.landing :as landing]
+   [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.record.qa-test :as qt]
+   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.workstream :as ws]
+   [nido.coordinator.work.core :as wcore]
+   [nido.core.buffer :as buffer]
+   [nido.core.client :as client]
+   [nido.platform.project :as project]
+   [nido.review.cwd :as rcwd]
+   [nido.session.change :as change]
+   [nido.test.old-records :as old-records]
+   [nido.test.reviews :as reviews]
+   [tasks.nido-envision :as envision]
+   [tasks.nido-land :as land]
+   [tasks.nido-owed :as owed]
+   [tasks.nido-workstream :as task]))
+
+(use-fixtures :each old-records/writes-old-records)
+
+(def ^:private passing [["open" :pass] ["check" :pass]])
+
+(def ^:private raised
+  "What may be raised on a candidate its Land was pressed for, by where it places it: [what the refusal
+   names, (fn [add! plan]) raising it, (fn [id add! plan raised]) settling it]."
+  {:qa-failed     [#"QA failed"
+                   (fn [add! q] (add! :qa-walk (qt/walk q [["open" :pass] ["check" :fail]])))
+                   (fn [_ add! q _] (add! :qa-walk (qt/walk q passing)))]
+   :findings-open [#"findings are open"
+                   (fn [add! _] (add! :findings {:format :findings :round 1 :items [{:id "f1" :summary "off" :severity :tweak}]}))
+                   (fn [id add! q _]
+                     (findings/resolve! :brian id ["f1"] "abcdef1")
+                     (when (seq (ws/entries-of :brian id :pr-opened)) ; the pull request takes the repair, as it is directed to
+                       (add! :pr-opened {:format :pr-opened :design {:seq 4} :url "https://github.com/o/r/pull/1" :title "t"}))
+                     (reviews/review! :brian id :converged)
+                     (add! :qa-walk (qt/walk q passing)))]
+   :blocked       [#"question"
+                   (fn [add! _] (add! :blocker {:format :blocker :summary "s" :after "a" :needs "Which one?"}))
+                   (fn [_ add! _ n] (add! :blocker-answered {:format :blocker-answered :blocker-seq n :summary "the first"}))]})
+
+(defn- pressed-candidate!
+  "A release candidate under landing `l` whose Land the person pressed: [id add! plan]. `activated?`
+   whether nido's recipe runs on it."
+  [l activated?]
+  (let [[id add!] (qt/ledger)
+        d (qt/designed! add!)
+        _ (when activated? (add! :activated {:format :activated :by :nido}))]
+    (add! :implementation-completed {:format :implementation-completed :design {:seq d} :summary "done" :artifacts []})
+    (when (= :pr-auto l)
+      (add! :pr-opened {:format :pr-opened :design {:seq d} :url "https://github.com/o/r/pull/1" :title "t"})
+      (ws/add-ref! :brian id {:adapter :github :id "o/r#1"}))
+    (reviews/review! :brian id :converged)
+    (let [q (add! :qa-plan (qt/product-plan d))]
+      (add! :qa-walk (qt/walk q passing))
+      (is (= :release-candidate (:at (pipeline/of :brian id))))
+      (wcore/act! :brian id {:command :give-grant :grant :merge :by "person"})
+      [id add! q])))
+
+(defn- pr-land!
+  "What the landing verb run for `id` answers, or the words it refuses in; `calls` counts what it handed over."
+  [id calls]
+  (with-redefs [rcwd/project+ws-from-cwd (constantly [:brian id])
+                ws/turn-ws               (constantly nil)
+                landing/on-its-way       (constantly nil)
+                landing/land!            (fn [& _] (swap! calls inc) {:status :ok :via :auto :pr "o/r#1"})
+                envision/review-first!   (constantly nil)
+                change/arc-tip           (constantly "abc")]
+    (try (:status (task/pr-land* {})) (catch clojure.lang.ExceptionInfo e (ex-message e)))))
+
+(defn- last-look
+  "How the landing check's last look before the push ends the attempt for `id`, or nil when it passes.
+   The design stands, so only what is unsettled can refuse."
+  [id]
+  (let [real standing/of-design]
+    (with-redefs-fn {#'land/owner-of      (constantly [:brian id])
+                     #'standing/of-design (fn [& args] (assoc (apply real args) :cleared? true))}
+      #(#'land/ledger-check "/wt"))))
+
+(defn- granted? [id] (contains? (:grants (wcore/state :brian id)) :merge))
+
+(defn- conductor-told [id]
+  (let [state (wcore/state :brian id)]
+    (buffer/brief (client/ws-key :brian id) state [] (assoc (owed/owed :brian id) :project :brian :ws-id id))))
+
+(defn- landing-on [l f]
+  (qt/with-tmp
+    (fn [_]
+      (with-redefs [project/qa (constantly :browser) project/landing (constantly l)] (f)))))
+
+(deftest what-is-raised-after-the-press-stops-the-landing-and-it-goes-on-once-settled
+  ;; [landing-held-by-the-one-rule]
+  (doseq [l [:push-main :pr-auto], [at [words raise! settle!]] raised]
+    (testing (str l " " at)
+      (landing-on l
+        (fn []
+          (let [[id add! q] (pressed-candidate! l true)
+                n     (raise! add! q)
+                calls (atom 0)]
+            (is (= at (:at (pipeline/of :brian id))))
+            (let [{:keys [outcome cause] :as look} (last-look id)]
+              (is (= [:needs-work :check-refused] [outcome cause]) "the change needs work, and was not interrupted")
+              (is (re-find words (str (:words look))) "in its own words"))
+            (is (re-find words (str (pr-land! id calls))))
+            (is (zero? @calls) "nothing was handed over")
+            (is (re-find words (str (:words (last (ws/entries-of :brian id :landing))))) "the refusal is recorded")
+            (is (granted? id) "the person's press stands")
+            (is (re-find #"Owed" (conductor-told id)))
+            (settle! id add! q n)
+            (testing "settled"
+              (is (= [:landing-refused :clear-refusal] ((juxt :at (comp :stage :next)) (pipeline/of :brian id))))
+              (is (re-find #"nido:workstream:pr:land` again" (conductor-told id)) "its unit is directed to land again")
+              (is (re-find #"Their Land still stands" (conductor-told id)) "with no second press")
+              (is (nil? (last-look id)))
+              (is (= :ok (pr-land! id calls)))
+              (is (= 1 @calls)))))))))
+
+(deftest a-workstream-nidos-recipe-does-not-run-on-owes-none-of-it
+  ;; [landing-held-by-the-one-rule]: a session landing by hand records nothing, which is not unsettled
+  (doseq [l [:push-main :pr-auto]]
+    (landing-on l
+      (fn []
+        (let [[id add! q] (pressed-candidate! l false)
+              calls (atom 0)]
+          ((second (raised :qa-failed)) add! q)
+          (is (nil? (pipeline/landing-held :brian id)))
+          (is (nil? (last-look id)))
+          (is (= :ok (pr-land! id calls))))
+        (let [[bare] (qt/ledger)]
+          (is (nil? (pipeline/landing-held :brian bare)) "one with nothing recorded at all"))
+        (is (nil? (with-redefs-fn {#'land/owner-of (constantly nil)} #(#'land/ledger-check "/wt")))
+            "and a change of no workstream")))))
+
+(deftest an-activated-workstream-that-never-reached-a-candidate-does-not-land
+  (landing-on :push-main
+    (fn []
+      (let [[id add!] (qt/ledger)]
+        (qt/designed! add!)
+        (add! :activated {:format :activated :by :nido})
+        (is (str/includes? (:message (pipeline/landing-held :brian id)) "its review has not passed"))))))

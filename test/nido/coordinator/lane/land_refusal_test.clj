@@ -307,6 +307,23 @@
           (is (= :posted (:decision (work/resolve-gate! :brian id :send-back nil))))
           (is (re-find #"Send it back for rework" (:text (last (:chat (wcore/state :brian id)))))))))))
 
+(deftest try-again-starts-no-landing-while-something-is-left-unsettled
+  ;; [landing-held-by-the-one-rule]: what was raised is answered first, and the press is not spent
+  (with-board
+    (fn [_]
+      (let [[id] (fixture/candidate!)]
+        (grant! id)
+        (refuse! id "one") (refuse! id "two") (refuse! id "three")
+        (let [at (get-in (row id) [:position :placed-by])
+              n  (count (ws/entries-of :brian id :landing))]
+          (ws/append-entry! :brian id {:kind :findings}
+                            (pr-str {:format :findings :round 1 :items [{:id "f1" :summary "off" :severity :tweak}]}))
+          (is (= :findings-open (:at (p/of :brian id))))
+          (is (not (contains? (offers id) :try-again)) "it is not offered")
+          (is (= :core-refused (:decision (work/resolve-gate! :brian id :try-again {:seq at}))))
+          (is (= n (count (ws/entries-of :brian id :landing))) "and starts nothing")
+          (is (contains? (:grants (wcore/state :brian id)) :merge) "the Land still stands"))))))
+
 (deftest a-try-again-whose-notice-committed-nothing-still-wakes-the-conductor
   (with-board
     (fn [_]

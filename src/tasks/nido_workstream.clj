@@ -1086,7 +1086,7 @@
    cannot be read; for a workstream that records no PR it is not read, land! refusing it as having
    nothing to land. Before that commit is read the change is reviewed as it is, when no review has
    seen it so (`nido-envision/review-first!`), and a review that does not end clear lands nothing;
-   nor does a drain's slice on which something has not settled (`pipeline/slice-held`). A
+   nor does a workstream on which something has not settled (`pipeline/landing-held`). A
    :push-main landing takes no :pr and is reviewed first here too: then the change of the unit in
    this worktree is put in the landing queue, where nido lands it.
    A directory in no session's workstream is refused, and so, in a turn the core runs, is one that
@@ -1127,7 +1127,7 @@
                       (throw (ex-info (str refused " — " way-out) {:reason :unreviewed :ws-id id}))))
         ;; read after the review, whose outcome is one of the things that must have settled
         settled!  (fn []
-                    (when-let [{:keys [message reason]} (pipeline/slice-held p id)]
+                    (when-let [{:keys [message reason]} (pipeline/landing-held p id)]
                       (throw (ex-info message {:reason reason :ws-id id}))))]
     ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
     ;; so it is recorded in the words it is answered in before it leaves.

@@ -722,14 +722,27 @@
   slice-held
   "Why drain slice `ws-id` may not be landed now, as {:reason :message}, or nil when it may, and nil
    for a workstream that is no slice: `ws/slice-unlandable` while what it rests on or its review of its
-   batch holds it, else :unsettled, saying what `reading/unsettled` says of where it stands. What every
-   landing of a slice is given and run on: lane-drain's, by the person or by nido, the landing
-   verb's and the landing check's."
+   batch holds it, else :unsettled, saying what `reading/unsettled` says of where it stands."
   [project ws-id]
   (let [w (ws/read-ws project ws-id)]
     (when (and w (drain/slice? w))
       (or (ws/slice-unlandable project w)
           (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
+  landing-held
+  "Why workstream `ws-id` may not be landed now, as {:reason :message}, or nil when it may: a drain's
+   slice as `slice-held` says, any other one nido's recipe runs on (`reading/activated?`) as
+   `reading/unsettled` says of where it stands. A workstream the recipe does not run on is held by
+   nothing here: it owes none of what the recipe asks, so having recorded none of it is not
+   unsettled. What every landing is run on: lane-drain's, by the person or by nido, the landing
+   verb's and the landing check's."
+  [project ws-id]
+  (when-let [w (ws/read-ws project ws-id)]
+    (if (drain/slice? w)
+      (slice-held project ws-id)
+      (when (reading/activated? (of-record w))
+        (some->> (reading/unsettled (of project ws-id)) (unsettled-refusal ws-id "land"))))))
 
 ;; ── What every surface shows ───────────────────────────────────────────────
 

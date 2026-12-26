@@ -27,6 +27,7 @@
    [tasks.nido-core :as nido-core]
    [tasks.nido-design :as nido-design]
    [tasks.nido-envision :as nido-envision]
+   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.platform.clutch :as clutch]
@@ -369,20 +370,25 @@
                          2)))
     (unplaced cwd "whether its code obeys a declared design cannot be told")))
 
-(defn- slice-check
-  "Refuse a drain's slice that may not land yet — a slice it rests on has not landed, its newest
-   review of its batch did not pass, or something else on it has not settled (`pipeline/slice-held`) —
-   before the push. Any other workstream passes."
+(defn- settled-check
+  "Refuse a workstream on which something has not settled (`pipeline/landing-held`) before the push: a
+   question or findings raised since its Land was pressed, QA owed or failed, or — for a drain's slice — a
+   slice it rests on that has not landed. A change of no workstream, or of one nido's recipe does not
+   run on, owes none of it and passes."
   [_files cwd]
   (let [[project ws-id] (owner-of cwd)
-        why (some->> ws-id (pipeline/slice-held project))]
+        why   (some->> ws-id (pipeline/landing-held project))
+        slice? (when why (some-> (cws/read-ws project ws-id) drain/slice?))]
     (if why
       (do (println (str "land:check REFUSED · " (name (:reason why))))
           (println (str "  " (:message why)))
           (println "\nHow to clear it:")
-          (println (str "  A slice lands from its own session by `bb nido:drain:land :slice " ws-id "`,\n"
-                        "  once every slice it rests on has landed, its newest review passed, and nothing\n"
-                        "  else on it is left to settle: its QA, its findings, a question on it."))
+          (if slice?
+            (println (str "  A slice lands from its own session by `bb nido:drain:land :slice " ws-id "`,\n"
+                          "  once every slice it rests on has landed, its newest review passed, and nothing\n"
+                          "  else on it is left to settle: its QA, its findings, a question on it."))
+            (println (str "  Settle that, then land again: a Land already pressed still stands.\n"
+                          "  `bb nido:owed` in its worktree says what is owed now.")))
           1)
       0)))
 
@@ -828,7 +834,7 @@
         files (or (lifecycle/worktree-from-cwd given) given)
         ws    (if-let [w (some-> (:ws-cwd opts) str)] (or (lifecycle/worktree-from-cwd w) w) files)
         ask?  (not= "false" (str (:ask opts)))
-        others {:standing standing-check :structure structure-check :slice slice-check}]
+        others {:standing standing-check :structure structure-check :settled settled-check}]
     (if-let [file (some-> (:report opts) str)]
       (let [read-one (fn [[k f]]
                        (binding [*found* (atom {})]
@@ -1670,12 +1676,12 @@
 
 (defn- ledger-check
   "The part of the landing check its workstream's ledger alone answers — whether the design stands
-   and a slice may land — read in this process for `cwd`'s workstream: nil, or how it ends the
+   and nothing on it is left unsettled — read in this process for `cwd`'s workstream: nil, or how it ends the
    attempt."
   [cwd]
   (let [ws   (or (lifecycle/worktree-from-cwd cwd) cwd)
         code (volatile! 0)
-        out  (with-out-str (vreset! code (max (standing-check ws ws) (slice-check ws ws))))]
+        out  (with-out-str (vreset! code (max (standing-check ws ws) (settled-check ws ws))))]
     (case (int @code)
       0 nil
       1 (needs-work :check-refused out)

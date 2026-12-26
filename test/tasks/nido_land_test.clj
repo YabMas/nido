@@ -853,7 +853,7 @@
                (edn/read-string (slurp f)))
         answer (fn [report] (#'land/check-answer {:exit 1 :report report}))]
     (let [report (dies {:cleared? false})]
-      (is (= [[:standing 1] [:structure 0] [:slice 0]] (map (juxt :check :code) (:checks report))))
+      (is (= [[:standing 1] [:structure 0] [:settled 0]] (map (juxt :check :code) (:checks report))))
       (is (str/includes? (:words report) "land:check REFUSED"))
       (is (= [:needs-work :check-refused] ((juxt :outcome :cause) (answer report)))))
     (let [report (dies stands)]
@@ -1331,11 +1331,11 @@
     (is (str/includes? out "could not be read on this tree: the liveness reading did not finish"))))
 
 (deftest a-slice-that-may-not-land-is-refused-before-the-push
-  (with-redefs [pipeline/slice-held (fn [_ id] {:reason :rests-unlanded :message (str id " rests on plans not yet landed: 3")})]
+  (with-redefs [pipeline/landing-held (fn [_ id] {:reason :rests-unlanded :message (str id " rests on plans not yet landed: 3")})]
     (let [[code out] (run {:session? true})]
       (is (= 1 code))
       (is (str/includes? out "land:check REFUSED · rests-unlanded"))))
-  (with-redefs [pipeline/slice-held (constantly nil)]
+  (with-redefs [pipeline/landing-held (constantly nil)]
     (is (= 0 (first (run {:session? true}))) "a landable slice, or no slice, passes")))
 
 ;; ── clearance-needs-confirmed-premises, at the landing ──────────────────────
