@@ -147,10 +147,10 @@
         (is (= [1 2 3] (map :pos (log/read-from ro 0))))
         (is (= :read-only (:rule (:failed (log/append! ro [{:op :retract :rel :unit :key ["a"]}])))))
         (log/close! ro)))
-    (testing "the log's database holds the log and nothing derived from it"
+    (testing "the log's database holds the log, blobs its rows name, and nothing derived from them"
       (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))
                   rs (.executeQuery (.createStatement c) "SELECT name FROM sqlite_master WHERE type = 'table'")]
-        (is (= #{"murmur_tx" "murmur_change"}
+        (is (= #{"murmur_tx" "murmur_change" "murmur_blob"}
                (loop [acc #{}] (if (.next rs) (recur (conj acc (.getString rs 1))) acc))))))
     (testing "a blob store keeps bytes as files named by their digest"
       (is (.isDirectory (File. (str dir "/blobs")))))))
@@ -208,6 +208,93 @@
         (let [lg (log/open (str dir "/home/core/log.db") checked {:read-only true :blobs bs})]
           (is (= [1] (map :pos (log/read-from lg 0))) "what a bulk log wrote is there once it is closed")
           (log/close! lg))))))
+
+(defn- in-table!
+  "Commit the text `s` as a blob of the log's database at `path`, as a writer would; its digest."
+  [path s]
+  (let [bs (.getBytes ^String s "UTF-8")
+        d (blob/put! (blob/memory) bs)]
+    (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))
+                st (.prepareStatement c "INSERT INTO murmur_blob (digest, bytes) VALUES (?, ?)")]
+      (.setString st 1 d) (.setBytes st 2 bs) (.executeUpdate st))
+    d))
+
+(defn- text [lg d] (some-> ^bytes (blob/fetch (:blobs lg) d) (String. "UTF-8")))
+
+(deftest a-blob-the-log-s-database-keeps-is-found-as-one-in-the-folder-is
+  (let [dir (tmp-dir) path (str dir "/log.db")
+        folder (blob/directory (str dir "/blobs"))
+        lg (log/open path checked {:blobs folder})
+        ro (log/open path checked {:blobs folder :read-only true})
+        filed (blob/put! (:blobs lg) (.getBytes "in the folder" "UTF-8"))
+        kept (in-table! path "in the database")
+        none (in-table! path "")
+        absent (apply str (repeat 64 "0"))]
+    (testing "by the log's writer and by one that only reads, from any thread"
+      (doseq [l [lg ro]]
+        (is (= ["in the folder" "in the database" "" nil] (map #(text l %) [filed kept none absent])))
+        (is (= #{"in the folder" "in the database"} (set (map deref (for [i (range 40)] (future (text l (if (even? i) filed kept))))))))))
+    (testing "and nothing that is not a digest is"
+      (is (= [nil nil] [(blob/fetch (:blobs lg) nil) (blob/fetch (:blobs lg) "../log.db")])))
+    (testing "a put goes to the folder"
+      (is (= "in the folder" (String. ^bytes (blob/fetch folder filed) "UTF-8")))
+      (is (nil? (blob/fetch folder kept))))
+    (testing "a row naming either is accepted, and one naming neither refused"
+      (is (= {:ok 1} (log/append! lg [{:op :assert :rel :doc :key [1] :row {:body filed}}
+                                      {:op :assert :rel :doc :key [2] :row {:body kept}}])))
+      (is (= :blob-missing (:rule (:failed (log/append! lg [{:op :assert :rel :doc :key [3] :row {:body absent}}]))))))
+    (testing "without waiting for a transaction another connection holds open"
+      (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))]
+        (.setAutoCommit c false)
+        (.executeUpdate (.createStatement c) "DELETE FROM murmur_blob")
+        (is (= "in the database" (deref (future (text lg kept)) 2000 :waited)))
+        (.rollback c)))
+    (log/close! ro)
+    (log/close! lg)))
+
+(deftest a-log-whose-writer-made-no-table-for-blobs-reads-from-the-folder
+  (let [dir (tmp-dir) path (str dir "/log.db")
+        folder (blob/directory (str dir "/blobs"))
+        d (blob/put! folder (.getBytes "a body" "UTF-8"))
+        exec (fn [sql] (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))]
+                         (.executeUpdate (.createStatement c) sql)))]
+    (log/close! (log/open path checked {:blobs folder}))
+    (exec "DROP TABLE murmur_blob")
+    (let [ro (log/open path checked {:blobs folder :read-only true})]
+      (is (= "a body" (text ro d)))
+      (testing "and finds one there once a later writer has made it"
+        (log/close! (log/open path checked {:blobs folder}))
+        (is (= "kept" (text ro (in-table! path "kept")))))
+      (log/close! ro))))
+
+(deftest a-log-of-a-newer-format-is-refused-untouched
+  (let [dir (tmp-dir) path (str dir "/log.db")
+        exec (fn [sql] (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))]
+                         (.executeUpdate (.createStatement c) sql)))
+        asked (fn [sql] (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))
+                                    rs (.executeQuery (.createStatement c) sql)]
+                          (loop [acc []] (if (.next rs) (recur (conj acc (.getString rs 1))) acc))))
+        rows [{:op :assert :rel :unit :key ["a"] :row {:closed false}}]]
+    (let [lg (log/open path checked)]
+      (is (= {:ok 1} (log/append! lg rows)))
+      (log/close! lg))
+    (is (= ["0"] (asked "PRAGMA user_version")) "opening a log and appending to it leave its format as it was")
+    (testing "the format that keeps blobs beside their rows is read"
+      (exec "PRAGMA user_version = 1")
+      (doseq [opts [{} {:read-only true}]]
+        (let [lg (log/open path checked opts)]
+          (is (= [1] (map :pos (log/read-from lg 0))))
+          (log/close! lg)))
+      (is (= ["1"] (asked "PRAGMA user_version"))))
+    (testing "a later one is not, by a writer or a reader, and nothing is made in its database"
+      (exec "DROP TABLE murmur_blob")
+      (exec "PRAGMA user_version = 2")
+      (doseq [opts [{} {:read-only true}]
+              :let [e (try (log/open path checked opts) nil (catch clojure.lang.ExceptionInfo e e))]]
+        (is (= {:murmur/rule :newer-format :format 2 :reads 1} (ex-data e)))
+        (is (re-find #"format 2, written by a newer release; this release reads formats up to 1\. Start the release that wrote it, or a newer one"
+                     (str (ex-message e)))))
+      (is (= ["murmur_change" "murmur_tx"] (asked "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"))))))
 
 (deftest netting-a-transaction-by-key
   (let [before {:unit {["a"] {:s "a" :closed false}}}

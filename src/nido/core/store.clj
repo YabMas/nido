@@ -1,6 +1,6 @@
 (ns nido.core.store
-  "Where committed state lives: the clutch's Murmur log (`murmur.db`) and its blob store (`blobs/`)
-   beside the path the core names its store by (`<home>/core/core.db`), and what control keeps
+  "Where committed state lives: the clutch's Murmur log (`murmur.db`) and its blob store (`blobs/`,
+   read behind the blobs the log's own database keeps) beside the path the core names its store by (`<home>/core/core.db`), and what control keeps
    (`control.db`). HIDES the log's layout, the states read from it, and what control keeps.
 
    The log is the one truth. Every committed command is one transaction of facts, translated from
@@ -68,6 +68,12 @@
 ;; from the source by `nido.core.release`, which refuses an upgrade onto a later format before
 ;; anything stops unless the new release declares this true. Nothing converts the Murmur log back.
 (def converts-back? false)
+
+;; The latest on-disk format this release reads a store in, read from the source by
+;; `nido.core.release` of a later release, which goes live over this one only while this one could
+;; be put back on what it writes: 3 keeps small blobs in the log's own database, which this release
+;; finds there and writes none of.
+(def reads-format 3)
 
 ;; ── where it lies ────────────────────────────────────────────────────────────
 
@@ -391,11 +397,11 @@
             (throw (ex-info (str "no core store at " path ": the core has never run here")
                             {:refused :no-store :store (str path)})))
         v (vocabulary)
-        blobs (blob/directory (str dir "/blobs") {:root home})
-        log (mlog/open (str dir "/murmur.db") v (cond-> {:blobs blobs} read-only? (assoc :read-only true)))
+        log (mlog/open (str dir "/murmur.db") v (cond-> {:blobs (blob/directory (str dir "/blobs") {:root home})}
+                                                  read-only? (assoc :read-only true)))
         conn (try (control-conn dir read-only?) (catch Throwable t (mlog/close! log) (throw t)))]
     (try
-      (let [store {:path (str path) :home home :dir dir :vocab v :blobs blobs :log log :control conn
+      (let [store {:path (str path) :home home :dir dir :vocab v :blobs (:blobs log) :log log :control conn
                    ;; AccountingRows are read on a connection of their own, under a lock of their
                    ;; own: a read never waits on a commit, nor a commit on a read
                    :accounting-reads (when-not read-only? (control-reads dir)) :read-lock (Object.)
@@ -454,9 +460,8 @@
                 (throw (ex-info (str "no core store at " path ": the core has never run here")
                                 {:refused :no-store :store (str path)})))
         v     (vocabulary)
-        blobs (blob/directory (str dir "/blobs") {:root home})
-        log   (mlog/open (str dir "/murmur.db") v {:blobs blobs :read-only true})
-        store {:home home :vocab v :blobs blobs :rehome (clutch/rehomer)}]
+        log   (mlog/open (str dir "/murmur.db") v {:blobs (blob/directory (str dir "/blobs") {:root home}) :read-only true})
+        store {:home home :vocab v :blobs (:blobs log) :rehome (clutch/rehomer)}]
     (try
       (binding [fold/*fetch* (fetcher store)]
         (:out (reduce (fn [{:keys [accs out] :as m} {:keys [changes]}]

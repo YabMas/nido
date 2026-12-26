@@ -238,13 +238,14 @@
       (is (nil? (store/attempt s "ws" "u1")) "a failed up keeps nothing in control: the conductor retries it")
       (finally (writer/stop! w) (store/close s)))))
 
-(defn- checkout [dir domain & [store-format converts-back?]]
+(defn- checkout [dir domain & [store-format converts-back? reads-format]]
   (io/make-parents (io/file dir "src/nido/core/domain.clj"))
   (spit (io/file dir "src/nido/core/domain.clj") domain)
   (when store-format
     (spit (io/file dir "src/nido/core/store.clj")
           (str "(ns nido.core.store)\n\n(def format-version " store-format ")\n"
-               (when converts-back? "\n(def converts-back? true)\n"))))
+               (when converts-back? "\n(def converts-back? true)\n")
+               (when reads-format (str "\n(def reads-format " reads-format ")\n")))))
   (spit (io/file dir "deps.edn") "{}")
   dir)
 
@@ -321,6 +322,25 @@
                                  :decode-store! #(swap! decoded conj %)))
         (is (empty? @decoded))))))
 
+
+(deftest an-upgrade-asks-whether-the-release-it-would-go-back-to-reads-what-it-writes
+  (let [over (fn [old-reads new-format]
+               (let [home (tmp) ps (release/paths home) decoded (atom [])
+                     opts {:home home :stop! (fn []) :start! (fn []) :rebuild! (fn [_])
+                           :start-others! (constantly nil) :restore-others! (constantly nil) :timeout-ms 200
+                           :decode-store! #(swap! decoded conj %)}]
+                 (with-redefs [release/serving? (fn [_ _] (.endsWith (str (release/current-release ps)) "r1"))]
+                   (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" 2 false old-reads) :rev "r1"))
+                   (assoc (release/upgrade! (assoc opts :from-dir (checkout (tmp) "fold 1" new-format) :rev "bad"))
+                          :decoded @decoded :live (.getName (io/file (release/current-release ps)))))))]
+    (testing "one that reads it is put back on the store as it stands, nothing converted"
+      (is (= {:restored "r1" :decoded [] :live "r1"} (select-keys (over 3 3) [:restored :refused :decoded :live]))))
+    (testing "one that says nothing reads only what it writes: refused before anything stops"
+      (let [r (over nil 3)]
+        (is (re-find #"writes store format 3 over format 2" (str (:refused r))))
+        (is (= {:decoded [] :live "r1"} (select-keys r [:restored :decoded :live])))))
+    (testing "and so is a format later than the latest it reads"
+      (is (:refused (over 3 4))))))
 
 (deftest a-release-records-the-main-commit-it-contains
   (let [ps (release/paths (tmp))]

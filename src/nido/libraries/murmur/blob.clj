@@ -9,7 +9,8 @@
    bytes, so reading one is pure and storing the same bytes twice is a no-op.
 
    A blob store is a map of capabilities — `{:put … :fetch … :has? …}` — whose two
-   implementations are a directory and memory."
+   implementations are a directory and memory. A log kept in SQLite reads the one it is given
+   behind the blobs its own database keeps (`nido.libraries.murmur.log/open`)."
   (:import (java.io File)
            (java.nio.channels FileChannel)
            (java.nio.file Files OpenOption StandardCopyOption StandardOpenOption)

@@ -9,8 +9,9 @@
    database whatever order their maps and sets were built in and whatever types their numbers are,
    and every value reads back equal to the one written; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
    transaction, so a reader in this process or another JVM sees whole transactions only. The log's
-   database holds the log and nothing derived from it; the one index it keeps, on a change's
-   relation and key, is SQLite's own index over those rows.
+   database holds the log, blobs its rows name (`murmur_blob`, by digest) and nothing derived from
+   either; the one index it keeps, on a change's relation and key, is SQLite's own index over those
+   rows.
 
    Appending parses every change against the vocabulary's base declarations: the relation is
    declared, the key has one value per key attribute, every attribute is declared and of its
@@ -161,9 +162,63 @@
                 (.setProperty "open_mode" (if read-only? "1" "6")))]
     (DriverManager/getConnection (str "jdbc:sqlite:" path) props)))
 
+(defn- kept-blobs
+  "The blobs the log's database at `path` keeps in its table murmur_blob: `{:fetch :holds? :close}`,
+   by digest. Read on a connection of its own, so finding a blob never waits on an append, and an
+   append never on it. A database whose writer made no such table yet holds none, and is looked at
+   again each time until it has one: its writer may be a release that makes it later. A blob found
+   here is as durable as the log's own transactions — a commit is seen by another connection only
+   once it is forced."
+  [path]
+  (let [conn (sqlite-connection path true)
+        lock (Object.)
+        table? (volatile! false)
+        look (fn [columns d answer]
+               (locking lock
+                 (when (and (string? d)
+                            (or @table?
+                                (with-open [st (.createStatement conn)
+                                            rs (.executeQuery st "SELECT 1 FROM sqlite_master WHERE name = 'murmur_blob'")]
+                                  (vreset! table? (.next rs)))))
+                   (with-open [st (.prepareStatement conn (str "SELECT " columns " FROM murmur_blob WHERE digest = ?"))]
+                     (.setString st 1 d)
+                     (with-open [rs (.executeQuery st)] (when (.next rs) (answer rs)))))))]
+    ;; SQLite answers an empty blob as null
+    {:fetch  (fn [d] (look "bytes" d (fn [^ResultSet rs] (or (.getBytes rs 1) (byte-array 0)))))
+     :holds? (fn [d] (boolean (look "1" d (constantly true))))
+     :close  (fn [] (locking lock (.close conn)))}))
+
+(defn- with-kept
+  "The blob store `blobs` read behind the blobs the log's own database keeps (`kept-blobs`): a blob
+   is looked for there first, then in `blobs`, and held when either holds it. A put goes to `blobs`."
+  [{:keys [fetch has?] :as blobs} kept]
+  (assoc blobs
+         :fetch (fn [d] (or ((:fetch kept) d) (fetch d)))
+         :has?  (fn [d] (or ((:holds? kept) d) (has? d)))))
+
+(def ^:private format-read
+  "The newest format of a log's database this code reads. SQLite keeps the number in the file's
+   header (`user_version`): 0 in a database nothing set it in, 1 in one that keeps blobs beside the
+   rows naming them. Nothing here writes it."
+  1)
+
+(defn- refuse-newer!
+  "Close `conn` and throw when the database at `path` is of a format newer than this code reads."
+  [^Connection conn path]
+  (let [n (with-open [st (.createStatement conn)
+                      rs (.executeQuery st "PRAGMA user_version")]
+            (.next rs)
+            (.getLong rs 1))]
+    (when (< format-read n)
+      (.close conn)
+      (throw (ex-info (str path " is a log of format " n ", written by a newer release; this release reads formats up to "
+                           format-read ". Start the release that wrote it, or a newer one")
+                      {:murmur/rule :newer-format :format n :reads format-read})))))
+
 (defn- sqlite-storage [path read-only? bulk?]
   (let [conn (sqlite-connection path read-only?)
         lock (Object.)]
+    (refuse-newer! conn path)
     (when (with-open [st (.createStatement conn)
                       rs (.executeQuery st "SELECT 1 FROM sqlite_master WHERE name = 'murmur_group'")]
             (.next rs))
@@ -180,7 +235,9 @@
           (exec! conn (str "CREATE TABLE IF NOT EXISTS murmur_change (pos INTEGER NOT NULL, idx INTEGER NOT NULL,"
                            " rel TEXT NOT NULL, k TEXT NOT NULL, op TEXT NOT NULL, row TEXT,"
                            " PRIMARY KEY (pos, idx))"))
-          (exec! conn "CREATE INDEX IF NOT EXISTS murmur_change_key ON murmur_change (rel, k)")))
+          (exec! conn "CREATE INDEX IF NOT EXISTS murmur_change_key ON murmur_change (rel, k)")
+          ;; blobs kept beside the rows naming them, by digest; nothing writes one here yet
+          (exec! conn "CREATE TABLE IF NOT EXISTS murmur_blob (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL)")))
     {:append (fn [pos changes]
                (locking lock
                  (.setAutoCommit conn false)
@@ -296,13 +353,19 @@
   open
   "The log kept in the SQLite database at `path` over the checked vocabulary `vocab`, created when
    absent. With `{:read-only true}` the database is opened read-only — it must exist, and nothing
-   can be appended through the handle; `:blobs` names the blob store, as for `in-memory`. With
+   can be appended through the handle; `:blobs` names the blob store, as for `in-memory`. The log
+   answered carries under `:blobs` that store read behind the blobs its own database keeps, and it is
+   the one to read a blob the log names from: `:blobs` as it was given may lack it. With
    `{:bulk true}` a transaction is not forced to disk as it is appended, only the whole at
    `close!`: for a log loaded once from elsewhere, where a crash costs loading it again."
   ([path vocab] (open path vocab {}))
   ([path vocab {:keys [read-only blobs bulk]}]
-   {:vocab vocab :blobs blobs :read-only (boolean read-only)
-    :storage (sqlite-storage path (boolean read-only) (boolean bulk)) :lock (Object.)}))
+   (let [storage (sqlite-storage path (boolean read-only) (boolean bulk))
+         kept (when blobs (try (kept-blobs path) (catch Throwable t ((:close storage)) (throw t))))]
+     {:vocab vocab :blobs (cond-> blobs kept (with-kept kept)) :read-only (boolean read-only)
+      ;; the blobs' connection first: the log's, closed last, is the one that writes the WAL back
+      :storage (cond-> storage kept (update :close (fn [close] (fn [] (try ((:close kept)) (finally (close)))))))
+      :lock (Object.)})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]}
   close!

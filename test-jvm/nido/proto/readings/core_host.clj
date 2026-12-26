@@ -121,11 +121,10 @@
         rehome (clutch/rehomer)
         e (:engine @(:life x))
         leaves @#'bench/leaf-diffs
-        resolved @#'bench/resolved
-        blobs (blob/directory (str home "/core/blobs") {:root home})]
+        resolved @#'bench/resolved]
     (try
       ;; a state an edit left to be computed is computed here, on the reading thread
-      (binding [fold/*fetch* #(vocab/blob-value (blob/fetch blobs %))]
+      (binding [fold/*fetch* #(vocab/blob-value (blob/fetch (:blobs s) %))]
         (let [heads (:ok (derivation/read-rel x :ws-state {:part :head}))
               wss (filter streams/read? (store/workstreams s))
               held (fn [ws] (fold/state (engine/fold-accumulator (engine/value e) :ws-state [ws])))

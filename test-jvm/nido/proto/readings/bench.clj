@@ -111,8 +111,8 @@
    and `last-tx` the changes of the newest one read."
   ([home vocab cap last-ws] (open-log home vocab cap last-ws (atom {}) (atom nil) (atom [])))
   ([home vocab cap last-ws posts clock last-tx]
-  (let [blobs (blob/directory (str home "/core/blobs") {:root home})
-        lg (mlog/open (str home "/core/murmur.db") vocab {:read-only true :blobs blobs})
+  (let [lg (mlog/open (str home "/core/murmur.db") vocab
+                      {:read-only true :blobs (blob/directory (str home "/core/blobs") {:root home})})
         read (get-in lg [:storage :read])
         capped (fn [from limit]
                  (let [c @cap
@@ -128,7 +128,7 @@
                            (reset! clock at)))
                        txs)
                      [])))]
-    {:log (assoc-in lg [:storage :read] capped) :blobs blobs :raw lg})))
+    {:log (assoc-in lg [:storage :read] capped) :blobs (:blobs lg) :raw lg})))
 
 (defn- scan-log
   "Every transaction of the copy's log up to `head`, handed to `f` in order — read once, raw."

@@ -10,7 +10,8 @@
 
    Every module name carries the `murmur-` prefix because fukan pairs a Module to a namespace by
    a dotted suffix: `murmur-log` answers to `nido.libraries.murmur.log` and to nothing else."
-  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]))
@@ -120,12 +121,13 @@
    [:map {:closed true} [:malformed :string]]])
 
 (Module murmur-log
-  "The log: transactions of changes at strictly increasing positions.
+  "The log: transactions of changes at strictly increasing positions, and the blobs kept beside
+   them.
 
    HIDES where and how transactions are kept — the SQLite schema, the WAL and durability settings,
-   how a change's attributes are encoded — behind a storage protocol whose other implementation is
-   in memory. One writer appends a transaction atomically; readers, in this process or another JVM,
-   read from a position."
+   how a change's attributes are encoded, which blobs lie in the log's own database — behind a
+   storage protocol whose other implementation is in memory. One writer appends a transaction
+   atomically; readers, in this process or another JVM, read from a position."
   (Operation append!
     "Append one transaction, its attributes parsed against the vocabulary's declared types, at the
      next position; answers that position, or a failure naming the change that does not parse."
@@ -147,7 +149,8 @@
     {:signature [:=> [:catn [:vocab :map] [:opts [:? :map]]] :map]})
   (Operation open
     "The log kept in a SQLite database, created when absent; opened read-only, it must exist and
-     takes no appends."
+     takes no appends. The blob store it is given, read behind the blobs its own database keeps, is
+     the one it answers with."
     {:signature [:=> [:catn [:path :string] [:vocab :map] [:opts [:? :map]]] :map]})
   (Operation close!
     "Release the log's storage."
@@ -156,7 +159,13 @@
     "A value as its canonical serialization reads it back, or nil when that serialization does not
      write it faithfully. Every row the log keeps or a derivation answers, and every key or slice a
      caller asks the engine for, is taken through it, so it has one identity in every store."
-    {:signature [:=> [:catn [:x :any]] :any]}))
+    {:signature [:=> [:catn [:x :any]] :any]})
+  (Claim a-blob-is-found-wherever-it-is-kept
+    "A blob kept in the log's own database is found by its digest, and lets a row naming it be appended, as one kept in the blob store the log was given does; a row naming a blob neither keeps is refused. Finding one waits on no transaction being appended, and a log whose database has no place for blobs is read as one that keeps none there."
+    {:evidence "test" :kind "guarantee" :source "judged"})
+  (Claim a-log-of-a-newer-format-is-refused-untouched
+    "A log whose database says it is of a format newer than the running code reads is opened by neither a writer nor a reader: the open fails, naming both formats and that the release which wrote it or a newer one is to be started, and leaves the database as it was. A log that says no format, or one the code reads, is opened, and opening it changes nothing of what it says."
+    {:evidence "test" :kind "guarantee" :source "judged"}))
 
 (Module murmur-blob
   "Content-addressed blobs.

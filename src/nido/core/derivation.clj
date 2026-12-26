@@ -365,10 +365,9 @@
                           (or (get code parser)
                               (throw (ex-info "the entries' parser has no code key" {:ns parser}))))
         file #(io/file (store-dir home) (names %))
-        blobs (blob/directory (str dir "/blobs") {:root home})
-        fetch (fn [dig] (vocab/blob-value (or (blob/fetch blobs dig)
-                                              (throw (ex-info "a blob the log names is not held" {:digest dig})))))
-        lg (mlog/open (str dir "/murmur.db") vocab {:blobs blobs :read-only true})]
+        lg (mlog/open (str dir "/murmur.db") vocab {:blobs (blob/directory (str dir "/blobs") {:root home}) :read-only true})
+        fetch (fn [dig] (vocab/blob-value (or (blob/fetch (:blobs lg) dig)
+                                              (throw (ex-info "a blob the log names is not held" {:digest dig})))))]
     (try
       (raise! d (or ((get-in lg [:storage :last])) 0))
       ;; not before there is a vocabulary and a log to make others from

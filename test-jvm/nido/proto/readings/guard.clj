@@ -134,8 +134,10 @@
    error that stopped it, or nil)}."
   [home path txs speed committed stop?]
   (doseq [s ["" "-wal" "-shm"]] (.delete (java.io.File. (str path s))))
-  (let [blobs (blob/directory (str home "/core/blobs") {:root home})
-        lg (mlog/open path (:ok (mv/vocabulary cv/declaration)) {:blobs blobs})
+  (let [v (:ok (mv/vocabulary cv/declaration))
+        copy (mlog/open (str home "/core/murmur.db") v
+                        {:read-only true :blobs (blob/directory (str home "/core/blobs") {:root home})})
+        lg (mlog/open path v {:blobs (:blobs copy)})
         lat (atom [])
         failed (atom nil)
         t (Thread.
@@ -153,7 +155,7 @@
                        (reset! committed (:pos tx)))
                      (recur more (or (:at tx) prev-at)))))
                (catch Throwable t (reset! failed (str t)))
-               (finally (mlog/close! lg)))))]
+               (finally (mlog/close! lg) (mlog/close! copy)))))]
     (.start t)
     {:thread t :latencies lat :failed failed}))
 

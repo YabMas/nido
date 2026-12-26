@@ -1297,14 +1297,24 @@
   (let [dom #(let [f (io/file % "src/nido/core/domain.clj")] (when (.exists f) (slurp f)))]
     (not= (some-> a dom) (dom b))))
 
+(defn- declared-format
+  "The number release `dir`'s store defines as `what`, or nil when it defines none."
+  [dir what]
+  (let [f (some-> dir (io/file "src/nido/core/store.clj"))]
+    (when (and f (.exists f))
+      (some->> (slurp f) (re-find (re-pattern (str "(?m)^\\(def " what " (\\d+)\\)"))) second parse-long))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] :int]} store-format
   "The store format release `dir` writes: the `format-version` its store declares, or 0 for a
    release from before the store declared one (`nido.core.store/format-version`)."
   [dir]
-  (let [f (some-> dir (io/file "src/nido/core/store.clj"))]
-    (or (when (and f (.exists f))
-          (some->> (slurp f) (re-find #"(?m)^\(def format-version (\d+)\)") second parse-long))
-        0)))
+  (or (declared-format dir "format-version") 0))
+
+(defn- reads-format
+  "The latest store format release `dir` reads: the `reads-format` its store declares, or the one it
+   writes (`nido.core.store/reads-format`)."
+  [dir]
+  (or (declared-format dir "reads-format") (store-format dir)))
 
 (defn- converts-back?
   "Whether release `dir` can convert the store it writes back to the format of the release before
@@ -1351,7 +1361,8 @@
 
       :else
       (let [new (install-release! ps from-dir rev base tag)
-            decode? (and old (> (store-format new) (store-format old)))]
+            ;; a previous release that reads what this one writes is put back on the store as it is
+            decode? (and old (> (store-format new) (reads-format old)))]
         (cond
           (and decode? (pos? (store-format old)))
           {:refused (str "release " rev " writes store format " (store-format new) " over format "
