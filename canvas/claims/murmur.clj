@@ -114,7 +114,7 @@
   {:evidence "round" :owner lib/murmur-guard :reads [lib/guard lib/tick! lib/soften! lib/after-collection-mb] :kind "guarantee" :source "judged"})
 
 (Claim parse-service-kept-by-digest
-  "A parse is kept by [digest kind] under its parser's hash: in memory bounded by charged bytes, the least recently read evicted; on disk too when given a store, where a parse evicted from memory or lost to a restart is read back instead of parsed again, and a parse under another parser's hash is never read; every read is counted under the relation the engine repairs, a read by an undeclared relation counted apart."
+  "A parse is kept by [digest kind] under its parser's hash: in memory bounded by charged bytes, the least recently read evicted; on disk too when given a store, where a parse evicted from memory or lost to a restart is read back instead of parsed again; one whose file another process keeps locked for longer than a write waits is answered all the same, counted as not kept, and kept once it is parsed again with the file free, since the parse is right all the same and refusing it would end the engine's life for a file that is free again a moment later, and leave every follower without rows until the engine has started anew; one on disk whose text no longer reads is parsed again and written over, the host told of it; and a parse under another parser's hash is never read; every read is counted under the relation the engine repairs, a read by an undeclared relation counted apart."
   {:evidence "round" :owner lib/murmur-parse :reads [lib/parsed lib/declare-readers! lib/metrics lib/empty!] :kind "guarantee" :source "judged"})
 
 (Claim code-keys-name-functions-not-data

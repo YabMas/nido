@@ -9,7 +9,10 @@
    store, on disk too, keyed [digest kind parser-hash], so a parse evicted from memory, or lost to a
    restart, is read back rather than parsed again. With a disk store a parse is handed out as its
    EDN reads back, from its first read on, so it is one value wherever it comes from; one that does
-   not read back equal is refused, never kept in memory alone. A parse under another parser's hash is never read.
+   not read back equal is refused, never kept in memory alone, and one on disk whose text no longer
+   reads is parsed again and written over, the host told of it. A parse under another parser's hash is never read.
+   Several processes may keep their parses in one file: each waits for the other's write, and one whose
+   wait runs out answers its parse all the same, not kept on disk, and counts it.
 
    Which relations' derivations read parsed blobs is declared by the host (`declare-readers!`); every
    read a derivation makes is counted under the relation the engine is repairing or computing
@@ -18,7 +21,7 @@
   (:require [clojure.edn :as edn]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.groups :as groups])
-  (:import (java.sql Connection DriverManager PreparedStatement ResultSet)
+  (:import (java.sql Connection DriverManager PreparedStatement ResultSet SQLException)
            (java.util LinkedHashMap Map$Entry Properties)))
 
 (def ^:private obj 16)
@@ -52,18 +55,32 @@
                         " parser TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (digest, kind, parser))")))
     conn))
 
-(defn- disk-get [{:keys [^Connection disk disk-lock parser]} digest kind]
+(defn- disk-get
+  "[parse], as the disk store holds it; nil where it holds none, or one whose text does not read, of
+   which the host is told (:remade): that one is parsed again as one never kept is, and written over."
+  [{:keys [^Connection disk disk-lock parser remade]} digest kind]
   (when disk
     (locking disk-lock
       (with-open [st (.prepareStatement disk "SELECT v FROM murmur_parse WHERE digest = ? AND kind = ? AND parser = ?")]
         (.setString st 1 (str digest)) (.setString st 2 (groups/printed kind)) (.setString st 3 (str parser))
         (with-open [^ResultSet rs (.executeQuery st)]
-          (when (.next rs) [(edn/read-string (.getString rs 1))]))))))
+          (when (.next rs)
+            ;; without an :eof, text cut off to nothing throws as any other cut does
+            (try [(edn/read-string {} (.getString rs 1))]
+                 (catch Exception e
+                   (remade (str "the parse kept of " digest " as " (pr-str kind) " does not read: " (ex-message e)))
+                   nil))))))))
+
+(defn- locked?
+  "Whether `e` says another process kept the file locked for longer than SQLite waits (5, busy)."
+  [^SQLException e]
+  (= 5 (bit-and 0xff (.getErrorCode e))))
 
 (defn- disk-put!
-  "Keep the parse `v` on disk, answering it as it will be read back; without a disk store, `v`.
+  "Keep the parse `v` on disk, answering it as it would be read back; without a disk store, `v`. One
+   that another process's lock keeps from the file is answered too, and counted :not-kept.
    Throws the rule :unrepresentable for a parse that does not read back equal."
-  [{:keys [^Connection disk disk-lock parser]} digest kind v]
+  [{:keys [^Connection disk disk-lock parser stats]} digest kind v]
   (if-not disk
     v
     (let [s (groups/printed v)
@@ -74,7 +91,11 @@
       (locking disk-lock
         (with-open [st (.prepareStatement disk "INSERT OR REPLACE INTO murmur_parse (digest, kind, parser, v) VALUES (?,?,?,?)")]
           (.setString st 1 (str digest)) (.setString st 2 (groups/printed kind)) (.setString st 3 (str parser))
-          (.setString st 4 s) (.executeUpdate st)))
+          (.setString st 4 s)
+          (try (.executeUpdate st)
+               (catch SQLException e
+                 (when-not (locked? e) (throw e))
+                 (swap! stats update :not-kept inc)))))
       back)))
 
 ;; ── the service ──────────────────────────────────────────────────────────────
@@ -83,19 +104,21 @@
   service
   "A parse service bounded at `budget` bytes charged in memory. `opts`: `:disk` — a SQLite path
    to keep every parse in as well; `:parser` — the parser's hash, under which parses are kept and
-   read back (\"\" by default)."
+   read back (\"\" by default); `:remade` — called with why, each time a parse on disk is made again
+   because its text does not read."
   ([budget] (service budget {}))
-  ([budget {:keys [disk parser]}]
+  ([budget {:keys [disk parser remade]}]
    {:budget budget
     :lock (Object.)
     :entries (LinkedHashMap. 4096 0.75 true)
     :bytes (atom 0)
     :declared (atom #{})
     :parser (or parser "")
+    :remade (or remade (constantly nil))
     :disk (when disk (open-disk disk))
     :disk-path disk
     :disk-lock (Object.)
-    :stats (atom {:hits 0 :misses 0 :disk-hits 0 :evictions 0 :evicted-bytes 0 :charge-ns 0 :parse-ns 0
+    :stats (atom {:hits 0 :misses 0 :disk-hits 0 :not-kept 0 :evictions 0 :evicted-bytes 0 :charge-ns 0 :parse-ns 0
                   :by-rel {} :undeclared {} :by-kind {} :outside-repair {}})}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]}
@@ -151,7 +174,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :any :any :any] :any]}
   parsed
   "The parse of the blob `digest` read as `kind`: kept in memory; else read back from the disk store
-   under the service's parser hash; else computed by `(parse)` — which answers the parsed value or
+   under the service's parser hash, where its text reads; else computed by `(parse)` — which answers the parsed value or
    nil — and kept in both, charged its bytes, the least recently read evicted from memory until the
    charge fits. An entry larger than the whole budget is answered and not kept in memory."
   [svc kind digest parse]
@@ -186,7 +209,7 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   metrics
   "What the engine reports of the service: its budget, the bytes charged and entries held, hits,
-   disk reads, misses, the hit rate, evictions, the time spent parsing and charging, reads by
+   disk reads, misses, parses not kept on disk, the hit rate, evictions, the time spent parsing and charging, reads by
    relation and by kind (the 12 kinds charged most), and reads by relations not declared."
   [svc]
   (let [s @(:stats svc)
@@ -194,7 +217,7 @@
     {:budget-bytes (:budget svc)
      :charged-bytes @(:bytes svc)
      :entries (locking (:lock svc) (.size ^LinkedHashMap (:entries svc)))
-     :hits (:hits s) :disk-hits (:disk-hits s) :misses (:misses s)
+     :hits (:hits s) :disk-hits (:disk-hits s) :misses (:misses s) :not-kept (:not-kept s)
      :hit-rate (when (pos? reads) (/ (Math/round (* 1000.0 (/ (+ (:hits s) (:disk-hits s)) reads))) 1000.0))
      :evictions (:evictions s) :evicted-bytes (:evicted-bytes s)
      :parse-ms (quot (:parse-ns s) 1000000) :charge-ms (quot (:charge-ns s) 1000000)

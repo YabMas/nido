@@ -263,7 +263,9 @@
                                   :step-ms (latency/summary steps)
                                   :commit-ms (some-> commits latency/summary)
                                   ;; the relations that read an entry and are not declared to: none should
-                                  :undeclared (some-> @life :parses parse/metrics :undeclared not-empty)}
+                                  :undeclared (some-> @life :parses parse/metrics :undeclared not-empty)
+                                  ;; parses another process's lock kept from the disk, in this life
+                                  :parses-not-kept (some-> @life :parses parse/metrics :not-kept (as-> n (when (pos? n) n)))}
                                  (thread-figures (Thread/currentThread)))))
         (Files/move (.toPath tmp) (.toPath f)
                     (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))

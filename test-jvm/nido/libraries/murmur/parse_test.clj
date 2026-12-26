@@ -6,10 +6,13 @@
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.parse :as parse]
+            [nido.libraries.murmur.parse-drill :as drill]
             [nido.libraries.murmur.trace :as trace]
             [nido.libraries.murmur.vocab :as vocab])
-  (:import (java.nio.file Files)
-           (java.nio.file.attribute FileAttribute)))
+  (:import (java.io BufferedReader InputStreamReader)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
+           (java.sql DriverManager)))
 
 (defn- tmp [] (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/parse.db"))
 
@@ -47,6 +50,22 @@
         (is (= 2 @calls))
         (parse/close-service! d)))))
 
+(deftest a-parse-on-disk-that-no-longer-reads-is-parsed-again
+  (doseq [text ["{:v 1" "" "{:v}"]]
+    (let [path (tmp)
+          calls (atom 0) told (atom [])
+          p (fn [svc] (parse/parsed svc :k "d1" #(do (swap! calls inc) {:v 1})))
+          a (parse/service 100000 {:disk path})]
+      (p a) (parse/close-service! a)
+      (with-open [conn (DriverManager/getConnection (str "jdbc:sqlite:" path))
+                  st (.prepareStatement conn "UPDATE murmur_parse SET v = ?")]
+        (.setString st 1 text) (.executeUpdate st))
+      (dotimes [_ 2]
+        (let [b (parse/service 100000 {:disk path :remade #(swap! told conj %)})]
+          (is (= {:v 1} (p b)) (pr-str text))
+          (parse/close-service! b)))
+      (is (= [2 1] [@calls (count @told)]) "the service after reads what was written over it"))))
+
 (deftest a-parse-is-kept-on-disk-or-refused
   (let [path (tmp)
         calls (atom 0)
@@ -63,6 +82,57 @@
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not read back" (p a "d2" {:f inc})))
           (is (= 1 (:entries (parse/metrics a)))))
         (parse/close-service! a)))))
+
+(defn- with-other-process
+  "Call `(f {:line :go! :kill!})` beside a process of its own running the drill `how` over `path`: `line`
+   its next line of output, `go!` to end its wait, `kill!` to end it as a crash does."
+  [how path n f]
+  (let [p (.start (doto (ProcessBuilder. ^java.util.List
+                                         [(str (System/getProperty "java.home") "/bin/java") "-Xmx256m"
+                                          "--enable-native-access=ALL-UNNAMED"
+                                          "-cp" (System/getProperty "java.class.path")
+                                          "clojure.main" "-m" "nido.libraries.murmur.parse-drill" how path (str n)])
+                    (.redirectError java.lang.ProcessBuilder$Redirect/INHERIT)))
+        out (BufferedReader. (InputStreamReader. (.getInputStream p)))]
+    (try (f {:line #(.readLine out) :go! #(.close (.getOutputStream p))
+             :kill! #(.waitFor (.destroyForcibly p))})
+         (finally (.waitFor (.destroyForcibly p))))))
+
+(deftest two-processes-keep-their-parses-in-one-file
+  (let [path (tmp) n 400]
+    (parse/close-service! (parse/service 1 {:disk path}))
+    (with-other-process "parse" path n
+      (fn [{:keys [line go!]}]
+        (is (= "ready" (line)))
+        (go!)
+        (is (= (mapv drill/parse-of (range n)) (:values (drill/parse-all! path n))))
+        (is (re-matches #"right \d+" (line)) "the other reads the same")))
+    (is (= {:values (mapv drill/parse-of (range n)) :parsed 0} (drill/parse-all! path n))
+        "whichever wrote it, every parse is kept")))
+
+(deftest a-parse-that-cannot-be-kept-now-is-answered-all-the-same
+  (doseq [[how end!] {"let go" :go! "killed" :kill!}]
+    (testing how
+      (let [path (tmp) svc (parse/service 100000 {:disk path}) calls (atom 0)
+            p (fn [svc d v] (parse/parsed svc :k d #(do (swap! calls inc) v)))]
+        (try
+          (p svc "before" {:v 0})
+          (with-other-process "hold" path 0
+            (fn [{:keys [line] :as other}]
+              (is (= "holding" (line)))
+              (is (= {:v (list 1 2)} (p svc "d" {:v (map inc [0 1])})) "another process has the file locked")
+              (is (= 1 (:not-kept (parse/metrics svc))))
+              (is (= {:v [1 2]} (p svc "d" nil)) "it is held in memory")
+              (parse/empty! svc)
+              (is (= {:v 0} (p svc "before" nil)) "what is kept is read meanwhile")
+              ((end! other))
+              (when (= :go! end!) (is (nil? (line))))))
+          (is (= 2 @calls))
+          (is (= {:v [1 2]} (p svc "d" {:v [1 2]})) "not kept, so parsed again")
+          (parse/empty! svc)
+          (is (= {:v [1 2]} (p svc "d" nil)) "and kept, now that it can be")
+          (is (= 3 @calls))
+          (finally (parse/close-service! svc)))))))
 
 (deftest reads-are-counted-under-the-relation-repaired
   (let [svc (parse/declare-readers! (parse/service 100000) [:a])]

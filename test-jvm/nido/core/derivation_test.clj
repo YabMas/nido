@@ -395,6 +395,27 @@
         (is (eventually #(caught-up? c)))
         (is (eventually #(pos? (get-in (derivation/status home) [:undeclared :ws-closure] 0)))
             "a relation that read an entry without being declared to is named where the core's status is read")))))
+
+(deftest another-process-on-the-parses-file-ends-nothing
+  (with-core {}
+    (fn [{:keys [home store submit! start! derivation] :as c}]
+      (submit! "nido/ws-a" {:command :create-workstream :identity {:project :nido :created-at "2026-01-01T00:00:00Z"}})
+      (start!)
+      (is (eventually #(caught-up? c)))
+      (let [life @(:life @derivation)]
+        (with-open [other (java.sql.DriverManager/getConnection
+                           (str "jdbc:sqlite:" (io/file home "core" "readings" (first (stores home "parses-")))))
+                    st (.createStatement other)]
+          (.execute st "BEGIN IMMEDIATE")
+          (submit! "nido/ws-a" {:command :append-entry :after 0 :row {:kind :closed :at "2026-01-01T00:00:00Z" :ext "edn"}
+                                :content (pr-str {:format :closed :outcome :done :by :nido})})
+          (is (eventually #(caught-up? c) 60000) "it steps past an entry whose parse it cannot keep")
+          (is (eventually #(pos? (:parses-not-kept (derivation/status home) 0))) "and says so")
+          (.execute st "ROLLBACK"))
+        (is (identical? life @(:life @derivation)) "in the same life")
+        (is (nil? (:failure (derivation/status home))))
+        (is (= [] (disagreeing store @derivation)))))))
+
 (deftest an-idle-derivation-does-nothing
   (with-core {:flush-ms 50 :guard-ms 20}
     (fn [{:keys [home submit! start!] :as c}]
