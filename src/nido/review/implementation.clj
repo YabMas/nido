@@ -510,10 +510,13 @@
         ;; or never put at stake. Read off why each is due, not off `ev/claim-actor`, which names
         ;; nobody for one that also waits on a premise of its own. The claims main fails itself wait
         ;; for nobody here.
+        ;; A computed claim is asked about only where a finding is open against it, which a judge's
+        ;; refutation leaves too: its rule answering fails reads :failed with no finding, and is no
+        ;; judge's to answer.
         doubted? (fn [{:keys [assumption computed instance-of realized why]}]
-                   (and (not assumption) (not computed)
+                   (and (not assumption)
                         (not (and instance-of (false? realized)))
-                        (some (comp #{:failed :rebutted} :because) why)))
+                        (some (comp (if computed #{:rebutted} #{:failed :rebutted}) :because) why)))
         changed  (set put)
         stuck    (loop [todo (vec (remove pre ids)) seen #{} out #{}]
                    (if-let [id (peek todo)]

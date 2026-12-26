@@ -136,8 +136,11 @@
     (is (= ["p"] (stuck [(waits "c" "m") (waits "m" "p") (fails "p")] ["c"] {})) "at any depth")
     (is (= [] (stuck [(waits "c" "p") (fails "p")] ["c" "p"] {})) "the change's own failure is the fixer's")
     (is (= [] (stuck [(claim "c" :live) (fails "p")] ["c" "p"] {:pre ["p"]})) "nothing waits on it")
-    (is (= [] (stuck [(waits "c" "p") (claim "p" :due :computed true :why [{:because :rebutted :by []}])] ["c"] {}))
+    (is (= [] (stuck [(waits "c" "p") (claim "p" :due :computed true :why [{:because :failed}])] ["c"] {}))
         "a rule that answers fails is no judge's to answer")
+    (is (= ["p"] (stuck [(waits "c" "p") (claim "p" :due :computed true :why [{:because :failed} {:because :rebutted :by ["rb"]}])]
+                        ["c" "p"] {:pre ["p"]}))
+        "a computed claim its rule holds, refuted by a judge or a finding, is asked again too")
     (testing "one with a finding open against it is named, whatever it waits on itself"
       (let [doubted (fn [& why] (claim "p" :due :why (into [{:because :rebutted :by ["rb"]}] why)))
             unmet   {:because :premise-not-met :justification "j" :premises ["q"]}]

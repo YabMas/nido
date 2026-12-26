@@ -80,7 +80,7 @@
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-refuted-premise-waited-on-is-asked-again
-  "review-cmd's review asks the judge again, until it answers and then no more that run, of each claim judged failing or with a finding open against it that a claim at stake which does not itself fail on main waits on, at any depth, where that premise fails on main too or is not at stake: a verdict that it holds lets what waits on it stand, and one that it fails leaves both as they were."
+  "review-cmd's review asks the judge again, until it answers and then no more that run, of each claim judged failing or with a finding open against it — a computed one too, but one only its rule answers fails — that a claim at stake which does not itself fail on main waits on, at any depth, where that premise fails on main too or is not at stake: a verdict that it holds lets what waits on it stand, and one that it fails leaves both as they were."
   {:evidence "test" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
 
 (Claim a-disputed-claim-goes-back-to-the-judge
