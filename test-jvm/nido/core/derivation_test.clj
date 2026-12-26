@@ -174,6 +174,31 @@
       (is (= [] (disagreeing store @derivation)))
       (is (not (.exists (io/file home "core" "readings" "groups-0.db"))) "a store of another format is gone"))))
 
+(deftest a-store-holding-a-group-that-does-not-read-back-is-made-again
+  (with-core {:flush-ms 50}
+    (fn [{:keys [home store submit! start! stop! derivation] :as c}]
+      (commits! submit! "a" 3)
+      (start!)
+      (is (eventually #(and (caught-up? c) (= (store/position store) (:flushed (derivation/status home))))))
+      (is (contains? (get-in (engine/value @(:engine @derivation)) [:state :evicted]) "nido/ws-a1")
+          "a closed workstream is away in the store")
+      (stop!)
+      (let [db (first (filter #(re-matches #"groups-\d+\.db" (.getName ^java.io.File %))
+                              (.listFiles (io/file home "core" "readings"))))]
+        (with-open [conn (java.sql.DriverManager/getConnection (str "jdbc:sqlite:" db))
+                    st (.createStatement conn)]
+          (is (pos? (.executeUpdate st "UPDATE murmur_group SET state = '{:cut' WHERE owner = '\"nido/ws-a1\"'")))))
+      (binding [*err* (java.io.StringWriter.)]
+        (start!)
+        (is (eventually #(caught-up? c)))
+        (is (pos? (:from (derivation/status home))) "the cut restores, the group unread")
+        (is (nil? (:failure (derivation/status home))))
+        (is (:events (submit! "nido/ws-a1" {:command :reopen-workstream})))
+        (is (eventually #(some? (:failure (derivation/status home)))) "the step that needs it fails")
+        (is (eventually #(and (caught-up? c) (= 0 (:from (derivation/status home)))))
+            "and the log is folded from its start")
+        (is (= [] (disagreeing store @derivation)))))))
+
 (deftest a-kill-costs-what-was-stepped-since-the-last-flush
   (with-core {:batch 5 :flush-positions 10 :flush-ms 3600000}
     (fn [{:keys [home store submit! start! stop! derivation] :as c}]

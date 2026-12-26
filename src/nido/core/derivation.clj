@@ -79,6 +79,30 @@
       (some #(instance? Error %) (causes t)) false
       :else (and restoring? (nil? (:failure (ex-data t)))))))
 
+;; what a group holds is read only once its stream is needed, so a store that opens and restores may
+;; still fail a step, however late and under whatever name the engine gives it. The store is asked.
+(defn- holds-unreadable?
+  "Whether the store under `home` holds a group that does not read back, every one of them looked at,
+   one at a time, until told to stop."
+  [{:keys [home stopping]}]
+  (try
+    (when (.isFile ^java.io.File (store-file home))
+      (let [g (groups/open-store (str (store-file home)))]
+        (try
+          (groups/reduce-entries g (fn [_ {:keys [state-text]}] (when-not @stopping (edn/read-string state-text)) nil) nil)
+          (finally (groups/close-store! g)))))
+    false
+    (catch Throwable t (unreadable? t true))))
+
+(defn- store-lost?
+  "Whether a life that ended with `t` ended over a store that cannot be read. Only what may have come
+   of a group is worth looking through the store for: not memory running out, nor an SQLite error,
+   which says itself whether the file can be read."
+  [d t]
+  (or (unreadable? t false)
+      (and (not-any? #(or (instance? Error %) (instance? SQLException %)) (causes t))
+           (holds-unreadable? d))))
+
 ;; ── one life of the engine ───────────────────────────────────────────────────
 
 (defn- failed! [what failure]
@@ -265,7 +289,9 @@
   (loop []
     (when-not @stopping
       (when-let [t (try (live! d) nil (catch Throwable t t))]
-        (when (unreadable? t false) (drop-stores! home any?))
+        (when (store-lost? d t)
+          (log! "its store cannot be read, and is made again from the log")
+          (drop-stores! home any?))
         (let [n (:n (swap! failures (fn [f] {:n (inc (:n f 0)) :pos (max (:pos f -1) (:position @(:status d) -1))})))
               wait (policy/backoff-ms (policy/of [:derivation :retry]) n)
               until (+ (now-ms) wait)]
